@@ -8,6 +8,8 @@
   import { avatarRuntime } from '$lib/features/team/avatar-runtime.svelte';
   import { profilePush } from '$lib/features/team/profile-push.svelte';
   import { friends } from '$lib/features/team/friends.svelte';
+  import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
+  import { preloadContactGroups } from '$lib/features/contacts/contacts-preload';
   import { memberProfiles } from '$lib/features/team/member-profiles.svelte';
   import ProfilePushDialog from '$lib/features/team/ProfilePushDialog.svelte';
   import { chat } from '$lib/stores/chat.svelte';
@@ -110,6 +112,10 @@
     profilePush.start();
     // 好友层（62.04 D129v2）：通讯录好友栏的数据源（个人版 / 未连接休眠）。
     friends.start();
+    // 通讯录「真人联系人」与「好友请求」启动即预载（仅桌面端点；员工 / 项目组由
+    // 下方 bootstrap 的 contacts.refresh 拉取）：tab 计数一进来就是正确值。
+    // 启动时未登录会落到 unauthenticated，登录后由下方 connectIm 就绪 effect 补齐。
+    if (ENDPOINT_KIND === 'desktop') void preloadContactGroups();
     // 成员私有备注 / 成员资料（2026-11 dm 右栏）：连接后预拉，左栏别名 /
     // 替代头像先读本地缓存再以服务端结果覆盖。
     memberProfiles.start();
@@ -207,6 +213,16 @@
   // 「跟随系统」则透传 system，不产生自反馈。
   $effect(() => {
     void window.kepcup.setNativeThemeSource(userPrefersMode.current);
+  });
+
+  // Connect 登录 / 切换账号 / 同步后，把此前「未登录」或未拉取的通讯录分组补齐（只对
+  // idle / unauthenticated 发请求，已就绪 / 加载中 / 失败的分支是 no-op）。
+  $effect(() => {
+    if (ENDPOINT_KIND !== 'desktop') return;
+    if (connectIm.status !== 'ready') return;
+    const revision = connectIm.syncRevision;
+    void revision;
+    void untrack(() => preloadContactGroups());
   });
 
   // Load app data once the core reports ready (and after reconnects).

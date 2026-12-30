@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildContactTabs, resolveActiveContactTab } from './contacts-tabs';
+import { buildContactTabs, contactTabCount, resolveActiveContactTab } from './contacts-tabs';
 
 describe('contacts-tabs：类别 tab 分组', () => {
   const base = {
@@ -52,6 +52,28 @@ describe('contacts-tabs：类别 tab 分组', () => {
     expect(tabs.find((tab) => tab.id === 'bots')?.count).toBe(2);
     expect(tabs.find((tab) => tab.id === 'people')?.count).toBe(3);
     expect(tabs.find((tab) => tab.id === 'projects')?.count).toBe(1);
+  });
+
+  it('类别 tab 计数：数据未就绪时不显示数字（不把加载中 / 失败显示成 0）', () => {
+    // ready=true 时 0 也是真实计数，应当显示。
+    expect(contactTabCount(true, 0)).toBe(0);
+    expect(contactTabCount(true, 5)).toBe(5);
+    expect(contactTabCount(false, 0)).toBeUndefined();
+    expect(contactTabCount(false, 5)).toBeUndefined();
+    const tabs = buildContactTabs({
+      ...base,
+      counts: {
+        bots: contactTabCount(false, 0),
+        people: contactTabCount(false, 0),
+        projects: contactTabCount(true, 0),
+      },
+    });
+    expect(tabs.find((tab) => tab.id === 'bots')?.count).toBeUndefined();
+    expect(tabs.find((tab) => tab.id === 'people')?.count).toBeUndefined();
+    expect(tabs.find((tab) => tab.id === 'projects')?.count).toBe(0);
+    // 计数未就绪时 tab 对象不带 count 键（模板据此不渲染数字）。
+    expect('count' in tabs[0]!).toBe(false);
+    expect('count' in tabs[1]!).toBe(false);
   });
 
   it('当前 tab 失效时回落到第一个 tab', () => {

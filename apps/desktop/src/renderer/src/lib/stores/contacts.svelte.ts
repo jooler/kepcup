@@ -54,6 +54,8 @@ export interface TeamSourceSlice {
 
 class ContactsState {
   bots = $state<Bot[]>([]);
+  /** Bot 名册是否已成功拉取过（未拉取前通讯录 tab 不显示「员工 0」）。 */
+  botsLoaded = $state(false);
   /**
    * 通讯录名册里的会话（含已从对话列表移除的归档会话）：项目组一栏用它，
    * Bot 一栏用它标出「这个 Bot 的对话已从列表移除」。
@@ -372,6 +374,7 @@ class ContactsState {
   async refresh(): Promise<void> {
     const result = (await core.call('bots.list')) as { bots: Bot[] };
     this.bots = result.bots;
+    this.botsLoaded = true;
     try {
       const roster = (await core.call('conversations.all')) as { conversations: Conversation[] };
       this.conversations = roster.conversations;

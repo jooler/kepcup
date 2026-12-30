@@ -33,6 +33,14 @@ export const CONTACT_TAB_BOTS = 'bots';
 export const CONTACT_TAB_PEOPLE = 'people';
 export const CONTACT_TAB_PROJECTS = 'projects';
 
+/**
+ * 类别 tab 的计数：数据已就绪才返回数字（可为 0），未就绪（加载中 / 未登录 /
+ * 不可用 / 失败）返回 undefined → tab 不显示计数，避免把「还没拉到」显示成 0。
+ */
+export function contactTabCount(ready: boolean, count: number): number | undefined {
+  return ready ? count : undefined;
+}
+
 export function buildContactTabs(input: ContactTabsInput): ContactTab[] {
   const counts = input.counts ?? {};
   const tabs: ContactTab[] = [

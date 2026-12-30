@@ -289,13 +289,43 @@ describe('通讯录改造（静态守卫）', () => {
     expect(section).toContain('data-testid="contacts-tabs"');
     expect(section).toContain('contacts-tab-');
     expect(section).toContain('contacts-tab-count-');
-    expect(section).toContain('people: connectContacts.contacts.length');
+    expect(section).toContain('contactTabCount(');
+    expect(section).toContain('contactTabCount(contacts.botsLoaded, contacts.bots.length)');
+    expect(section).toContain('people: contactTabCount(');
+    expect(section).toContain("connectContacts.status === 'ready'");
+    expect(section).toContain('projects: contactTabCount(contacts.rosterLoaded, projects.length)');
     expect(section).toContain('role="tab"');
     expect(tabsSource).toContain('id: CONTACT_TAB_BOTS');
     expect(tabsSource).toContain('id: CONTACT_TAB_PEOPLE');
     expect(tabsSource).toContain('id: CONTACT_TAB_PROJECTS');
     expect(tabsSource).toContain('team:');
     expect(tabsSource).toContain('teamActiveLabel');
+  });
+
+  it('通讯录各分组启动预载：真人联系人与好友请求在启动 / Connect 就绪后预载，计数未就绪时不显示 0', () => {
+    const app = readFileSync(new URL('../../../App.svelte', import.meta.url), 'utf8');
+    const preloadSource = read('contacts-preload.ts');
+    expect(app).toContain(
+      "import { preloadContactGroups } from '$lib/features/contacts/contacts-preload'",
+    );
+    expect(app).toContain("if (ENDPOINT_KIND === 'desktop') void preloadContactGroups()");
+    expect(app).toContain("if (connectIm.status !== 'ready') return");
+    expect(app).toContain('void untrack(() => preloadContactGroups())');
+    expect(preloadSource).toContain('export async function preloadContactGroups');
+    expect(preloadSource).toContain("new Set(['idle', 'unauthenticated'])");
+    expect(preloadSource).toContain('Promise.allSettled(jobs)');
+    expect(preloadSource).toContain('export function contactGroupNeedsPreload');
+    // 计数按「已就绪」门控（加载中 / 失败 / 未登录不显示数字，避免误导性的 0）。
+    expect(tabsSource).toContain('export function contactTabCount');
+    expect(tabsSource).toContain('return ready ? count : undefined');
+    // 员工 / 项目组名册也有 loaded 标志，未拉取前不显示 0。
+    const contactsStore = readFileSync(
+      new URL('../../stores/contacts.svelte.ts', import.meta.url),
+      'utf8',
+    );
+    expect(contactsStore).toContain('botsLoaded = $state(false)');
+    expect(contactsStore).toContain('this.botsLoaded = true');
+    expect(contactsStore).toContain('rosterLoaded = $state(false)');
   });
 
   it('列表右侧字母导航：A–Z + #、按下即选中（pointerdown）、拖动与键盘触发、当前分组高亮', () => {

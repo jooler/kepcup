@@ -1654,3 +1654,20 @@ type PresignOptions struct {
 **测试**：`apps/desktop/src/main/chat-self-profile.test.ts`（IPC + 本地库：只更新当前账号成员、跨会话、清空头像、参数校验、未开库 CHAT_NOT_OPEN）；`connect-im.svelte.test.ts`（`applyAccountProfile` 更新账号 / 成员快照 / 左栏自我条目并通过 IPC 回写；`init` 用 `/me` 校准旧成员快照；不同账号忽略、只改 bio 不重刷）；`platform-chat.test.ts` 可选方法列表；`connect-account-panel.test.ts` / `contacts-ui.test.ts` 静态守卫。
 
 **未验证 / 说明**：Connect 服务端未新增资料变更实时事件，其它终端在线时不会主动收到推送，需重启或打开设置面板 / 重新加载会话详情后刷新；e2e 与真机视觉未运行。
+
+---
+
+### 11.29 通讯录各分组启动预载与 tab 计数（2026-12-30，宿主仓）
+
+**问题**：设置 → 通讯录顶部 tab 栏的「真人联系人」计数来自 `connectContacts.contacts.length`，而通讯录只在选中「真人联系人」tab 后才拉取（好友请求也只由左栏在 Connect 就绪后刷新）；首次进入通讯录时列表为空 → 计数显示 0，点一次该 tab 才变成正确值。员工 / 项目组名册在 `contacts.refresh()` 返回前同样是空数组，会先显示 0。
+
+**修复（不改服务端契约）**
+
+- **启动预载（真人联系人 / 好友请求）**：新增 `features/contacts/contacts-preload.ts` 的 `preloadContactGroups()`，并行触发 `connectContacts.refresh()` 与 `connectFriendRequests.refresh()`（各自沿用请求序号 / 在途刷新合并，单组失败由该组状态机承接、不影响另一组，也不抛出）。只对状态为 `idle` 或 `unauthenticated` 的分组发请求（`contactGroupNeedsPreload`），已就绪 / 加载中 / 失败 / 不可用不重复打扰。
+- **预载时机**：`App.svelte` 启动 effect（`ENDPOINT_KIND === 'desktop'`）挂载即调用 `preloadContactGroups()`（内部 `prepare()` 会触发 `connectIm.init()`）；另有 `$effect` 监听 `connectIm.status === 'ready'` 与 `syncRevision`，在用户启动后才登录 / 切账号 / 同步后补齐此前 `unauthenticated` 的分组。员工（本机 Bot）与项目组由 `contacts.refresh()` 拉取，团队端点分组由 connections / friends / contacts.start 的连接接线预载（既有行为），无需额外触发。
+- **计数不显示误导性的 0**：`contacts-tabs.ts` 新增 `contactTabCount(ready, count)`（未就绪返回 `undefined` → `buildContactTabs` 不带 `count`，tab 不渲染数字；已就绪时 0 是真实计数照常显示）。`ContactsSection` 的 counts 改为：员工 `contacts.botsLoaded`（`ContactsState` 新增 `botsLoaded`，`refresh()` 成功 `bots.list` 后置真）、真人 `connectContacts.status === 'ready'`、项目组 `contacts.rosterLoaded`。
+- **既有保护不变**：`connectContacts.load()` 请求序号 / 写操作作废在途 load、`connectFriendRequests` 并发 `refresh()` 合并、`selectTab` 静默重拉与失败保留旧列表、`refreshFriendRequestsAndContacts` 同步后补齐均保留；`ContactsSection` 里「进入真人 tab 才拉」的两个 effect 保留为兜底（已预载后状态非 `idle`，不会重复发请求）。
+
+**测试**：`contacts-preload.svelte.test.ts`（需预载状态集合、并行触发、跳过已就绪 / 加载中 / 失败、单组失败不影响另一组、默认目标为共享实例）、`contacts-tabs.test.ts`（`contactTabCount` 就绪 / 未就绪、未就绪不渲染 count 键）、`contacts-ui.test.ts`（App 启动预载与 connectIm 就绪 effect、ContactsSection 计数门控、`botsLoaded` 标志静态守卫）。
+
+**说明**：真人联系人 / 好友请求的计数在 Connect 未登录（`unauthenticated`）、旧 preload 不支持（`unavailable`）或首次加载失败（`error`）时隐藏数字，对应 tab 内仍有登录引导 / 重试按钮；登录 Connect 后（`connectIm.status → ready`）自动补齐。

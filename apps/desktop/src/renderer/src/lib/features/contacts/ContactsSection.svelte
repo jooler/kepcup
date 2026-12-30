@@ -48,7 +48,7 @@
     groupContactsByLetter,
     presentContactLetters,
   } from './contacts-index';
-  import { buildContactTabs, resolveActiveContactTab } from './contacts-tabs';
+  import { buildContactTabs, contactTabCount, resolveActiveContactTab } from './contacts-tabs';
   import {
     jumpToBotDetailRow,
     sendBotMessage,
@@ -161,10 +161,15 @@
         label: teamServerTitleOf(slice),
       })),
       counts: {
-        bots: contacts.bots.length,
-        // 真人联系人计数含自己（服务端通讯录第一项是 isSelf）。
-        people: connectContacts.contacts.length,
-        projects: projects.length,
+        // 未就绪（加载中 / 失败）不显示计数，避免把 0 当成真实条目数。
+        bots: contactTabCount(contacts.botsLoaded, contacts.bots.length),
+        // 真人联系人计数含自己（服务端通讯录第一项是 isSelf）；未就绪（加载中 /
+        // 未登录 / 失败）不显示计数。
+        people: contactTabCount(
+          connectContacts.status === 'ready',
+          connectContacts.contacts.length,
+        ),
+        projects: contactTabCount(contacts.rosterLoaded, projects.length),
       },
     }),
   );
