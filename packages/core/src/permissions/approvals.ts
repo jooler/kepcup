@@ -18,6 +18,7 @@ import {
   worktreeApplyApprovalPayloadSchema,
   type Approval,
   type ApprovalDecision,
+  type ApprovalSourceConversation,
   type ApprovalDuration,
   type ApprovalKind,
   type ApprovalStatus,
@@ -136,6 +137,15 @@ export interface ApprovalOutcome {
   duplicate?: 'completed' | 'denied';
   /** The waiting window elapsed (APPROVAL_TTL_MS): cancelled, not user-refused. */
   expired?: true;
+}
+
+/**
+ * 审批读取投影：可见会话 id（委派链路扩出的受众）+ 可选的 Bot 间来源对话
+ * （见 approval-audience.ts 的 approvalAudienceProjectionOf）。
+ */
+export interface ApprovalAudienceResult {
+  conversationIds: string[];
+  sourceConversation?: ApprovalSourceConversation;
 }
 
 export interface ApprovalsDeps {
@@ -328,12 +338,16 @@ export class ApprovalsService {
   #userConversationResolver: ((identity: RunIdentity) => Promise<string | null>) | null = null;
   /**
    * 读取时给审批附上「还应在哪些会话里显示」（委派链路：发起方 A、执行方 B、
-   * 交换会话）。orchestrator 在构建委派宿主后注册；未注册时审批仍只在
-   * `conversation_id` 里出现（既有行为）。
+   * 交换会话）与来源对话（Bot 间对话的双方 + 会话 id）。orchestrator 在构建
+   * 委派宿主后注册；未注册时审批仍只在 `conversation_id` 里出现（既有行为）。
+   * 解析器可返回纯 id 数组（旧接线 / 测试替身）或含来源的结构化投影。
    */
   #conversationAudienceResolver:
-    ((input: { runId: string | null; conversationId: string | null }) => Promise<string[]>) | null =
-    null;
+    | ((input: {
+        runId: string | null;
+        conversationId: string | null;
+      }) => Promise<string[] | ApprovalAudienceResult>)
+    | null = null;
 
   constructor(deps: ApprovalsDeps) {
     this.#deps = deps;
@@ -349,7 +363,10 @@ export class ApprovalsService {
 
   /** Registers the audience resolver (see the field comment). */
   async setConversationAudienceResolver(
-    resolver: (input: { runId: string | null; conversationId: string | null }) => Promise<string[]>,
+    resolver: (input: {
+      runId: string | null;
+      conversationId: string | null;
+    }) => Promise<string[] | ApprovalAudienceResult>,
   ): Promise<void> {
     this.#conversationAudienceResolver = resolver;
   }
@@ -1543,13 +1560,17 @@ export class ApprovalsService {
     return await Promise.all(
       withEffects.map(async (approval) => {
         let visible: string[];
+        let sourceConversation: ApprovalSourceConversation | undefined;
         try {
-          visible = (
-            await this.#conversationAudienceResolver!({
-              runId: approval.runId,
-              conversationId: approval.conversationId,
-            })
-          ).filter((id) => id !== approval.conversationId);
+          const projection = await this.#conversationAudienceResolver!({
+            runId: approval.runId,
+            conversationId: approval.conversationId,
+          });
+          const ids = Array.isArray(projection) ? projection : projection.conversationIds;
+          sourceConversation = Array.isArray(projection)
+            ? undefined
+            : projection.sourceConversation;
+          visible = ids.filter((id) => id !== approval.conversationId);
         } catch (error) {
           this.#deps.logger.warn(
             {
@@ -1560,7 +1581,12 @@ export class ApprovalsService {
           );
           return approval;
         }
-        return visible.length > 0 ? { ...approval, visibleConversationIds: visible } : approval;
+        if (visible.length === 0 && sourceConversation === undefined) return approval;
+        return {
+          ...approval,
+          ...(visible.length > 0 ? { visibleConversationIds: visible } : {}),
+          ...(sourceConversation !== undefined ? { sourceConversation } : {}),
+        };
       }),
     );
   }

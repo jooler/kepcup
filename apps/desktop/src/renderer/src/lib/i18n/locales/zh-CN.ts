@@ -1456,6 +1456,7 @@ export const zhCN = {
   'approvals.foldedCancelled': '已取消',
   'approvals.foldedFailed': '处理失败（未生效）',
   'approvals.focusHint': 'Enter 批准 · Esc 拒绝',
+  'approvals.sourceConversation': '来自 {a} 和 {b} 的对话',
   'chats.confirmModeBanner':
     '沙箱不可用（{reason}）：只读白名单与工作路径内的安全命令直接执行，其余命令需要你确认后才在沙箱外执行。',
   'sidebar.pendingBadge': '有 {count} 个权限申请待确认',

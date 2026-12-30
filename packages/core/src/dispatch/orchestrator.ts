@@ -182,7 +182,7 @@ import type { UsageService, RunUsageTotals } from '../domain/usage.js';
 import type { SettingsService } from '../domain/settings.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { ApprovalsService } from '../permissions/approvals.js';
-import { approvalAudienceOf } from '../permissions/approval-audience.js';
+import { approvalAudienceProjectionOf } from '../permissions/approval-audience.js';
 import type { GrantsService } from '../permissions/grants.js';
 import type { TaintService } from '../apps/taint.js';
 import type { WorkdirRuntime } from '../workdir/service.js';
@@ -1494,8 +1494,13 @@ export class Orchestrator {
     // 三个界面共用同一条记录 / 同一个 decide 入口。
     void deps.approvals
       .setConversationAudienceResolver(async (input) =>
-        approvalAudienceOf(
-          { runs: deps.runs, delegations: deps.delegations, conversations: deps.conversations },
+        approvalAudienceProjectionOf(
+          {
+            runs: deps.runs,
+            delegations: deps.delegations,
+            conversations: deps.conversations,
+            bots: deps.bots,
+          },
           input,
         ),
       )

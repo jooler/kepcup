@@ -1523,6 +1523,7 @@ export const enUS = {
   'approvals.foldedCancelled': 'Cancelled',
   'approvals.foldedFailed': 'Failed (no effect)',
   'approvals.focusHint': 'Enter to approve · Esc to deny',
+  'approvals.sourceConversation': 'From the conversation between {a} and {b}',
   'chats.confirmModeBanner':
     'Sandbox unavailable ({reason}): allowlisted read-only commands and safe commands confined to the working path run directly; everything else runs outside the sandbox after your approval.',
   'sidebar.pendingBadge': '{count} permission requests awaiting approval',

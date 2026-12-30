@@ -77,6 +77,17 @@ describe('D157: bot_chat approval home', () => {
     expect(inPair.find((row) => row.id === approval.id)?.visibleConversationIds).toEqual(
       expect.arrayContaining([aConv]),
     );
+    // Bot↔Bot source: every surface sees the pair conversation + both bot names.
+    const source = inPair.find((row) => row.id === approval.id)?.sourceConversation;
+    expect(source?.conversationId).toBe(pair.id);
+    expect(source?.participants).toEqual(
+      expect.arrayContaining([
+        { botId: a.id, name: '小甲' },
+        { botId: b.id, name: '小乙' },
+      ]),
+    );
+    expect(inA.find((row) => row.id === approval.id)?.sourceConversation).toEqual(source);
+    expect(inB.find((row) => row.id === approval.id)?.sourceConversation).toEqual(source);
     const inC = await domain.approvals.listVisibleIn(cConv);
     expect(inC.some((row) => row.id === approval.id)).toBe(false);
 
@@ -112,5 +123,32 @@ describe('D157: bot_chat approval home', () => {
       (await domain.approvals.listVisibleIn(pairAD.id)).some((row) => row.id === dApproval.id),
     ).toBe(true);
     expect((await domain.conversations.listDirectByBot(d.id)).length).toBe(directBefore);
+  });
+
+  it('plain direct-chat approvals carry no Bot↔Bot source conversation', async () => {
+    const stack = await createTestStack();
+    stacks.push(stack);
+    const { core } = stack;
+    const domain = core.services.domain!;
+    const a = await makeBot(core, '小甲');
+    const aConv = (await openDirect(core, a.id)).id;
+    const run = await domain.runs.create({
+      botId: a.id,
+      conversationId: aConv,
+      loopType: 'turn',
+      triggerReason: 'user_message',
+      triggerMessageIds: [],
+    });
+    const approval = await domain.approvals.submitNonBlocking(
+      { runId: run.id, botId: a.id, conversationId: aConv, loopType: 'turn' },
+      'access',
+      { path: '/tmp/plain', access: 'read' },
+      () => {},
+    );
+    const rows = await domain.approvals.listVisibleIn(aConv);
+    const row = rows.find((candidate) => candidate.id === approval.id);
+    expect(row).toBeDefined();
+    expect(row?.visibleConversationIds).toBeUndefined();
+    expect(row?.sourceConversation).toBeUndefined();
   });
 });

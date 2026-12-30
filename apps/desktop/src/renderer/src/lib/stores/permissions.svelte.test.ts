@@ -151,6 +151,25 @@ describe('permissions 委派审批的三界面可见性', () => {
     expect(permissions.pendingCountOf('conv_a')).toBe(0);
   });
 
+  it('旧 core / 团队事件不带来源对话时，保留已知道的来源（卡片标注不闪烁）', () => {
+    const sourceConversation = {
+      conversationId: 'conv_pair',
+      participants: [
+        { botId: 'bot_1', name: '甲' },
+        { botId: 'bot_2', name: '乙' },
+      ],
+    };
+    const row = { ...approvalFixture('apv_5', 'conv_a', ['conv_b']), sourceConversation };
+    permissions.start();
+    handlers.get('approval.created')?.({ conversationId: 'conv_a', approval: row });
+    expect(permissions.approvals['apv_5']?.sourceConversation).toEqual(sourceConversation);
+    handlers.get('approval.resolved')?.({
+      conversationId: 'conv_a',
+      approval: { ...approvalFixture('apv_5', 'conv_a'), status: 'approved' },
+    });
+    expect(permissions.approvals['apv_5']?.sourceConversation).toEqual(sourceConversation);
+  });
+
   it('loadForConversation 用合并后的行重算所有可见会话，不冲掉已知道的可见范围', async () => {
     // 模拟旧 core 的 approvals.list：不带 visibleConversationIds。
     const loadMock = vi.fn(async (method: string) => {

@@ -3552,6 +3552,24 @@ export const approvalDecisionSchema = z.object({
 });
 export type ApprovalDecision = z.infer<typeof approvalDecisionSchema>;
 
+/** 审批来源对话里的参与者（Bot 间对话：双方 Bot；name 读取时解析，缺失时渲染端回退）。 */
+export const approvalSourceParticipantSchema = z.object({
+  botId: z.string(),
+  name: z.string().optional(),
+});
+export type ApprovalSourceParticipant = z.infer<typeof approvalSourceParticipantSchema>;
+
+/**
+ * 审批来源对话（Bot 间配对会话 / 委派交换会话）：读取时计算、不落库。
+ * 仅当审批来自 Bot 间对话（受众按配对会话 / 委派关系扩到双方）时出现；
+ * 普通审批 / 旧 core 缺失。渲染端据此在卡片上标注「来自 A 和 B 的对话」。
+ */
+export const approvalSourceConversationSchema = z.object({
+  conversationId: z.string(),
+  participants: z.array(approvalSourceParticipantSchema).min(2),
+});
+export type ApprovalSourceConversation = z.infer<typeof approvalSourceConversationSchema>;
+
 export const approvalSchema = z.object({
   id: z.string(),
   kind: approvalKindSchema,
@@ -3580,6 +3598,11 @@ export const approvalSchema = z.object({
    * 普通审批为空 / 缺失。渲染端据此让三个界面显示同一张卡、同一次决定。
    */
   visibleConversationIds: z.array(z.string()).optional(),
+  /**
+   * 读取时计算、不落库：Bot 间对话（配对会话 / 委派交换会话）里执行的审批
+   * 所来自的对话与参与者；普通审批 / 旧数据缺失，渲染端不展示来源标注。
+   */
+  sourceConversation: approvalSourceConversationSchema.optional(),
 });
 export type Approval = z.infer<typeof approvalSchema>;
 
