@@ -24,7 +24,7 @@
     type ConnectPluginsApi,
     type MyPlugin,
   } from '../connect-account/platform-connect-plugins';
-  import type { PluginsSubmissionPrecheckOutput } from '@kepcup/shared';
+  import type { PluginsSubmissionPrecheckOutput, ReadmeMediaTransferResult } from '@kepcup/shared';
   import { formatBytes } from '../settings/mcpb-install';
   import {
     canEditMyPlugin,
@@ -34,8 +34,11 @@
     hostingExpiresText,
     isPluginPackagePath,
     myPluginStatusLabelKey,
+    readmeMediaReasonKey,
+    shortReadmeMediaUrl,
     sortMyPlugins,
     validateMinePassword,
+    withTransferredReadme,
   } from './mine-view';
 
   /**
@@ -64,6 +67,7 @@
 
   let form = $state<FormMode>(null);
   let saving = $state(false);
+  let transferringMedia = $state(false);
   let formError = $state<string | null>(null);
   let path = $state('');
   let prechecking = $state(false);
@@ -147,6 +151,7 @@
     readmeMarkdown = '';
     releaseNotes = '';
     formError = null;
+    transferringMedia = false;
   }
 
   function openSubmit(): void {
@@ -219,6 +224,32 @@
     return false;
   }
 
+  function notifyReadmeMedia(result: ReadmeMediaTransferResult | null): void {
+    if (result === null) return;
+    if (result.converted > 0) {
+      toast.success(t('plugins.mine.mediaConverted', { count: result.converted }));
+    }
+    if (result.skippedOverLimit > 0) {
+      toast.warning(
+        t('plugins.mine.mediaLimit', {
+          max: result.maxImages,
+          count: result.skippedOverLimit,
+        }),
+      );
+    }
+    if (result.warnings.length > 0) {
+      const shown = result.warnings.slice(0, 3).map((warning) =>
+        t('plugins.mine.mediaWarningItem', {
+          url: shortReadmeMediaUrl(warning.url),
+          reason: t(readmeMediaReasonKey(warning.reason)),
+        }),
+      );
+      const rest = result.warnings.length - shown.length;
+      const details = rest > 0 ? `${shown.join('; ')} (+${rest})` : shown.join('; ');
+      toast.warning(t('plugins.mine.mediaWarnings', { details }));
+    }
+  }
+
   async function submitPackage(): Promise<void> {
     if (api === null || form === null || precheck === null) return;
     if (form.kind !== 'submit' && form.kind !== 'version') return;
@@ -227,32 +258,43 @@
       formError = t(passwordProblem);
       return;
     }
+    const currentForm = form;
+    const currentPrecheck = precheck;
+    const pluginsApi = api;
     saving = true;
     formError = null;
+    transferringMedia = currentForm.kind === 'submit';
     try {
-      if (form.kind === 'submit') {
-        await api.submitPlugin({
-          filePath: path.trim(),
-          pluginId: precheck.pluginId,
-          version: precheck.version,
-          sha256: precheck.sha256,
-          sizeBytes: precheck.sizeBytes,
-          encrypted,
-          ...(encrypted ? { password } : {}),
-          ...(readmeMarkdown.trim().length > 0 ? { readmeMarkdown } : {}),
-        });
-      } else {
-        await api.submitPluginVersion({
-          pluginId: form.plugin.id,
-          version: precheck.version,
-          filePath: path.trim(),
-          sha256: precheck.sha256,
-          sizeBytes: precheck.sizeBytes,
-          encrypted,
-          ...(encrypted ? { password } : {}),
-          ...(releaseNotes.trim().length > 0 ? { releaseNotes } : {}),
-        });
-      }
+      const { transferResult } = await withTransferredReadme(
+        currentForm.kind === 'submit' ? readmeMarkdown : '',
+        pluginsApi.transferReadmeMedia?.bind(pluginsApi),
+        async (finalReadme) => {
+          transferringMedia = false;
+          if (currentForm.kind === 'submit') {
+            return pluginsApi.submitPlugin({
+              filePath: path.trim(),
+              pluginId: currentPrecheck.pluginId,
+              version: currentPrecheck.version,
+              sha256: currentPrecheck.sha256,
+              sizeBytes: currentPrecheck.sizeBytes,
+              encrypted,
+              ...(encrypted ? { password } : {}),
+              ...(finalReadme.trim().length > 0 ? { readmeMarkdown: finalReadme } : {}),
+            });
+          }
+          return pluginsApi.submitPluginVersion({
+            pluginId: currentForm.plugin.id,
+            version: currentPrecheck.version,
+            filePath: path.trim(),
+            sha256: currentPrecheck.sha256,
+            sizeBytes: currentPrecheck.sizeBytes,
+            encrypted,
+            ...(encrypted ? { password } : {}),
+            ...(releaseNotes.trim().length > 0 ? { releaseNotes } : {}),
+          });
+        },
+      );
+      notifyReadmeMedia(transferResult);
       toast.success(t('plugins.mine.submitted'));
       closeForm();
       await load();
@@ -261,27 +303,40 @@
     } finally {
       password = '';
       passwordConfirm = '';
+      transferringMedia = false;
       saving = false;
     }
   }
 
   async function saveEdit(): Promise<void> {
     if (api === null || form === null || form.kind !== 'edit') return;
+    const currentForm = form;
+    const pluginsApi = api;
     saving = true;
+    transferringMedia = true;
     formError = null;
     try {
-      await api.updateMyPlugin({
-        pluginId: form.plugin.id,
-        name: editName.trim(),
-        description: editDescription.trim(),
-        readmeMarkdown: editReadme,
-      });
+      const { transferResult } = await withTransferredReadme(
+        editReadme,
+        pluginsApi.transferReadmeMedia?.bind(pluginsApi),
+        async (finalReadme) => {
+          transferringMedia = false;
+          return pluginsApi.updateMyPlugin({
+            pluginId: currentForm.plugin.id,
+            name: editName.trim(),
+            description: editDescription.trim(),
+            readmeMarkdown: finalReadme,
+          });
+        },
+      );
+      notifyReadmeMedia(transferResult);
       toast.success(t('plugins.mine.updated'));
       closeForm();
       await load();
     } catch (caught) {
       formError = t('plugins.mine.actionFailed', { reason: reasonOf(caught) });
     } finally {
+      transferringMedia = false;
       saving = false;
     }
   }
@@ -616,7 +671,11 @@
             onclick={() => void saveEdit()}
             data-testid="plugins-mine-save"
           >
-            {saving ? t('plugins.mine.saving') : t('plugins.mine.save')}
+            {transferringMedia
+              ? t('plugins.mine.readmeMediaTransferring')
+              : saving
+                ? t('plugins.mine.saving')
+                : t('plugins.mine.save')}
           </Button>
         {:else}
           <Button
@@ -625,7 +684,11 @@
             onclick={() => void submitPackage()}
             data-testid="plugins-mine-submit-action"
           >
-            {saving ? t('plugins.mine.submitting') : t('plugins.mine.submitAction')}
+            {transferringMedia
+              ? t('plugins.mine.readmeMediaTransferring')
+              : saving
+                ? t('plugins.mine.submitting')
+                : t('plugins.mine.submitAction')}
           </Button>
         {/if}
         <Button size="sm" variant="ghost" onclick={closeForm} data-testid="plugins-mine-cancel">

@@ -1,4 +1,4 @@
-import type { ConnectSchema } from '@kepcup/shared';
+import type { ConnectSchema, ReadmeMediaTransferResult } from '@kepcup/shared';
 
 /**
  * `window.kepcup.platform.connectPlugins` 的渲染层访问口（主进程
@@ -40,6 +40,8 @@ export interface ConnectPluginsApi {
     password?: string;
     releaseNotes?: string;
   }): Promise<MyPlugin>;
+  /** README 图片转存：主进程扫描 → 下载校验 → 上传 → 替换为 `kepcup-media://{mediaKey}`。 */
+  transferReadmeMedia(input: { markdown: string }): Promise<ReadmeMediaTransferResult>;
 }
 
 export function getConnectPluginsApi(): ConnectPluginsApi | null {
@@ -56,6 +58,7 @@ export function getConnectPluginsApi(): ConnectPluginsApi | null {
     'unpublishPlugin',
     'submitPlugin',
     'submitPluginVersion',
+    'transferReadmeMedia',
   ];
   return required.every((name) => typeof candidate[name] === 'function')
     ? (candidate as unknown as ConnectPluginsApi)

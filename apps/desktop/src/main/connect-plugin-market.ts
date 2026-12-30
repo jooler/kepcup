@@ -11,6 +11,11 @@ import {
   type ConnectSchema,
 } from '@kepcup/shared';
 import { connectRpcError, type IpcRegistrar } from './connect-account';
+import {
+  uploadReadmeMedia,
+  type ReadmeMediaUploadInput,
+  type ReadmeMediaUploadResult,
+} from './readme-media-upload';
 
 /**
  * 扩展中心「我的」tab 的 Connect 用户端点客户端（设计 72 §3.2 / §7 第 2、5 条）。
@@ -167,6 +172,22 @@ export class ConnectPluginMarket {
           'PATCH',
           `${API_PREFIX}/me/plugins/${encodeURIComponent(pluginId)}`,
           { auth: 'bearer', body },
+        ),
+      );
+    } catch (error) {
+      throw toRpcError(error);
+    }
+  }
+
+  /**
+   * 上传 README 转存图片：POST /api/v1/me/plugins/media（Bearer，multipart 字段 file）。
+   * 端点与返回解析在 readme-media-upload.ts（唯一待替换点），401 刷新重试复用 #authorized。
+   */
+  async uploadReadmeMedia(input: ReadmeMediaUploadInput): Promise<ReadmeMediaUploadResult> {
+    try {
+      return await uploadReadmeMedia(input, (method, path, options) =>
+        this.#authorized((client) =>
+          client.request<unknown>(method, path, { auth: 'bearer', formData: options.formData }),
         ),
       );
     } catch (error) {

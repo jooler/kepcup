@@ -273,6 +273,8 @@ const api = {
         releaseNotes?: string;
       }): Promise<unknown> =>
         ipcRenderer.invoke('platform:connectPlugins:submitPluginVersion', input),
+      transferReadmeMedia: (input: { markdown: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:connectPlugins:transferReadmeMedia', input),
     },
     /**
      * T8 客户端本地缓存（platform.teamCache.*，主进程 team-cache/ 实现）：分区整库

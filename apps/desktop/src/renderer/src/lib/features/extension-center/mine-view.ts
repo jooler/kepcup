@@ -1,4 +1,5 @@
 import type { MyPlugin } from '../connect-account/platform-connect-plugins';
+import type { ReadmeMediaFailureReason, ReadmeMediaTransferResult } from '@kepcup/shared';
 
 /**
  * 扩展中心「我的」tab 的纯视图逻辑（设计 72 §7 第 2 条）：状态标签、可用动作、
@@ -82,4 +83,65 @@ export function validateMinePassword(
 
 export function isPluginPackagePath(value: string): boolean {
   return value.trim().toLowerCase().endsWith('.kepcup');
+}
+
+/** README 图片转存调用面（主进程 `connectPlugins.transferReadmeMedia`）。 */
+export type ReadmeMediaTransfer = (input: {
+  markdown: string;
+}) => Promise<ReadmeMediaTransferResult>;
+
+/**
+ * 投稿 / 编辑前的 README 图片转存包装：有内容时先转存再执行提交；转存整体失败
+ * （IPC 异常等）不阻断投稿，按原文提交。单张失败 / 超上限保留原外链由主进程在
+ * 返回结果里体现（warnings / skippedOverLimit）。
+ */
+export async function withTransferredReadme<T>(
+  markdown: string,
+  transfer: ReadmeMediaTransfer | null | undefined,
+  run: (readmeMarkdown: string) => Promise<T>,
+): Promise<{ value: T; transferResult: ReadmeMediaTransferResult | null }> {
+  if (transfer === null || transfer === undefined || markdown.trim().length === 0) {
+    return { value: await run(markdown), transferResult: null };
+  }
+  let transferResult: ReadmeMediaTransferResult | null = null;
+  let nextMarkdown = markdown;
+  try {
+    const result = await transfer({ markdown });
+    transferResult = result;
+    if (typeof result.markdown === 'string') nextMarkdown = result.markdown;
+  } catch {
+    // 转存整体失败（IPC 异常等）：保留原文继续提交，不阻断投稿。
+  }
+  return { value: await run(nextMarkdown), transferResult };
+}
+
+export type ReadmeMediaReasonKey =
+  | 'plugins.mine.mediaReason.blocked'
+  | 'plugins.mine.mediaReason.timeout'
+  | 'plugins.mine.mediaReason.tooLarge'
+  | 'plugins.mine.mediaReason.notImage'
+  | 'plugins.mine.mediaReason.uploadFailed'
+  | 'plugins.mine.mediaReason.downloadFailed';
+
+export function readmeMediaReasonKey(reason: ReadmeMediaFailureReason): ReadmeMediaReasonKey {
+  switch (reason) {
+    case 'blocked-address':
+      return 'plugins.mine.mediaReason.blocked';
+    case 'timeout':
+      return 'plugins.mine.mediaReason.timeout';
+    case 'too-large':
+      return 'plugins.mine.mediaReason.tooLarge';
+    case 'not-image':
+      return 'plugins.mine.mediaReason.notImage';
+    case 'upload-failed':
+      return 'plugins.mine.mediaReason.uploadFailed';
+    default:
+      return 'plugins.mine.mediaReason.downloadFailed';
+  }
+}
+
+/** 提示里的 URL 截断（过长外链避免 toast 堆满）。 */
+export function shortReadmeMediaUrl(url: string, maxLength = 60): string {
+  if (url.length <= maxLength) return url;
+  return `${url.slice(0, maxLength - 1)}…`;
 }

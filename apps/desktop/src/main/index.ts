@@ -78,6 +78,8 @@ import {
 } from './connect-account';
 import { ConnectRealtime } from './connect-realtime';
 import { ConnectPluginMarket } from './connect-plugin-market';
+import { createReadmeMediaDownloader } from './readme-media-download';
+import { ReadmeMediaTransferService } from './readme-media-transfer';
 import { TeamCacheService } from './team-cache/service';
 import { openTeamSocket } from './team-bridge';
 import { installProductionAppMenu } from './devtools';
@@ -744,6 +746,21 @@ function bootstrap(): void {
     },
   });
   connectPluginMarketHost.registerIpc((channel, handler) => {
+    ipcMain.handle(channel, handler);
+  });
+
+  // 扩展中心 README 图片转存：渲染层把 readmeMarkdown 交给主进程扫描 → 下载校验
+  // （拒私网 / 逐跳重定向校验 / ≤10MiB / 10s 超时）→ 上传 Connect 媒体端点 → 替换为
+  // kepcup-media://{mediaKey}；单张失败或超 20 张保留原外链并返回 warnings。
+  const readmeMediaTransferHost = new ReadmeMediaTransferService({
+    download: createReadmeMediaDownloader(),
+    upload: (input) => connectPluginMarketHost.uploadReadmeMedia(input),
+    log: (message, error) => {
+      const detail = error instanceof Error ? ` — ${error.message}` : (error ?? '');
+      console.warn(`[readme-media] ${message}${detail}`);
+    },
+  });
+  readmeMediaTransferHost.registerIpc((channel, handler) => {
     ipcMain.handle(channel, handler);
   });
 

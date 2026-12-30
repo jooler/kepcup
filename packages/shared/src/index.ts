@@ -59,6 +59,7 @@ export * from './domain/ssh.js';
 export * from './domain/plugin-index.js';
 export * from './domain/plugin-container.js';
 export * from './domain/plugin-submission.js';
+export * from './domain/readme-media.js';
 export * from './domain/handover.js';
 export * from './domain/stickies.js';
 export * from './domain/conversation-notes.js';
