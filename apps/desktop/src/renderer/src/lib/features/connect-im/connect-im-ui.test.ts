@@ -792,6 +792,27 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(indexHtml).not.toMatch(/media-src[^;]*https:/);
   });
 
+  it('官方会话只读：消息输入组件整块隐藏（不留空占位），发送入口与重试在状态层拒绝', () => {
+    expect(chatWindow).toContain(
+      "const officialReadOnly = $derived(conversation !== null && conversation.type === 'official')",
+    );
+    const guardBranch = extractIfBranch(chatWindow, '{#if !officialReadOnly}');
+    expect(guardBranch).toContain('data-testid="connect-im-composer"');
+    expect(guardBranch).toContain('<Composer');
+    expect(guardBranch).toContain('connect-im-voice-send-button');
+    expect(guardBranch.match(/<footer/g)?.length).toBe(1);
+    // 1:1 / 群聊 / 自我会话仍渲染输入区（分条件只在 official 上隐藏）。
+    expect(chatWindow).toContain('{#if !officialReadOnly}');
+    expect(state).toContain('#assertConversationWritable');
+    expect(state).toContain("if (conversation.type === 'official')");
+    expect(state).toContain("t('connectIm.officialReadOnly')");
+    // 无法确认可写性（会话找不到）同样 fail-closed 拒绝。
+    expect(state).toContain("t('connectIm.errConversationNotFound')");
+    // 官方会话的历史失败消息也不显示重试入口（判定在 canRetryMessage 纯函数，单测见 format）。
+    expect(messageItem).toContain('canRetryMessage(message, conversation)');
+    expect(messageItem).toContain('{#if retryable}');
+  });
+
   it('组件用到的文案 key 在 zh-CN / en-US 都存在', () => {
     const keys = new Set<string>();
     for (const source of [

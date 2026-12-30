@@ -15,6 +15,7 @@
   import ConnectVoiceMessage from './ConnectVoiceMessage.svelte';
   import {
     canRecallMessage,
+    canRetryMessage,
     isDirectPeerRead,
     isOwnMessage,
     memberDisplayName,
@@ -46,6 +47,8 @@
     message.messageType === 'system' ? systemMessageInfo(message.payloadJson) : null,
   );
   const canRecall = $derived(canRecallMessage(message, selfUserId, Date.now()));
+  // 官方会话只读：失败消息也不提供重试入口（状态层 retryMessage 同样拒绝）。
+  const retryable = $derived(canRetryMessage(message, conversation));
   const peerRead = $derived(
     own && message.status === 'sent'
       ? isDirectPeerRead(message, conversation, members, selfUserId)
@@ -265,15 +268,17 @@
               <CircleAlert class="size-3" aria-hidden="true" />
               {t('connectIm.sendFailed')}{#if message.errorCode}（{message.errorCode}）{/if}
             </span>
-            <button
-              type="button"
-              class="inline-flex cursor-pointer items-center gap-0.5 text-primary hover:underline"
-              onclick={() => void retry()}
-              data-testid="connect-im-retry"
-            >
-              <RotateCw class="size-2.5" aria-hidden="true" />
-              {t('connectIm.retrySend')}
-            </button>
+            {#if retryable}
+              <button
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-0.5 text-primary hover:underline"
+                onclick={() => void retry()}
+                data-testid="connect-im-retry"
+              >
+                <RotateCw class="size-2.5" aria-hidden="true" />
+                {t('connectIm.retrySend')}
+              </button>
+            {/if}
           {:else if peerRead}
             <span data-testid="connect-im-message-read">{t('connectIm.read')}</span>
           {/if}

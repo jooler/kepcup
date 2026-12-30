@@ -8,6 +8,7 @@ import type {
 import { i18n } from '../../i18n';
 import {
   canRecallMessage,
+  canRetryMessage,
   conversationTitle,
   defaultGroupTitle,
   directPeerOf,
@@ -254,6 +255,16 @@ describe('connect-im 展示格式化', () => {
     expect(canRecallMessage(message({ recalledAt: 1 }), 'me', now)).toBe(false);
     expect(canRecallMessage(message({ status: 'failed' }), 'me', now)).toBe(false);
     expect(canRecallMessage(message(), 'me', Date.parse('2026-12-29T00:02:01Z'))).toBe(false);
+  });
+
+  it('可重试判定：失败消息可重试，官方会话只读一律不提供重试入口', () => {
+    const failed = message({ status: 'failed' });
+    expect(canRetryMessage(failed, conversation())).toBe(true);
+    expect(canRetryMessage(failed, conversation({ type: 'group' }))).toBe(true);
+    expect(canRetryMessage(failed, null)).toBe(true);
+    expect(canRetryMessage(failed, conversation({ type: 'official' }))).toBe(false);
+    // 非失败状态本身不提供重试入口。
+    expect(canRetryMessage(message(), conversation())).toBe(false);
   });
 
   it('1:1 对端已读与自身消息判定', () => {

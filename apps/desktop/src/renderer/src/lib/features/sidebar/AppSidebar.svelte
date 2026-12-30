@@ -80,6 +80,8 @@
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { connectFriendRequests } from '$lib/features/contacts/connect-friend-requests.svelte';
+  import { friendRequestEntryCount } from '$lib/features/contacts/connect-friend-request-stack';
+  import ConnectFriendRequestCardsDialog from '$lib/features/contacts/ConnectFriendRequestCardsDialog.svelte';
   import { connectContacts } from '$lib/features/contacts/connect-contacts.svelte';
   import { contactInitial } from '$lib/features/contacts/contact-edit';
   import { permissions } from '$lib/stores/permissions.svelte';
@@ -134,7 +136,6 @@
     connectKindLabelKey,
     connectSidebarSyncItems,
     connectUnreadBadgeText,
-    connectViewingConversationId,
     createConnectSidebarSyncScheduler,
     layoutMixedSidebarSections,
     localConversationItemKind,
@@ -229,6 +230,11 @@
   const friendRequestBadgeLabel = $derived(
     t('contacts.friendRequestsBadge', { count: connectFriendRequests.unseenCount }),
   );
+  /** 收到的待处理好友请求数（左栏顶部入口的显示条件与角标；只看待处理请求，与看过的角标无关）。 */
+  const pendingFriendRequestCount = $derived(
+    friendRequestEntryCount(connectFriendRequests.received),
+  );
+  const pendingFriendRequestBadge = $derived(pendingCardCountLabel(pendingFriendRequestCount));
   // 好友请求在 Connect 就绪与每次同步成功后刷新（Centrifugo 同步提示 → triggerSync → syncRevision）。
   $effect(() => {
     if (connectIm.status !== 'ready') return;
@@ -351,6 +357,8 @@
   let plusQuery = $state('');
   /** 「添加好友」弹框（+ 面板入口 → AddFriendDialog，2026-11）。 */
   let addFriendOpen = $state(false);
+  /** 左栏顶部「收到好友请求」叠加卡片弹框。 */
+  let friendRequestsOpen = $state(false);
   /** D48：从模板导入 Bot（.kepcup-bot.json → 新建 Bot）。 */
   let templateImportOpen = $state(false);
 
@@ -746,10 +754,8 @@
       botPairs.setActive(false);
     }
   });
-  /** 正在查看的 Connect 会话（聊天页挂载 + 已选中）：左栏该条目不显示未读红点。 */
-  const connectViewingId = $derived(
-    connectViewingConversationId(connectIm.viewActive, connectIm.selectedConversationId),
-  );
+  /** 正在真正查看的 Connect 会话（聊天页挂载 + 已选中 + 文档可见 + 窗口聚焦）：左栏该条目不显示未读红点。 */
+  const connectViewingId = $derived(connectIm.viewingConversationId);
   /** Connect 会话左栏视图：桌面端点且本地聊天库就绪时展示；本地映射表提供分组归属。 */
   const connectSidebarViews = $derived.by(() => {
     if (!connectImVisible || connectIm.status !== 'ready') return [];
@@ -1030,6 +1036,12 @@
   /** 点击 Connect 会话条目：打开（或切到）Connect 聊天页并选中该会话。 */
   function openConnectConversation(conversationId: string): void {
     shell.openConnectIm(conversationId);
+  }
+
+  /** 点击左栏顶部「收到好友请求」：打开叠加卡片弹框，并把看过的请求标记为已看（隐藏头像 / 通讯录角标；入口仍按待处理数显示）。 */
+  function openFriendRequests(): void {
+    connectFriendRequests.markSeen();
+    friendRequestsOpen = true;
   }
 
   /** 右键置顶 / 取消置顶：只影响所在分组内的先后，立即生效。 */
@@ -2100,6 +2112,64 @@
             <!-- 设置页接管左栏：分类列表替换对话列表（工作台入口一并隐藏）。 -->
             {@render settingsNav(collapsed)}
           {:else}
+            {#if pendingFriendRequestCount > 0}
+              <!-- 收到好友请求：左栏顶部只显示这一个入口条目（不逐条展开），点击打开叠加卡片弹框。
+                   显示条件只看收到的待处理请求数，与 markSeen() 的未看角标无关（处理完才消失）。 -->
+              {#if collapsed}
+                <Sidebar.Menu class="items-center">
+                  <Sidebar.MenuItem class="w-auto">
+                    <Tooltip.Root>
+                      <Tooltip.Trigger
+                        class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl
+                          transition-colors hover:bg-sidebar-accent {SIDEBAR_ICON_ACTIVE_CLASS}"
+                        aria-label={t('contacts.friendRequestsBadge', {
+                          count: pendingFriendRequestCount,
+                        })}
+                        onclick={openFriendRequests}
+                        data-testid="sidebar-friend-requests"
+                      >
+                        <UserPlus class="size-5" aria-hidden="true" />
+                        <span
+                          class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] leading-none font-medium text-white tabular-nums"
+                          data-testid="sidebar-friend-requests-count"
+                        >
+                          {pendingFriendRequestBadge}
+                        </span>
+                      </Tooltip.Trigger>
+                      <Tooltip.Content side="right">
+                        {t('contacts.friendRequestsEntry')}
+                      </Tooltip.Content>
+                    </Tooltip.Root>
+                  </Sidebar.MenuItem>
+                </Sidebar.Menu>
+              {:else}
+                <Sidebar.Menu>
+                  <Sidebar.MenuItem>
+                    <Sidebar.MenuButton
+                      class="h-auto min-w-0 flex-1 cursor-pointer gap-2 rounded-lg p-1 {SIDEBAR_ROW_ACTIVE_CLASS}"
+                      onclick={openFriendRequests}
+                      data-testid="sidebar-friend-requests"
+                    >
+                      <span
+                        class="flex size-12 shrink-0 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                        aria-hidden="true"
+                      >
+                        <UserPlus class="size-5" aria-hidden="true" />
+                      </span>
+                      <span class="min-w-0 flex-1 truncate text-left text-sm">
+                        {t('contacts.friendRequestsEntry')}
+                      </span>
+                      <span
+                        class="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-destructive px-1.5 text-[10px] font-medium text-white tabular-nums"
+                        data-testid="sidebar-friend-requests-count"
+                      >
+                        {pendingFriendRequestBadge}
+                      </span>
+                    </Sidebar.MenuButton>
+                  </Sidebar.MenuItem>
+                </Sidebar.Menu>
+              {/if}
+            {/if}
             {#if !narrow && workbenchNavVisible}
               <!-- 工作台入口（D90）：管家之上，不参与分组；图标模式只剩图标。关闭时入口与分隔线一并隐藏。 -->
               {#if collapsed}
@@ -2794,6 +2864,9 @@
 
 <!-- 添加好友弹框（+ 面板「添加好友」入口；团队上下文才挂载）。 -->
 <AddFriendDialog bind:open={addFriendOpen} />
+
+<!-- 左栏顶部「收到好友请求」入口打开的叠加卡片弹框（处理一个移除一张，处理完自动关闭）。 -->
+<ConnectFriendRequestCardsDialog bind:open={friendRequestsOpen} />
 
 <!-- 团队模板导入弹框（2026-11「+」菜单重构：类型 → 文件两步；上传后服务端
      直接建 Bot，无访谈）。仅团队上下文入口可达，非团队上下文永不挂载。 -->

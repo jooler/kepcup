@@ -259,6 +259,18 @@ export function lastMessageTime(message: MessageRecord | null): number | null {
   return message.createdAtServer ?? message.createdAtClient;
 }
 
+/**
+ * 失败消息是否可重试：官方会话只读（未来官方服务消息通道），隐藏重试入口；
+ * 状态层 `retryMessage` 同样拒绝，两层同一口径（`#assertConversationWritable`）。
+ */
+export function canRetryMessage(
+  message: MessageRecord,
+  conversation: ConversationRecord | null,
+): boolean {
+  if (conversation?.type === 'official') return false;
+  return message.status === 'failed';
+}
+
 export function canRecallMessage(
   message: MessageRecord,
   selfUserId: string | null,

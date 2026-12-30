@@ -10,6 +10,10 @@ import {
   type ConnectFriendRequestsDeps,
   type StorageLike,
 } from './connect-friend-requests.svelte';
+import {
+  friendRequestDialogShouldAutoClose,
+  friendRequestStackSnapshot,
+} from './connect-friend-request-stack';
 
 const ME = { userId: 'u-me', displayName: '我自己', avatarUrl: null };
 const PEER = { userId: 'u-peer', displayName: '张三', avatarUrl: null };
@@ -322,6 +326,73 @@ describe('ConnectFriendRequestsState（好友请求 / 角标）', () => {
     expect(await rejectState.rejectRequest('fr-2')).toBe(true);
     expect(rejectState.received).toEqual([]);
     expect(rejectState.pendingCount).toBe(0);
+  });
+
+  it('叠加卡片状态：处理一张换下一张、最后一张自动关闭；失败保留可重试；在途禁用', async () => {
+    const first = request({ id: 'fr-1' });
+    const second = request({ id: 'fr-2' });
+    let received: ImFriendRequest[] = [first, second];
+    const acceptDeferred = deferred<ImFriendRequest>();
+    const rejectDeferred = deferred<ImFriendRequest>();
+    let rejectShouldFail = true;
+    const api = makeApi({
+      listImFriendRequests: vi.fn(async () => ({
+        received,
+        sent: [],
+        pendingCount: received.length,
+      })),
+      acceptImFriendRequest: vi.fn(() => acceptDeferred.promise),
+      rejectImFriendRequest: vi.fn(() =>
+        rejectShouldFail
+          ? Promise.reject(new Error(JSON.stringify({ code: 'IM_RATE_LIMITED', message: 'slow' })))
+          : rejectDeferred.promise,
+      ),
+    });
+    const state = new ConnectFriendRequestsState(makeDeps(api));
+    await state.load();
+    const snapshot = () => friendRequestStackSnapshot(state.received, (id) => state.isPending(id));
+
+    // 初始：两张叠放，顶层 fr-1，弹框打开时仍有待处理 → 不自动关闭。
+    expect(snapshot().current?.id).toBe('fr-1');
+    expect(snapshot().pending.map((item) => item.id)).toEqual(['fr-1', 'fr-2']);
+    expect(snapshot().layers).toBe(1);
+    expect(snapshot().actionPending).toBe(false);
+    expect(friendRequestDialogShouldAutoClose(true, snapshot().pending)).toBe(false);
+
+    // 接受 fr-1 在途：顶层按钮禁用（actionPending），重复点击不再发请求。
+    const accepting = state.acceptRequest('fr-1');
+    expect(snapshot().actionPending).toBe(true);
+    expect(await state.acceptRequest('fr-1')).toBe(false);
+    expect(api.acceptImFriendRequest).toHaveBeenCalledTimes(1);
+    received = [second];
+    acceptDeferred.resolve({ ...first, status: 'accepted' });
+    expect(await accepting).toBe(true);
+    // 处理一张换下一张：fr-2 成为顶层，列表与层数收缩，在途解除。
+    expect(snapshot().current?.id).toBe('fr-2');
+    expect(snapshot().pending.map((item) => item.id)).toEqual(['fr-2']);
+    expect(snapshot().layers).toBe(0);
+    expect(snapshot().actionPending).toBe(false);
+
+    // 拒绝 fr-2 失败：卡片保留、错误可读、解除在途后可重试（未关闭弹框）。
+    expect(await state.rejectRequest('fr-2')).toBe(false);
+    expect(state.lastError).toBe('好友请求操作失败');
+    expect(state.received.map((item) => item.id)).toEqual(['fr-2']);
+    expect(snapshot().current?.id).toBe('fr-2');
+    expect(snapshot().actionPending).toBe(false);
+    expect(friendRequestDialogShouldAutoClose(true, snapshot().pending)).toBe(false);
+
+    // 重试入口先清陈旧错误，在途中按钮禁用；成功后最后一张清空 → 弹框自动关闭。
+    rejectShouldFail = false;
+    const rejecting = state.rejectRequest('fr-2');
+    expect(state.isPending('fr-2', 'reject')).toBe(true);
+    expect(state.lastError).toBeNull();
+    expect(snapshot().actionPending).toBe(true);
+    received = [];
+    rejectDeferred.resolve({ ...second, status: 'rejected' });
+    expect(await rejecting).toBe(true);
+    expect(snapshot().pending).toEqual([]);
+    expect(snapshot().current).toBeNull();
+    expect(friendRequestDialogShouldAutoClose(true, snapshot().pending)).toBe(true);
   });
 
   it('角标：markSeen 后隐藏并持久化；刷新 / 重启后已看过的请求不再亮起，新请求重新亮起', async () => {

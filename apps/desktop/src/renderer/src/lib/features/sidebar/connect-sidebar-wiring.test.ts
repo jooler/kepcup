@@ -174,17 +174,36 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(connectRow).toContain('data-testid="connect-unread"');
     expect(connectRow).toContain('connectUnreadBadgeText(view.unreadCount)');
     expect(connectRow).toContain('bg-destructive');
-    // 正在查看的会话不计未读：视图构造传入 viewingConversationId（来自 Connect 聊天页挂载 + 选中态）。
-    expect(sidebar).toContain(
-      'connectViewingConversationId(connectIm.viewActive, connectIm.selectedConversationId)',
-    );
+    // 正在查看的会话不计未读：视图构造传入 viewingConversationId（聊天页挂载 + 选中 + 文档可见 + 窗口聚焦）。
+    expect(sidebar).toContain('connectIm.viewingConversationId');
     expect(sidebar).toContain('connectViewingId,');
+    expect(connectState).toContain('get viewingConversationId(): string | null');
+    expect(connectState).toContain('windowFocused');
+    expect(connectState).toContain('documentVisible');
     // 已读上报只在真正查看时发生：状态层有视图挂载标记，ConnectImView 挂载 / 卸载时切换。
     expect(connectState).toContain('setViewActive(');
     expect(connectState).toContain('isViewingConversation(');
     expect(connectView).toContain('connectIm.setViewActive(true)');
     expect(connectView).toContain('connectIm.setViewActive(false)');
     expect(connectView).toContain('connectIm.resumeViewing()');
+  });
+
+  it('左栏顶部「收到好友请求」入口：只显示一个条目、按待处理请求数显示与计数、点击打开叠加卡片弹框', () => {
+    expect(sidebar).toContain(
+      "import ConnectFriendRequestCardsDialog from '$lib/features/contacts/ConnectFriendRequestCardsDialog.svelte'",
+    );
+    expect(sidebar).toContain('friendRequestEntryCount(connectFriendRequests.received)');
+    expect(sidebar).toContain('pendingFriendRequestCount > 0');
+    expect(sidebar).toContain('data-testid="sidebar-friend-requests"');
+    expect(sidebar).toContain('data-testid="sidebar-friend-requests-count"');
+    expect(sidebar).toContain("t('contacts.friendRequestsEntry')");
+    expect(sidebar).toContain('openFriendRequests');
+    expect(sidebar).toContain('connectFriendRequests.markSeen()');
+    expect(sidebar).toContain('<ConnectFriendRequestCardsDialog bind:open={friendRequestsOpen} />');
+    // 显示条件只看待处理请求数（不依赖 markSeen 的未看角标）：入口应在处理完请求才消失。
+    expect(sidebar).toContain('{#if pendingFriendRequestCount > 0}');
+    // 弹框的交互行为（处理一张换下一张 / 自动关闭 / 失败保留可重试 / 在途禁用）由
+    // connect-friend-request-stack.test.ts 与 connect-friend-requests.svelte.test.ts 覆盖。
   });
 
   it('类型标记文案中英文齐全', () => {

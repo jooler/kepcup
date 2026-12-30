@@ -2370,6 +2370,20 @@ export class ChatStore {
       });
       return 'failed';
     }
+    // 官方会话只读（未来官方服务消息通道）：升级前残留的待发 outbox 行不再重试提交，
+    // 直接标记失败并清掉 outbox 行（与渲染层 #assertConversationWritable 同一口径）。
+    if (this.getConversation(row.conversation_id)?.type === 'official') {
+      this.transaction(() => {
+        const db = this.#requireDb();
+        db.prepare(
+          "update messages set status = 'failed', error_code = ?, updated_at = ? where local_id = ?",
+        ).run('IM_OFFICIAL_READ_ONLY', this.#now(), message.localId);
+        db.prepare('delete from outbox where client_msg_id = ?').run(row.client_msg_id);
+      });
+      changed?.add(message.localId);
+      this.#log('官方会话只读，跳过 outbox 行', row.client_msg_id);
+      return 'failed';
+    }
     this.transaction(() => {
       const db = this.#requireDb();
       db.prepare("update messages set status = 'sending', updated_at = ? where local_id = ?").run(

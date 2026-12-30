@@ -382,6 +382,8 @@ export class ConnectFriendRequestsState {
 
   /** 发送好友请求（可选验证消息 ≤200 字）。返回服务端响应（status=accepted 表示互发自动同意）。 */
   async sendRequest(targetUserId: string, message?: string): Promise<ImFriendRequest | null> {
+    // 入口清空上一次错误：提前返回（接口缺失 / 在途）时不把陈旧错误带给调用方弹 toast。
+    this.lastError = null;
     const api = this.#deps.api();
     if (api === null || typeof api.createImFriendRequest !== 'function') return null;
     if (this.isPending(targetUserId)) return null;
@@ -392,7 +394,6 @@ export class ConnectFriendRequestsState {
       return null;
     }
     this.#setPending(targetUserId, 'send');
-    this.lastError = null;
     try {
       const created = await api.createImFriendRequest({
         targetUserId,
@@ -413,12 +414,12 @@ export class ConnectFriendRequestsState {
 
   /** 同意收到的好友请求（成功后双向建立联系人关系）。 */
   async acceptRequest(requestId: string): Promise<boolean> {
+    this.lastError = null;
     const api = this.#deps.api();
     if (api === null || typeof api.acceptImFriendRequest !== 'function') return false;
     if (this.isPending(requestId)) return false;
     const epoch = this.#epoch;
     this.#setPending(requestId, 'accept');
-    this.lastError = null;
     try {
       await api.acceptImFriendRequest({ requestId });
       if (epoch !== this.#epoch) return false;
@@ -438,12 +439,12 @@ export class ConnectFriendRequestsState {
 
   /** 拒绝收到的好友请求（不建立联系人，发起方可重新发送）。 */
   async rejectRequest(requestId: string): Promise<boolean> {
+    this.lastError = null;
     const api = this.#deps.api();
     if (api === null || typeof api.rejectImFriendRequest !== 'function') return false;
     if (this.isPending(requestId)) return false;
     const epoch = this.#epoch;
     this.#setPending(requestId, 'reject');
-    this.lastError = null;
     try {
       await api.rejectImFriendRequest({ requestId });
       if (epoch !== this.#epoch) return false;

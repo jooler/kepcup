@@ -87,6 +87,40 @@ describe('outbox send / retry / idempotency', () => {
     }
   });
 
+  it('官方会话只读：历史 pending outbox 行不再重试发送，直接标失败并清理 outbox', async () => {
+    const { store, api, clock, cleanup } = await setup();
+    try {
+      store.upsertConversation(serverConversation('conv-official', { type: 'official' }));
+      // 模拟升级前官方会话允许发送时留下的本地待发行。
+      const local = store.sendTextMessage('conv-official', { text: '历史待发' });
+      expect(local.status).toBe('pending');
+      expect(store.getOutbox()).toHaveLength(1);
+
+      const changes = await store.flushOutboxWithChanges(api);
+
+      expect(changes).toMatchObject({ sent: 0, failed: 1, retried: 0 });
+      expect(api.calls.sendMessage).toHaveLength(0);
+      expect(store.getOutbox()).toHaveLength(0);
+      expect(changes.messages.map((message) => message.localId)).toEqual([local.localId]);
+      expect(changes.messages[0]?.status).toBe('failed');
+      expect(changes.messages[0]?.errorCode).toBe('IM_OFFICIAL_READ_ONLY');
+      const message = store.getMessageByLocalId(local.localId)!;
+      expect(message.status).toBe('failed');
+      expect(message.errorCode).toBe('IM_OFFICIAL_READ_ONLY');
+      // 二次强制 flush 无残留：不会被再次提交，也不会无限重试。
+      clock.advance(60_000);
+      expect(await store.flushOutbox(api, { force: true })).toEqual({
+        sent: 0,
+        failed: 0,
+        retried: 0,
+      });
+      expect(api.calls.sendMessage).toHaveLength(0);
+    } finally {
+      store.close();
+      cleanup();
+    }
+  });
+
   it('dedupes receipt vs sync race in both orders', async () => {
     const { store, api, clock, cleanup } = await setup();
     try {

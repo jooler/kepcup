@@ -136,6 +136,9 @@ export class ConnectImState {
   selectedConversationId = $state<string | null>(null);
   /** Connect 聊天页是否挂载着（只有页面真正展示时才上报已读，离开页面期间收到的消息保留未读）。 */
   viewActive = $state(false);
+  /** 文档是否可见 / 窗口是否聚焦：聊天页开着但应用在后台 / 失焦时同样不算正在查看。 */
+  documentVisible = $state(true);
+  windowFocused = $state(true);
   messages = $state<MessageRecord[]>([]);
   messagesHasMore = $state(false);
   loadingMessages = $state(false);
@@ -554,10 +557,12 @@ export class ConnectImState {
       this.realtimeDetail = payload.detail;
       if (next === 'connected') void this.triggerSync();
     });
+    this.#syncWindowFocusState();
     if (typeof window !== 'undefined') {
       window.addEventListener('online', this.#onOnline);
       window.addEventListener('offline', this.#onOffline);
       window.addEventListener('focus', this.#onForeground);
+      window.addEventListener('blur', this.#onBlur);
     }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.#onVisibilityChange);
@@ -575,6 +580,7 @@ export class ConnectImState {
       window.removeEventListener('online', this.#onOnline);
       window.removeEventListener('offline', this.#onOffline);
       window.removeEventListener('focus', this.#onForeground);
+      window.removeEventListener('blur', this.#onBlur);
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.#onVisibilityChange);
@@ -590,13 +596,33 @@ export class ConnectImState {
     this.online = false;
   };
 
+  #syncWindowFocusState(): void {
+    if (typeof document === 'undefined') {
+      this.documentVisible = true;
+      this.windowFocused = true;
+      return;
+    }
+    this.documentVisible = document.visibilityState !== 'hidden';
+    const focused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+    this.windowFocused = this.documentVisible && focused;
+  }
+
+  #onBlur = (): void => {
+    this.windowFocused = false;
+  };
+
   #onForeground = (): void => {
+    this.documentVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+    this.windowFocused = true;
     if (this.status !== 'ready') return;
+    // 回到窗口时当前正开着的会话视为已看到最新消息：立即标已读并同步。
+    void this.markSelectedRead();
     void this.#resumeNow();
   };
 
   #onVisibilityChange = (): void => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    this.#syncWindowFocusState();
+    if (this.documentVisible && this.windowFocused) {
       this.#onForeground();
     }
   };
@@ -1045,14 +1071,40 @@ export class ConnectImState {
   }
 
   /**
-   * 当前是否真正在查看该会话：聊天页已挂载 + 已选中该会话 + 文档可见。
-   * 离开 Connect 页（切到 Bot 对话 / 设置）或应用在后台时，收到消息不得标已读。
+   * 当前是否真正在查看该会话：聊天页已挂载 + 已选中该会话 + 文档可见 + 窗口聚焦。
+   * 离开 Connect 页（切到 Bot 对话 / 设置）或应用在后台 / 失焦时，收到消息不得标已读。
    */
   isViewingConversation(conversationId: string | null = this.selectedConversationId): boolean {
     if (conversationId === null || this.selectedConversationId !== conversationId) return false;
     if (!this.viewActive) return false;
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
-    return true;
+    // 唯一来源是事件维护的状态字段（注册时初始化，focus / blur / visibilitychange 更新），
+    // 不在派生逻辑里再实时读 document.hasFocus() / visibilityState，避免状态与事件口径漂移。
+    return this.documentVisible && this.windowFocused;
+  }
+
+  /**
+   * 正在真正查看的会话 id（左栏据此只对这一个条目隐藏未读角标；其余会话照常显示未读数）。
+   * 未选中 / 离开页面 / 文档隐藏 / 窗口失焦时为 null。
+   */
+  get viewingConversationId(): string | null {
+    return this.isViewingConversation() ? this.selectedConversationId : null;
+  }
+
+  /**
+   * 官方会话只读（未来官方服务消息通道）：拒绝一切用户发送，不写本地 outbox。
+   * 找不到会话时同样拒绝（fail-closed）：无法确认可写性时不能放行，避免官方会话在
+   * 会话列表尚未加载时绕过只读。
+   */
+  #assertConversationWritable(conversationId: string | null): void {
+    const id = conversationId ?? this.selectedConversationId;
+    const conversation =
+      id === null ? null : (this.conversations.find((item) => item.conversationId === id) ?? null);
+    if (conversation === null) {
+      throw new Error(t('connectIm.errConversationNotFound'));
+    }
+    if (conversation.type === 'official') {
+      throw new Error(t('connectIm.officialReadOnly'));
+    }
   }
 
   /** 重新进入 Connect 聊天页（之前已选过会话）时刷新最新消息并上报已读。 */
@@ -1412,6 +1464,7 @@ export class ConnectImState {
     const generation = this.#generation;
     if (chat === null || conversationId === null)
       throw new Error(t('connectIm.selectConversationFirst'));
+    this.#assertConversationWritable(conversationId);
     const trimmed = text.trim();
     if (trimmed === '') return;
     let message: MessageRecord;
@@ -1439,6 +1492,7 @@ export class ConnectImState {
     const conversationId = this.selectedConversationId;
     if (chat === null || conversationId === null)
       throw new Error(t('connectIm.selectConversationFirst'));
+    this.#assertConversationWritable(conversationId);
     if (file.size === 0) throw new Error(t('connectIm.emptyFile'));
     if (!isSupportedAttachmentFile(file)) {
       throw new Error(t('connectIm.unsupportedFileType'));
@@ -1474,6 +1528,7 @@ export class ConnectImState {
     const conversationId = this.selectedConversationId;
     if (chat === null || conversationId === null)
       throw new Error(t('connectIm.selectConversationFirst'));
+    this.#assertConversationWritable(conversationId);
     const limitError = validateMediaLimits({
       kind: 'voice',
       sizeBytes: blob.size,
@@ -1510,6 +1565,8 @@ export class ConnectImState {
   async retryMessage(localId: string): Promise<void> {
     const chat = this.#chat;
     if (chat === null) return;
+    const retryTarget = this.messages.find((message) => message.localId === localId) ?? null;
+    this.#assertConversationWritable(retryTarget?.conversationId ?? null);
     const generation = this.#generation;
     const previous = this.messages.find((message) => message.localId === localId) ?? null;
     if (previous !== null && previous.status === 'failed') {

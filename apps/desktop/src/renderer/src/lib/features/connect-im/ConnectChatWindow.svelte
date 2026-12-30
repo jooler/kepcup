@@ -62,6 +62,8 @@
   const showSender = $derived(
     conversation !== null && (conversation.type === 'group' || conversation.type === 'official'),
   );
+  /** 官方会话只读（未来官方服务消息通道）：不渲染消息输入组件，也不留空占位。 */
+  const officialReadOnly = $derived(conversation !== null && conversation.type === 'official');
   const activeMemberCount = $derived(members.filter((member) => member.status === 'active').length);
   const canManageGroup = $derived(
     conversation !== null &&
@@ -638,83 +640,87 @@
       </div>
     {/if}
 
-    <footer class="relative shrink-0 px-4 pt-2 pb-3" data-testid="connect-im-composer">
-      {#if recording}
-        <div
-          class="mb-2 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs"
-          data-testid="connect-im-recording-bar"
-          data-mode="message"
-        >
-          <span class="size-2 shrink-0 animate-pulse rounded-full bg-destructive" aria-hidden="true"
-          ></span>
-          <span class="min-w-0 flex-1 truncate">{t('connectIm.recordingVoiceLabel')}</span>
-          <span
-            class="shrink-0 text-muted-foreground tabular-nums"
-            data-testid="connect-im-recording-elapsed"
+    {#if !officialReadOnly}
+      <footer class="relative shrink-0 px-4 pt-2 pb-3" data-testid="connect-im-composer">
+        {#if recording}
+          <div
+            class="mb-2 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs"
+            data-testid="connect-im-recording-bar"
+            data-mode="message"
           >
-            {formatRecordingDuration(recordingElapsed)}
-          </span>
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={recordingBusy}
-            onclick={() => cancelRecording()}
-            data-testid="connect-im-recording-cancel"
-          >
-            {t('connectIm.recordingCancel')}
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={recordingBusy}
-            onclick={() => void finishVoiceMessage()}
-            data-testid="connect-im-recording-stop"
-          >
-            {t('connectIm.recordingSend')}
-          </Button>
-        </div>
-      {/if}
+            <span
+              class="size-2 shrink-0 animate-pulse rounded-full bg-destructive"
+              aria-hidden="true"
+            ></span>
+            <span class="min-w-0 flex-1 truncate">{t('connectIm.recordingVoiceLabel')}</span>
+            <span
+              class="shrink-0 text-muted-foreground tabular-nums"
+              data-testid="connect-im-recording-elapsed"
+            >
+              {formatRecordingDuration(recordingElapsed)}
+            </span>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={recordingBusy}
+              onclick={() => cancelRecording()}
+              data-testid="connect-im-recording-cancel"
+            >
+              {t('connectIm.recordingCancel')}
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={recordingBusy}
+              onclick={() => void finishVoiceMessage()}
+              data-testid="connect-im-recording-stop"
+            >
+              {t('connectIm.recordingSend')}
+            </Button>
+          </div>
+        {/if}
 
-      <Composer
-        scene="connect"
-        connect={composerAdapter}
-        connectHostVoiceBusy={recording || voiceStarting || recordingBusy}
-        onConnectVoiceInputBusyChange={setVoiceInputBusy}
-        placeholderText={t('connectIm.messagePlaceholder')}
-      >
-        {#snippet leadingTools()}
-          <Button
-            variant="ghost"
-            size="icon"
-            class={[
-              'size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground',
-              recording ? 'border-destructive text-destructive' : '',
-            ]}
-            disabled={connectVoiceMessageButtonDisabled({
-              recordingBusy,
-              sendingVoice: connectIm.sendingVoice,
-              voiceInputBusy,
-              starting: voiceStarting,
-            })}
-            onclick={() => {
-              if (recording) void finishVoiceMessage();
-              else void startVoiceMessage();
-            }}
-            aria-label={recording ? t('connectIm.sendVoiceStop') : t('connectIm.sendVoice')}
-            title={recording ? t('connectIm.sendVoiceStop') : t('connectIm.sendVoice')}
-            data-testid="connect-im-voice-send-button"
-            data-active={recording ? 'true' : 'false'}
-          >
-            {#if connectIm.sendingVoice}
-              <Loader2 class="size-4 animate-spin" aria-hidden="true" />
-            {:else}
-              <!-- 与 Composer 语音对话入口同款（Speech 幽灵描边圆）：右侧组最前。 -->
-              <Speech class="size-4" aria-hidden="true" />
-            {/if}
-          </Button>
-        {/snippet}
-      </Composer>
-    </footer>
+        <Composer
+          scene="connect"
+          connect={composerAdapter}
+          connectHostVoiceBusy={recording || voiceStarting || recordingBusy}
+          onConnectVoiceInputBusyChange={setVoiceInputBusy}
+          placeholderText={t('connectIm.messagePlaceholder')}
+        >
+          {#snippet leadingTools()}
+            <Button
+              variant="ghost"
+              size="icon"
+              class={[
+                'size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground',
+                recording ? 'border-destructive text-destructive' : '',
+              ]}
+              disabled={connectVoiceMessageButtonDisabled({
+                recordingBusy,
+                sendingVoice: connectIm.sendingVoice,
+                voiceInputBusy,
+                starting: voiceStarting,
+              })}
+              onclick={() => {
+                if (recording) void finishVoiceMessage();
+                else void startVoiceMessage();
+              }}
+              aria-label={recording ? t('connectIm.sendVoiceStop') : t('connectIm.sendVoice')}
+              title={recording ? t('connectIm.sendVoiceStop') : t('connectIm.sendVoice')}
+              data-testid="connect-im-voice-send-button"
+              data-active={recording ? 'true' : 'false'}
+            >
+              {#if connectIm.sendingVoice}
+                <Loader2 class="size-4 animate-spin" aria-hidden="true" />
+              {:else}
+                <!-- 与 Composer 语音对话入口同款（Speech 幽灵描边圆）：右侧组最前。 -->
+                <Speech class="size-4" aria-hidden="true" />
+              {/if}
+            </Button>
+          {/snippet}
+        </Composer>
+      </footer>
+    {/if}
 
     {#if addMembersOpen && canAddMembers && addMembersMode !== null}
       <ConnectAddMembersDialog
