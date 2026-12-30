@@ -4,6 +4,7 @@ import { t } from '$lib/i18n';
 import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
 import { UserSearchController } from '$lib/features/connect-im/connect-im-user-search.svelte';
 import { connectContacts } from './connect-contacts.svelte';
+import { contactDisplayNameForUser } from './contact-edit';
 import { connectFriendRequests, type ConnectFriendAction } from './connect-friend-requests.svelte';
 
 /**
@@ -112,6 +113,16 @@ export class ConnectFriendsController {
     return this.addMessageLength > FRIEND_REQUEST_MESSAGE_MAX_LENGTH;
   }
 
+  /** 展示名：备注名优先（当前用户可见），否则用户公开显示名。 */
+  displayNameOf(user: { userId: string; displayName: string }): string {
+    return contactDisplayNameForUser(
+      this.#deps.contacts.contacts,
+      user.userId,
+      user.displayName,
+      this.#deps.selfUserId(),
+    );
+  }
+
   get sendPending(): boolean {
     const target = this.addTarget;
     return target !== null && this.#deps.requests.isPending(target.userId, 'send');
@@ -137,11 +148,12 @@ export class ConnectFriendsController {
     // 发送成功即关闭搜索对话框（结果已清空）；下次点「+」重新搜索。
     this.searchOpen = false;
     this.#deps.search.setQuery('');
+    const targetName = this.displayNameOf(target);
     if (created.status === 'accepted') {
-      this.#deps.toast.success(t('contacts.friendRequestAccepted', { name: target.displayName }));
+      this.#deps.toast.success(t('contacts.friendRequestAccepted', { name: targetName }));
       void this.#deps.contacts.load({ silent: true });
     } else {
-      this.#deps.toast.success(t('contacts.friendRequestSentTo', { name: target.displayName }));
+      this.#deps.toast.success(t('contacts.friendRequestSentTo', { name: targetName }));
     }
   }
 
@@ -152,7 +164,7 @@ export class ConnectFriendsController {
       return;
     }
     this.#deps.toast.success(
-      t('contacts.friendRequestAccepted', { name: request.requester.displayName }),
+      t('contacts.friendRequestAccepted', { name: this.displayNameOf(request.requester) }),
     );
     void this.#deps.contacts.load({ silent: true });
   }
@@ -164,7 +176,7 @@ export class ConnectFriendsController {
       return;
     }
     this.#deps.toast.success(
-      t('contacts.friendRequestRejected', { name: request.requester.displayName }),
+      t('contacts.friendRequestRejected', { name: this.displayNameOf(request.requester) }),
     );
   }
 }

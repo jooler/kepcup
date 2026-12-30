@@ -137,17 +137,65 @@ export function resolveContactTagsDraft(
   return parseContactTagsInput(draft);
 }
 
-/** 联系人在通讯录里的显示名：备注名优先（当前用户的别称），否则对方显示名。 */
+/** 联系人在通讯录里的显示名：备注名优先（当前用户的别称），否则对方显示名；自己条目忽略备注。 */
 export function contactDisplayName(contact: {
   remark?: string;
   displayName?: string;
   userId?: string;
+  isSelf?: boolean;
 }): string {
-  const remark = (contact.remark ?? '').trim();
+  const remark = contact.isSelf === true ? '' : (contact.remark ?? '').trim();
   if (remark.length > 0) return remark;
   const name = (contact.displayName ?? '').trim();
   if (name.length > 0) return name;
   return contact.userId ?? '';
+}
+
+/** 联系人首字符（码点）占位字：中文 / emoji 取完整码点，英文转大写；空串回落 `?`。 */
+export function contactInitial(name: string): string {
+  const first = Array.from(name.trim())[0];
+  return first === undefined ? '?' : first.toUpperCase();
+}
+
+/**
+ * 按 userId 取通讯录备注名（仅非自己条目；无备注 / 不在通讯录 / 是自己时返回 null）。
+ * 用于「有备注优先，否则保留调用方原值」的场景（如搜索结果发送者名称）。
+ */
+export function contactRemarkNameForUser(
+  contacts: readonly ImContact[] | null | undefined,
+  userId: string | null | undefined,
+  selfUserId: string | null | undefined = null,
+): string | null {
+  if (userId === null || userId === undefined || userId === '') return null;
+  if (selfUserId !== null && selfUserId !== undefined && userId === selfUserId) return null;
+  const contact = contacts?.find((item) => item.userId === userId);
+  if (contact === undefined || contact.isSelf === true) return null;
+  const remark = (contact.remark ?? '').trim();
+  return remark.length > 0 ? remark : null;
+}
+
+/**
+ * 按 userId 解析真人用户的显示名：通讯录里有备注名（仅非自己条目）时备注名优先，
+ * 否则回落调用方给的显示名 / 联系人资料里的显示名 / userId。
+ * 左栏、会话标题、消息发送者等展示统一走这里。
+ */
+export function contactDisplayNameForUser(
+  contacts: readonly ImContact[] | null | undefined,
+  userId: string | null | undefined,
+  fallback: string | null | undefined = '',
+  selfUserId: string | null | undefined = null,
+): string {
+  const base = (fallback ?? '').trim();
+  if (userId === null || userId === undefined || userId === '') return base;
+  const remark = contactRemarkNameForUser(contacts, userId, selfUserId);
+  if (remark !== null) return remark;
+  if (base.length > 0) return base;
+  const contact = contacts?.find((item) => item.userId === userId);
+  if (contact !== undefined) {
+    const name = contactDisplayName(contact);
+    if (name.trim().length > 0) return name.trim();
+  }
+  return userId;
 }
 
 /** 备注名输入 trim（空串表示清除备注）。 */

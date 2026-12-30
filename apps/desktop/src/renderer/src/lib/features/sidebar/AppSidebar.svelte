@@ -81,6 +81,7 @@
   import { contacts } from '$lib/stores/contacts.svelte';
   import { connectFriendRequests } from '$lib/features/contacts/connect-friend-requests.svelte';
   import { connectContacts } from '$lib/features/contacts/connect-contacts.svelte';
+  import { contactInitial } from '$lib/features/contacts/contact-edit';
   import { permissions } from '$lib/stores/permissions.svelte';
   import { onboarding } from '$lib/stores/onboarding.svelte';
   import { createBotConversational, createTeamBotConversational } from '$lib/features/bot-setup';
@@ -776,6 +777,8 @@
     const selfUserId = connectIm.selfUserId;
     const selfDisplayName = connectIm.account?.displayName ?? null;
     const selfAvatarUrl = connectIm.account?.avatarUrl ?? null;
+    // 备注名变化也要重新上报左栏标题（映射表 title 供旧入口 / 搜索使用）。
+    const contactsList = connectContacts.contacts;
     untrack(() => {
       const views = buildConnectSidebarViews(
         sidebarSections.state,
@@ -785,6 +788,8 @@
         selfUserId,
         selfDisplayName,
         selfAvatarUrl,
+        null,
+        contactsList,
       );
       connectSyncScheduler.schedule(connectSidebarSyncItems(views));
     });
@@ -1635,9 +1640,10 @@
   </span>
 {/snippet}
 
-<!-- Connect 会话头像：外层与本地会话行同规格（48px：size-12，条目高度不变）；有头像显示头像，
-     没有头像用 icon 占位（与数字员工无头像时的图标占位一致），不用首字母占位。自我会话条目同样
-     走这里（有自己头像显示头像，无头像时由下面的 User 图标占位）。
+<!-- Connect 会话头像：外层与本地会话行同规格（48px：size-12，条目高度不变）；有头像显示头像。
+     无头像占位：真人好友（1:1）用备注名优先的显示名首字符（view.title 已在
+     buildConnectSidebarViews 里按备注名优先解析，与 MemberAvatar 首字母占位一致）；
+     自我会话 / 群聊 / 官方 / 数字员工仍用 icon 占位（与数字员工无头像时的图标占位一致）。
      真人侧（1:1 好友 / 自我会话 / 真人群聊）在 48px 外层内缩 4px（p-1），内层为 40px 圆形：
      Bot 预置头像自带透明边缘、视觉上小一圈，头像满框的真人条目会显得更大，内缩后视觉对齐。
      官方账号 / 数字员工保持 48px 满框。 -->
@@ -1669,6 +1675,10 @@
           <BadgeCheck class="size-5! shrink-0" />
         {:else if view.itemKind === 'bot'}
           <Bot class="size-5! shrink-0" />
+        {:else if view.conversationType === 'direct'}
+          <span class="text-sm font-medium" data-testid="connect-avatar-initial"
+            >{contactInitial(view.title)}</span
+          >
         {:else}
           <User class="size-5! shrink-0" />
         {/if}

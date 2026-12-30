@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
+import type {
+  ConversationRecord,
+  ImContact,
+  MemberRecord,
+  MessageRecord,
+} from '@kepcup/chat-store';
 import { i18n } from '../../i18n';
 import {
   canRecallMessage,
@@ -10,6 +15,7 @@ import {
   increasedSelfJoinedSeq,
   isDirectPeerRead,
   isOwnMessage,
+  memberDisplayName,
   memberSetChanged,
   messageSummary,
   parseSystemPayload,
@@ -91,7 +97,46 @@ beforeEach(() => {
   i18n.setLocale('zh-CN');
 });
 
+function contact(userId: string, overrides: Partial<ImContact> = {}): ImContact {
+  return {
+    userId,
+    displayName: '原始名',
+    avatarUrl: null,
+    remark: '',
+    remarkAvatar: null,
+    tags: [],
+    blocked: false,
+    isSelf: false,
+    updatedAt: null,
+    ...overrides,
+  };
+}
+
 describe('connect-im 展示格式化', () => {
+  it('显示名贯穿备注名：1:1 会话标题 / 群聊发送者成员名 / 自己条目忽略备注', () => {
+    const members = [member('me', '我'), member('peer', '张三'), member('other', '李四')];
+    const contacts = [
+      contact('peer', { remark: '老张' }),
+      contact('other', { remark: '  ' }),
+      contact('me', { remark: '不该生效', isSelf: true }),
+    ];
+    expect(conversationTitle(conversation(), members, 'me', null, contacts)).toBe('老张');
+    // 无备注 / 空白备注回落成员快照显示名。
+    expect(memberDisplayName(members, 'other', 'me', contacts)).toBe('李四');
+    expect(memberDisplayName(members, 'peer', 'me', contacts)).toBe('老张');
+    // 自己条目永远是「我」，不用备注行。
+    expect(memberDisplayName(members, 'me', 'me', contacts)).toBe('我');
+    expect(
+      conversationTitle(
+        conversation({ type: 'self' }),
+        [member('me', '彭飞')],
+        'me',
+        null,
+        contacts,
+      ),
+    ).toBe('彭飞');
+  });
+
   it('直接会话用对端成员名，群聊用标题，官方账号有兜底', () => {
     const members = [member('me', '我'), member('peer', '对方')];
     expect(conversationTitle(conversation(), members, 'me')).toBe('对方');

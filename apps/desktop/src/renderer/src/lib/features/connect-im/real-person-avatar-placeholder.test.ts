@@ -46,8 +46,8 @@ describe('真人默认头像占位：圆形反色背景（随明暗自动反色�
 
     // 群成员列表：首字母圆形占位反色；角色徽标（bg-muted）保持不动。
     const memberAvatarBlock = groupPanel.slice(
-      groupPanel.indexOf('{memberName(member).slice(0, 1).toUpperCase()}') - 260,
-      groupPanel.indexOf('{memberName(member).slice(0, 1).toUpperCase()}'),
+      groupPanel.indexOf('{contactInitial(memberName(member))}') - 260,
+      groupPanel.indexOf('{contactInitial(memberName(member))}'),
     );
     expect(memberAvatarBlock).toContain('rounded-full');
     expect(memberAvatarBlock).toContain('bg-foreground');
@@ -82,8 +82,28 @@ describe('真人默认头像占位：圆形反色背景（随明暗自动反色�
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const memberBlock = searchDialog.slice(start, end);
-    expect(memberBlock).toContain('rounded-full bg-foreground text-background');
+    expect(memberBlock).toContain('rounded-full bg-foreground');
+    expect(memberBlock).toContain('text-background');
+    expect(memberBlock).toContain('{contactInitial(row.member.displayName)}');
     expect(memberBlock).not.toContain('bg-muted text-muted-foreground');
+  });
+
+  it('消息发送者名 / 头像首字母与左栏真人占位取备注名优先显示名', () => {
+    // 消息条目：发送者名走 contactDisplayNameForUser，头像 name 用同一 senderName / avatarName。
+    expect(messageItem).toContain('contactDisplayNameForUser(');
+    expect(messageItem).toContain('name={avatarName}');
+    expect(messageItem).toContain('{senderName}');
+    // 群成员面板首字母占位取 memberName（备注名优先）。
+    expect(groupPanel).toContain('{contactInitial(memberName(member))}');
+    // 左栏 1:1 真人好友无头像：备注名优先的 view.title 首字符占位（title 已在
+    // buildConnectSidebarViews 用 conversationTitle(… contacts) 解析备注名）。
+    const sidebarSource = read('../sidebar/AppSidebar.svelte');
+    const snippet = sidebarSource.slice(
+      sidebarSource.indexOf('{#snippet connectAvatar'),
+      sidebarSource.indexOf('{#snippet connectRow'),
+    );
+    expect(snippet).toContain("view.conversationType === 'direct'");
+    expect(snippet).toContain('{contactInitial(view.title)}');
   });
 
   it('联系人编辑页：自己条目头像占位与备注头像编辑组件占位都反色', () => {

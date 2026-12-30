@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type {
   ConversationRecord,
+  ImContact,
   ImMessageSearchHit,
   ImMessageSearchResult,
   ImUserSummary,
@@ -135,6 +136,67 @@ describe('matchConnectLocals：真人成员 + 群聊名称', () => {
     expect(matchConnectLocals({ ...base, query: '   ' })).toEqual({ members: [], groups: [] });
   });
 
+  test('成员快照 displayName 为空但有通讯录备注名：按备注名匹配并展示备注名；两者都空才跳过', () => {
+    const contacts: ImContact[] = [
+      {
+        userId: 'u_blank',
+        displayName: '',
+        avatarUrl: null,
+        remark: '老备注',
+        remarkAvatar: null,
+        tags: [],
+        blocked: false,
+        isSelf: false,
+        updatedAt: null,
+      },
+      {
+        userId: 'u_empty',
+        displayName: '',
+        avatarUrl: null,
+        remark: '',
+        remarkAvatar: null,
+        tags: [],
+        blocked: false,
+        isSelf: false,
+        updatedAt: null,
+      },
+    ];
+    const result = matchConnectLocals({
+      conversations: [convo('c_direct')],
+      membersByConversation: {
+        c_direct: [
+          member('c_direct', 'u_me', '彭飞'),
+          member('c_direct', 'u_blank', ''),
+          member('c_direct', 'u_empty', ''),
+        ],
+      },
+      selfUserId: 'u_me',
+      selfDisplayName: '彭飞',
+      contacts,
+      query: '老备',
+    });
+    expect(result.members).toEqual([
+      {
+        userId: 'u_blank',
+        displayName: '老备注',
+        avatarUrl: null,
+        conversationId: 'c_direct',
+        isSelf: false,
+      },
+    ]);
+    const nothing = matchConnectLocals({
+      conversations: [convo('c_direct')],
+      membersByConversation: {
+        c_direct: [member('c_direct', 'u_me', '彭飞'), member('c_direct', 'u_empty', '')],
+      },
+      selfUserId: 'u_me',
+      selfDisplayName: '彭飞',
+      contacts,
+      query: 'u_empty',
+    });
+    expect(nothing.members).toEqual([]);
+  });
+
   test('成员表缺自己名字时回落到账号 displayName', () => {
     const result = matchConnectLocals({
       conversations: [convo('c_self', { type: 'self' })],
@@ -182,6 +244,46 @@ describe('mergeConnectUserHits：本地 + 服务端结果合并', () => {
       ['u_new', null],
       ['u_self', null],
     ]);
+  });
+
+  test('远程命中套用通讯录备注名与备注头像；自己条目忽略备注名', () => {
+    const contacts: ImContact[] = [
+      {
+        userId: 'u_r',
+        displayName: '原始名',
+        avatarUrl: null,
+        remark: '备注名',
+        remarkAvatar: 'data:image/png;base64,YQ==',
+        tags: [],
+        blocked: false,
+        isSelf: false,
+        updatedAt: null,
+      },
+      {
+        userId: 'u_me',
+        displayName: '我',
+        avatarUrl: null,
+        remark: '不能对自己生效',
+        remarkAvatar: null,
+        tags: [],
+        blocked: false,
+        isSelf: true,
+        updatedAt: null,
+      },
+    ];
+    const merged = mergeConnectUserHits(
+      [],
+      [user('u_r', '原始名'), user('u_me', '我')],
+      null,
+      contacts,
+      'u_me',
+    );
+    expect(merged[0]).toMatchObject({
+      userId: 'u_r',
+      displayName: '备注名',
+      avatarUrl: 'data:image/png;base64,YQ==',
+    });
+    expect(merged[1]).toMatchObject({ userId: 'u_me', displayName: '我' });
   });
 
   test('按 userId 去重、本地在前、封顶 CONNECT_MEMBER_CAP', () => {

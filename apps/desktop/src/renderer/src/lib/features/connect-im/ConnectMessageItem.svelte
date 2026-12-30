@@ -9,7 +9,7 @@
   import MessageTextBubble from '../chats/MessageTextBubble.svelte';
   import { composerTextToMarkdown } from '../chats/user-markdown';
   import { connectContacts } from '../contacts/connect-contacts.svelte';
-  import { contactAvatarUrl } from '../contacts/contact-edit';
+  import { contactAvatarUrl, contactDisplayNameForUser } from '../contacts/contact-edit';
   import { connectIm } from './connect-im.svelte';
   import ConnectAttachment from './ConnectAttachment.svelte';
   import ConnectVoiceMessage from './ConnectVoiceMessage.svelte';
@@ -51,8 +51,17 @@
       ? isDirectPeerRead(message, conversation, members, selfUserId)
       : false,
   );
+  // 发送者显示名：通讯录备注名优先（整个应用统一），其次成员快照显示名；消息头像首字母
+  // 占位也取这个显示名，保证改备注名后头像占位同步更新。
   const senderName = $derived(
-    own ? t('connectIm.selfLabel') : memberDisplayName(members, message.senderUserId, selfUserId),
+    own
+      ? t('connectIm.selfLabel')
+      : contactDisplayNameForUser(
+          connectContacts.contacts,
+          message.senderUserId,
+          memberDisplayName(members, message.senderUserId, selfUserId),
+          selfUserId,
+        ),
   );
   const senderMember = $derived(
     own ? null : (members.find((member) => member.userId === message.senderUserId) ?? null),

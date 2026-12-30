@@ -746,6 +746,7 @@ export const zhCN = {
   'contacts.working': '处理中…',
   'contacts.errSaveMetaFailed': '保存备注失败',
   'contacts.errRemarkAvatarInvalid': '备注头像格式无效或超过 128 KiB',
+  'contacts.errRemarkAvatarNotSaved': '服务端未保存备注头像，请升级 Connect 服务端后重试',
   'contacts.errDeleteFailed': '删除联系人失败',
   'contacts.errBlockFailed': '拉黑联系人失败',
   'contacts.errUnblockFailed': '解除拉黑失败',

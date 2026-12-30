@@ -261,6 +261,12 @@ export class ConnectContactsState {
         tags: patch.tags,
       });
       if (epoch !== this.#epoch) return false;
+      // 旧版 Connect 服务端会忽略未知的 remarkAvatar 字段但返回 200：回包没存住时
+      // 不能提示「修改成功」（否则 UI 仍显示占位图，用户误以为保存了）。
+      if (remarkAvatar !== null && updated.remarkAvatar !== remarkAvatar) {
+        this.lastError = t('contacts.errRemarkAvatarNotSaved');
+        return false;
+      }
       this.#invalidateInflightLoad();
       this.#replaceContact(updated);
       return true;

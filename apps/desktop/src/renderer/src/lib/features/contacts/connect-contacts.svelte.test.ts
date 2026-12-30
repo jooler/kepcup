@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ImContact, ImContactListResult } from '@kepcup/chat-store';
-import { i18n } from '$lib/i18n';
+import { i18n, t } from '$lib/i18n';
 import type { PlatformChatApi } from '$lib/features/connect-im/platform-chat';
 import { ConnectContactsState, type ConnectContactsDeps } from './connect-contacts.svelte';
 
@@ -203,6 +203,32 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     ).toBe(false);
     expect(updateMeta.mock.calls.length).toBe(calls);
     expect(state.lastError).toBeTruthy();
+    expect(state.isPending('u-peer')).toBe(false);
+  });
+
+  it('旧服务端忽略 remarkAvatar（回包未含该字段）：不提示成功、不覆盖本地联系人并给出可读错误', async () => {
+    const avatar = 'data:image/png;base64,YQ==';
+    const legacyUpdate = vi.fn(
+      async (input: { userId: string; remark?: string; tags?: string[] }) => {
+        // 旧服务端生成的响应类型没有 remarkAvatar 字段（Go json 省略）。
+        const legacy = contact({
+          userId: input.userId,
+          remark: input.remark ?? '',
+          remarkAvatar: null,
+          tags: input.tags ?? [],
+        });
+        delete (legacy as { remarkAvatar?: unknown }).remarkAvatar;
+        return legacy;
+      },
+    );
+    const api = makeApi({ updateImContactMeta: legacyUpdate });
+    const state = new ConnectContactsState(makeDeps(api));
+    await state.load();
+
+    const ok = await state.saveRemarkAvatar('u-peer', avatar);
+    expect(ok).toBe(false);
+    expect(state.lastError).toBe(t('contacts.errRemarkAvatarNotSaved'));
+    expect(state.contactOf('u-peer')?.remarkAvatar).toBeNull();
     expect(state.isPending('u-peer')).toBe(false);
   });
 

@@ -24,7 +24,8 @@
     testId?: string;
   } = $props();
 
-  const initial = $derived(name.trim().slice(0, 1).toUpperCase() || '?');
+  // 按 Unicode 码点取首字符（emoji / 中文不会被 UTF-16 截成半个代理对）。
+  const initial = $derived(Array.from(name.trim())[0]?.toUpperCase() ?? '?');
   const away = $derived(state === 'away');
 </script>
 

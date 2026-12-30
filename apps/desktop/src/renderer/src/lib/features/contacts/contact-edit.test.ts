@@ -3,7 +3,10 @@ import {
   CONTACT_REMARK_AVATAR_MAX_BYTES,
   contactAvatarUrl,
   contactDisplayName,
+  contactDisplayNameForUser,
+  contactInitial,
   contactMetaDraftOf,
+  contactRemarkNameForUser,
   formatContactTagsInput,
   isValidRemarkAvatarDataUrl,
   normalizeContactRemarkInput,
@@ -31,10 +34,52 @@ describe('contact-edit：备注名 / 标签输入处理', () => {
     expect(parseContactTagsInput(tooMany)).toEqual({ tags: [], error: 'tooMany' });
   });
 
-  it('显示名：备注名优先，否则对方显示名，再退回 userId', () => {
+  it('显示名：备注名优先，否则对方显示名，再退回 userId；自己条目忽略备注', () => {
     expect(contactDisplayName({ remark: '老张', displayName: '张三', userId: 'u1' })).toBe('老张');
     expect(contactDisplayName({ remark: '  ', displayName: '张三', userId: 'u1' })).toBe('张三');
     expect(contactDisplayName({ remark: '', displayName: '', userId: 'u1' })).toBe('u1');
+    expect(
+      contactDisplayName({ remark: '老张', displayName: '张三', userId: 'u1', isSelf: true }),
+    ).toBe('张三');
+  });
+
+  it('按 userId 解析显示名：备注名贯穿（忽略自己 / 空备注 / 未在通讯录）', () => {
+    const base = {
+      displayName: '张三',
+      avatarUrl: null,
+      remark: '',
+      remarkAvatar: null,
+      tags: [],
+      blocked: false,
+      isSelf: false,
+      updatedAt: null,
+    };
+    const contacts = [
+      { ...base, userId: 'u_peer', remark: '老张' },
+      { ...base, userId: 'u_plain', remark: '   ' },
+      { ...base, userId: 'u_me', displayName: '我', remark: '不能对自己生效', isSelf: true },
+    ];
+    expect(contactRemarkNameForUser(contacts, 'u_peer')).toBe('老张');
+    expect(contactRemarkNameForUser(contacts, 'u_plain')).toBeNull();
+    expect(contactRemarkNameForUser(contacts, 'u_me', 'u_me')).toBeNull();
+    expect(contactRemarkNameForUser(contacts, null)).toBeNull();
+
+    expect(contactDisplayNameForUser(contacts, 'u_peer', '张三')).toBe('老张');
+    expect(contactDisplayNameForUser(contacts, 'u_plain', '张三')).toBe('张三');
+    expect(contactDisplayNameForUser(contacts, 'u_unknown', '外部')).toBe('外部');
+    // 自己永远不用备注名。
+    expect(contactDisplayNameForUser(contacts, 'u_me', '我', 'u_me')).toBe('我');
+    // 无 fallback 时用通讯录里的 displayName，再退回 userId。
+    expect(contactDisplayNameForUser(contacts, 'u_plain', '')).toBe('张三');
+    expect(contactDisplayNameForUser(contacts, 'u_missing', '')).toBe('u_missing');
+  });
+
+  it('首字符占位：中文 / 英文 / emoji 按码点取首字符', () => {
+    expect(contactInitial('张三')).toBe('张');
+    expect(contactInitial('alice')).toBe('A');
+    expect(contactInitial('😀 smile')).toBe('😀');
+    expect(contactInitial('  ')).toBe('?');
+    expect(contactInitial('')).toBe('?');
   });
 
   it('草稿：自己的条目不带备注 / 标签', () => {

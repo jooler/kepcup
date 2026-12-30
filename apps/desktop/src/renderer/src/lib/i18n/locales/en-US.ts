@@ -791,6 +791,9 @@ export const enUS = {
   'contacts.unblocked': 'Unblocked {name}',
   'contacts.working': 'Working…',
   'contacts.errSaveMetaFailed': 'Could not save the remark',
+  'contacts.errRemarkAvatarInvalid': 'Invalid remark avatar or larger than 128 KiB',
+  'contacts.errRemarkAvatarNotSaved':
+    'The server did not store the remark avatar. Upgrade the Connect server and try again.',
   'contacts.errDeleteFailed': 'Could not delete the contact',
   'contacts.errBlockFailed': 'Could not block the contact',
   'contacts.errUnblockFailed': 'Could not unblock the contact',
@@ -800,7 +803,6 @@ export const enUS = {
   'contacts.errImDisabled': 'Messaging service is disabled',
   'contacts.errNotConnected': 'Not signed in to KepCup Connect',
   'contacts.errInvalidInput': 'Invalid input',
-  'contacts.errRemarkAvatarInvalid': 'Invalid remark avatar or larger than 128 KiB',
   'contacts.errUnauthorized': 'Your Connect session has expired. Please sign in again.',
   // Human contact friend requests (Connect contacts).
   'contacts.friendSearchLabel': 'Search users to add as friends',

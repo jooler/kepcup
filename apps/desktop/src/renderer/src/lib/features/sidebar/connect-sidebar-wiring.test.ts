@@ -72,7 +72,7 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
       sidebar.indexOf('{#snippet connectAvatar'),
       sidebar.indexOf('{#snippet connectRow'),
     );
-    // 真人对端（1:1）与自我会话的 User 图标占位：亮色深底浅图标、暗色浅底深图标。
+    // 真人对端（1:1）与自我会话的占位：亮色深底浅图标、暗色浅底深图标。
     expect(snippet).toContain('bg-foreground text-background');
     expect(snippet).toContain('rounded-full');
     // 群聊 / 官方 / 数字员工占位不属于真人好友头像，保持原 bg-muted 样式。
@@ -80,7 +80,13 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(snippet).toContain("view.conversationType !== 'group'");
     expect(snippet).toContain("view.itemKind !== 'official'");
     expect(snippet).toContain("view.itemKind !== 'bot'");
+    // 真人好友（1:1）无头像：用备注名优先的显示名首字符占位；自我会话仍 User 图标。
+    expect(snippet).toContain("view.conversationType === 'direct'");
+    expect(snippet).toContain('{contactInitial(view.title)}');
     expect(snippet).toContain('<User class="size-5! shrink-0" />');
+    expect(sidebar).toContain(
+      "import { contactInitial } from '$lib/features/contacts/contact-edit'",
+    );
   });
 
   it('左栏 Connect 真人头像内缩 4px：外层保持 48px（size-12，行高不变），内层 40px 圆形对齐 Bot 视觉大小；官方 / 数字员工保持 48px 满框', () => {

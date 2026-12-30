@@ -276,6 +276,57 @@ describe('Connect 左栏视图', () => {
     );
   });
 
+  test('标题：单聊对端有备注名时左栏标题用备注名，无备注 / 自己条目回落原名', () => {
+    const state = stateWithConnect([]);
+    const convos = [convo('c_dm', { type: 'direct' }), convo('c_me', { type: 'self' })];
+    const memberMap = {
+      c_dm: [member('c_dm', 'u_me'), { ...member('c_dm', 'u_peer'), displayName: '张三' }],
+      c_me: [{ ...member('c_me', 'u_me'), displayName: '我' }],
+    };
+    const base = {
+      displayName: '张三',
+      avatarUrl: null,
+      remark: '',
+      remarkAvatar: null,
+      tags: [],
+      blocked: false,
+      isSelf: false,
+      updatedAt: null,
+    };
+    const contacts: ImContact[] = [
+      { ...base, userId: 'u_peer', remark: '老张' },
+      { ...base, userId: 'u_me', displayName: '我', remark: '自己备注不生效', isSelf: true },
+    ];
+    const views = buildConnectSidebarViews(
+      state,
+      convos,
+      {},
+      memberMap,
+      'u_me',
+      '我',
+      null,
+      null,
+      contacts,
+    );
+    expect(views.find((v) => v.conversationId === 'c_dm')?.title).toBe('老张');
+    expect(views.find((v) => v.conversationId === 'c_me')?.title).toBe('我');
+    // 未带通讯录（旧调用）或空备注时回落对端原始显示名。
+    const plain = buildConnectSidebarViews(state, [convos[0]!], {}, memberMap, 'u_me');
+    expect(plain[0]?.title).toBe('张三');
+    const blankRemark = buildConnectSidebarViews(
+      state,
+      [convos[0]!],
+      {},
+      memberMap,
+      'u_me',
+      null,
+      null,
+      null,
+      [{ ...contacts[0]!, remark: '  ' }],
+    );
+    expect(blankRemark[0]?.title).toBe('张三');
+  });
+
   test('头像回填：单聊对端有备注头像时优先用备注头像，无则回落公开头像；自我会话忽略备注头像', () => {
     const remarkAvatar = 'data:image/png;base64,YQ==';
     const state = stateWithConnect([]);

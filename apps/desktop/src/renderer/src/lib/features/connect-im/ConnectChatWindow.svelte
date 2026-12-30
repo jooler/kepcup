@@ -10,7 +10,7 @@
   import { SensorDisabledError } from '$lib/sensors/types';
   import MemberAvatar from '../team/MemberAvatar.svelte';
   import { connectContacts } from '../contacts/connect-contacts.svelte';
-  import { contactAvatarUrl } from '../contacts/contact-edit';
+  import { contactAvatarUrl, contactDisplayNameForUser } from '../contacts/contact-edit';
   import { connectIm } from './connect-im.svelte';
   import ConnectAddMembersDialog from './ConnectAddMembersDialog.svelte';
   import ConnectGroupPanel from './ConnectGroupPanel.svelte';
@@ -56,6 +56,7 @@
           members,
           connectIm.selfUserId,
           connectIm.account?.displayName ?? null,
+          connectContacts.contacts,
         ),
   );
   const showSender = $derived(
@@ -114,7 +115,7 @@
   let lastContactsRevision = -1;
   $effect(() => {
     const current = conversation;
-    if (current === null || current.type !== 'direct') return;
+    if (current === null) return;
     const revision = connectIm.syncRevision;
     untrack(() => {
       if (connectContacts.status === 'idle') {
@@ -287,8 +288,20 @@
         ...users.map((user) => user.userId).filter((id) => id !== peer.userId),
       ];
       const names = [
-        peer.displayName?.trim() || peer.userId.slice(0, 8),
-        ...users.map((user) => user.displayName),
+        contactDisplayNameForUser(
+          connectContacts.contacts,
+          peer.userId,
+          peer.displayName?.trim() || peer.userId.slice(0, 8),
+          connectIm.selfUserId,
+        ),
+        ...users.map((user) =>
+          contactDisplayNameForUser(
+            connectContacts.contacts,
+            user.userId,
+            user.displayName,
+            connectIm.selfUserId,
+          ),
+        ),
       ];
       await connectIm.createGroup(defaultGroupTitle(names), memberIds);
     } else {

@@ -198,6 +198,7 @@ export function buildConnectSidebarViews(
       memberList,
       selfUserId,
       selfDisplayName,
+      contacts,
     ).trim();
     const title =
       rawTitle !== '' ? rawTitle : (item?.title ?? conversation.conversationId.slice(0, 8));
