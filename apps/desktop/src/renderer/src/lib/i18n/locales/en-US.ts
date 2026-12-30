@@ -49,9 +49,9 @@ export const enUS = {
     'The composer already has content. Withdrawing this failed message will overwrite it.',
   'chats.pendingWithdrawConfirmAction': 'Overwrite and withdraw',
   'chats.pending.attachmentRemovedMissing':
-    'Expired attachments were removed from the pending message: {names} (unsent attachments are cleaned up after 7 days). Withdraw to add them again, or retry after re-adding.',
+    'Expired attachments were removed from the pending message: {names} (unsent attachments are cleaned up after 7 days) and cannot be added back to it. Retry to send the remaining text, or withdraw and add the files again to send them.',
   'chats.pending.attachmentRemovedSent':
-    'Attachments were likely sent with an earlier message and were removed from the pending message: {names} (the last send may have succeeded without confirmation). Check the conversation first, then retry or withdraw this message.',
+    'Attachments were likely sent with an earlier message and were removed from the pending message: {names} (the last send may have succeeded without confirmation) and cannot be added back to it. Check the conversation first to avoid duplicates; retry to send the remaining text, or withdraw and add the files again.',
   // T5: avatar-sent bubble badge (62.06, reserved for T10; render-only now).
   'chats.avatarOriginBadge': 'Avatar · {name}',
   'chats.resizeHandleDrag': 'Drag to resize',

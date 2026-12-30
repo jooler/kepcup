@@ -613,6 +613,10 @@ describe('pendingSends 乐观发送队列', () => {
     expect(failed.errorCode).toBe(ATTACHMENT_MISSING_CODE);
     expect(failed.attachments).toEqual([]);
     expect(revoke).toHaveBeenCalledWith('blob:old-preview');
+    // 被摘掉的附件无法补回本条：提示要引导「撤回后重新添加并发送」，不能说「重新添加后重试」。
+    const missingToast = toasts.find((toast) => toast.message.includes('old.pdf'))?.message ?? '';
+    expect(missingToast).toContain('撤回后重新添加并发送');
+    expect(missingToast).not.toContain('重新添加后重试');
 
     expect(pendingSends.retry(localId)).toBe(true);
     await vi.waitFor(() => expect(pendingSends.get(localId)).toBeNull());
@@ -658,8 +662,10 @@ describe('pendingSends 乐观发送队列', () => {
     expect(pendingSends.get(localId)?.errorCode).toBe(ATTACHMENT_ALREADY_SENT_CODE);
     expect(pendingSends.get(localId)?.attachments).toEqual([]);
     expect(pendingSends.retry(localId)).toBe(false);
-    // 摘除失效附件时给出可见提示（文件名 + 可能已发出的原因）。
-    expect(toasts.some((toast) => toast.message.includes('sent.docx'))).toBe(true);
+    // 摘除失效附件时给出可见提示（文件名 + 可能已发出的原因 + 撤回后重新添加）。
+    const sentToast = toasts.find((toast) => toast.message.includes('sent.docx'))?.message ?? '';
+    expect(sentToast).toContain('撤回本条后重新添加并发送');
+    expect(sentToast).toContain('先查看会话');
     expect(pendingSends.withdraw(localId)?.pending.localId).toBe(localId);
     expect(pendingSends.get(localId)).toBeNull();
   });
@@ -725,6 +731,109 @@ describe('pendingSends 乐观发送队列', () => {
     const stillEmpty = pendingSends.get(emptyId)!;
     expect(stillEmpty.state).toBe('failed');
     expect(stillEmpty.errorCode).toBe(ATTACHMENT_ALREADY_SENT_CODE);
+  });
+
+  it('空失败条目与 20 条有正文的失败条目并存：新消息只携带 20 条有正文的，空条目跳过且不占名额', async () => {
+    const conversationId = nextConversationId();
+    let mode: 'fail' | 'ok' = 'fail';
+    rpc.handlers.set('messages.send', (input) => {
+      const payload = input as { messageId: string; attachmentIds?: string[] };
+      if (payload.attachmentIds !== undefined && payload.attachmentIds.length > 0) {
+        throw Object.assign(new Error('invalid'), { code: 'INVALID_INPUT' });
+      }
+      if (mode === 'fail') throw Object.assign(new Error('down'), { code: 'INTERNAL' });
+      return { message: messageOf({ id: payload.messageId, conversationId }) };
+    });
+    const emptyId = pendingSends.enqueue({
+      source: 'local',
+      conversationId,
+      text: '',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [
+        {
+          upload: {
+            key: 'up_expired',
+            fileName: 'expired.png',
+            mime: 'image/png',
+            size: 1,
+            attachmentId: 'att_expired',
+            uploadState: 'ready',
+            previewUrl: null,
+            ownsPreviewUrl: false,
+          },
+          wait: Promise.resolve('att_expired'),
+          file: new File(['x'], 'expired.png', { type: 'image/png' }),
+        },
+      ],
+      restore: restoreStub(),
+      inspectAttachments: async (ids) => ({ missing: [...ids], sent: [] }),
+    });
+    await vi.waitFor(() => expect(pendingSends.get(emptyId)?.state).toBe('failed'));
+    expect(pendingSends.get(emptyId)?.errorCode).toBe(ATTACHMENT_MISSING_CODE);
+    expect(pendingSends.get(emptyId)?.attachments).toEqual([]);
+
+    const failedIds: string[] = [];
+    for (let index = 0; index < MAX_PRECEDING_PENDING_MESSAGES; index += 1) {
+      const id = pendingSends.enqueue({
+        source: 'local',
+        conversationId,
+        text: `旧 ${index}`,
+        mentions: [],
+        replyTo: null,
+        client: null,
+        uploads: [],
+        restore: restoreStub(),
+      });
+      await vi.waitFor(() => expect(pendingSends.get(id)?.state).toBe('failed'));
+      failedIds.push(id);
+    }
+    // 空条目不进 preceding，也不占用 20 条名额：所有有正文的失败条目都能随新消息携带。
+    const emptyBefore = pendingSends.get(emptyId)!;
+    expect(emptyBefore.state).toBe('failed');
+    expect(emptyBefore.errorCode).toBe(ATTACHMENT_MISSING_CODE);
+    for (const id of failedIds) {
+      expect(pendingSends.get(id)?.errorCode).toBe('INTERNAL');
+    }
+
+    mode = 'ok';
+    const nextId = pendingSends.enqueue({
+      source: 'local',
+      conversationId,
+      text: '新消息',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [],
+      restore: restoreStub(),
+    });
+    // 入队即跳过空条目：它保持 failed 与原错误码，不被切回 sending；最早的正文条目也没有被挤成上限提示。
+    expect(pendingSends.get(emptyId)?.state).toBe('failed');
+    expect(pendingSends.get(emptyId)?.errorCode).toBe(ATTACHMENT_MISSING_CODE);
+    expect(pendingSends.get(failedIds[0]!)?.state).toBe('sending');
+    await vi.waitFor(() => expect(pendingSends.get(nextId)).toBeNull());
+    await flushAsync();
+
+    const sends = rpc.calls.filter((call) => call.method === 'messages.send');
+    const lastPayload = sends.at(-1)?.input as {
+      text?: string;
+      precedingMessages?: Array<{ text: string; attachmentIds?: string[] }>;
+    };
+    expect(lastPayload.text).toBe('新消息');
+    expect(lastPayload.precedingMessages).toHaveLength(MAX_PRECEDING_PENDING_MESSAGES);
+    expect(lastPayload.precedingMessages?.map((prior) => prior.text)).toEqual(
+      failedIds.map((_, index) => `旧 ${index}`),
+    );
+    expect(lastPayload.precedingMessages?.every((prior) => prior.attachmentIds === undefined)).toBe(
+      true,
+    );
+    // 新消息成功：空条目仍未发出，保持 failed 与原失败码，留给用户撤回。
+    expect(pendingSends.list('local', conversationId).map((item) => item.localId)).toEqual([
+      emptyId,
+    ]);
+    expect(pendingSends.get(emptyId)?.state).toBe('failed');
+    expect(pendingSends.get(emptyId)?.errorCode).toBe(ATTACHMENT_MISSING_CODE);
   });
 
   it('INVALID_INPUT 但附件都有效或判因失败：保持通用 INVALID_INPUT、附件保留', async () => {

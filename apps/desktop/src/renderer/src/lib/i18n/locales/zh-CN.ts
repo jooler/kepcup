@@ -47,9 +47,9 @@ export const zhCN = {
   'chats.pendingWithdrawConfirmBody': '发送框内已有内容，撤回这条失败消息会覆盖当前内容。',
   'chats.pendingWithdrawConfirmAction': '覆盖并撤回',
   'chats.pending.attachmentRemovedMissing':
-    '失效附件已从待发消息移除：{names}（未发送的附件超过 7 天会被清理）。请撤回后重新添加，或重新添加后重试',
+    '失效附件已从待发消息移除：{names}（未发送的附件超过 7 天会被清理），无法补回本条。有正文可直接重试发送；要补发附件请撤回后重新添加并发送',
   'chats.pending.attachmentRemovedSent':
-    '附件可能已随先前的消息发出，已从待发消息移除：{names}（可能上次发送已成功、只是没收到确认）。请先查看会话，再重试或撤回本条',
+    '附件可能已随先前的消息发出，已从待发消息移除：{names}（可能上次发送已成功、只是没收到确认），无法补回本条。请先查看会话避免重复发送；有正文可直接重试，或撤回本条后重新添加并发送',
   // T5：分身代回的气泡徽标（62.06，T10 预留，本阶段只渲染）。
   'chats.avatarOriginBadge': '分身 · {name}',
   'chats.resizeHandleDrag': '拖拽调整宽度',
