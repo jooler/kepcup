@@ -10,6 +10,7 @@ import type { ZodType } from 'zod';
 import {
   LOCAL_BOTS_FIELD_MAX_CHARS,
   LOCAL_BOTS_REPORT_MAX_BOTS,
+  TEAM_REMOTE_ERROR_MAX_CHARS,
   botsListOutputSchema,
   okOutputSchema,
   platformTeamServersAddInputSchema,
@@ -249,7 +250,8 @@ const OUTBOX_PERMANENT_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_INPUT',
   'NOT_FOUND',
 ]);
-const REPORT_ERROR_MAX_CHARS = 500;
+/** 跨实例委派 errorText 上限（与 shared 的 report / status schema 对齐；2026-12-30 起 16000 字）。 */
+const REPORT_ERROR_MAX_CHARS = TEAM_REMOTE_ERROR_MAX_CHARS;
 
 /** 每服务器的跨实例委派运行态（名册 revision / 去重指纹 / 串行链 / 连接代次）。 */
 interface ServerRemoteState {

@@ -33,6 +33,8 @@ export const ID_PREFIXES = {
   prp: 'prp_',
   /** 跨 Bot 委派（D71）。 */
   dlg: 'dlg_',
+  /** 委派结果 follow-up outbox（main.db delegation_followups）。 */
+  dlgf: 'dlgf_',
   /** 外部智能体会话（D72 P5，agent_sessions）。 */
   ags: 'ags_',
   /** 外部副作用台账（W2，runs.db tool_effects）。 */

@@ -97,4 +97,12 @@ describe('DelegationDetailView 顶部（D157 收尾：去掉旧的委托状态�
     );
     expect(view).toContain('<ApprovalDock conversationId={exchangeConversationId} />');
   });
+
+  it('正向跨实例委派（无本地交换会话）也挂 ApprovalDock 到发起会话 id', () => {
+    expect(view).toContain('remoteOutboundFromConversationId');
+    expect(view).toContain(
+      "delegation?.remoteDirection === 'outbound' && (delegation?.fromConversationId ?? '').length > 0",
+    );
+    expect(view).toContain('<ApprovalDock conversationId={remoteOutboundFromConversationId} />');
+  });
 });

@@ -1369,8 +1369,9 @@ export class Orchestrator {
         await this.#deliverDirectThroughGate(conversation, botId, [message], 'direct');
         await this.#publishConversation(conversationId);
       },
-      deliverEvent: async (botId, conversationId, event, text, options) =>
-        this.deliverEventToBot(botId, conversationId, event, text, options),
+      deliverEvent: async (botId, conversationId, event, text, options) => {
+        await this.deliverEventToBot(botId, conversationId, event, text, options);
+      },
     });
     this.#groupLeaderHost = new GroupLeaderHost({
       bots: deps.bots,
@@ -2878,32 +2879,33 @@ export class Orchestrator {
       /** D153: the event starts a background transaction (silent towards the user). */
       background?: boolean;
     } = {},
-  ): Promise<void> {
+  ): Promise<boolean> {
     const conversation = await this.#deps.conversations.get(conversationId);
     const bot = await this.#deps.bots.get(botId);
     const background = options.background === true;
     // 拒投不留痕会让「结算了但用户永远看不到」这类断链无从排查（委派结果
-    // follow-up 走的就是这条管道），所以每个拒投分支都留 warn。
+    // follow-up 走的就是这条管道），所以每个拒投分支都留 warn。返回 false 交
+    // 委派 follow-up outbox 保留 pending 行重试（不再静默丢弃）。
     if (!conversation || conversation.readOnly) {
       this.#deps.logger.warn(
         { botId, conversationId, event, background, readOnly: conversation?.readOnly ?? null },
         'event delivery refused: conversation missing or read-only',
       );
-      return;
+      return false;
     }
     if (!bot || bot.status !== 'active') {
       this.#deps.logger.warn(
         { botId, conversationId, event, background, botStatus: bot?.status ?? null },
         'event delivery refused: bot missing or inactive',
       );
-      return;
+      return false;
     }
     if (!(await this.#deps.conversations.memberBotIds(conversationId)).includes(botId)) {
       this.#deps.logger.warn(
         { botId, conversationId, event, background },
         'event delivery refused: bot is not a member',
       );
-      return;
+      return false;
     }
     const message = await this.#appendSystemMessage(conversationId, event, text, {
       ...(options.internal ? { internal: true } : {}),
@@ -2938,11 +2940,12 @@ export class Orchestrator {
         { botId, conversationId, event, endAt },
         'event delivery parked to quiet hours end',
       );
-      return;
+      return true;
     }
     await this.#deliverEventMessage(botId, conversationId, event, message, {
       ...(background ? { background: true } : {}),
     });
+    return true;
   }
 
   /**
@@ -3600,6 +3603,16 @@ export class Orchestrator {
   /** jobs-runner `delegation_delivery`: B's quiet hours ended — re-run the delivery gate. */
   async deliverParkedDelegation(job: JobRow): Promise<void> {
     await this.#delegationHost.deliverParked(job);
+  }
+
+  /** jobs-runner `delegation_followup`: retry one pending follow-up outbox row. */
+  async deliverDelegationFollowup(job: JobRow): Promise<void> {
+    const payload = JSON.parse(job.payload_json) as { followupId?: unknown };
+    if (typeof payload.followupId !== 'string' || payload.followupId.length === 0) {
+      this.#deps.logger.warn({ jobId: job.id }, 'delegation_followup job with malformed payload');
+      return;
+    }
+    await this.#delegationHost.deliverFollowupById(payload.followupId);
   }
 
   /** Lifecycle: a conversation is being deleted — delegations on either side end. */

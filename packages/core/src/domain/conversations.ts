@@ -153,8 +153,11 @@ export function principalScopedBotConversationWhere(
   const a = alias;
   // 与 TS 侧 listForBot + accessibleByForBotRead 同口径：
   // - 参与关系：direct 只认 direct_bot_id；其它类型看 conversation_members；
-  // - 可访问性：direct owner / dm·project 在册 / card 所属项目在册 / bot_direct
-  //   的 pair_key 远程后缀（owner 非空也放行，与 TS 一致）或 owner / 委派来源；
+  // - 可访问性：direct owner / dm·project 在册 / card 所属项目在册 / bot_direct：
+  //   本地（非 `|remote:`）配对会话只按「本 Bot 参与」放行（团队多成员部署下
+  //   项目组发起的纯 message_bot 配对会话 owner 为空且没有委派行，否则参与
+  //   Bot 读不到自己的对话）；隐藏远端配对仍按 pair_key 远程后缀 / owner /
+  //   委派来源判定；
   // - pair_key 后缀用双方言可移植的 length + substr 写法（SQLite 的负起点 substr
   //   在 PostgreSQL 语义不同，不能用）。
   const sql = `(
@@ -193,6 +196,13 @@ export function principalScopedBotConversationWhere(
         ${a}.type = 'bot_direct'
         and (
           (
+            (
+              ${a}.pair_key is null
+              or ${a}.pair_key not like '%|remote:%'
+            )
+            and ${a}.owner_principal_id is null
+          )
+          or (
             ${a}.pair_key is not null
             and length(${a}.pair_key) >= length(?)
             and substr(${a}.pair_key, length(${a}.pair_key) - length(?) + 1) = ?
@@ -1073,6 +1083,14 @@ export class ConversationsService {
     if (await this.accessibleBy(conversationId, principalId, db)) return true;
     if (conversation.type !== 'bot_direct') return false;
     const pairKey = conversation.pairKey ?? '';
+    // 本地（非 `|remote:`）且 owner 为空的配对会话：只按「本 Bot 参与」放行
+    // （成员资格由调用方先校验：resolveBotReadableConversation / SQL 首半段）。
+    // 团队多成员部署下项目组发起的纯 message_bot 配对会话 owner_principal_id
+    // 为空且没有委派行，旧规则会让参与 Bot 读不到自己的对话；owner 非空的配对
+    // 会话仍走上面的 accessibleBy owner 隔离。
+    if (!pairKey.includes('|remote:') && (conversation.ownerPrincipalId ?? null) === null) {
+      return true;
+    }
     if (pairKey.endsWith(`|remote:local:${principalId}`)) return true;
     if ((conversation.ownerPrincipalId ?? null) === null) {
       const row = (await db

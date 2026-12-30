@@ -718,6 +718,40 @@ CREATE TRIGGER messages_touch_updated_at
       ],
     },
     {
+      name: 'delegation_followups',
+      columns: [
+        { name: 'id', type: 'text', primaryKey: true },
+        { name: 'delegation_id', type: 'text', notNull: true },
+        { name: 'bot_id', type: 'text', notNull: true },
+        { name: 'conversation_id', type: 'text', notNull: true },
+        { name: 'event', type: 'text', notNull: true },
+        { name: 'text', type: 'text', notNull: true },
+        {
+          name: 'status',
+          type: 'text',
+          notNull: true,
+          default: { kind: 'literal', value: 'pending' },
+          check: "status IN ('pending', 'delivered', 'failed')",
+        },
+        { name: 'attempts', type: 'int', notNull: true, default: { kind: 'literal', value: 0 } },
+        { name: 'next_attempt_at', type: 'timestampMs', notNull: true },
+        { name: 'last_error', type: 'text' },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+        { name: 'delivered_at', type: 'timestampMs' },
+      ],
+      indexes: [
+        {
+          name: 'delegation_followups_delegation_event',
+          columns: ['delegation_id', 'event'],
+          unique: true,
+        },
+        {
+          name: 'delegation_followups_due',
+          columns: ['status', 'next_attempt_at'],
+        },
+      ],
+    },
+    {
       name: 'egress_allows',
       columns: [
         { name: 'conversation_id', type: 'text', notNull: true },

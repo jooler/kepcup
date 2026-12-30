@@ -126,6 +126,13 @@
   });
 
   const exchangeConversationId = $derived(delegation?.exchangeConversationId ?? null);
+  // 正向跨实例委派没有本地交换会话：远端执行的审批投影按发起会话 id 同步到发起方，
+  // 详情里用同一发起会话 id 挂 ApprovalDock（与发起方对话共用同一行审批）。
+  const remoteOutboundFromConversationId = $derived(
+    delegation?.remoteDirection === 'outbound' && (delegation?.fromConversationId ?? '').length > 0
+      ? delegation.fromConversationId
+      : null,
+  );
   const detailView = $derived(
     detailViewState({
       hasDelegation: delegation !== null,
@@ -304,6 +311,8 @@
   <!-- 配对会话里产生的审批卡：与双方各自与用户的对话共用同一行、同一个 decide。 -->
   {#if exchangeConversationId !== null}
     <ApprovalDock conversationId={exchangeConversationId} />
+  {:else if remoteOutboundFromConversationId !== null}
+    <ApprovalDock conversationId={remoteOutboundFromConversationId} />
   {/if}
   <!-- 底部关闭按钮：交换会话不可发言（无 composer），关闭即退出详情层——
        原对话组件保活，从哪个 Bot 的对话打开就回到哪个。 -->

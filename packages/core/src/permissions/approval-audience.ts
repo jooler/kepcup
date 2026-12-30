@@ -217,10 +217,13 @@ export async function approvalAudienceProjectionOf(
     if (delegation === null) break;
     noteSourceFromDelegation(delegation);
     if (delegation.remoteDirection === 'inbound') {
-      // 反向入站委派：fromConversationId 是远端会话 id（不属于本地界面），
-      // 不加进可见受众，也不沿它继续上溯；只保留本地执行方 / 交换会话。
+      // 反向入站委派：fromConversationId 是远端（发起方实例）的会话 id，不属于本地
+      // 会话，不沿它继续上溯；但作为可见受众 id 保留，让同一份审批投影（审批事件
+      // 随团队/跨实例通道同步到对面）在**发起方**的对话里也能看到并处理该审批
+      // （2026-12-30 跨实例审批同步最小方案：非本地 id 不会命中本地其他会话）。
       if (delegation.toConversationId !== null) ids.add(delegation.toConversationId);
       if (delegation.exchangeConversationId !== null) ids.add(delegation.exchangeConversationId);
+      if (delegation.fromConversationId.length > 0) ids.add(delegation.fromConversationId);
       await notePairCandidate(delegation.toConversationId);
       await notePairCandidate(delegation.exchangeConversationId);
       break;

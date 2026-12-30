@@ -4477,8 +4477,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         widgets: (await widgetService.listForBot(botId)).length,
       }),
       publish: (event, payload) => events.emit(event as never, payload as never),
-      deliverEvent: async (botId, conversationId, event, text, opts) =>
-        orchestrator.deliverEventToBot(botId, conversationId, event, text, opts),
+      deliverEvent: async (botId, conversationId, event, text, opts) => {
+        await orchestrator.deliverEventToBot(botId, conversationId, event, text, opts);
+      },
     });
     handoverHost = handover;
     // Commitment linkage (docs/design/04-memory.md): a due-dated commitment

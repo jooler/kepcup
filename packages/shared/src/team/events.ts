@@ -1,6 +1,9 @@
 import { z } from 'zod';
-import { DELEGATION_TASK_MAX_CHARS } from '../constants.js';
-import { REMOTE_BOT_ID_MAX_CHARS, REMOTE_BOT_NAME_MAX_CHARS } from '../domain/team-directory.js';
+import {
+  REMOTE_BOT_ID_MAX_CHARS,
+  REMOTE_BOT_NAME_MAX_CHARS,
+  REMOTE_MESSAGE_MAX_CHARS,
+} from '../domain/team-directory.js';
 import { delegationIntentSchema, remoteDelegationStatusSchema } from '../domain/types.js';
 import { teamFriendRequestViewSchema, teamMemberStateSchema } from './domain.js';
 
@@ -141,7 +144,7 @@ export const teamEventSchemas = {
     targetBotId: z.string().min(1),
     fromBotId: z.string().min(1).max(REMOTE_BOT_ID_MAX_CHARS),
     fromBotName: z.string().min(1).max(REMOTE_BOT_NAME_MAX_CHARS),
-    message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
+    message: z.string().min(1).max(REMOTE_MESSAGE_MAX_CHARS),
   }),
 
   /**

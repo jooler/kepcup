@@ -3050,6 +3050,32 @@ describe('D157 回传：message_bot 回复自动回到 origin 对话唤醒发起
     expect(notice.text).toContain(userMsg.id);
   });
 
+  it('委派失败说明不截断：run.error 全文进委派行与失败通知（不再只留 200 字）', async () => {
+    const rig = await makeRig();
+    const result = await rig.host.delegate(rig.identity('run_a1'), {
+      botId: rig.b.id,
+      task: '会失败的委托',
+    });
+    expect(result.ok).toBe(true);
+    const row = (await rig.delegations.listActive())[0]!;
+    const longError = `错误堆栈开头：${'细节'.repeat(600)}：末尾关键原因`;
+    await rig.host.onRunSettled({
+      id: row.runId!,
+      loopType: 'turn',
+      status: 'failed',
+      error: longError,
+      botId: rig.b.id,
+      conversationId: row.exchangeConversationId,
+    } as unknown as Run);
+    const failed = await rig.delegations.getOrThrow(row.id);
+    expect(failed.status).toBe('failed');
+    expect(failed.errorText).toContain('末尾关键原因');
+    expect(failed.errorText!.length).toBeGreaterThan(1000);
+    const notice = rig.notified.find((entry) => entry.event === DELEGATION_FOLLOWUP_EVENT)!;
+    expect(notice.text).toContain('末尾关键原因');
+    expect(notice.text.length).toBeGreaterThan(1000);
+  });
+
   it('跨实例入站 message_bot 回复同样回传到发起方 origin 对话', async () => {
     const rig = await makeRig();
     const userMsg = await rig.messages.append({
@@ -3524,6 +3550,100 @@ describe('委派上下文问答对（Q=初始委托+中途追加，A=最终执�
       expect(queried).not.toContain('bot_remote_unregistered');
     } finally {
       rig.bots.get = originalGet;
+    }
+  });
+});
+
+describe('委派结果 follow-up outbox', () => {
+  it('结算失败通知被拒：outbox 留 pending + 排重试 job；重放成功后标 delivered', async () => {
+    const rig = await makeRig();
+    const result = await rig.host.delegate(rig.identity('run_a1'), {
+      botId: rig.b.id,
+      task: '会失败的委托',
+    });
+    expect(result.ok).toBe(true);
+    const row = (await rig.delegations.listActive())[0]!;
+    const original = rig.hostDeps.deliverEvent;
+    rig.hostDeps.deliverEvent = async () => false;
+    try {
+      await rig.host.onRunSettled({
+        id: row.runId!,
+        loopType: 'turn',
+        status: 'failed',
+        error: '模型不可用',
+        botId: rig.b.id,
+        conversationId: row.exchangeConversationId,
+      } as unknown as Run);
+    } finally {
+      rig.hostDeps.deliverEvent = original;
+    }
+    const failed = await rig.delegations.getOrThrow(row.id);
+    expect(failed.status).toBe('failed');
+    expect(rig.notified).toHaveLength(0);
+    const pending = await rig.delegations.listPendingFollowups();
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      delegationId: row.id,
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: DELEGATION_FOLLOWUP_EVENT,
+      attempts: 1,
+    });
+    expect(pending[0]!.text).toContain('委派结果通知');
+    const job = rig.db
+      .prepare(
+        "select payload_json from jobs where type = 'delegation_followup' and status = 'pending'",
+      )
+      .get() as { payload_json: string } | undefined;
+    expect(job).toBeDefined();
+    expect(JSON.parse(job!.payload_json)).toEqual({ followupId: pending[0]!.id });
+
+    // 到点重试（orchestrator 的 job 处理器调 deliverFollowupById）：投递成功 → delivered。
+    await rig.host.deliverFollowupById(pending[0]!.id);
+    expect(await rig.delegations.listPendingFollowups()).toHaveLength(0);
+    expect(rig.notified).toHaveLength(1);
+    expect(rig.notified[0]!.text).toContain('模型不可用');
+    expect(rig.notified[0]!.text.length).toBeGreaterThan(100);
+  });
+
+  it('启动恢复重放 pending outbox 行；重试达到上限后保留 pending 不再排 job', async () => {
+    const rig = await makeRig();
+    await rig.delegations.enqueueFollowup({
+      delegationId: 'dlg_restart',
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: DELEGATION_FOLLOWUP_EVENT,
+      text: '重启后应重放的通知',
+    });
+    await rig.host.recover();
+    expect(rig.notified.map((entry) => entry.text)).toContain('重启后应重放的通知');
+    expect(await rig.delegations.listPendingFollowups()).toHaveLength(0);
+
+    // 投递被拒 + 已达到自动重试上限：保留 pending（下次启动重放），不再排新 job。
+    const original = rig.hostDeps.deliverEvent;
+    rig.hostDeps.deliverEvent = async () => false;
+    try {
+      const row = await rig.delegations.enqueueFollowup({
+        delegationId: 'dlg_capped',
+        botId: rig.a.id,
+        conversationId: rig.aConv,
+        event: DELEGATION_FOLLOWUP_EVENT,
+        text: '反复失败的通知',
+      });
+      rig.db.prepare('update delegation_followups set attempts = 11 where id = ?').run(row.id);
+      await rig.host.deliverFollowupById(row.id);
+      const pending = (await rig.delegations.listPendingFollowups()).find(
+        (item) => item.id === row.id,
+      )!;
+      expect(pending.attempts).toBe(12);
+      const jobs = rig.db
+        .prepare(
+          "select count(*) as n from jobs where type = 'delegation_followup' and status = 'pending' and payload_json like ?",
+        )
+        .get(`%${row.id}%`) as { n: number };
+      expect(jobs.n).toBe(0);
+    } finally {
+      rig.hostDeps.deliverEvent = original;
     }
   });
 });

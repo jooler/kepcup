@@ -2800,6 +2800,9 @@ export const jobTypeSchema = z.enum([
   'memory_vec_rebuild',
   // D71: a cross-bot delegation parked until the target bot's quiet hours end.
   'delegation_delivery',
+  // 委派结果 follow-up outbox 的重试重放（去重键 delegation_followup:{followupId}）。
+  // 结算时同事务写入 outbox，投递失败（会话缺失 / 只读、Bot 非 active）按退避重试。
+  'delegation_followup',
   // W7 (D79): a watch alert (dedupe key watch:{id}:{seq}:{hash}) — the card +
   // the bot's wake are posted by the job, so a crash after the edge was
   // committed never loses the alert.
