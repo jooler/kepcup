@@ -9,7 +9,12 @@
   import ExtensionPending from './ExtensionPending.svelte';
   import ExtensionUpdates from './ExtensionUpdates.svelte';
   import PluginsSection from '../settings/PluginsSection.svelte';
-  import { EXTENSION_CENTER_TABS, extensionTabForKey, type ExtensionCenterTab } from './tabs';
+  import {
+    EXTENSION_CENTER_TABS,
+    extensionTabForKey,
+    isExtensionCenterRightGroupLead,
+    type ExtensionCenterTab,
+  } from './tabs';
   import { updatablePlugins } from './updates-view';
 
   /**
@@ -92,8 +97,10 @@
   data-testid="extension-center-tabs"
 >
   {#each EXTENSION_CENTER_TABS as item (item)}
-    <!-- 「设置」是管理动作、不是内容分组：ml-auto 推到行右端，与市场 / 已安装隔开
-         （DOM 顺序不变，方向键按 market → pending → installed → updates → local → settings 循环）。 -->
+    <!-- 「我的」「设置」是右侧管理组：组首（我的）加自适应左边距推到行右端，
+         「设置」紧跟其后成一组；组内不能两条都加，否则会平分左侧空隙而被撑开。
+         窄屏横向溢出（ml-auto 失效）时组首的 pl-4 保留与左侧内容的分隔。
+         （DOM 顺序不变，方向键按 market → pending → installed → updates → local → mine → settings 循环）。 -->
     <button
       type="button"
       role="tab"
@@ -102,7 +109,7 @@
       aria-controls={panelId(item)}
       tabindex={tab === item ? 0 : -1}
       class="-mb-px shrink-0 border-b-2 px-3 py-1.5 text-sm whitespace-nowrap transition-colors
-        {item === 'settings' ? 'ml-auto pl-4' : ''}
+        {isExtensionCenterRightGroupLead(item) ? 'ml-auto pl-4' : ''}
         {tab === item
         ? 'border-foreground font-medium text-foreground'
         : 'border-transparent text-muted-foreground hover:text-foreground'}"

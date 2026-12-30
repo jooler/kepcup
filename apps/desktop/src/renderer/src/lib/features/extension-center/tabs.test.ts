@@ -1,14 +1,19 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   EXTENSION_CENTER_INSTALLED_FILTERS,
+  EXTENSION_CENTER_RIGHT_GROUP_TABS,
   EXTENSION_CENTER_TABS,
   FILTER_COUNT_KEYS,
   extensionTabForKey,
+  isExtensionCenterRightGroupLead,
   pluginFocusContentView,
   pluginMatchesExtensionFilter,
   resolveExtensionCenterTarget,
   type PluginFilterFacts,
 } from './tabs';
+
+const BODY = readFileSync(new URL('./ExtensionCenterBody.svelte', import.meta.url), 'utf8');
 
 describe('extensionTabForKey', () => {
   it('lists the groups in display order', () => {
@@ -16,8 +21,9 @@ describe('extensionTabForKey', () => {
     // 「待安装」页签：下载完成、等待用户确认安装的市场插件；
     // 「更新」页签：有更新的已安装插件聚合页（紧跟已安装）；
     // 「本机技能」页签：~/.agents/skills 等的静态扫描结果；
-    // 「我的」页签（设计 72 §7）：位于「设置」左侧，本人插件投稿与管理；
-    // 「设置」页签：原设置「插件」分区并入扩展中心。
+    // 「我的」页签（设计 72 §7）：本人插件投稿与管理；
+    // 「设置」页签：原设置「插件」分区并入扩展中心；
+    // 两者视觉上同组靠右，但 DOM 顺序与键盘循环仍按本数组（… → mine → settings）。
     expect(EXTENSION_CENTER_TABS).toEqual([
       'market',
       'pending',
@@ -53,6 +59,31 @@ describe('extensionTabForKey', () => {
   it('ignores other keys', () => {
     expect(extensionTabForKey('market', 'Enter')).toBeNull();
     expect(extensionTabForKey('market', 'ArrowDown')).toBeNull();
+  });
+});
+
+describe('右侧管理组（我的 / 设置）', () => {
+  it('组尾两项相邻且顺序为 mine → settings，与前一项 local 不混组', () => {
+    expect(EXTENSION_CENTER_TABS.slice(-2)).toEqual(['mine', 'settings']);
+    expect(EXTENSION_CENTER_RIGHT_GROUP_TABS).toEqual(EXTENSION_CENTER_TABS.slice(-2));
+    expect(EXTENSION_CENTER_RIGHT_GROUP_TABS).toEqual(['mine', 'settings']);
+    expect(isExtensionCenterRightGroupLead('mine')).toBe(true);
+    expect(isExtensionCenterRightGroupLead('settings')).toBe(false);
+    expect(isExtensionCenterRightGroupLead('local')).toBe(false);
+  });
+
+  it('页签按钮只在组首加 ml-auto + pl-4，避免两条均分空隙把组内拉开', () => {
+    // 只看页签条里 role="tab" 的 <button> 片段：组件别处（非页签元素）出现 ml-auto 不应误报。
+    const tabButtons = (BODY.match(/<button\b[\s\S]*?<\/button>/g) ?? []).filter((tag) =>
+      tag.includes('role="tab"'),
+    );
+    expect(tabButtons).toHaveLength(1);
+    expect(tabButtons[0]).toContain(
+      "{isExtensionCenterRightGroupLead(item) ? 'ml-auto pl-4' : ''}",
+    );
+    // 页签按钮里只应出现一处 'ml-auto'（组首条件里）。
+    expect(tabButtons[0]!.match(/'ml-auto/g) ?? []).toHaveLength(1);
+    expect(BODY).not.toMatch(/item === 'settings' \?[^}]*ml-auto/);
   });
 });
 

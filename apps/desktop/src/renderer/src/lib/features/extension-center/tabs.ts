@@ -1,7 +1,7 @@
 import type { PluginSummary } from '@kepcup/shared';
 
 /**
- * 扩展中心（原技能市场）的分组：市场 / 待安装 / 已安装（插件）/ 更新 / 本机技能 / 设置。
+ * 扩展中心（原技能市场）的分组：市场 / 待安装 / 已安装（插件）/ 更新 / 本机技能 / 我的 / 设置。
  * 纯函数，便于单测；shell store、各入口（`openExtensionCenter(tab)`）与设置页共用。
  *
  * D105 P4 收敛：技能 / 连接 / MCP / 邮件由插件贡献、安装后自动确认类别
@@ -16,12 +16,15 @@ import type { PluginSummary } from '@kepcup/shared';
  * 全部更新 / 检查更新，有更新数量角标。页签紧跟「已安装」——从已安装（看全部）进到
  * 更新（看可更新项）最顺，也不打断市场 / 待安装的既有顺序。
  *
- * 「我的」页签（设计 72 §7 第 2 条）：位于「设置」左侧，展示本人投稿 / 已上架 / 被拒绝 /
- * 已下架插件（托管到期时间）、投稿入口、编辑、撤回投稿、自主下架、投稿新版本
- * （Connect 用户端点 Bearer）。
+ * 「我的」页签（设计 72 §7 第 2 条）：展示本人投稿 / 已上架 / 被拒绝 / 已下架插件
+ * （托管到期时间）、投稿入口、编辑、撤回投稿、自主下架、投稿新版本（Connect 用户
+ * 端点 Bearer）。
  *
  * 「设置」页签（设置并页后新增）：原设置「插件」分区（供应链与更新设置）并入
- * 扩展中心，作为最右侧的页签；旧设置深链 `plugins` 由 shell 改开本页签。
+ * 扩展中心；旧设置深链 `plugins` 由 shell 改开本页签。
+ *
+ * 「我的」「设置」在 tab 条上作为一组靠右端相邻展示（`EXTENSION_CENTER_RIGHT_GROUP_TABS`）；
+ * 它们在 DOM 与方向键循环里仍按本数组顺序（… → local → mine → settings）。
  */
 export type ExtensionCenterTab =
   'market' | 'pending' | 'installed' | 'updates' | 'local' | 'mine' | 'settings';
@@ -29,6 +32,21 @@ export type ExtensionCenterTab =
 // prettier-ignore
 // settings-ui-scan.ts parses the array below with a regex; keep it a single-line literal.
 export const EXTENSION_CENTER_TABS: readonly ExtensionCenterTab[] = ['market', 'pending', 'installed', 'updates', 'local', 'mine', 'settings'];
+
+/**
+ * 页签条右端的管理组（「我的」+「设置」）：视觉上靠右相邻成一组，与左侧内容分组隔开。
+ * 仅组首（`mine`）渲染时加 `ml-auto` 推到行右端；组尾（`settings`）紧跟其后。
+ * 两条都加 `ml-auto` 会平分左侧空隙，把组内间距也撑开，两者不再相邻。
+ */
+export const EXTENSION_CENTER_RIGHT_GROUP_TABS: readonly ExtensionCenterTab[] = [
+  'mine',
+  'settings',
+];
+
+/** 该页签是否为右侧管理组的组首（页签条里唯一加 `ml-auto` 的页签）。 */
+export function isExtensionCenterRightGroupLead(tab: ExtensionCenterTab): boolean {
+  return tab === EXTENSION_CENTER_RIGHT_GROUP_TABS[0];
+}
 
 /**
  * 插件贡献的五个内容 kind（市场类别 / 贡献计数以此为准）。`PluginMarketEntry.categories`
