@@ -16,6 +16,7 @@ describe('extensionTabForKey', () => {
     // 「待安装」页签：下载完成、等待用户确认安装的市场插件；
     // 「更新」页签：有更新的已安装插件聚合页（紧跟已安装）；
     // 「本机技能」页签：~/.agents/skills 等的静态扫描结果；
+    // 「我的」页签（设计 72 §7）：位于「设置」左侧，本人插件投稿与管理；
     // 「设置」页签：原设置「插件」分区并入扩展中心。
     expect(EXTENSION_CENTER_TABS).toEqual([
       'market',
@@ -23,6 +24,7 @@ describe('extensionTabForKey', () => {
       'installed',
       'updates',
       'local',
+      'mine',
       'settings',
     ]);
   });
@@ -32,9 +34,11 @@ describe('extensionTabForKey', () => {
     expect(extensionTabForKey('pending', 'ArrowRight')).toBe('installed');
     expect(extensionTabForKey('installed', 'ArrowRight')).toBe('updates');
     expect(extensionTabForKey('updates', 'ArrowRight')).toBe('local');
-    expect(extensionTabForKey('local', 'ArrowRight')).toBe('settings');
+    expect(extensionTabForKey('local', 'ArrowRight')).toBe('mine');
+    expect(extensionTabForKey('mine', 'ArrowRight')).toBe('settings');
     expect(extensionTabForKey('settings', 'ArrowRight')).toBe('market');
-    expect(extensionTabForKey('settings', 'ArrowLeft')).toBe('local');
+    expect(extensionTabForKey('settings', 'ArrowLeft')).toBe('mine');
+    expect(extensionTabForKey('mine', 'ArrowLeft')).toBe('local');
     expect(extensionTabForKey('local', 'ArrowLeft')).toBe('updates');
     expect(extensionTabForKey('updates', 'ArrowLeft')).toBe('installed');
     expect(extensionTabForKey('installed', 'ArrowLeft')).toBe('pending');

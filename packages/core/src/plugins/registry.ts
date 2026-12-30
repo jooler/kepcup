@@ -161,6 +161,8 @@ export interface PluginUpdateInput {
   id: string;
   /** Absent = the highest compatible version in the current market's index. */
   version?: string | undefined;
+  /** 加密插件包解锁密码（仅内存使用，不落盘）。 */
+  password?: string | undefined;
   sha256: string;
   userConfig: Record<string, Record<string, McpbUserConfigValue>>;
   /** Required when the update expands the permission set. */
@@ -174,6 +176,11 @@ interface ResolvedSource {
   stageSource: { kind: 'file' | 'folder'; path: string };
   /** Marketplace provenance; null for local sources. */
   marketplace: { entry: PluginIndexEntry; endpointId: string } | null;
+  /**
+   * 加密包解密出的明文临时文件清理（设计 72 §5.5：安装完成后清理明文临时文件）；
+   * 未加密 / 本地来源为 undefined。
+   */
+  cleanup?: (() => Promise<void>) | undefined;
 }
 
 interface InspectStagedResult {
@@ -721,12 +728,14 @@ export class PluginRegistry {
 
   async inspect(source: PluginSource): Promise<PluginInspectOutput> {
     const resolved = await this.#resolveSource(source);
-    const staged = await this.#deps.packager.stage(resolved.stageSource);
+    let staged: StagedPlugin | null = null;
     try {
+      staged = await this.#deps.packager.stage(resolved.stageSource);
       this.#assertMatchesMarketplaceEntry(staged, resolved.marketplace);
       return await this.#inspectStagedOutput(staged, resolved.marketplace, source.kind);
     } finally {
-      await this.#deps.packager.discard(staged);
+      if (staged !== null) await this.#deps.packager.discard(staged);
+      await resolved.cleanup?.();
     }
   }
 
@@ -785,10 +794,13 @@ export class PluginRegistry {
     if (sync.revocationOf(entry.id, entry.version) !== null) {
       throw new AppError('PLUGIN_INVALID', '该插件版本已被撤销，不能安装');
     }
-    const filePath = await sync.download(entry);
+    const downloaded = await sync.downloadPackage(entry, {
+      ...(source.password !== undefined ? { password: source.password } : {}),
+    });
     return {
-      stageSource: { kind: 'file', path: filePath },
+      stageSource: { kind: 'file', path: downloaded.filePath },
       marketplace: { entry, endpointId: await service.endpointId() },
+      cleanup: downloaded.cleanup,
     };
   }
 
@@ -874,6 +886,7 @@ export class PluginRegistry {
                 updateAvailable: (await this.#marketUpdateOf(row)) !== null,
               },
         revoked,
+        encrypted: chosen.encrypted === true,
       });
     }
     return entries;
@@ -914,8 +927,9 @@ export class PluginRegistry {
 
   async #installLocked(input: PluginInstallInput): Promise<PluginSummary> {
     const resolved = await this.#resolveSource(input.source);
-    const staged = await this.#deps.packager.stage(resolved.stageSource);
+    let staged: StagedPlugin | null = null;
     try {
+      staged = await this.#deps.packager.stage(resolved.stageSource);
       if (staged.packageSha256 !== input.sha256) {
         throw new AppError('PLUGIN_INVALID', '包与确认时不一致，请重新选择');
       }
@@ -1043,7 +1057,8 @@ export class PluginRegistry {
       this.#deps.events.emit('plugins.changed', { ids: [id] });
       return this.#summaryOf((await this.#deps.store.get(id))!);
     } finally {
-      await this.#deps.packager.discard(staged);
+      if (staged !== null) await this.#deps.packager.discard(staged);
+      await resolved.cleanup?.();
     }
   }
 
@@ -1071,12 +1086,15 @@ export class PluginRegistry {
       kind: 'marketplace',
       id: input.id,
       ...(input.version !== undefined ? { version: input.version } : {}),
+      ...(input.password !== undefined ? { password: input.password } : {}),
     });
-    const staged = await this.#deps.packager.stage(resolved.stageSource);
+    let staged: StagedPlugin | null = null;
     try {
+      staged = await this.#deps.packager.stage(resolved.stageSource);
       return await this.#performUpdate(row, staged, resolved, input);
     } finally {
-      await this.#deps.packager.discard(staged);
+      if (staged !== null) await this.#deps.packager.discard(staged);
+      await resolved.cleanup?.();
     }
   }
 

@@ -133,15 +133,50 @@ describe('official endpoint', () => {
     expect(await service.status()).toMatchObject({ state: 'stale', endpoint: 'official' });
   });
 
-  it('is disabled with no_keys when the official key list is empty', async () => {
+  it('stays enabled with no signing keys (Connect direct index, design 72 §2.2)', async () => {
     const h = harness();
     const service = h.make({ officialKeys: [] });
-    expect(await service.current()).toBeNull();
+    const sync = await service.current();
+    expect(sync).not.toBeNull();
+    expect(sync!.unsigned).toBe(true);
     expect(await service.status()).toMatchObject({
-      state: 'disabled',
-      disabledReason: 'no_keys',
+      state: 'stale',
+      disabledReason: null,
       endpoint: 'official',
     });
+  });
+
+  it('accepts a direct index without index.json.sig and resolves relative downloadUrl', async () => {
+    const h = harness();
+    const server = memoryMarketFetch(new Map());
+    const fixture = await buildPluginFixture({ dir: mkdtempSync(path.join(tmpdir(), 'svc-pkg-')) });
+    dirs.push(path.dirname(fixture.path));
+    const base = 'https://official.example.com/plugins/v1';
+    const entry = {
+      ...pluginIndexEntryFor(fixture),
+      id: 'io.a/direct',
+      encrypted: true,
+      downloadUrl: '/api/v1/plugins/io.a%2Fdirect/versions/1.0.0/package',
+    };
+    const body = {
+      version: 1,
+      generatedAt: NOW,
+      keyId: 'connect-direct',
+      entries: [entry],
+      revoked: [],
+    };
+    server.publish(`${base}/index.json`, Buffer.from(JSON.stringify(body)));
+    h.servers.set(base, server);
+    const service = h.make();
+    const sync = (await service.current())!;
+    expect((await sync.sync()).state).toBe('ok');
+    expect(sync.entries()).toHaveLength(1);
+    expect(sync.entries()[0]!.encrypted).toBe(true);
+    expect(sync.entries()[0]!.downloadUrl).toBe(
+      'https://official.example.com/api/v1/plugins/io.a%2Fdirect/versions/1.0.0/package',
+    );
+    // The signature file is never requested for the official endpoint.
+    expect(server.requests.includes(`${base}/index.json.sig`)).toBe(false);
   });
 });
 
@@ -254,6 +289,6 @@ describe('endpointId normalization', () => {
     const h = harness();
     const service = h.make({ officialBaseUrl: PLUGIN_INDEX_BASE_URL, officialKeys: [] });
     expect(await service.endpointId()).toBe(PLUGIN_INDEX_BASE_URL);
-    expect((await service.status()).disabledReason).toBe('no_keys');
+    expect((await service.status()).disabledReason).toBeNull();
   });
 });

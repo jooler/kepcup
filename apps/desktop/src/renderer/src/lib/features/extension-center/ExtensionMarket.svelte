@@ -1,9 +1,11 @@
 <script lang="ts">
-  import type { PluginMarketEntry } from '@kepcup/shared';
+  import type { PluginMarketDetail, PluginMarketEntry } from '@kepcup/shared';
   import { ChevronRight } from '@lucide/svelte';
   import { errorText, i18n, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
+  import { core } from '$lib/rpc/client.svelte';
   import { shell } from '$lib/stores/shell.svelte';
+  import Markdown from '../chats/Markdown.svelte';
   import { plugins } from '../plugins/plugins.svelte';
   import PluginIcon from '../plugins/PluginIcon.svelte';
   import PluginInstallDialog from '../plugins/PluginInstallDialog.svelte';
@@ -40,14 +42,19 @@
    *   顶部还有「全部插件」总入口与类别 chip。
    * - 类别页展示该类别全部插件；「全部插件」可见所有条目；搜索独立成视图。
    * - 详情页（应用内视图，非弹窗）展示图标、名称、tier、作者、类别、描述 / 能力摘要
-   *   与元数据（版本、更新时间、大小、来源、ID、兼容性、安装状态、撤销状态）。只展示
-   *   市场索引真实存在的字段，不编造评分 / 下载量 / 评论 / 隐私声明；不实现评论。
+   *   与元数据（版本、更新时间、大小、来源、ID、兼容性、安装状态、撤销状态）。设计
+   *   72 起：市场卡片不再直接安装，安装 / 更新统一在详情页操作；详情页经
+   *   `plugins.marketplace.detail` 展示 README markdown（现有 Markdown 管线渲染）与
+   *   截图媒体（服务端返回带临时令牌的 URL，直接加载）。
+   * - 加密插件（`entry.encrypted`）：详情页显示解锁密码输入框，输入 8–128 字节密码
+   *   后点安装 / 更新；core 先 unlock 拿短时效下载地址，再下载容器、worker 解密、
+   *   走现有 .kepcup 校验与安装（设计 72 §5）。
    * - 认证 / 社区区分保留：默认只列认证插件，顶部「显示社区插件」展开后才包含社区
    *   条目（首页 / 类别 / 全部 / 搜索同口径）；条目 tier 徽标恒显示。
    *
-   * 市场未启用（没有内置公钥 / 自建市场缺公钥）时只显示状态横幅，不发任何请求；
-   * 卡片图标来自签名索引内联的 `summary.icon`（不发起远程图片请求），索引 / 包里没有
-   * 可用图标时回落宿主默认图标；详情页 README 仍不拉取（设计 51 §6.1）。
+   * 市场未启用（自建市场缺公钥）时只显示状态横幅，不发任何请求；卡片图标来自索引
+   * 内联的 `summary.icon`（不发起远程图片请求），索引 / 包里没有可用图标时回落宿主
+   * 默认图标。
    *
    * `bleed`：宽屏设置页里滚动区铺满整行（滚动条贴应用右缘），留白由滚动容器的
    * 内边距提供；窄屏由外层容器给留白，默认 false。
@@ -66,10 +73,17 @@
   let query = $state('');
   let showCommunity = $state(false);
   let installOpen = $state(false);
-  let target = $state<{ id: string; version?: string } | undefined>(undefined);
+  let target = $state<
+    { id: string; version?: string; encrypted?: boolean; password?: string } | undefined
+  >(undefined);
   /** 详情页描述是否展开（切换到别的视图时复位）。 */
   let expanded = $state(false);
   let scroller = $state<HTMLDivElement | null>(null);
+  /** 详情接口（README / 截图 / 版本）；null = 无详情或加载失败，退回索引字段。 */
+  let detailInfo = $state<PluginMarketDetail | null>(null);
+  let detailLoading = $state(false);
+  /** 加密插件的解锁密码（仅内存，切换详情 / 关闭市场即清空）。 */
+  let unlockPassword = $state('');
 
   const status = $derived(plugins.marketStatus);
   const current = $derived(nav.current);
@@ -90,6 +104,33 @@
       ? (plugins.market.find((entry) => entry.id === current.pluginId) ?? null)
       : null,
   );
+  const detailPluginId = $derived(current.kind === 'detail' ? current.pluginId : null);
+  const unlockPasswordValid = $derived.by(() => {
+    const bytes = new TextEncoder().encode(unlockPassword).length;
+    return bytes >= 8 && bytes <= 128;
+  });
+
+  $effect(() => {
+    const id = detailPluginId;
+    detailInfo = null;
+    unlockPassword = '';
+    if (id === null) return;
+    void loadDetail(id);
+  });
+
+  async function loadDetail(id: string): Promise<void> {
+    detailLoading = true;
+    try {
+      const result = (await core.call('plugins.marketplace.detail', { id })) as {
+        detail: PluginMarketDetail | null;
+      };
+      if (detailPluginId === id) detailInfo = result.detail;
+    } catch {
+      if (detailPluginId === id) detailInfo = null;
+    } finally {
+      if (detailPluginId === id) detailLoading = false;
+    }
+  }
   const categoryViewKey = $derived(current.kind === 'category' ? current.category : null);
   const searchViewQuery = $derived(current.kind === 'search' ? current.query : '');
 
@@ -227,8 +268,31 @@
   }
 
   function openInstall(entry: PluginMarketEntry): void {
-    target = { id: entry.id, version: entry.version };
+    target = {
+      id: entry.id,
+      version: entry.version,
+      encrypted: entry.encrypted,
+      ...(entry.encrypted ? { password: unlockPassword } : {}),
+    };
     installOpen = true;
+  }
+
+  function detailActionDisabled(entry: PluginMarketEntry): boolean {
+    if (!canAct(entry)) return true;
+    if (entry.encrypted && !unlockPasswordValid) return true;
+    return false;
+  }
+
+  function detailActionLabel(entry: PluginMarketEntry): string {
+    if (entry.installed === null) {
+      return entry.encrypted
+        ? t('plugins.market.detail.unlockInstall')
+        : t('plugins.market.install');
+    }
+    if (entry.installed.updateAvailable) {
+      return t('plugins.market.updateTo', { version: entry.version });
+    }
+    return t('plugins.market.installed', { version: entry.installed.version });
   }
 
   function manageInInstalled(): void {
@@ -543,6 +607,9 @@
             <Badge variant={entry.tier === 'verified' ? 'secondary' : 'outline'}>
               {t(`plugins.tier.${entry.tier}`)}
             </Badge>
+            {#if entry.encrypted}
+              <Badge variant="outline">{t('plugins.market.encryptedBadge')}</Badge>
+            {/if}
             <span class="shrink-0">v{entry.version}</span>
             {#if entry.author !== null && entry.author.length > 0}
               <span class="min-w-0 truncate">{entry.author}</span>
@@ -585,17 +652,19 @@
         {#each categoryKeysOf(entry) as category (category)}
           <Badge variant="outline" class="text-[11px]">{categoryLabel(category)}</Badge>
         {/each}
+        {#if entry.encrypted}
+          <Badge
+            variant="outline"
+            class="text-[11px]"
+            data-testid={`plugins-market-encrypted-${entry.id}`}
+          >
+            {t('plugins.market.encryptedBadge')}
+          </Badge>
+        {/if}
       </div>
-      <Button
-        size="sm"
-        variant={entry.installed === null ? 'secondary' : 'ghost'}
-        class="shrink-0"
-        disabled={!canAct(entry)}
-        onclick={() => openInstall(entry)}
-        data-testid={actionTestId(entry)}
-      >
-        {actionLabel(entry)}
-      </Button>
+      {#if entry.installed !== null}
+        <span class="shrink-0 text-xs text-muted-foreground">{actionLabel(entry)}</span>
+      {/if}
     </div>
   </div>
 {/snippet}
@@ -639,11 +708,11 @@
       <div class="ml-auto flex shrink-0 flex-col items-end gap-1.5">
         <Button
           class="h-12 min-w-48 rounded-full bg-foreground px-8 text-base font-semibold text-background hover:bg-foreground/90 disabled:opacity-50"
-          disabled={!canAct(entry)}
+          disabled={detailActionDisabled(entry)}
           onclick={() => openInstall(entry)}
           data-testid={actionTestId(entry)}
         >
-          {actionLabel(entry)}
+          {detailActionLabel(entry)}
         </Button>
         {#if entry.installed !== null}
           <Button
@@ -658,6 +727,33 @@
         {/if}
       </div>
     </header>
+
+    {#if entry.encrypted}
+      <section
+        class="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3"
+        data-testid={`plugins-market-unlock-${entry.id}`}
+      >
+        <p class="text-xs text-amber-700 dark:text-amber-400">
+          {t('plugins.market.detail.encrypted')}
+        </p>
+        <div class="flex max-w-md flex-col gap-1.5">
+          <label class="text-xs font-medium" for="plugins-market-unlock-password">
+            {t('plugins.market.detail.password')}
+          </label>
+          <Input
+            id="plugins-market-unlock-password"
+            type="password"
+            class="h-9"
+            bind:value={unlockPassword}
+            placeholder={t('plugins.market.detail.passwordPlaceholder')}
+            data-testid="plugins-market-unlock-password"
+          />
+          {#if unlockPassword.length > 0 && !unlockPasswordValid}
+            <p class="text-xs text-destructive">{t('plugins.market.detail.passwordRequired')}</p>
+          {/if}
+        </div>
+      </section>
+    {/if}
 
     {#if !entry.compatible}
       <p
@@ -701,6 +797,58 @@
             </div>
           {/if}
         </div>
+        {#if detailLoading}
+          <p class="text-xs text-muted-foreground" data-testid="plugins-market-detail-loading">
+            {t('plugins.market.detail.detailLoading')}
+          </p>
+        {/if}
+        {#if detailInfo !== null}
+          {#if detailInfo.media.some((item) => item.kind === 'screenshot')}
+            <h2 class="text-sm font-semibold">{t('plugins.market.detail.screenshots')}</h2>
+            <div class="flex flex-wrap gap-2" data-testid="plugins-market-detail-media">
+              {#each detailInfo.media.filter((item) => item.kind === 'screenshot') as shot (shot.key)}
+                <img
+                  src={shot.url}
+                  alt={shot.key}
+                  class="max-h-64 max-w-full rounded-lg border object-contain"
+                  loading="lazy"
+                  width={shot.width ?? undefined}
+                  height={shot.height ?? undefined}
+                />
+              {/each}
+            </div>
+          {/if}
+          <h2 class="text-sm font-semibold">{t('plugins.market.detail.readme')}</h2>
+          <div
+            class="min-w-0 rounded-lg border bg-card p-4 text-sm break-words"
+            data-testid="plugins-market-detail-readme"
+          >
+            {#if detailInfo.readmeMarkdown.trim().length > 0}
+              <Markdown content={detailInfo.readmeMarkdown} tableFullscreen="app" />
+            {:else}
+              <p class="text-muted-foreground">{t('plugins.market.detail.noReadme')}</p>
+            {/if}
+          </div>
+          {#if detailInfo.versions.length > 0}
+            <h2 class="text-sm font-semibold">{t('plugins.market.detail.versions')}</h2>
+            <ul class="flex flex-col gap-1.5 rounded-lg border bg-card p-3 text-xs">
+              {#each detailInfo.versions as version (version.version)}
+                <li class="flex flex-wrap items-baseline gap-2">
+                  <span class="font-medium">v{version.version}</span>
+                  {#if version.encrypted}
+                    <Badge variant="outline">{t('plugins.market.encryptedBadge')}</Badge>
+                  {/if}
+                  <span class="text-muted-foreground">
+                    {formatDate(version.publishedAt)}
+                  </span>
+                  {#if version.releaseNotes}
+                    <span class="text-muted-foreground">{version.releaseNotes}</span>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        {/if}
       </section>
 
       <aside class="flex min-w-0 flex-col gap-2" data-testid="plugins-market-detail-meta">

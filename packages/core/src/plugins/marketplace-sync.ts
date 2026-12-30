@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -12,6 +13,10 @@ import {
   PLUGIN_INDEX_STALE_AFTER_MS,
   PLUGIN_INDEX_SYNC_INTERVAL_MS,
   PLUGIN_INDEX_SYNC_JITTER_RATIO,
+  PLUGIN_CONTAINER_MAX_OVERHEAD_BYTES,
+  PLUGIN_CONTAINER_HEADER_SIZE,
+  PLUGIN_CONTAINER_TAG_SIZE,
+  PLUGIN_CONTAINER_DEFAULT_CHUNK_SIZE,
   pluginIndexEntrySchema,
   pluginIndexSchema,
   type PluginIndexEntry,
@@ -28,6 +33,7 @@ import { compareConnectorVersions } from '../apps/connector-utils.js';
 import { isSafeDirectoryRemoteUrl } from '@kepcup/shared';
 import { satisfiesRange } from '../apps/mcpb/manifest.js';
 import type { IndexFetch } from '../infra/signed-index.js';
+import { decryptContainerFile } from './container-decrypt.js';
 
 /** 签名索引抓取函数形态（`infra/signed-index.ts` 的 `IndexFetch` 别名）。 */
 export type DirectoryFetch = IndexFetch;
@@ -53,6 +59,8 @@ const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 const CLEANUP_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 /** 下载进度事件的节流间隔（首块与收尾块必发，中间按时钟间隔发）。 */
 const PROGRESS_EMIT_INTERVAL_MS = 150;
+const DETAIL_TIMEOUT_MS = 20_000;
+const UNLOCK_TIMEOUT_MS = 30_000;
 
 export interface MarketplaceSyncEvents {
   emit(name: 'plugins.marketplace.updated', payload: { generatedAt: number | null }): void;
@@ -69,6 +77,11 @@ export interface MarketplaceSyncDeps {
   keys: readonly IndexPublicKey[];
   /** `custom` 端点的条目 tier 一律封顶 `community`（设计 51 §6.1，Q5）。 */
   endpoint: 'official' | 'custom';
+  /**
+   * 设计 72 §2.2：官方端点由 Connect 直接下发索引，跳过 `index.json.sig` 与 Ed25519
+   * 验签（`generatedAt` 棘轮保留）；自定义端点缺省仍走签名索引。
+   */
+  unsigned?: boolean;
   /** 索引 / 签名文件的拉取（SSRF 安全）。 */
   fetch: DirectoryFetch;
   /** 包下载用（体积上限更大）；缺省复用 `fetch`。 */
@@ -115,6 +128,8 @@ function incompatibleOf(
 export class MarketplaceSync {
   readonly endpoint: 'official' | 'custom';
   readonly baseUrl: string;
+  /** 直连（不验签）索引模式（官方 Connect 市场）。 */
+  readonly unsigned: boolean;
   readonly #deps: MarketplaceSyncDeps;
   readonly #inner: SignedIndexSync<PluginIndex>;
   readonly #downloadFetch: DirectoryFetch;
@@ -130,11 +145,13 @@ export class MarketplaceSync {
   constructor(deps: MarketplaceSyncDeps) {
     this.#deps = deps;
     this.endpoint = deps.endpoint;
+    this.unsigned = deps.unsigned === true;
     this.baseUrl = deps.baseUrl.replace(/\/+$/, '');
     this.#downloadFetch = deps.downloadFetch ?? deps.fetch;
     this.#inner = new SignedIndexSync({
       dir: deps.dir,
       keys: deps.keys,
+      ...(this.unsigned ? { unsigned: true } : {}),
       fetch: deps.fetch,
       clock: deps.clock,
       logger: deps.logger,
@@ -193,6 +210,7 @@ export class MarketplaceSync {
    * 普通构建里这个分支恒不生效。
    */
   #parseEntry(raw: unknown, position: number): PluginIndexEntry | null {
+    raw = this.#normalizeRawEntry(raw);
     const result = pluginIndexEntrySchema.safeParse(raw);
     if (result.success) return result.data;
     const loopbackUrl = this.#testLoopbackDownloadUrl(raw);
@@ -215,6 +233,22 @@ export class MarketplaceSync {
       return null;
     }
     return { ...relaxed.data, downloadUrl: loopbackUrl };
+  }
+
+  /**
+   * Connect 下发的 `downloadUrl` 可以是同源根相对路径（`/api/v1/plugins/…/package`，
+   * 设计 72 §2.2 第 5 条）：按索引端点 origin 解析成绝对 URL 后再过 schema / 下载守卫。
+   */
+  #normalizeRawEntry(raw: unknown): unknown {
+    if (raw === null || typeof raw !== 'object') return raw;
+    const record = raw as Record<string, unknown>;
+    const url = record['downloadUrl'];
+    if (typeof url !== 'string' || !url.startsWith('/') || url.startsWith('//')) return raw;
+    try {
+      return { ...record, downloadUrl: new URL(url, this.baseUrl).toString() };
+    } catch {
+      return raw;
+    }
   }
 
   /** The raw entry's downloadUrl when it is an http URL on a test-seam loopback host. */
@@ -388,8 +422,14 @@ export class MarketplaceSync {
     }
   }
 
-  /** 下载索引条目指向的包到内容寻址缓存，返回 `.kepcup` 的绝对路径。 */
+  /**
+   * 下载索引条目指向的包到内容寻址缓存，返回 `.kepcup` 的绝对路径（仅未加密包）。
+   * 加密包需带密码走 `downloadPackage()`（先 unlock，再下载容器并解密成临时明文）。
+   */
   download(entry: PluginIndexEntry): Promise<string> {
+    if (entry.encrypted) {
+      return Promise.reject(new AppError('PLUGIN_INVALID', '加密插件需要先输入密码解锁下载'));
+    }
     if (!this.#downloadUrlAllowed(entry.downloadUrl)) {
       return Promise.reject(
         new AppError('PLUGIN_INVALID', `包下载地址不安全：${entry.downloadUrl}`),
@@ -402,6 +442,234 @@ export class MarketplaceSync {
     });
     this.#downloads.set(entry.sha256, promise);
     return promise;
+  }
+
+  /**
+   * 安装 / 检视统一入口（设计 72 §5.5）：返回可交给 packager 的 `.kepcup` 路径与
+   * 清理函数。未加密包命中内容寻址缓存（cleanup 为空操作）；加密包走
+   * unlock → 下载容器 → worker 解密 → 校验明文 sha256，明文不落长期缓存，
+   * 调用方在 stage / install / update 结束后必须调用 `cleanup()` 删除明文临时文件。
+   */
+  async downloadPackage(
+    entry: PluginIndexEntry,
+    options: { password?: string } = {},
+  ): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
+    if (!entry.encrypted) {
+      const filePath = await this.download(entry);
+      return { filePath, cleanup: async () => undefined };
+    }
+    return this.#downloadEncrypted(entry, options.password ?? '');
+  }
+
+  /** 加密包解锁并下载（不缓存明文与容器，失败不留下半成品）。 */
+  async #downloadEncrypted(
+    entry: PluginIndexEntry,
+    password: string,
+  ): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
+    if (password.length === 0) {
+      throw new AppError('PLUGIN_INVALID', '加密插件需要先输入密码解锁下载');
+    }
+    if (!this.#downloadUrlAllowed(entry.downloadUrl)) {
+      throw new AppError('PLUGIN_INVALID', `包下载地址不安全：${entry.downloadUrl}`);
+    }
+    const unlockedUrl = await this.#unlock(entry, password);
+    await mkdir(this.#deps.packagesDir, { recursive: true, mode: 0o700 });
+    const containerPath = path.join(
+      this.#deps.packagesDir,
+      `.tmp-${randomBytes(8).toString('hex')}.enc`,
+    );
+    const plainPath = path.join(
+      this.#deps.packagesDir,
+      `.tmp-${randomBytes(8).toString('hex')}.kepcup`,
+    );
+    let plainCreated = false;
+    try {
+      await this.#downloadContainerTo(containerPath, entry, unlockedUrl);
+      await decryptContainerFile(containerPath, plainPath, password);
+      plainCreated = true;
+      await this.#verifyDecryptedPackage(plainPath, entry);
+      return {
+        filePath: plainPath,
+        cleanup: async () => {
+          await rm(plainPath, { force: true });
+        },
+      };
+    } catch (error) {
+      if (plainCreated) await rm(plainPath, { force: true });
+      throw error;
+    } finally {
+      await rm(containerPath, { force: true });
+    }
+  }
+
+  /** POST 解锁端点：`{password}` → `{url, token, expiresAt}`；错误按契约映射成可读文案。 */
+  async #unlock(entry: PluginIndexEntry, password: string): Promise<string> {
+    let unlockUrl: URL;
+    try {
+      const packageUrl = new URL(entry.downloadUrl);
+      if (!packageUrl.pathname.endsWith('/package')) {
+        throw new Error('not a package endpoint');
+      }
+      unlockUrl = new URL(packageUrl.toString());
+      unlockUrl.pathname = `${packageUrl.pathname.slice(0, -'/package'.length)}/unlock`;
+      unlockUrl.search = '';
+      unlockUrl.hash = '';
+    } catch {
+      throw new AppError('PLUGIN_INVALID', '加密插件包的下载地址不支持解锁');
+    }
+    if (!this.#downloadUrlAllowed(unlockUrl.toString())) {
+      throw new AppError('PLUGIN_INVALID', `解锁地址不安全：${unlockUrl.toString()}`);
+    }
+    let response: Response;
+    try {
+      const post = this.#deps.fetch as unknown as (
+        input: string,
+        init?: RequestInit,
+      ) => Promise<Response>;
+      response = await post(unlockUrl.toString(), {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify({ password }),
+        signal: AbortSignal.timeout(UNLOCK_TIMEOUT_MS),
+      });
+    } catch (error) {
+      throw new AppError(
+        'PLUGIN_INVALID',
+        `解锁请求失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (!response.ok) {
+      let code = '';
+      let message = '';
+      try {
+        const payload = (await response.json()) as { error?: { code?: string; message?: string } };
+        code = payload.error?.code ?? '';
+        message = payload.error?.message ?? '';
+      } catch {
+        // 非 JSON 错误体：按状态码兜底。
+      }
+      throw new AppError('PLUGIN_INVALID', unlockErrorMessage(response.status, code, message));
+    }
+    let payload: { url?: unknown; token?: unknown; expiresAt?: unknown };
+    try {
+      payload = (await response.json()) as typeof payload;
+    } catch {
+      throw new AppError('PLUGIN_INVALID', '解锁响应格式错误');
+    }
+    if (typeof payload.url !== 'string' || payload.url.length === 0) {
+      throw new AppError('PLUGIN_INVALID', '解锁响应缺少下载地址');
+    }
+    let resolved: string;
+    try {
+      resolved = new URL(payload.url, unlockUrl).toString();
+    } catch {
+      throw new AppError('PLUGIN_INVALID', '解锁响应下载地址不合法');
+    }
+    if (!this.#downloadUrlAllowed(resolved)) {
+      throw new AppError('PLUGIN_INVALID', `解锁下载地址不安全：${resolved}`);
+    }
+    return resolved;
+  }
+
+  /** 下载密文容器到临时文件（大小上限 = 索引声明大小 + 容器最大额外字节）。 */
+  async #downloadContainerTo(tmp: string, entry: PluginIndexEntry, url: string): Promise<void> {
+    const response = await this.#downloadFetch(url, {
+      headers: { accept: 'application/octet-stream, */*' },
+      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new AppError('PLUGIN_INVALID', `密文包下载失败：HTTP ${response.status}`);
+    }
+    const maxBytes = entry.size + PLUGIN_CONTAINER_MAX_OVERHEAD_BYTES;
+    const declared = Number(response.headers.get('content-length') ?? '0');
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new AppError('PLUGIN_INVALID', '密文包体积超过上限');
+    }
+    if (response.body === null) {
+      throw new AppError('PLUGIN_INVALID', '密文包下载失败：响应没有内容');
+    }
+    const chunkCount = Math.max(1, Math.ceil(entry.size / PLUGIN_CONTAINER_DEFAULT_CHUNK_SIZE));
+    const expectedTotal =
+      PLUGIN_CONTAINER_HEADER_SIZE + entry.size + chunkCount * PLUGIN_CONTAINER_TAG_SIZE;
+    const hash = createHash('sha256');
+    let size = 0;
+    let lastProgressAt = 0;
+    const emitProgress = (): void => {
+      const now = this.#deps.clock.now();
+      if (size < expectedTotal && now - lastProgressAt < PROGRESS_EMIT_INTERVAL_MS) return;
+      lastProgressAt = now;
+      this.#deps.events.emit('plugins.package.progress', {
+        id: entry.id,
+        version: entry.version,
+        sha256: entry.sha256,
+        received: Math.min(size, expectedTotal),
+        total: expectedTotal,
+      });
+    };
+    const out = await open(tmp, 'wx', 0o600);
+    try {
+      const reader = response.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new AppError('PLUGIN_INVALID', '密文包体积超过上限');
+        }
+        hash.update(value);
+        await out.write(value);
+        emitProgress();
+      }
+    } catch (error) {
+      await out.close();
+      throw error;
+    }
+    await out.close();
+  }
+
+  /** 解密后的明文必须与索引声明完全一致（大小 + sha256）。 */
+  async #verifyDecryptedPackage(plainPath: string, entry: PluginIndexEntry): Promise<void> {
+    const info = await stat(plainPath);
+    if (info.size !== entry.size) {
+      throw new AppError('PLUGIN_INVALID', '解密后的插件包大小与索引不符');
+    }
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(plainPath)) hash.update(chunk as Buffer);
+    if (hash.digest('hex') !== entry.sha256) {
+      throw new AppError('PLUGIN_INVALID', '解密后的插件包内容与索引的 sha256 不符');
+    }
+  }
+
+  /** 官方 Connect 市场插件详情（README / 媒体 / 版本）；自建 / 静态市场返回 null。 */
+  async fetchDetailRaw(id: string): Promise<unknown | null> {
+    if (!this.unsigned) return null;
+    // Connect 侧路由用 `PathEscape(pluginId)`（`/` 编码为 `%2F`），客户端同法编码。
+    const url = `${this.baseUrl}/${encodeURIComponent(id)}`;
+    let response: Response;
+    try {
+      response = await this.#deps.fetch(url, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(DETAIL_TIMEOUT_MS),
+      });
+    } catch (error) {
+      this.#deps.logger.warn(
+        { id, error: error instanceof Error ? error.message : String(error) },
+        'plugin detail fetch failed',
+      );
+      return null;
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    try {
+      return (await response.json()) as unknown;
+    } catch {
+      return null;
+    }
   }
 
   async #downloadLocked(entry: PluginIndexEntry): Promise<string> {
@@ -523,5 +791,23 @@ export class MarketplaceSync {
         );
       }
     }
+  }
+}
+
+/** 解锁端点错误码（设计 72 §3.1 / §9）→ 用户可读文案。 */
+function unlockErrorMessage(status: number, code: string, message: string): string {
+  switch (code) {
+    case 'PLUGIN_PASSWORD_INVALID':
+      return '解锁密码错误';
+    case 'PLUGIN_HOSTING_REQUIRED':
+      return '插件作者尚未购买或已过期托管年费，暂无法解锁下载';
+    case 'PLUGIN_RATE_LIMITED':
+      return '解锁请求过于频繁，请稍后再试';
+    case 'PLUGIN_NOT_FOUND':
+      return '插件不存在或未上架';
+    case 'PLUGIN_VERSION_NOT_FOUND':
+      return '该插件版本不存在';
+    default:
+      return `解锁失败（HTTP ${status}${code.length > 0 ? ` ${code}` : ''}）${message.length > 0 ? `：${message}` : ''}`;
   }
 }

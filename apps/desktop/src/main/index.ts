@@ -77,6 +77,7 @@ import {
   writeConnectAccountState,
 } from './connect-account';
 import { ConnectRealtime } from './connect-realtime';
+import { ConnectPluginMarket } from './connect-plugin-market';
 import { TeamCacheService } from './team-cache/service';
 import { openTeamSocket } from './team-bridge';
 import { installProductionAppMenu } from './devtools';
@@ -721,6 +722,22 @@ function bootstrap(): void {
     },
   });
   connectAccountHost.registerIpc((channel, handler) => {
+    ipcMain.handle(channel, handler);
+  });
+
+  // 扩展中心「我的」tab：Connect 插件投稿 / 管理端点（Bearer 复用 ConnectAccount 令牌，
+  // token 仍只在主进程；投稿直传在主进程流式计算 sha256 并 PUT OSS）。
+  const connectPluginMarketHost = new ConnectPluginMarket({
+    fetch,
+    apiBaseUrl: () => connectAccountHost.mainProcessApiBaseUrl(),
+    accessToken: () => connectAccountHost.mainProcessAccessToken(),
+    refreshAccessToken: () => connectAccountHost.mainProcessRefreshAccessToken(),
+    log: (message, error) => {
+      const detail = error instanceof Error ? ` — ${error.message}` : (error ?? '');
+      console.warn(`[connect-plugins] ${message}${detail}`);
+    },
+  });
+  connectPluginMarketHost.registerIpc((channel, handler) => {
     ipcMain.handle(channel, handler);
   });
 

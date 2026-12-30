@@ -323,6 +323,10 @@ import {
   pluginsUninstallInputSchema,
   pluginsInspectInputSchema,
   pluginsMarketplaceListOutputSchema,
+  pluginsMarketplaceDetailInputSchema,
+  pluginsMarketplaceDetailOutputSchema,
+  pluginsSubmissionPrecheckInputSchema,
+  pluginsSubmissionPrecheckOutputSchema,
   pluginsMarketplaceRefreshOutputSchema,
   pluginsUpdateInputSchema,
   pluginsUpdateOutputSchema,
@@ -5005,6 +5009,14 @@ export const rpcMethodSchemas = {
     input: voidInput,
     output: pluginsMarketplaceRefreshOutputSchema,
   },
+  'plugins.marketplace.detail': {
+    input: pluginsMarketplaceDetailInputSchema,
+    output: pluginsMarketplaceDetailOutputSchema,
+  },
+  'plugins.submission.precheck': {
+    input: pluginsSubmissionPrecheckInputSchema,
+    output: pluginsSubmissionPrecheckOutputSchema,
+  },
   // D105 P1（todo/plugin-platform README §4.1）：插件配置与实例（通用 CRUD + materializer）。
   'plugins.config.get': {
     input: pluginsConfigGetInputSchema,
@@ -5620,6 +5632,8 @@ export const APP_METHODS = [
   'plugins.update',
   'plugins.marketplace.list',
   'plugins.marketplace.refresh',
+  'plugins.marketplace.detail',
+  'plugins.submission.precheck',
   'plugins.config.get',
   'plugins.config.set',
   'plugins.instances.list',

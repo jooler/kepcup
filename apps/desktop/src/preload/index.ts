@@ -235,6 +235,46 @@ const api = {
       }> => ipcRenderer.invoke('platform:connectAccount:uploadAvatar', input),
     },
     /**
+     * 扩展中心「我的」tab（设计 72 §3.2）：Connect 插件投稿 / 管理端点。token 永不出
+     * 主进程；投稿直传由主进程读本地文件计算 sha256 并 PUT 预签名 OSS 地址。
+     * 错误约定同 connectAccount：reject 的 Error.message 是 `JSON.stringify({code,message})`。
+     */
+    connectPlugins: {
+      listMyPlugins: (): Promise<{ items: unknown[] }> =>
+        ipcRenderer.invoke('platform:connectPlugins:listMyPlugins'),
+      updateMyPlugin: (input: {
+        pluginId: string;
+        name?: string;
+        description?: string;
+        readmeMarkdown?: string;
+      }): Promise<unknown> => ipcRenderer.invoke('platform:connectPlugins:updateMyPlugin', input),
+      withdrawPlugin: (input: { pluginId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:connectPlugins:withdrawPlugin', input),
+      unpublishPlugin: (input: { pluginId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:connectPlugins:unpublishPlugin', input),
+      submitPlugin: (input: {
+        filePath: string;
+        pluginId: string;
+        version: string;
+        sha256: string;
+        sizeBytes: number;
+        encrypted: boolean;
+        password?: string;
+        readmeMarkdown?: string;
+      }): Promise<unknown> => ipcRenderer.invoke('platform:connectPlugins:submitPlugin', input),
+      submitPluginVersion: (input: {
+        pluginId: string;
+        version: string;
+        filePath: string;
+        sha256: string;
+        sizeBytes: number;
+        encrypted: boolean;
+        password?: string;
+        releaseNotes?: string;
+      }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:connectPlugins:submitPluginVersion', input),
+    },
+    /**
      * T8 客户端本地缓存（platform.teamCache.*，主进程 team-cache/ 实现）：分区整库
      * 加密的只读镜像。会话 / 消息视图字段与 team.bootstrap / messages.list 一致
      * （shared conversationCacheSchema / messageCacheSchema）。错误约定同 teamServers

@@ -16,15 +16,19 @@ import type { PluginSummary } from '@kepcup/shared';
  * 全部更新 / 检查更新，有更新数量角标。页签紧跟「已安装」——从已安装（看全部）进到
  * 更新（看可更新项）最顺，也不打断市场 / 待安装的既有顺序。
  *
+ * 「我的」页签（设计 72 §7 第 2 条）：位于「设置」左侧，展示本人投稿 / 已上架 / 被拒绝 /
+ * 已下架插件（托管到期时间）、投稿入口、编辑、撤回投稿、自主下架、投稿新版本
+ * （Connect 用户端点 Bearer）。
+ *
  * 「设置」页签（设置并页后新增）：原设置「插件」分区（供应链与更新设置）并入
  * 扩展中心，作为最右侧的页签；旧设置深链 `plugins` 由 shell 改开本页签。
  */
 export type ExtensionCenterTab =
-  'market' | 'pending' | 'installed' | 'updates' | 'local' | 'settings';
+  'market' | 'pending' | 'installed' | 'updates' | 'local' | 'mine' | 'settings';
 
 // prettier-ignore
 // settings-ui-scan.ts parses the array below with a regex; keep it a single-line literal.
-export const EXTENSION_CENTER_TABS: readonly ExtensionCenterTab[] = ['market', 'pending', 'installed', 'updates', 'local', 'settings'];
+export const EXTENSION_CENTER_TABS: readonly ExtensionCenterTab[] = ['market', 'pending', 'installed', 'updates', 'local', 'mine', 'settings'];
 
 /**
  * 插件贡献的五个内容 kind（市场类别 / 贡献计数以此为准）。`PluginMarketEntry.categories`

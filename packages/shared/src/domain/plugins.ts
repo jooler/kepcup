@@ -60,6 +60,11 @@ export const pluginSourceSchema = z.discriminatedUnion('kind', [
     kind: z.literal('marketplace'),
     id: pluginIdSchema,
     version: pluginVersionSchema.optional(),
+    /**
+     * 加密插件包的解锁密码（设计 72 §3.1 / §5.5）：只在内存中穿过 RPC，不落盘、
+     * 不进待安装记录。未加密条目不需要。
+     */
+    password: z.string().max(128).optional(),
   }),
 ]);
 export type PluginSource = z.infer<typeof pluginSourceSchema>;
@@ -309,6 +314,8 @@ export const pluginsUpdateInputSchema = z.object({
   id: pluginIdSchema,
   /** Absent = the highest compatible version in the current market's index. */
   version: pluginVersionSchema.optional(),
+  /** 加密插件包解锁密码（仅内存穿过 RPC，不落盘）。 */
+  password: z.string().max(128).optional(),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   userConfig: z.record(z.string(), z.record(z.string(), pluginFieldValueSchema)).default({}),
   /** Required when the update expands the derived permission set. */
@@ -621,6 +628,8 @@ export const pluginMarketEntrySchema = z.object({
   incompatibleReason: z.string().nullable(),
   installed: z.object({ version: z.string(), updateAvailable: z.boolean() }).nullable(),
   revoked: z.enum(['warn', 'disable']).nullable(),
+  /** 设计 72：加密插件包（需先 unlock 再下载），旧索引条目缺省 false。 */
+  encrypted: z.boolean().default(false),
 });
 export type PluginMarketEntry = z.infer<typeof pluginMarketEntrySchema>;
 
@@ -642,6 +651,79 @@ export const pluginsMarketplaceUpdatedPayloadSchema = z.object({
 export type PluginsMarketplaceUpdatedPayload = z.infer<
   typeof pluginsMarketplaceUpdatedPayloadSchema
 >;
+
+/**
+ * `plugins.marketplace.detail`（设计 72 §3.1 / §7）：公开插件详情（README / 媒体 / 版本）。
+ * 只有官方 Connect 市场提供详情端点；自建静态索引端点返回 null（页面退回只用索引字段）。
+ */
+export const pluginMarketDetailMediaSchema = z.object({
+  key: z.string().min(1).max(200),
+  kind: z.enum(['screenshot', 'icon']),
+  mime: z.string().min(1).max(100),
+  width: z.number().int().positive().nullable().default(null),
+  height: z.number().int().positive().nullable().default(null),
+  /** 已解析成绝对地址（带临时令牌）。 */
+  url: z.string().min(1).max(2000),
+});
+export type PluginMarketDetailMedia = z.infer<typeof pluginMarketDetailMediaSchema>;
+
+export const pluginMarketDetailVersionSchema = z.object({
+  version: z.string().min(1).max(64),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  size: z.number().int().min(1),
+  encrypted: z.boolean().default(false),
+  publishedAt: z.number().int().min(0),
+  releaseNotes: z.string().max(4096).nullable().default(null),
+});
+export type PluginMarketDetailVersion = z.infer<typeof pluginMarketDetailVersionSchema>;
+
+export const pluginMarketDetailSchema = z.object({
+  id: pluginIdSchema,
+  tier: z.enum(['verified', 'community']),
+  name: z.string().max(100),
+  description: z.string().max(500),
+  author: z.string().max(100).nullable(),
+  iconDataUri: z.string().nullable().default(null),
+  categories: z.array(pluginContributionKindSchema).max(6),
+  capabilitySummary: z.string().max(200).nullable().default(null),
+  latestVersion: z.string().min(1).max(64),
+  encrypted: z.boolean().default(false),
+  /** 服务端转存的 README markdown（≤64KiB，设计 72 §4.2）；渲染按现有消毒规则。 */
+  readmeMarkdown: z.string().max(65536),
+  media: z.array(pluginMarketDetailMediaSchema).max(20),
+  versions: z.array(pluginMarketDetailVersionSchema).max(200),
+  updatedAt: z.number().int().min(0),
+});
+export type PluginMarketDetail = z.infer<typeof pluginMarketDetailSchema>;
+
+export const pluginsMarketplaceDetailInputSchema = z.object({ id: pluginIdSchema });
+export type PluginsMarketplaceDetailInput = z.infer<typeof pluginsMarketplaceDetailInputSchema>;
+
+export const pluginsMarketplaceDetailOutputSchema = z.object({
+  detail: pluginMarketDetailSchema.nullable(),
+});
+export type PluginsMarketplaceDetailOutput = z.infer<typeof pluginsMarketplaceDetailOutputSchema>;
+
+/**
+ * `plugins.submission.precheck`（设计 72 §4.3 / §7 第 5 条）：投稿前本地预审——读取
+ * `.kepcup` 包校验 ZIP 结构 / manifest / 单文件 ≤500 行，并计算 sha256 与大小。
+ */
+export const pluginsSubmissionPrecheckInputSchema = z.object({
+  path: z.string().min(1).max(4096),
+});
+export type PluginsSubmissionPrecheckInput = z.infer<typeof pluginsSubmissionPrecheckInputSchema>;
+
+export const pluginsSubmissionPrecheckOutputSchema = z.object({
+  fileName: z.string().min(1).max(255),
+  sizeBytes: z.number().int().min(1),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  pluginId: pluginIdSchema,
+  version: pluginVersionSchema,
+  name: z.string().min(1).max(100),
+  description: z.string().max(500),
+  author: z.string().max(100).nullable(),
+});
+export type PluginsSubmissionPrecheckOutput = z.infer<typeof pluginsSubmissionPrecheckOutputSchema>;
 
 /**
  * `plugins.package.progress`（P1-1）：市场包流式下载进度（内容寻址缓存未命中才发生，节流

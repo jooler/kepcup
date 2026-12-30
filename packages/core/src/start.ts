@@ -11,7 +11,6 @@ import {
   MAIL_POLL_MIN_SEC,
   PLUGIN_INDEX_BASE_URL,
   PLUGIN_INDEX_MAX_BYTES,
-  PLUGIN_INDEX_PUBLIC_KEYS,
   SETTING_CARD_RESOLVED_EVENT,
   TASK_CONCURRENCY_GLOBAL,
   TASK_SETTLE_SWEEP_MS,
@@ -173,6 +172,7 @@ import { PiEngine } from './agent/pi-engine.js';
 import { ToolEffectsStore } from './agent/effects/store.js';
 import { createEffectRecorder } from './agent/effects/recorder.js';
 import { modelRetryPolicyFromEnv } from './agent/model-retry.js';
+import { ModelRateLimitNotifier } from './agent/model-rate-limit-notice.js';
 import { ExternalAgentEngine } from './agent/external/engine.js';
 import { LlmRouter } from './agent/llm-router.js';
 import { AgentPermissionBridge } from './agent/external/permission-bridge.js';
@@ -581,10 +581,10 @@ export interface CoreServicesOptions {
    * D73 P3 §7.1 test hook (NODE_ENV=test in a test-hooks build only): the signed-directory
    * public key list (production list lives in shared `PLUGIN_INDEX_PUBLIC_KEYS`, empty
   /**
-   * D104 P1-1 test hook (NODE_ENV=test in a test-hooks build only): the marketplace public
-   * key list (production list lives in shared `PLUGIN_INDEX_PUBLIC_KEYS`, empty until the
-   * real key exists), the index base URL (a loopback fake) and in-memory fetches for both
-   * the index and the package downloads, plus the timer cadence.
+   * D104 P1-1 test hook (NODE_ENV=test in a test-hooks build only): the marketplace index
+   * base URL (a loopback fake) and in-memory fetches for both the index and the package
+   * downloads, plus the timer cadence. `keys` is legacy (official Connect market now uses
+   * the direct unsigned index — design 72 §2.2).
    */
   pluginMarketplace?: {
     keys?: IndexPublicKey[];
@@ -1056,6 +1056,18 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
   // 查询函数返回 Promise（总线层负责 await 与保序）。
   let lookupDirectBot: ((botId: string) => Bot | null | Promise<Bot | null>) | null = null;
   const events = withDirectConversationBots(createEventBus<CoreEventsMap>(), () => lookupDirectBot);
+  // 应用状态提示（邮件连接中断、监看被暂停…）：推给界面弹一条轻量提示，不落库。
+  // 需要用户处理的错误级提示在窗口不在前台时还发一条系统通知。
+  const publishAppNotice = (notice: AppNoticePayload): void => {
+    events.emit('app.notice', notice);
+    if (notice.level === 'error' && notice.dismiss !== true) {
+      events.emit('platform.notify', {
+        conversationId: null,
+        title: 'KepCup',
+        body: notice.text,
+      });
+    }
+  };
   // 多客户端在线状态（D119）：纯内存，宿主连接关闭时调用 leave，TTL 兜底。
   const collabPresence = new PresenceService({
     clock,
@@ -2526,12 +2538,23 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 运行期改 env 即生效。
     env.PI_CODEMODE_MAX_WORKERS ??= String(TASK_CONCURRENCY_GLOBAL);
     process.env.PI_CODEMODE_MAX_WORKERS ??= env.PI_CODEMODE_MAX_WORKERS;
+    // 厂商限流 / 并发上限错误通知：模型请求最终失败（重试耗尽 / fail-fast）时弹
+    // app.notice（level=error），同一厂商 60 秒内只弹一条。
+    const rateLimitNotifier = new ModelRateLimitNotifier({
+      publish: publishAppNotice,
+      resolveProviderName: async (providerId) =>
+        (await settings.get()).modelProviders.find((provider) => provider.id === providerId)
+          ?.name ?? providerId,
+    });
     const engine = new PiEngine({
       settings,
       secrets,
       logger,
       modelRetry: modelRetryPolicyFromEnv(env),
       effects: effectRecorder,
+      notifyRateLimit: (event) => {
+        rateLimitNotifier.notify(event);
+      },
     });
     // D72 外部智能体引擎：进程懒启动，未被 Bot 选用时不产生任何子进程。
     const agentCatalog = effectiveAgentCatalog(extraAgentEntries);
@@ -2941,6 +2964,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       emitStream: (event) => events.emit('micro-app.stream', event),
       clock,
       logger,
+      notifyRateLimit: (event) => {
+        rateLimitNotifier.notify(event);
+      },
     });
 
     // 对话内应用设置（todo/conversational-app-setup.md）：目录适配器 + 三个工具 + 设置卡的宿主。
@@ -3212,7 +3238,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       ...(resolvedMarketOptions?.keys !== undefined || resolvedMarketOptions?.baseUrl !== undefined
         ? {
             official: {
-              keys: resolvedMarketOptions.keys ?? PLUGIN_INDEX_PUBLIC_KEYS,
+              ...(resolvedMarketOptions.keys !== undefined
+                ? { keys: resolvedMarketOptions.keys }
+                : {}),
               baseUrl: resolvedMarketOptions.baseUrl ?? PLUGIN_INDEX_BASE_URL,
             },
           }
@@ -3727,18 +3755,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         warnQuietly('todo reconcile after schedules.changed failed', error);
       });
     });
-    // 应用状态提示（邮件连接中断、监看被暂停…）：推给界面弹一条轻量提示，不落库。
-    // 需要用户处理的错误级提示在窗口不在前台时还发一条系统通知。
-    const publishAppNotice = (notice: AppNoticePayload): void => {
-      events.emit('app.notice', notice);
-      if (notice.level === 'error' && notice.dismiss !== true) {
-        events.emit('platform.notify', {
-          conversationId: null,
-          title: 'KepCup',
-          body: notice.text,
-        });
-      }
-    };
     // W7 确定性监看：一个进程内 worker 按 next_check_at 检查；后台页经端口 B
     // （browser.fetchText），用 Bot 的生效浏览器资料（W8）；本机地址只在对话
     // 绑定了 workdir 时可访问（与浏览器工具同一规则）。
