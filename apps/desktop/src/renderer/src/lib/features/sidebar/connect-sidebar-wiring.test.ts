@@ -110,7 +110,6 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
       expect.arrayContaining(['flex', 'shrink-0', 'items-center', 'justify-center']),
     );
     expect(snippet).toContain("{insetAvatar ? 'p-1' : ''}");
-    expect(snippet).not.toMatch(/size-10|size-11/);
     // 有头像与无头像占位的内层都是圆形 size-full（内层不得再写 size-12，否则无视 padding 撑回 48px）。
     const innerRound = classTokens.filter(
       (c) => c.includes('size-full') && c.includes('rounded-full'),
@@ -119,6 +118,26 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(classTokens.some((c) => c.includes('size-12') && c.includes('rounded-full'))).toBe(
       false,
     );
+  });
+
+  it('左栏 Connect 官方条目占位头像：金色 BadgeCheck 放大到 size-10（约 2 倍），其它占位分支保持 size-5', () => {
+    const snippet = sidebar.slice(
+      sidebar.indexOf('{#snippet connectAvatar'),
+      sidebar.indexOf('{#snippet connectRow'),
+    );
+    const official = snippet.slice(
+      snippet.indexOf("{:else if view.itemKind === 'official'}"),
+      snippet.indexOf("{:else if view.itemKind === 'bot'}"),
+    );
+    expect(official).toContain(
+      '<BadgeCheck class="size-10! shrink-0 text-amber-500 dark:text-amber-400" />',
+    );
+    // 群聊 / 数字员工 / 真人（自我会话 User 图标）占位图标大小与颜色不动。
+    expect(snippet).toContain('<Users class="size-5! shrink-0" />');
+    expect(snippet).toContain('<Bot class="size-5! shrink-0" />');
+    expect(snippet).toContain('<User class="size-5! shrink-0" />');
+    // 其它地方的类型小徽标仍是 14px 绿色，不受占位放大影响。
+    expect(sidebar).toContain('class="size-3.5! shrink-0 text-emerald-600 dark:text-emerald-400"');
   });
 
   it('左栏选中态互斥：Connect 条目与普通条目 / 工作台 / 设置共用同一份 sidebar-selection 判定', () => {
@@ -156,7 +175,9 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(connectRow).toContain('connectUnreadBadgeText(view.unreadCount)');
     expect(connectRow).toContain('bg-destructive');
     // 正在查看的会话不计未读：视图构造传入 viewingConversationId（来自 Connect 聊天页挂载 + 选中态）。
-    expect(sidebar).toContain('connectViewingConversationId(connectIm.viewActive, connectIm.selectedConversationId)');
+    expect(sidebar).toContain(
+      'connectViewingConversationId(connectIm.viewActive, connectIm.selectedConversationId)',
+    );
     expect(sidebar).toContain('connectViewingId,');
     // 已读上报只在真正查看时发生：状态层有视图挂载标记，ConnectImView 挂载 / 卸载时切换。
     expect(connectState).toContain('setViewActive(');

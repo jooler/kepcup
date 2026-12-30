@@ -1646,7 +1646,8 @@
      自我会话 / 群聊 / 官方 / 数字员工仍用 icon 占位（与数字员工无头像时的图标占位一致）。
      真人侧（1:1 好友 / 自我会话 / 真人群聊）在 48px 外层内缩 4px（p-1），内层为 40px 圆形：
      Bot 预置头像自带透明边缘、视觉上小一圈，头像满框的真人条目会显得更大，内缩后视觉对齐。
-     官方账号 / 数字员工保持 48px 满框。 -->
+     官方账号 / 数字员工保持 48px 满框；官方占位图标用金色 BadgeCheck，放大到 40px
+     （size-10，约 2 倍），视觉上与其它条目的 40px 圆形头像等大。 -->
 {#snippet connectAvatar(view: ConnectSidebarView)}
   {@const insetAvatar = view.itemKind !== 'official' && view.itemKind !== 'bot'}
   {@const realPerson = insetAvatar && view.conversationType !== 'group'}
@@ -1672,7 +1673,7 @@
         {#if view.conversationType === 'group'}
           <Users class="size-5! shrink-0" />
         {:else if view.itemKind === 'official'}
-          <BadgeCheck class="size-5! shrink-0" />
+          <BadgeCheck class="size-10! shrink-0 text-amber-500 dark:text-amber-400" />
         {:else if view.itemKind === 'bot'}
           <Bot class="size-5! shrink-0" />
         {:else if view.conversationType === 'direct'}
