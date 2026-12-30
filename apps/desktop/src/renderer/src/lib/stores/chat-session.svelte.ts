@@ -28,6 +28,13 @@ import { chatDisplay } from '../features/chats/chat-display.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { shell } from '$lib/stores/shell.svelte';
 import { isEphemeralApprovalCard } from '../features/approvals/ephemeral-approval';
+import {
+  pendingSends,
+  type PendingDraftTransport,
+  type TakenUpload,
+  type WithdrawnPending,
+} from '../features/chats/pending-sends.svelte';
+import type { PendingSendRestore } from '../features/chats/pending-sends';
 import { toast } from 'svelte-sonner';
 import {
   isVisibilityScopePending,
@@ -194,6 +201,13 @@ export class ChatSession {
    */
   composerInsertion = $state<{ text: string; nonce: number; at: 'end' | 'cursor' } | null>(null);
   #composerNonce = 0;
+  /**
+   * 撤回失败待发消息的请求（ChatMessageRow 的撤回 icon → Composer 消费）：
+   * Composer 判断输入框是否有内容，有则弹覆盖确认框，确认后再真正撤回并回填。
+   * nonce 区分连续两次同 localId 请求。
+   */
+  pendingWithdrawRequest = $state<{ localId: string; nonce: number } | null>(null);
+  #pendingWithdrawNonce = 0;
   /** Send-gate setup card for this session. Not shared across instances. */
   pendingSetup = $state<{ requirement: SetupRequirement; fromVoice: boolean } | null>(null);
 
@@ -387,6 +401,17 @@ export class ChatSession {
 
   get messages(): DisplayMessage[] {
     return this.view?.messages ?? [];
+  }
+
+  /**
+   * 当前会话的待发（乐观上屏、尚未落库）消息视图：渲染层合并到消息列表末尾
+   *（MessageList 派生合并；`view.messages` 保持只含已落库消息，已读 / 预览 /
+   * 上下文等按 seq 的逻辑不受影响）。
+   */
+  get pendingMessages(): DisplayMessage[] {
+    const view = this.view;
+    if (view === null) return [];
+    return pendingSends.listDisplay(this.#viewSource, view.conversation.id);
   }
 
   get activeRuns(): ActiveRunView[] {
@@ -739,6 +764,90 @@ export class ChatSession {
       return { ok: true };
     } catch (error) {
       return { ok: false, code: errorCode(error) };
+    }
+  }
+
+  /**
+   * 乐观发送：立即把待发消息插入待发集合（消息列表尾随显示为成功样式），
+   * 后台按会话串行投递（见 pending-sends.svelte.ts）。返回待发条目 localId。
+   * 待发消息不落 core 库：成功才落库；失败留在列表里可重试 / 撤回；用户直接
+   * 再发新消息时旧失败消息随新消息一并提交。
+   */
+  enqueueOptimisticSend(input: {
+    source: SourceId;
+    conversationId: string;
+    text: string;
+    mentions: string[];
+    replyTo: string | null;
+    client: { id: string; name: string } | null;
+    uploads: TakenUpload[];
+    restore: PendingSendRestore;
+    draftSend?: PendingDraftTransport | null;
+    voiceMode?: boolean;
+  }): string {
+    return pendingSends.enqueue({
+      source: input.source,
+      conversationId: input.conversationId,
+      text: input.text,
+      mentions: input.mentions,
+      replyTo: input.replyTo,
+      client: input.client,
+      uploads: input.uploads,
+      restore: input.restore,
+      draftSend: input.draftSend ?? null,
+      voiceMode: input.voiceMode === true,
+      onCommitted: (message) =>
+        this.#onPendingCommitted(input.source, input.conversationId, message),
+    });
+  }
+
+  /** 重试一条失败待发消息（只重发它自己）。 */
+  retryPending(localId: string): boolean {
+    return pendingSends.retry(localId);
+  }
+
+  /** 撤回失败待发消息的请求：由 Composer 做输入框覆盖确认并执行回填。 */
+  requestPendingWithdraw(localId: string): void {
+    const pending = pendingSends.get(localId);
+    const view = this.view;
+    if (pending === null || view === null || pending.state !== 'failed') return;
+    if (pending.source !== this.#viewSource || pending.conversationId !== view.conversation.id) {
+      return;
+    }
+    this.#pendingWithdrawNonce += 1;
+    this.pendingWithdrawRequest = { localId, nonce: this.#pendingWithdrawNonce };
+  }
+
+  /**
+   * 执行撤回：仅当前视图会话里的失败待发条目可撤回；从待发集合移除并交出
+   * 恢复信息（消息从未落库，移除后不在列表也不进上下文）。
+   */
+  withdrawPending(localId: string): WithdrawnPending | null {
+    const pending = pendingSends.get(localId);
+    const view = this.view;
+    if (pending === null || view === null) return null;
+    if (pending.source !== this.#viewSource || pending.conversationId !== view.conversation.id) {
+      return null;
+    }
+    return pendingSends.withdraw(localId);
+  }
+
+  /**
+   * 待发消息成功落库后的视图收尾：与 send() 成功路径同口径——在历史窗口
+   * （hasLater）里发消息回到最新页；否则把返回的真实消息并入视图（事件已到的
+   * 情况按 id 去重）。
+   */
+  #onPendingCommitted(source: SourceId, conversationId: string, message: Message | null): void {
+    if (this.#disposed) return;
+    const current = this.view;
+    if (current === null || current.conversation.id !== conversationId) return;
+    if (current.hasLater) {
+      if (this.#source === source) void this.#reloadLatest(current, source);
+      return;
+    }
+    if (message !== null && !current.messages.some((item) => item.id === message.id)) {
+      const display = messageVisibility.apply(source, conversationId, message);
+      current.messages = [...current.messages, display];
     }
   }
 
@@ -1297,6 +1406,9 @@ export class ChatSession {
   #ingestMessage(source: SourceId, conversationId: string, message: Message): void {
     if (this.#disposed) return;
     if (isInterimMessage(message) || isEphemeralApprovalCard(message)) return;
+    // 乐观发送对账：事件带来的真实消息带预生成 id，先移除同 id 的待发条目，
+    // 列表从占位条目无缝切到已落库消息（不靠内容匹配）。
+    pendingSends.resolveByMessageId(source, conversationId, message.id);
     const display = messageVisibility.apply(source, conversationId, message);
     const mutatesCurrentView = source === this.#source;
     const currentView = this.view;

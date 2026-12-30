@@ -27,6 +27,9 @@ vi.mock('$lib/rpc/client.svelte', () => ({
         if (statusFails) throw new Error('core unavailable');
         return { statuses: statusHandler(payload as { ids: string[] }) };
       }
+      if (method === 'attachments.upload') {
+        return { attachment: { id: `att_uploaded_${String(payload['fileName'])}` } };
+      }
       return {};
     },
   },
@@ -137,7 +140,9 @@ describe('composerDrafts hidden reply sanitization', () => {
         url: 'https://team.example.com',
         name: '',
         enabled: true,
-        accounts: [{ memberId: 'mbr_other', username: 'other', displayName: 'Other', remembered: true }],
+        accounts: [
+          { memberId: 'mbr_other', username: 'other', displayName: 'Other', remembered: true },
+        ],
         activeMemberId: 'mbr_other',
         status: 'connected',
       },
@@ -364,6 +369,78 @@ describe('D115 附件直注：任务键的归属会话覆盖', () => {
   });
 });
 
+describe('乐观发送：附件 chip 接管与撤回回填', () => {
+  it('takeUploadsForSend 摘下 chips 并保留在途上传任务 / 原文件；restoreUploads 去重放回', async () => {
+    const created: string[] = [];
+    vi.stubGlobal(
+      'FileReader',
+      class {
+        result: string | null = 'data:image/png;base64,ew==';
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        readAsDataURL(): void {
+          this.onload?.();
+        }
+      },
+    );
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: () => {
+        const url = `blob:take-${created.length}`;
+        created.push(url);
+        return url;
+      },
+      revokeObjectURL: () => undefined,
+    });
+    calls.length = 0;
+    composerDrafts.uploadFiles('conv_take', [new File(['x'], 'a.png', { type: 'image/png' })]);
+    expect(composerDrafts.uploadsOf('conv_take')).toHaveLength(1);
+
+    const taken = composerDrafts.takeUploadsForSend('conv_take');
+    expect(taken).toHaveLength(1);
+    expect(composerDrafts.uploadsOf('conv_take')).toEqual([]);
+    expect(taken[0]?.upload).toMatchObject({
+      fileName: 'a.png',
+      mime: 'image/png',
+      uploadState: 'uploading',
+      previewUrl: created[0],
+      ownsPreviewUrl: true,
+    });
+    expect(taken[0]?.file?.name).toBe('a.png');
+    expect(await taken[0]?.wait).toBe('att_uploaded_a.png');
+
+    // 撤回回填：放回 chip；重复的 attachmentId 去重（并 revoke 重复条目的预览）。
+    const revoked: string[] = [];
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: () => 'blob:dup',
+      revokeObjectURL: (url: string) => void revoked.push(url),
+    });
+    const upload = {
+      key: 'att_att_uploaded_a.png',
+      fileName: 'a.png',
+      mime: 'image/png',
+      size: 1,
+      state: 'ready' as const,
+      attachmentId: 'att_uploaded_a.png',
+      previewUrl: created[0]!,
+      ownsPreviewUrl: true,
+      file: taken[0]?.file ?? null,
+    };
+    composerDrafts.restoreUploads('conv_take', [upload]);
+    expect(composerDrafts.uploadsOf('conv_take').map((item) => item.attachmentId)).toEqual([
+      'att_uploaded_a.png',
+    ]);
+    composerDrafts.restoreUploads('conv_take', [
+      { ...upload, key: 'dup', previewUrl: 'blob:dup', ownsPreviewUrl: true },
+    ]);
+    expect(composerDrafts.uploadsOf('conv_take')).toHaveLength(1);
+    expect(revoked).toEqual(['blob:dup']);
+    composerDrafts.discardAttachments('conv_take', { missing: [], sent: [] });
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('localStorage → IndexedDB 迁移（内存 IDB）', () => {
   const restubStorage = (): void => {
     // 前面的用例可能已 vi.unstubAllGlobals()：恢复文件顶层的 localStorage 桩。
@@ -391,9 +468,12 @@ describe('localStorage → IndexedDB 迁移（内存 IDB）', () => {
     // （v3 是当前版本的旧整表键；v2 升级标记 version=0/dirty=true 由
     // composer-draft-persist.test.ts 覆盖）。
     store.delete(COMPOSER_DRAFTS_STORAGE_KEY);
-    store.set(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify({
-      conv_legacy: { ...legacyDraft('旧草稿'), version: 3, dirty: true },
-    }));
+    store.set(
+      COMPOSER_DRAFTS_STORAGE_KEY,
+      JSON.stringify({
+        conv_legacy: { ...legacyDraft('旧草稿'), version: 3, dirty: true },
+      }),
+    );
     const kv = createMemoryIdbKvFactory();
     const dbPromise = kv.open('kepcup.composer-drafts', 1);
 
@@ -427,9 +507,12 @@ describe('localStorage → IndexedDB 迁移（内存 IDB）', () => {
       dirty: false,
       updatedAt: 100,
     });
-    store.set(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify({
-      conv_legacy: legacyDraft('旧的草稿'),
-    }));
+    store.set(
+      COMPOSER_DRAFTS_STORAGE_KEY,
+      JSON.stringify({
+        conv_legacy: legacyDraft('旧的草稿'),
+      }),
+    );
 
     const state = new ComposerDraftsState({ kv: dbPromise });
     await state.ready();
@@ -442,9 +525,12 @@ describe('localStorage → IndexedDB 迁移（内存 IDB）', () => {
 
   it('IndexedDB 打不开：旧键保留（唯一持久副本），内存态照常水合', async () => {
     restubStorage();
-    store.set(LEGACY_COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify({
-      conv_stuck: legacyDraft('卡住的草稿'),
-    }));
+    store.set(
+      LEGACY_COMPOSER_DRAFTS_STORAGE_KEY,
+      JSON.stringify({
+        conv_stuck: legacyDraft('卡住的草稿'),
+      }),
+    );
     const state = new ComposerDraftsState({ kv: Promise.reject(new Error('denied')) });
     await state.ready();
     expect(store.has(LEGACY_COMPOSER_DRAFTS_STORAGE_KEY)).toBe(true);
@@ -469,7 +555,10 @@ describe('按会话记录的删除（回归：旧整表重写天然清掉，按�
     state.hydrate('conv_drop');
     state.saveComposerDoc(
       'conv_drop',
-      { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '将删除' }] }] },
+      {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '将删除' }] }],
+      },
       [],
       null,
     );

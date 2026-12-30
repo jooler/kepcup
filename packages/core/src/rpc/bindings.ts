@@ -1968,6 +1968,10 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         ...(input.origin !== undefined ? { origin: input.origin } : {}),
         ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
         ...(input.client !== undefined ? { client: input.client } : {}),
+        ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+        ...(input.precedingMessages !== undefined
+          ? { precedingMessages: input.precedingMessages }
+          : {}),
         ...(principalId !== null ? { principal: { id: principalId, name: null } } : {}),
       };
       return orchestrator.sendMessage(input.conversationId, payload);

@@ -5077,6 +5077,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           ...(input.attachmentIds !== undefined ? { attachmentIds: input.attachmentIds } : {}),
           ...(input.voiceMode !== undefined ? { voiceMode: input.voiceMode } : {}),
           ...(input.client !== undefined ? { client: input.client } : {}),
+          ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+          ...(input.precedingMessages !== undefined
+            ? { precedingMessages: input.precedingMessages }
+            : {}),
           // 62.11 C4：草稿桶即发送主体（绑定层以 callerPrincipal 作 key）——
           // 草稿发出的消息同样归属该主体；单用户桶（''）不带。
           ...(input.principalKey !== undefined && input.principalKey.length > 0

@@ -69,6 +69,7 @@ import {
   appsSkillsOffersOutputSchema,
 } from '../domain/app-skills.js';
 import {
+  clientMessageIdSchema,
   collabClientRefSchema,
   collabDraftClaimInputSchema,
   collabDraftClaimOutputSchema,
@@ -78,6 +79,7 @@ import {
   collabDraftSendInputSchema,
   collabDraftUpdateInputSchema,
   collabDraftUpdateOutputSchema,
+  precedingMessageSchema,
   collabPresenceLeaveInputSchema,
   collabPresenceListInputSchema,
   collabPresenceListOutputSchema,
@@ -1769,6 +1771,13 @@ export const messagesSendInputSchema = z.object({
   avatar: z.object({ botName: z.string() }).optional(),
   /** D121：发这条消息的客户端（设备），UI 显示「来自 X」。 */
   client: collabClientRefSchema.optional(),
+  /** 乐观发送：客户端预生成的本条消息 id（缺省由 core 生成）。 */
+  messageId: clientMessageIdSchema.optional(),
+  /**
+   * 乐观发送失败、随本条新消息一并提交的先前消息（按顺序先落库，同一批次）：
+   * 用户没有撤回 / 重试失败消息，直接又发新消息时，它们当作成功进入上下文。
+   */
+  precedingMessages: z.array(precedingMessageSchema).max(20).optional(),
 });
 export const messagesSendOutputSchema = z.object({
   message: messageSchema,

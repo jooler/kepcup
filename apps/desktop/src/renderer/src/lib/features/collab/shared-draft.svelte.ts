@@ -497,6 +497,17 @@ export class SharedDraftStore {
       replyTo?: string | null;
       attachmentIds?: string[];
       voiceMode?: boolean;
+      /** 乐观发送：预生成的消息 id 与随本条一并提交的先前失败消息（透传 collab.draft.send）。 */
+      messageId?: string;
+      precedingMessages?: Array<{
+        text: string;
+        mentions?: string[];
+        replyTo?: string | null;
+        attachmentIds?: string[];
+        voiceMode?: boolean;
+        client?: { id: string; name: string };
+        messageId?: string;
+      }>;
     },
     options?: {
       /**
@@ -556,6 +567,10 @@ export class SharedDraftStore {
             ? { attachmentIds: input.attachmentIds }
             : {}),
           ...(input.voiceMode === true ? { voiceMode: true } : {}),
+          ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+          ...(input.precedingMessages !== undefined && input.precedingMessages.length > 0
+            ? { precedingMessages: input.precedingMessages }
+            : {}),
           client: { id: identity.id, name: identity.name },
         });
       } catch (error) {

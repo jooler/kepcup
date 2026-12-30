@@ -312,6 +312,27 @@ describe('DraftService', () => {
     expect(changed[0]?.draft.version).toBe(2);
   });
 
+  it('forwards optimistic send fields (messageId / precedingMessages) to sendMessage', async () => {
+    const { service, sent } = setup();
+    await service.claim(draftInput);
+    const preceding = [
+      { text: '先前失败', mentions: [], messageId: 'msg_01ARZ3NDEKTSV4RRFFQ69G5FAV' },
+    ];
+    await service.send({
+      ...draftInput,
+      baseVersion: 0,
+      text: '新消息',
+      messageId: 'msg_01ARZ3NDEKTSV4RRFFQ69G5FAW',
+      precedingMessages: preceding,
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.input).toMatchObject({
+      text: '新消息',
+      messageId: 'msg_01ARZ3NDEKTSV4RRFFQ69G5FAW',
+      precedingMessages: preceding,
+    });
+  });
+
   it('rejects drafts above the size cap', async () => {
     const { service } = setup();
     await service.claim(draftInput);

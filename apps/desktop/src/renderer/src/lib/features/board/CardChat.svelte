@@ -51,7 +51,7 @@
 
   let dockHeight = $state(0);
   const view = $derived(session.view);
-  const hasMessages = $derived((view?.messages.length ?? 0) > 0);
+  const hasMessages = $derived((view?.messages.length ?? 0) + session.pendingMessages.length > 0);
   const name = $derived(card.todo.assignee?.name ?? '');
 
   onDestroy(() => {

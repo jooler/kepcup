@@ -26,6 +26,13 @@
   import { errorText, t, listSeparator } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { Button, buttonVariants } from '$lib/components/ui/button';
+  import {
+    Dialog,
+    DialogContent,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+  } from '$lib/components/ui/dialog';
   import { cn } from '$lib/utils.js';
   import { core } from '$lib/rpc/client.svelte';
   import type { SourceId } from '$lib/rpc/connections.svelte';
@@ -50,7 +57,8 @@
     localPathName,
     type MentionTarget,
   } from './composer-text';
-  import { createSendGuard, performComposerSend, type AttachmentIssue } from './composer-send';
+  import { createSendGuard, type AttachmentIssue } from './composer-send';
+  import { pendingSends, type PendingSendPayload } from './pending-sends.svelte';
   import {
     clearComposerContent,
     composerUndoRedo,
@@ -1654,6 +1662,19 @@
     }
   }
 
+  /** 发送框里是否已经出现「下一条草稿」（清空后新键入或新加附件）。 */
+  function hasNextComposerDraft(ed: Editor, conversationId: string): boolean {
+    if (chatSession.view?.conversation.id !== conversationId) return false;
+    if (!ed.isDestroyed && !isComposerDocEmpty(ed.getJSON())) return true;
+    return composerDrafts.uploadsOf(conversationId).length > 0;
+  }
+
+  /**
+   * 乐观发送（docs/design/01-conversation.md「输入与发送」）：按下发送后
+   * 待发消息立刻上屏（按成功样式渲染），输入框 / 附件 chips / 引用当场清空，
+   * 后台继续上传与投递；失败时消息留在列表里显示失败提示（重试 / 撤回）。
+   * 附件 chips 连同在途上传任务一起交给待发消息（composerDrafts.takeUploadsForSend）。
+   */
   async function sendCurrent(): Promise<void> {
     if (connectMode) return sendConnectText();
     if (injectMode) return sendInjected();
@@ -1686,9 +1707,14 @@
     if (chatSession.gateForSend()) return;
     const tokens = mergeMentionTokens(ed.getJSON(), markdown, mentionTargets);
     const replyToId = replyTo?.id ?? null;
+    const replyRef = replyTo;
     const docSnapshot = ed.getJSON();
+    const source = chatSession.viewSource;
     await sendGuard.run(conversationId, async () => {
       if (!stillCurrent()) return;
+      // 附件 chips 从输入框草稿摘下，连同在途上传任务交给待发消息（乐观上屏时
+      // 按成功样式展示本地预览，后台等上传落定后继续发送）。
+      const uploads = composerDrafts.takeUploadsForSend(conversationId);
       // 清空且丢掉历史：已发送的内容不留在撤销栈里（否则 Cmd+Z 会先吃掉
       // 一段属于「上一段内容」的空撤销）。清空是程序化操作，不算「正在输入」。
       clearingAfterSend = true;
@@ -1698,85 +1724,148 @@
         clearingAfterSend = false;
       }
       presence.noteViewing();
-      await performComposerSend(trimmed, {
-        settle: () => composerDrafts.settle(conversationId),
-        // 显式只发往发起发送时的会话：等上传期间用户可能已切走。
-        send: (text, attachmentIds) => {
-          if (viaCollab) {
-            // 清空后还要新键入的内容属于「下一条草稿」：draft.send 会删掉整行
-            // 草稿，成功后把这些内容重新 claim + 推送，不能随发送一起清掉。
-            const sentAttachments = new Set(attachmentIds);
-            const hasNextDraft =
-              (!ed.isDestroyed && !isComposerDocEmpty(ed.getJSON())) ||
-              pendingUploads.some(
-                (upload) =>
-                  upload.attachmentId !== null && !sentAttachments.has(upload.attachmentId),
-              );
-            return sharedDraft.send(
+      // 只清「这次发送的」引用：与下一条草稿的引用互不影响。
+      if (replyToId !== null) {
+        if (chatSession.replyTo?.id === replyToId) chatSession.replyTo = null;
+        composerDrafts.clearReply(conversationId, replyToId);
+      }
+      // 首次投递优先走共享草稿通道（与发送原子清草稿 / 释放租约）；通道不可用
+      // （切会话 / 草稿被接管 / 过期）时由待发队列退回 messages.send 直发。
+      const draftSend = viaCollab
+        ? (payload: PendingSendPayload) =>
+            sharedDraft.send(
               {
-                conversationId,
-                text,
-                ...(tokens.length > 0 ? { mentions: tokens } : {}),
-                ...(replyToId !== null ? { replyTo: replyToId } : {}),
-                ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+                conversationId: payload.conversationId,
+                text: payload.text,
+                ...(payload.mentions !== undefined ? { mentions: payload.mentions } : {}),
+                ...(payload.replyTo !== undefined ? { replyTo: payload.replyTo } : {}),
+                ...(payload.attachmentIds !== undefined
+                  ? { attachmentIds: payload.attachmentIds }
+                  : {}),
+                ...(payload.voiceMode === true ? { voiceMode: true } : {}),
+                ...(payload.messageId !== undefined ? { messageId: payload.messageId } : {}),
+                ...(payload.precedingMessages !== undefined
+                  ? { precedingMessages: payload.precedingMessages }
+                  : {}),
               },
-              { keepLocalDraft: hasNextDraft },
-            );
-          }
-          return chatSession.send(conversationId, text, {
-            ...(tokens.length > 0 ? { mentions: tokens } : {}),
-            ...(replyToId !== null ? { replyTo: replyToId } : {}),
-            ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-            client: { id: clientIdentity.id, name: clientIdentity.name },
-          });
-        },
-        commit: (attachmentIds) => {
-          composerDrafts.commitSent(conversationId, attachmentIds);
-          // 只清「这次发送的」引用：等待期间用户可能已经选了新的引用（下一条
-          // 草稿），或者切到了别的会话——不能顺手清掉新状态。
-          if (
-            replyToId !== null &&
-            chatSession.view?.conversation.id === conversationId &&
-            chatSession.replyTo?.id === replyToId
-          ) {
-            composerDrafts.clearReply(conversationId);
-            chatSession.replyTo = null;
-          }
-        },
-        restore: () => restoreComposerContent(ed, docSnapshot, conversationId),
-        inspectAttachments: (attachmentIds) =>
-          composerDrafts.inspectAttachments(conversationId, attachmentIds),
-        onAttachmentIssue: attachmentIssueReporter(conversationId),
-        reportFailure: (code) => chat.reportSendFailure(code),
+              { keepLocalDraft: hasNextComposerDraft(ed, conversationId) },
+            )
+        : null;
+      chatSession.enqueueOptimisticSend({
+        source,
+        conversationId,
+        text: trimmed,
+        mentions: tokens,
+        replyTo: replyToId,
+        client: { id: clientIdentity.id, name: clientIdentity.name },
+        uploads,
+        restore: { doc: docSnapshot, mentions: tokens, reply: replyRef },
+        draftSend,
       });
     });
   }
 
   /**
-   * 发送失败：把发送前清掉的内容放回编辑器。用户在等待期间已键入新内容时，
-   * 旧内容插到最前面而不是覆盖它；用户已切到别的会话时，改写回原会话的草稿缓存
-   *（那边仍为空才写，不覆盖），回到该会话即可见——内容不会因发送失败而丢。
+   * 撤回失败待发消息（ChatMessageRow 的撤回 icon → ChatSession.requestPendingWithdraw
+   * → 这里消费）：输入框已有内容时先弹覆盖确认框；确认后把消息内容（文本 /
+   * 附件 chips / 引用）覆盖回输入框，同时把待发消息从列表移除。
    */
-  function restoreComposerContent(ed: Editor, doc: JSONContent, conversationId: string): void {
-    if (editor !== ed || ed.isDestroyed || chatSession.view?.conversation.id !== conversationId) {
-      const cached = composerDrafts.loadDraft(conversationId);
-      if (isComposerDocEmpty(cached.doc)) {
-        composerDrafts.saveComposerDoc(
-          conversationId,
-          doc,
-          collectMentionTokens(doc),
-          cached.reply,
-        );
+  let pendingWithdrawConfirm = $state<{ localId: string } | null>(null);
+
+  function performWithdrawPending(localId: string): void {
+    const ed = editor;
+    const conversationId = chatSession.view?.conversation.id ?? null;
+    if (ed === null || ed.isDestroyed || conversationId === null) return;
+    const withdrawn = chatSession.withdrawPending(localId);
+    if (withdrawn === null) return;
+    const { pending, files } = withdrawn;
+    // 覆盖：先清掉输入框里现有的附件 chips（摘掉并 detach，不留孤儿）。
+    for (const upload of composerDrafts.uploadsOf(conversationId)) {
+      void composerDrafts.removeUpload(conversationId, upload.key);
+    }
+    const restoredChips: PendingUpload[] = [];
+    const reuploadFiles: File[] = [];
+    for (const attachment of pending.attachments) {
+      const file = files.get(attachment.key) ?? null;
+      if (attachment.attachmentId !== null) {
+        restoredChips.push({
+          key: `att_${attachment.attachmentId}`,
+          fileName: attachment.fileName,
+          mime: attachment.mime,
+          size: attachment.size,
+          state: 'ready',
+          attachmentId: attachment.attachmentId,
+          previewUrl: attachment.previewUrl,
+          ownsPreviewUrl: attachment.ownsPreviewUrl,
+          file,
+        });
+        continue;
       }
+      if (file !== null) {
+        if (attachment.ownsPreviewUrl && attachment.previewUrl !== null) {
+          URL.revokeObjectURL(attachment.previewUrl);
+        }
+        reuploadFiles.push(file);
+        continue;
+      }
+      restoredChips.push({
+        key: `att_error_${attachment.key}`,
+        fileName: attachment.fileName,
+        mime: attachment.mime,
+        size: attachment.size,
+        state: 'error',
+        attachmentId: null,
+        previewUrl: attachment.previewUrl,
+        ownsPreviewUrl: attachment.ownsPreviewUrl,
+      });
+    }
+    composerDrafts.restoreUploads(conversationId, restoredChips);
+    if (reuploadFiles.length > 0) composerDrafts.uploadFiles(conversationId, reuploadFiles);
+    applyingRemote = true;
+    try {
+      replaceComposerContent(ed, pending.restore.doc);
+      syncFromEditor(ed);
+    } finally {
+      applyingRemote = false;
+    }
+    chatSession.replyTo = pending.restore.reply;
+    composerDrafts.saveComposerDoc(
+      conversationId,
+      pending.restore.doc,
+      pending.restore.mentions,
+      pending.restore.reply,
+    );
+    noteSharedDraftChange(ed, { doc: pending.restore.doc, tokens: pending.restore.mentions });
+    ed.commands.focus('end');
+  }
+
+  // 消费撤回请求：输入框有内容先确认覆盖（用户同意才撤回），空输入框直接撤回。
+  $effect(() => {
+    const request = chatSession.pendingWithdrawRequest;
+    if (request === null || connectMode) return;
+    chatSession.pendingWithdrawRequest = null;
+    if (injectMode) return;
+    const ed = editor;
+    const conversationId = chatSession.view?.conversation.id ?? null;
+    if (ed === null || ed.isDestroyed || conversationId === null) return;
+    const pending = untrack(() => pendingSends.get(request.localId));
+    if (
+      pending === null ||
+      pending.state !== 'failed' ||
+      pending.conversationId !== conversationId ||
+      pending.source !== chatSession.viewSource
+    ) {
       return;
     }
-    if (ed.isEmpty) {
-      replaceComposerContent(ed, doc);
-    } else if (doc.content !== undefined && doc.content.length > 0) {
-      insertComposerContentQuietly(ed, doc.content);
+    const hasExisting = untrack(
+      () => !isComposerDocEmpty(ed.getJSON()) || pendingUploads.length > 0,
+    );
+    if (hasExisting) {
+      pendingWithdrawConfirm = { localId: pending.localId };
+      return;
     }
-    syncFromEditor(ed);
-  }
+    performWithdrawPending(pending.localId);
+  });
 
   async function onSendClick(): Promise<void> {
     if (readOnly) return;
@@ -3238,4 +3327,38 @@
       </div>
     </div>
   {/if}
+
+  <!-- 撤回失败待发消息前的覆盖确认：输入框已有内容时确认后才覆盖。 -->
+  <Dialog
+    open={pendingWithdrawConfirm !== null}
+    onOpenChange={(open) => (pendingWithdrawConfirm = open ? pendingWithdrawConfirm : null)}
+  >
+    <DialogContent class="max-w-md" data-testid="pending-withdraw-confirm-dialog">
+      <DialogHeader>
+        <DialogTitle>{t('chats.pendingWithdrawConfirmTitle')}</DialogTitle>
+      </DialogHeader>
+      <p class="text-sm text-muted-foreground" data-testid="pending-withdraw-confirm-body">
+        {t('chats.pendingWithdrawConfirmBody')}
+      </p>
+      <DialogFooter>
+        <Button
+          variant="outline"
+          onclick={() => (pendingWithdrawConfirm = null)}
+          data-testid="pending-withdraw-cancel"
+        >
+          {t('common.cancel')}
+        </Button>
+        <Button
+          onclick={() => {
+            const current = pendingWithdrawConfirm;
+            pendingWithdrawConfirm = null;
+            if (current !== null) performWithdrawPending(current.localId);
+          }}
+          data-testid="pending-withdraw-confirm-submit"
+        >
+          {t('chats.pendingWithdrawConfirmAction')}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 </div>

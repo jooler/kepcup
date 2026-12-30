@@ -2,6 +2,7 @@
   import type { Component } from 'svelte';
   import {
     AlarmClock,
+    CircleAlert,
     ClipboardList,
     Copy,
     Eye,
@@ -11,6 +12,7 @@
     MoreHorizontal,
     Pin,
     Reply,
+    RotateCw,
     ShieldAlert,
     StickyNotePlus,
     Undo2,
@@ -86,6 +88,26 @@
   } = $props();
 
   const isUser = $derived(message.senderType === 'user');
+  /** 乐观发送的待发条目（仅列表末尾占位条目有；已落库消息 undefined）。 */
+  const pending = $derived(message.pending ?? null);
+  const pendingFailed = $derived(pending?.state === 'failed');
+  const pendingErrorTitle = $derived(
+    !pendingFailed
+      ? ''
+      : pending?.errorCode != null && pending.errorCode.length > 0
+        ? t('chats.pending.failed', {
+            reason: errorText(pending.errorCode, t('chats.pending.sendFailed')),
+          })
+        : t('chats.pending.sendFailed'),
+  );
+  function retryPending(): void {
+    if (pending === null) return;
+    session.retryPending(pending.localId);
+  }
+  function withdrawPending(): void {
+    if (pending === null) return;
+    session.requestPendingWithdraw(pending.localId);
+  }
   /**
    * 手机形态：窄屏或原生壳。原生壳即使横屏也走单栏（narrowLayout 恒窄），
    * 消息行统一按「100% - 一个头像宽」限宽，不按桌面百分比。
@@ -361,8 +383,8 @@
     return () => observer.disconnect();
   });
 
-  // hover / 右键共用的操作集合：引用对所有消息可用。
-  const canAct = $derived(message.status !== 'recalled');
+  // hover / 右键共用的操作集合：引用对所有消息可用；待发消息只提供失败态的重试 / 撤回。
+  const canAct = $derived(message.status !== 'recalled' && pending === null);
   const canHide = $derived(!isHidden && message.senderType === 'bot' && canAct);
   /**
    * 可反应 / 可举报的消息（AI 内容举报 §3.1 / §4.1）：Bot 发出的 text / card
@@ -903,7 +925,10 @@
 
         {#if shownAttachments.length > 0}
           <div class="max-w-full" bind:this={attachmentsEl}>
-            <MessageAttachments attachments={shownAttachments} />
+            <MessageAttachments
+              attachments={shownAttachments}
+              previewUrls={pending?.previewUrls ?? {}}
+            />
           </div>
         {/if}
 
@@ -916,7 +941,57 @@
         <MessageReactionChips {message} />
       </div>
 
-      {#if canAct && !compact}
+      {#if pendingFailed}
+        <!-- 乐观发送失败：气泡左侧垂直居中常驻红色感叹号，hover 消息容器时再显示
+             重试 / 撤回。与桌面 hover 操作组同一锚点（actionsEl / actionsOffset），
+             位置对准消息体（气泡 / 附件行）而非整行。 -->
+        <div
+          bind:this={actionsEl}
+          class="relative flex shrink-0 items-center gap-0.5 self-start {userSide
+            ? 'mr-1'
+            : 'ml-1'}"
+          style:top="{actionsOffset}px"
+          data-testid="pending-send-actions"
+        >
+          <span
+            class="flex size-7 items-center justify-center text-destructive"
+            role="img"
+            aria-label={pendingErrorTitle}
+            title={pendingErrorTitle}
+            data-testid="pending-send-failed-icon"
+          >
+            <CircleAlert class="size-4" aria-hidden="true" />
+          </span>
+          <div
+            class="flex items-center gap-0.5 {compact
+              ? ''
+              : 'invisible group-focus-within:visible group-hover:visible'}"
+          >
+            <Tooltip.Root>
+              <Tooltip.Trigger
+                class="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                onclick={retryPending}
+                aria-label={t('chats.pending.retry')}
+                data-testid="pending-send-retry"
+              >
+                <RotateCw class="size-3.5" aria-hidden="true" />
+              </Tooltip.Trigger>
+              <Tooltip.Content>{t('chats.pending.retry')}</Tooltip.Content>
+            </Tooltip.Root>
+            <Tooltip.Root>
+              <Tooltip.Trigger
+                class="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                onclick={withdrawPending}
+                aria-label={t('chats.pending.withdraw')}
+                data-testid="pending-send-withdraw"
+              >
+                <Undo2 class="size-3.5" aria-hidden="true" />
+              </Tooltip.Trigger>
+              <Tooltip.Content>{t('chats.pending.withdraw')}</Tooltip.Content>
+            </Tooltip.Root>
+          </div>
+        </div>
+      {:else if canAct && !compact}
         <!-- hover 操作：只服务桌面宽屏。手机形态（窄屏 / 原生壳）没有 hover，
              整组不渲染，复制 / 撤回 / 引用等操作只保留右键（oncontextmenu）菜单。
            常驻占位（invisible↔visible）而非 hidden↔flex：出现/消失会挤压气泡横移，

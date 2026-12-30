@@ -40,6 +40,14 @@ export const enUS = {
   'chats.loadLater': 'Load newer messages',
   'chats.recalled': 'Message recalled',
   'chats.recall': 'Recall',
+  'chats.pending.failed': 'Message failed to send: {reason}',
+  'chats.pending.sendFailed': 'Send failed',
+  'chats.pending.retry': 'Retry',
+  'chats.pending.withdraw': 'Withdraw',
+  'chats.pendingWithdrawConfirmTitle': 'Overwrite composer content?',
+  'chats.pendingWithdrawConfirmBody':
+    'The composer already has content. Withdrawing this failed message will overwrite it.',
+  'chats.pendingWithdrawConfirmAction': 'Overwrite and withdraw',
   // T5: avatar-sent bubble badge (62.06, reserved for T10; render-only now).
   'chats.avatarOriginBadge': 'Avatar · {name}',
   'chats.resizeHandleDrag': 'Drag to resize',
@@ -115,6 +123,7 @@ export const enUS = {
     'The employee folder path is invalid (a symlink or replacement); access was refused',
   'chats.errorCode.PROJECT_LEAD_REQUIRED': 'Change the project lead first',
   'chats.errorCode.INTERNAL': 'Internal error',
+  'chats.errorCode.ATTACHMENT_UPLOAD_FAILED': 'Attachment upload failed',
   'chats.errorCode.RUN_READ_ONLY':
     'This run is read-only: writing files, running commands that write, generating media, and installing skills or environments must happen in a write task',
   // D123: write domains / claims / peer coordination

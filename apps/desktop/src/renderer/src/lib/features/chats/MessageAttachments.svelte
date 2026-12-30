@@ -27,7 +27,12 @@
    * 说明 + 打开位置 / 打开方式 + 下载）。字节经 attachments.svelte.ts 的共享
    * 缓存（灯箱复用）。svg 等浏览器不可解码的图片格式由 <img> onerror 回退文件 chip。
    */
-  let { attachments }: { attachments: Attachment[] } = $props();
+  let {
+    attachments,
+    /** 乐观发送的待发附件本地预览（附件 id → object URL）：命中即直接渲染，
+     *  不走 attachments.get（尚未上传完成时还没有 core 附件）。 */
+    previewUrls = {},
+  }: { attachments: Attachment[]; previewUrls?: Record<string, string> } = $props();
 
   // Svelte 5 的 getContext 只能在组件初始化阶段调用：会话在初始化时取一次缓存，
   // 事件回调（openAttachment / ensureLoaded）里不得再调 getChatSession()，否则抛
@@ -67,8 +72,16 @@
   type LoadState = { url: string | null; failed: boolean };
   const loaded = $state<Record<string, LoadState>>({});
 
+  function previewOf(attachment: Attachment): string | null {
+    return previewUrls[attachment.id] ?? null;
+  }
+
   function stateOf(attachment: Attachment): LoadState {
-    return loaded[attachment.id] ?? { url: null, failed: false };
+    const state = loaded[attachment.id] ?? { url: null, failed: false };
+    if (state.failed) return state;
+    const local = previewOf(attachment);
+    if (local !== null) return { url: local, failed: false };
+    return state;
   }
 
   /** 本消息所属会话的来源（T7：团队会话的附件字节经团队连接拉取）。 */
@@ -77,7 +90,7 @@
   }
 
   function ensureLoaded(attachment: Attachment): void {
-    if (loaded[attachment.id] !== undefined) return;
+    if (loaded[attachment.id] !== undefined || previewOf(attachment) !== null) return;
     loaded[attachment.id] = { url: null, failed: false };
     attachmentUrl(attachment, sourceOf())
       .then((url) => {
@@ -120,6 +133,7 @@
   // 音频保持点击加载，避免大文件自动下载。
   $effect(() => {
     for (const attachment of attachments) {
+      if (previewOf(attachment) !== null) continue;
       if (shouldAutoLoadAttachment(kindOf(attachment.mime))) ensureLoaded(attachment);
     }
   });

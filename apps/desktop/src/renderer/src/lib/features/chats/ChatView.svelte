@@ -43,7 +43,9 @@
   /** 独立对话窗口（左栏 Bot 双击摘出）：无左栏 / 右栏，自绘标题栏，药丸去点击、权限按钮移右侧。 */
   let { detached = false }: { detached?: boolean } = $props();
   const current = $derived(session.view);
-  const hasMessages = $derived((current?.messages.length ?? 0) > 0);
+  const hasMessages = $derived(
+    (current?.messages.length ?? 0) + session.pendingMessages.length > 0,
+  );
   const isProject = $derived(current?.conversation.type === 'project');
   // 访谈目录闸门（19/D59）：目录卡未答期间输入禁用——回答只能经卡片提交。
   const pathGateClosed = $derived.by(() => {

@@ -39,6 +39,13 @@ export const zhCN = {
   'chats.loadLater': '加载更新消息',
   'chats.recalled': '消息已撤回',
   'chats.recall': '撤回',
+  'chats.pending.failed': '消息发送失败：{reason}',
+  'chats.pending.sendFailed': '发送失败',
+  'chats.pending.retry': '重试',
+  'chats.pending.withdraw': '撤回',
+  'chats.pendingWithdrawConfirmTitle': '覆盖输入框内容？',
+  'chats.pendingWithdrawConfirmBody': '发送框内已有内容，撤回这条失败消息会覆盖当前内容。',
+  'chats.pendingWithdrawConfirmAction': '覆盖并撤回',
   // T5：分身代回的气泡徽标（62.06，T10 预留，本阶段只渲染）。
   'chats.avatarOriginBadge': '分身 · {name}',
   'chats.resizeHandleDrag': '拖拽调整宽度',
@@ -103,6 +110,7 @@ export const zhCN = {
   'chats.errorCode.BOT_HOME_INVALID': '员工文件夹路径异常（可能是符号链接或被替换），已拒绝访问',
   'chats.errorCode.PROJECT_LEAD_REQUIRED': '请先更换项目负责人',
   'chats.errorCode.INTERNAL': '内部错误',
+  'chats.errorCode.ATTACHMENT_UPLOAD_FAILED': '附件上传失败',
   // D75（design 30 §2.1 / §5.1）：对话只读、写操作在任务里做。
   'chats.errorCode.RUN_READ_ONLY':
     '这次执行是只读的：写文件、运行会写入的命令、生成媒体、安装技能或环境都要在写任务里进行',
