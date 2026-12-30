@@ -83,6 +83,38 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(snippet).toContain('<User class="size-5! shrink-0" />');
   });
 
+  it('左栏 Connect 真人头像内缩 4px：外层保持 48px（size-12，行高不变），内层 40px 圆形对齐 Bot 视觉大小；官方 / 数字员工保持 48px 满框', () => {
+    const snippet = sidebar.slice(
+      sidebar.indexOf('{#snippet connectAvatar'),
+      sidebar.indexOf('{#snippet connectRow'),
+    );
+    // 真人侧（1:1 好友 / 自我会话 / 真人群聊）= itemKind 不是 official / bot；realPerson 由其派生。
+    expect(snippet).toContain(
+      "const insetAvatar = view.itemKind !== 'official' && view.itemKind !== 'bot'",
+    );
+    expect(snippet).toContain("insetAvatar && view.conversationType !== 'group'");
+    // class 按词元集合检查，不锚定 class 顺序（格式化重排不会误报）。
+    const classTokens = [...snippet.matchAll(/class="([^"]*)"/g)].map((m) =>
+      (m[1] ?? '').split(/\s+/),
+    );
+    // 外层固定 48px 尺寸不缩（不随内缩变小），只靠 p-1（4px）内缩；内层 size-full 撑满内容盒 = 40px。
+    const outer = classTokens.filter((c) => c.includes('size-12'));
+    expect(outer).toHaveLength(1);
+    expect(outer[0]).toEqual(
+      expect.arrayContaining(['flex', 'shrink-0', 'items-center', 'justify-center']),
+    );
+    expect(snippet).toContain("{insetAvatar ? 'p-1' : ''}");
+    expect(snippet).not.toMatch(/size-10|size-11/);
+    // 有头像与无头像占位的内层都是圆形 size-full（内层不得再写 size-12，否则无视 padding 撑回 48px）。
+    const innerRound = classTokens.filter(
+      (c) => c.includes('size-full') && c.includes('rounded-full'),
+    );
+    expect(innerRound).toHaveLength(2);
+    expect(classTokens.some((c) => c.includes('size-12') && c.includes('rounded-full'))).toBe(
+      false,
+    );
+  });
+
   it('左栏选中态互斥：Connect 条目与普通条目 / 工作台 / 设置共用同一份 sidebar-selection 判定', () => {
     // 回归：真人条目高亮来自 imOpen + connectIm.selectedConversationId，普通条目高亮来自
     // chat.activeId；各自拼条件会在点真人条目时两个同时高亮。所有选中态必须从统一判定派生。

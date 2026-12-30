@@ -1635,40 +1635,46 @@
   </span>
 {/snippet}
 
-<!-- Connect 会话头像：与本地会话行同规格（48px：size-12）；有头像显示头像，没有头像用
-     icon 占位（与数字员工无头像时的图标占位一致），不用首字母占位。自我会话条目同样走这里
-     （有自己头像显示头像，无头像时由下面的 User 图标占位）。 -->
+<!-- Connect 会话头像：外层与本地会话行同规格（48px：size-12，条目高度不变）；有头像显示头像，
+     没有头像用 icon 占位（与数字员工无头像时的图标占位一致），不用首字母占位。自我会话条目同样
+     走这里（有自己头像显示头像，无头像时由下面的 User 图标占位）。
+     真人侧（1:1 好友 / 自我会话 / 真人群聊）在 48px 外层内缩 4px（p-1），内层为 40px 圆形：
+     Bot 预置头像自带透明边缘、视觉上小一圈，头像满框的真人条目会显得更大，内缩后视觉对齐。
+     官方账号 / 数字员工保持 48px 满框。 -->
 {#snippet connectAvatar(view: ConnectSidebarView)}
-  {@const realPerson =
-    view.conversationType !== 'group' && view.itemKind !== 'official' && view.itemKind !== 'bot'}
-  {#if view.avatarUrl !== null && view.avatarUrl.trim() !== ''}
-    <span
-      class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted"
-      aria-hidden="true"
-    >
-      <img src={view.avatarUrl} alt="" class="size-full object-cover" draggable="false" />
-    </span>
-  {:else}
-    <!-- 真人（1:1 好友 / 自我会话）无头像占位：圆形反色背景（亮色深底浅图标、
-         暗色浅底深图标），随明暗主题自动切换，避免 bg-muted 融进背景不显眼。
-         群聊 / 官方 / 数字员工占位保持原 bg-muted 样式（不属于真人好友头像）。 -->
-    <span
-      class="flex size-12 shrink-0 items-center justify-center rounded-full {realPerson
-        ? 'bg-foreground text-background'
-        : 'bg-muted text-muted-foreground'}"
-      aria-hidden="true"
-    >
-      {#if view.conversationType === 'group'}
-        <Users class="size-5! shrink-0" />
-      {:else if view.itemKind === 'official'}
-        <BadgeCheck class="size-5! shrink-0" />
-      {:else if view.itemKind === 'bot'}
-        <Bot class="size-5! shrink-0" />
-      {:else}
-        <User class="size-5! shrink-0" />
-      {/if}
-    </span>
-  {/if}
+  {@const insetAvatar = view.itemKind !== 'official' && view.itemKind !== 'bot'}
+  {@const realPerson = insetAvatar && view.conversationType !== 'group'}
+  <span
+    class="flex size-12 shrink-0 items-center justify-center {insetAvatar ? 'p-1' : ''}"
+    aria-hidden="true"
+  >
+    {#if view.avatarUrl !== null && view.avatarUrl.trim() !== ''}
+      <span
+        class="flex size-full items-center justify-center overflow-hidden rounded-full bg-muted"
+      >
+        <img src={view.avatarUrl} alt="" class="size-full object-cover" draggable="false" />
+      </span>
+    {:else}
+      <!-- 真人（1:1 好友 / 自我会话）无头像占位：圆形反色背景（亮色深底浅图标、
+           暗色浅底深图标），随明暗主题自动切换，避免 bg-muted 融进背景不显眼。
+           群聊 / 官方 / 数字员工占位保持原 bg-muted 样式（不属于真人好友头像）。 -->
+      <span
+        class="flex size-full items-center justify-center rounded-full {realPerson
+          ? 'bg-foreground text-background'
+          : 'bg-muted text-muted-foreground'}"
+      >
+        {#if view.conversationType === 'group'}
+          <Users class="size-5! shrink-0" />
+        {:else if view.itemKind === 'official'}
+          <BadgeCheck class="size-5! shrink-0" />
+        {:else if view.itemKind === 'bot'}
+          <Bot class="size-5! shrink-0" />
+        {:else}
+          <User class="size-5! shrink-0" />
+        {/if}
+      </span>
+    {/if}
+  </span>
 {/snippet}
 
 <!-- Connect（真人即时通讯）会话行：与本地对话行同层渲染，带类型标记与未读 /
