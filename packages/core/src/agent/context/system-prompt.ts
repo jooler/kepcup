@@ -128,6 +128,17 @@ export interface SystemPromptInput {
    */
   background?: boolean | undefined;
   /**
+   * 本轮最终工具面的工具名（`buildResponseTools` 产出，已含宿主工具与策略过滤）。
+   * 用于按实际工具面门控 `<teamwork_rules>` 的协作渠道：不点名本轮没有的工具
+   * （被委派 / 被代发触发的轮次没有 delegation facade；后台轮裁掉跨员工工具）。
+   * 缺省 = 按典型工具面推算（前台 `direct` 全量、`project` / `bot_direct` / `card` 为
+   * `send_message` + `message_bot` + `propose_handover` + `list_bots`、后台对话轮无跨员工
+   * 工具、任务轮无）。
+   * 宿主执行层对委派 / 代发的会话类型限制（只在 `direct` 可用）由 `teamworkTurnLines`
+   * 再判一次，不只依赖本字段。
+   */
+  availableToolNames?: readonly string[] | undefined;
+  /**
    * D151 P0.5「系统提示词易变段下沉」：`true` 时 `<my_state>` /
    * `<relevant_memories>` / `<conversation_info>` 的当前时间 / `<workdir>` 都不进
    * system prompt（改由同一条 user message 的 `<run_context>` 携带，见
@@ -304,7 +315,7 @@ const BUTLER_BASE_RULES = [
   '移交前先用 inspect_bot_assets 盘点来源员工的资产，items 的 key 只用盘点结果里的，不要凭记忆写。移交邮箱等职责时同时给出 responsibilities：to = 接手方追加了接手内容后的职责全文，from = 移交方删去交出内容后的职责全文（来源是你自己时不填，管家的职责是固定模板）；handover_note 写清接手方需要知道的背景与习惯。',
   '「新建一个员工并把 X 交给它」只提交一张 propose_handover，目标用 to.new_bot（字段同 propose_bot，可指定 model）；不要先 propose_bot 再移交——同一对话同时只能有一张待确认的卡。',
   '在收到宿主的移交结果通知之前，不要声称已经移交或已经新建；结果通知里跳过或失败的条目要如实告诉用户。',
-  '被其他员工委派（触发上下文标明转交 / bot_direct 交换会话）时按普通被委派员工办事——本轮内给出完整结果（要动手可派任务跟进），不要在交换会话里出路由卡或提议卡（那里没有用户可确认）。',
+  '被其他员工委派（触发上下文标明转交 / bot_direct 交换会话）时按普通被委派员工办事——本轮内给出完整结果（要动手可派任务跟进），不要在交换会话里出路由卡、建员工或建项目组提议卡（那里没有用户可确认；长期移交归属的 propose_handover 仍可用）。',
 ];
 
 /**
@@ -544,7 +555,7 @@ export const BACKGROUND_CONTEXT_TURN = [
   '- 不作面向用户的展示（present / 组件 / 定时回执都不可用）；需要稍后跟进的事写进记忆或交给后台任务，等下一次前台轮处理。',
   '- 你派出的后台写任务默认在 home（你的员工文件夹）执行，即使对话绑定了 workdir；它们不写用户的 workdir。后台只读任务按普通默认（有可用 workdir 用 workdir，否则 home）。',
   '- 自我维护（记忆 / Wiki / 技能 / 状态检查 / 整理）是你自己的事，不要打扰用户。',
-  '- 本轮工具面没有这些工具：present、schedule、offer_schedule、delegate_to_bot、relay_to_bot、propose_handover、widget_publish、widget_craft、settings_change；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
+  '- 本轮工具面没有跨员工的协作 / 委派工具（message_bot、delegate_to_bot、relay_to_bot、cancel_delegation、update_delegation、list_delegations、propose_handover），也没有 inspect_task_process、present、schedule、offer_schedule、widget_publish、widget_craft、settings_change；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
 ].join('\n');
 
 export const BACKGROUND_CONTEXT_TASK = [
@@ -553,7 +564,7 @@ export const BACKGROUND_CONTEXT_TASK = [
   '- 需要用户协助或决定时用 ask_user；其余情况把结论写进任务结果即可（结果只交回给后台的对话轮）。',
   '- 后台写任务默认写你的文件夹（home），即使对话绑定了 workdir；也可以显式写 workspace；不得写用户的 workdir。',
   '- 最终回复本身就是交回给派单方的结果，直接写进最终回复即可；skip_reply 仅用于确实没有任何需要交回的内容时，调用后任务以空结果结束、派单方收不到任何报告。',
-  '- 本任务工具面没有这些工具：send_message、present、schedule、offer_schedule、widget_publish、widget_craft、settings_change、propose_handover；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
+  '- 本任务工具面没有这些工具：send_message、message_bot、delegate_to_bot、relay_to_bot、cancel_delegation、update_delegation、list_delegations、propose_handover、present、schedule、offer_schedule、widget_publish、widget_craft、settings_change；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
 ].join('\n');
 
 /**
@@ -568,6 +579,278 @@ const COMMUNICATION_PRINCIPLES = [
   '关于决策：用户要最明确的方案和支撑它的决定性理由；先直接给出决策内容，再给理由，两者都保持高度精简直接。',
   '关于方案：用户先要方案全貌再深究细节；先用精简语言给出方案核心，再用 present 的 report 卡片承载方案全文。',
 ].join('\n');
+
+/**
+ * `<teamwork_rules>`：数字员工团队成员说明 + 协作渠道 + 分工边界（用户 2026-12-30 要求）。
+ * 对话轮与任务轮都注入（访谈期间不注入）。协作渠道与分工引导按**实际工具面 + 会话类型**
+ * 生成（orchestrator 传入 `availableToolNames` = `finalToolNames`，含宿主工具与策略过滤；
+ * 缺省按典型面推算）——任何情况下都不点名本轮工具面没有、或宿主执行层会拒绝的工具：
+ * - 对话轮（前台，`direct`）：按实际注册的 `message_bot`、`delegate_to_bot`、`relay_to_bot`、
+ *   `propose_handover` 逐个拼接；委派 / 代发只在 `direct` 算渠道（宿主拒绝其它会话类型）；
+ * - 对话轮（`project`）：优先 `@` 成员（`send_message`），不点名委派 / 代发；
+ * - 对话轮（`bot_direct`）：无论 facade 怎么注册，只列 `message_bot` / `propose_handover`
+ *   （宿主一律拒绝交换会话里的委派 / 代发）；
+ * - 对话轮（`card`）：同样不可委派 / 代发（`CARD_RULES`：其他成员看不到这条对话），只列
+ *   `message_bot` / `propose_handover`；
+ * - 对话轮（后台事务，D153）：跨员工工具全部裁掉（`BACKGROUND_DENIED_TURN_TOOLS`），
+ *   `send_message` 也不解析 `@`（见 `BACKGROUND_CONTEXT_TURN`）；
+ * - 任务轮：没有跨员工工具（`delegate_task` 是同一 Bot 的只读子代理，不是其他员工；
+ *   `list_bots` 仍只读可用），需要其他员工参与时写进任务结果交回对话轮；
+ *   `list_bots` / `delegate_task` 同样按工具面门控，没有就不点名。
+ * 分工引导按轮次拆文案：只有对话轮确实有协作工具时才说「主动发起协作或委托」；任务轮
+ * 只说在结果里写清由对话轮决定。ACP 外部智能体路径（`buildAgentSessionPrompt` /
+ * `AGENT_PLATFORM_RULES`）不注入：外部智能体不是 KepCup 团队里的数字员工，工具面没有
+ * list_bots 与跨员工委派工具（与 `COMMUNICATION_PRINCIPLES` 同一取舍）。
+ */
+const TEAMWORK_MEMBER_INTRO =
+  '你是数字员工团队中的一员：同团队还有其他数字员工，各有专长与职责范围（别凭记忆编造 bot_id 或职责）。';
+
+const TEAMWORK_MEMBER_INTRO_WITH_LIST =
+  '你是数字员工团队中的一员：其他同团队成员的分组 / 简介 / 擅长 / 职责用 list_bots 查看（别凭记忆编造 bot_id 或职责），你们各有专长职责。';
+
+const TEAMWORK_CHANNELS_BACKGROUND_TURN = '后台事务没有跨员工的协作 / 委派 / 移交工具';
+
+const TEAMWORK_PROACTIVE_BACKGROUND =
+  '事情更适合其他员工时写清需要谁做什么，由前台对话轮决定是否发起协作；不要自行转交或委托。';
+
+const TEAMWORK_PROACTIVE_TASK =
+  '鼓励合理的分工：发现更适合其他员工负责 / 参与的部分（对方专长 / 职责、持有上下文或资产）：在任务结果里写清更适合谁做什么、为什么与要交接的上下文，由对话轮决定是否发起协作。';
+
+const TEAMWORK_PROACTIVE_TURN =
+  '鼓励合理的分工协作：更适合其他员工（专长 / 职责、持有上下文或资产、可并行）时主动发起协作或委托，不要自己硬做（先按本角色规则来，如管家先出建议卡）；但只在「交给其他员工执行更合适」时发起，不要为了协作而协作，也别刻意外发自己能更快做好的事。';
+
+const TEAMWORK_PROACTIVE_TURN_PROJECT =
+  '鼓励合理的分工协作：更适合其他员工时在项目组里 @ 合适的成员并写清交付物，不要自己硬做（先按本角色规则来，如管家先出建议卡）；但只在「交给其他员工执行更合适」时发起，不要为了协作而协作，也别刻意外发自己能更快做好的事。';
+
+const TEAMWORK_PROACTIVE_TURN_MESSAGE_ONLY =
+  '鼓励合理的分工协作：更适合其他员工时主动用 message_bot 和对方沟通协作，不要自己硬做（先按本角色规则来，如管家先出建议卡）；但只在「交给其他员工执行更合适」时发起，不要为了协作而协作，也别刻意外发自己能更快做好的事。';
+
+const TEAMWORK_PROACTIVE_TURN_NO_TOOLS =
+  '鼓励合理的分工：发现事情更适合其他员工时，在最终回复 / 给用户的结论里写清需要谁做什么，由用户或对话轮决定是否发起协作；本轮没有跨员工协作工具，不要自行转交或委托。';
+
+const TEAMWORK_PROACTIVE_TURN_HANDOVER_ONLY =
+  '鼓励合理的分工：长期更适合其他员工负责的资产可用 propose_handover 移交归属（先按本角色规则来，如管家先出建议卡、等用户确认）；一次性协作需求在最终回复 / 给用户的结论里写清需要谁做什么，由用户或对话轮决定。';
+
+const TEAMWORK_PROACTIVE_TURN_BOT_DIRECT_HANDOVER_ONLY =
+  '鼓励合理的分工：长期更适合对方负责的资产可用 propose_handover 移交归属；一次性协作需求在最终回复里写清需要对方做什么。';
+
+const TEAMWORK_PROACTIVE_TURN_BOT_DIRECT_NO_TOOLS =
+  '鼓励合理的分工：发现事情更适合对方或其他员工时，在最终回复里写清需要对方做什么；本轮没有跨员工协作工具，不要自行转交或委托。';
+
+const TEAMWORK_BOUNDARY_TURN_NO_DELEGATE =
+  '只有「交给其他员工执行更合适」时才主动协作：不要为了协作而协作，也别刻意外发自己能更快更好完成的事。';
+
+const TEAMWORK_BOUNDARY_NO_TOOLS =
+  '只有「交给其他员工执行更合适」时才值得提出分工：不要为了协作而协作，别把自己能更快更好完成的事推给别人。';
+
+const TEAMWORK_BOUNDARY_TASK =
+  '只有「交给其他员工执行更合适」时才值得提出分工：不要为了分工而分工，别把自己能更快更好完成的事推给别人。';
+
+function defaultTeamworkToolNames(
+  isTurn: boolean,
+  background: boolean,
+  conversationType: Conversation['type'],
+): readonly string[] {
+  if (!isTurn) return ['list_bots', 'delegate_task'];
+  if (background) return ['send_message', 'list_bots'];
+  if (conversationType !== 'direct') {
+    return ['send_message', 'message_bot', 'propose_handover', 'list_bots'];
+  }
+  return [
+    'send_message',
+    'message_bot',
+    'delegate_to_bot',
+    'relay_to_bot',
+    'propose_handover',
+    'list_bots',
+  ];
+}
+
+function teamworkMemberIntro(tools: ReadonlySet<string>): string {
+  return tools.has('list_bots') ? TEAMWORK_MEMBER_INTRO_WITH_LIST : TEAMWORK_MEMBER_INTRO;
+}
+
+function teamworkTip(tools: ReadonlySet<string>): string {
+  return tools.has('list_bots')
+    ? '发起前用 list_bots 确认对方并写清目标、背景、已完成部分与交付物。'
+    : '发起前确认对方并写清目标、背景、已完成部分与交付物。';
+}
+
+function teamworkTaskLines(tools: ReadonlySet<string>): string[] {
+  const detail = tools.has('delegate_task')
+    ? '（delegate_task 是同一 Bot 的只读子代理，不是其他员工）'
+    : '';
+  const listNote = tools.has('list_bots') ? '；仍可用 list_bots 只读查看同团队名片' : '';
+  return [
+    `任务轮不能 @ 成员，也没有跨员工的协作工具${detail}${listNote}。`,
+    TEAMWORK_PROACTIVE_TASK,
+    TEAMWORK_BOUNDARY_TASK,
+  ];
+}
+
+function teamworkBackgroundLines(tools: ReadonlySet<string>): string[] {
+  const sendNote = tools.has('send_message') ? '，send_message 也不解析 `@` 提及' : '';
+  return [
+    `${TEAMWORK_CHANNELS_BACKGROUND_TURN}${sendNote}：确需其他员工协作时，在给用户的结论或消息里写清需要谁做什么，由前台对话轮发起。`,
+    TEAMWORK_PROACTIVE_BACKGROUND,
+    TEAMWORK_BOUNDARY_NO_TOOLS,
+  ];
+}
+
+function teamworkDelegateChannels(channels: {
+  message: boolean;
+  delegate: boolean;
+  relay: boolean;
+  handover: boolean;
+}): string | null {
+  const items: string[] = [];
+  if (channels.message) items.push('message_bot');
+  if (channels.delegate) items.push('delegate_to_bot');
+  if (channels.relay) items.push('relay_to_bot');
+  if (channels.handover) items.push('propose_handover（长期移交归属）');
+  return items.length > 0 ? `协作渠道：${items.join('、')}。` : null;
+}
+
+function teamworkBotDirectLines(tools: ReadonlySet<string>): string[] {
+  const message = tools.has('message_bot');
+  const handover = tools.has('propose_handover');
+  const lines = [
+    message
+      ? '当前是员工间对话：继续和对方交流用 message_bot，本轮最终回复也会自动回传唤醒对方。'
+      : '当前是员工间对话：直接在最终回复里作答即可（最终回复会回传给对方）。',
+  ];
+  const channels: string[] = [];
+  if (message) channels.push('message_bot');
+  if (handover) channels.push('propose_handover（长期移交归属）');
+  if (channels.length > 0) {
+    lines.push(`协作渠道：${channels.join('、')}；不能委派或代发。`);
+  } else {
+    lines.push('本轮没有跨员工的消息 / 移交工具；不能委派或代发。');
+  }
+  if (message) lines.push(teamworkTip(tools));
+  return lines;
+}
+
+function teamworkTurnLines(input: {
+  conversationType: Conversation['type'];
+  tools: ReadonlySet<string>;
+  card: boolean;
+}): {
+  lines: string[];
+  canCollaborate: boolean;
+  projectMention: boolean;
+  messageOnly: boolean;
+  handoverOnly: boolean;
+} {
+  const { conversationType, tools, card } = input;
+  const mention = conversationType === 'project' && tools.has('send_message');
+  const message = tools.has('message_bot');
+  // 宿主执行层只允许在用户私聊（direct）里委派 / 代发：card / bot_direct / project 一律拒绝
+  // （delegation.ts），relay 只接受 direct。工具注册了也不代表这个会话能用，按会话类型再收一次。
+  const delegate = conversationType === 'direct' && tools.has('delegate_to_bot');
+  const relay = conversationType === 'direct' && tools.has('relay_to_bot');
+  const handover = tools.has('propose_handover');
+  const projectMention = mention;
+  const canCollaborate = mention || message || delegate || relay;
+  const canDelegate = delegate || relay;
+  const messageOnly = canCollaborate && message && !canDelegate && !projectMention;
+  const handoverOnly = handover && !canCollaborate;
+
+  if (projectMention) {
+    const projectBits = [
+      '当前是项目组：让其他员工参与直接在消息里 @ 合适的成员，不走委派 / 代发',
+    ];
+    if (message) projectBits.push('对齐信息可用 message_bot');
+    if (handover) projectBits.push('propose_handover（长期移交归属）');
+    const lines = [`${projectBits.join('；')}。`];
+    if (tools.has('list_bots')) {
+      lines.push('确认对方合适后写清目标、背景、已完成部分与交付物。');
+    } else {
+      lines.push('写清目标、背景、已完成部分与交付物。');
+    }
+    return { lines, canCollaborate, projectMention, messageOnly, handoverOnly };
+  }
+  if (conversationType === 'bot_direct') {
+    return {
+      lines: teamworkBotDirectLines(tools),
+      canCollaborate,
+      projectMention,
+      messageOnly,
+      handoverOnly,
+    };
+  }
+  if (card) {
+    const cardChannels: string[] = [];
+    if (message) cardChannels.push('message_bot');
+    if (handover) cardChannels.push('propose_handover（长期移交归属）');
+    const lines = [
+      cardChannels.length > 0
+        ? `当前是卡片对话（其他成员看不到这条对话）：不能委派或代发；协作渠道：${cardChannels.join('、')}。`
+        : '当前是卡片对话（其他成员看不到这条对话）：不能委派或代发，本轮也没有跨员工的消息 / 移交工具。',
+    ];
+    return { lines, canCollaborate, projectMention, messageOnly, handoverOnly };
+  }
+  if (!canCollaborate) {
+    return {
+      lines: [
+        handover
+          ? `本轮没有跨员工的消息 / 委派 / 代发工具；propose_handover 用于长期移交资产归属（不是一次性协作）。`
+          : '本轮没有跨员工的消息 / 委派 / 代发 / 移交工具：不要委托或转交其他员工，把结果写在最终回复里；确需其他员工参与时写清需要谁做什么，由用户或对话轮决定。',
+      ],
+      canCollaborate,
+      projectMention,
+      messageOnly,
+      handoverOnly,
+    };
+  }
+  const lines = [
+    teamworkDelegateChannels({ message, delegate, relay, handover }) ?? '',
+    teamworkTip(tools),
+  ];
+  return { lines, canCollaborate, projectMention, messageOnly, handoverOnly };
+}
+
+function teamworkRules(input: {
+  isTurn: boolean;
+  background: boolean;
+  conversationType: Conversation['type'];
+  card: boolean;
+  availableToolNames?: readonly string[] | undefined;
+}): string {
+  const tools = new Set(
+    input.availableToolNames ??
+      defaultTeamworkToolNames(input.isTurn, input.background, input.conversationType),
+  );
+  if (!input.isTurn) {
+    return [teamworkMemberIntro(tools), ...teamworkTaskLines(tools)].join('\n');
+  }
+  if (input.background) {
+    return [teamworkMemberIntro(tools), ...teamworkBackgroundLines(tools)].join('\n');
+  }
+  const { lines, canCollaborate, projectMention, messageOnly, handoverOnly } =
+    teamworkTurnLines({ conversationType: input.conversationType, tools, card: input.card });
+  // bot_direct 没有用户在场（最终回复回传给对方 Bot）：分工引导不提「用户」/「对话轮」。
+  const proactive =
+    input.conversationType === 'bot_direct'
+      ? tools.has('message_bot')
+        ? TEAMWORK_PROACTIVE_TURN_MESSAGE_ONLY
+        : tools.has('propose_handover')
+          ? TEAMWORK_PROACTIVE_TURN_BOT_DIRECT_HANDOVER_ONLY
+          : TEAMWORK_PROACTIVE_TURN_BOT_DIRECT_NO_TOOLS
+      : !canCollaborate
+        ? handoverOnly
+          ? TEAMWORK_PROACTIVE_TURN_HANDOVER_ONLY
+          : TEAMWORK_PROACTIVE_TURN_NO_TOOLS
+        : projectMention
+          ? TEAMWORK_PROACTIVE_TURN_PROJECT
+          : messageOnly
+            ? TEAMWORK_PROACTIVE_TURN_MESSAGE_ONLY
+            : TEAMWORK_PROACTIVE_TURN;
+  const boundary = !canCollaborate ? TEAMWORK_BOUNDARY_NO_TOOLS : TEAMWORK_BOUNDARY_TURN_NO_DELEGATE;
+  const blocks = [teamworkMemberIntro(tools), ...lines, proactive];
+  if (!canCollaborate) blocks.push(boundary);
+  return blocks.join('\n');
+}
 
 /**
  * 跨 Bot 交接（2026-12-27 用户要求）：向其他 Bot 发出委派 / 消息、或最终回复 / 任务结果
@@ -1534,6 +1817,21 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     section(
       'background_context',
       input.background === true ? (isTurn ? BACKGROUND_CONTEXT_TURN : BACKGROUND_CONTEXT_TASK) : '',
+    ),
+    // 成员说明 + 协作分工（用户 2026-12-30 要求）：紧跟 <background_context>、在
+    // <user_profile> 之前（前台与后台轮都在同一位置）；访谈期间不注入（profile 还是
+    // 空壳，由 <setup_interview> 引导）。渠道文案按 loop / 会话类型 / 前后台工具面取。
+    section(
+      'teamwork_rules',
+      bot.setupState === 'interviewing'
+        ? ''
+        : teamworkRules({
+            isTurn,
+            background: input.background === true,
+            conversationType: input.conversation.type,
+            card: input.card !== undefined || input.conversation.type === 'card',
+            availableToolNames: input.availableToolNames,
+          }),
     ),
     userProfileSection(
       input.userProfile,

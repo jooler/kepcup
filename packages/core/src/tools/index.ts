@@ -535,8 +535,8 @@ export const CREATE_SKILL_TOOL_DESCRIPTION =
  *
  * - A background **turn** keeps its escalation channels (`send_message` /
  *   `ask_user` / `propose_profile_change`) and every read-only or
- *   self-maintenance tool; cards, schedules, cross-bot delegation / handovers
- *   and settings changes are gone.
+ *   self-maintenance tool; cards, schedules, cross-bot delegation / free-form
+ *   bot messages / handovers and settings changes are gone.
  * - A background **task** cannot talk to the user at all (`send_message` is
  *   not even registered): its result only goes back to the background turn
  *   that woke it; `ask_user` stays as the explicit escalation.
@@ -550,6 +550,10 @@ export const BACKGROUND_DENIED_TURN_TOOLS = [
   'offer_schedule',
   'delegate_to_bot',
   'relay_to_bot',
+  'message_bot',
+  'cancel_delegation',
+  'update_delegation',
+  'list_delegations',
   'propose_handover',
   'widget_publish',
   'widget_craft',
@@ -565,7 +569,15 @@ export const BACKGROUND_DENIED_TASK_TOOLS = [
   'widget_publish',
   'widget_craft',
   'settings_change',
+  // 跨员工工具：任务面本就不注册（对话轮专属），列入同一批防御清单，
+  // 宿主 / MCP 同名工具在后台任务里同样被 finalizeSurface 拿下。
+  'message_bot',
+  'delegate_to_bot',
+  'relay_to_bot',
   'propose_handover',
+  'cancel_delegation',
+  'update_delegation',
+  'list_delegations',
   // 分组负责人跨成员写操作：全部是阻塞确认卡 / 用户可见副作用，后台任务不得触达（D153）。
   'create_group_member',
   'delete_group_member',

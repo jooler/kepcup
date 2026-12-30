@@ -63,8 +63,8 @@
 | **D153-1** | 字段名用 `background: boolean`，落在 `runs` 行；不用 `visibility` 枚举 | 二态足够；迁移与类型改动最小。 |
 | **D153-2** | `internal`（消息级）与 `background`（run 级）**正交**，不互相推导 | 监看 / 邮件 / IM 是 internal 但必须前台回复；插件通报是 internal 且后台。 |
 | **D153-3** | 前台轮里的 `start_task` 默认 `background: false`；后台轮强制 `true` | 用户交代的事必须可见；自我维护默认静默。 |
-| **D153-4** | 后台轮不注册 `present` / `schedule` / `offer_schedule` / `delegate_to_bot` / `relay_to_bot` / `propose_handover` / `widget_publish` / `widget_craft` / `settings_change` | 这些都会直接产生用户可见卡片；需要用户决定时用 `ask_user` / `propose_profile_change`。 |
-| **D153-5** | 后台任务不注册 `send_message` / `present` / `schedule` / `offer_schedule` / `widget_publish` / `widget_craft` / `settings_change` / `propose_handover`，并抑制生成媒体自动投递 | 任务的结果只交回后台轮；媒体留在 workspace，由结算轮决定是否 `send_message`。 |
+| **D153-4** | 后台轮不注册 `present` / `schedule` / `offer_schedule` / `delegate_to_bot` / `relay_to_bot` / `message_bot` / `cancel_delegation` / `update_delegation` / `list_delegations` / `propose_handover` / `widget_publish` / `widget_craft` / `settings_change` / `inspect_task_process` | 这些都会直接产生用户可见卡片或跨 Bot 链；需要用户决定时用 `ask_user` / `propose_profile_change`。 |
+| **D153-5** | 后台任务不注册 `send_message` / `present` / `schedule` / `offer_schedule` / `widget_publish` / `widget_craft` / `settings_change` / `message_bot` / `delegate_to_bot` / `relay_to_bot` / `cancel_delegation` / `update_delegation` / `list_delegations` / `propose_handover` 及分组负责人写操作（`create_group_member` / `delete_group_member` / `set_member_workdir` / `set_member_plugins` / `enable_member_plugin`），并抑制生成媒体自动投递 | 任务的结果只交回后台轮；媒体留在 workspace，由结算轮决定是否 `send_message`；跨员工工具与阻塞确认卡的写操作一并防御性摘除。 |
 | **D153-6** | 后台任务结算唤醒后台轮；成功但结果为空（`skip_reply`）照旧不唤醒 | 保留「必有结算」不变量，又不打扰用户。 |
 | **D153-7** | 对账唤醒按 (botId, conversationId, background) 分组，**前台组先唤醒**、后台组随后；只有调用方直接给出混合 entries（不再由对账分组产生）时才按**前台**处理 | 前台结果不能被后台静默轮拖后；防御路径下前台的用户期待优先，后台结果被一起转述是可接受的。 |
 | **D153-8** | 后台属性不改变免打扰语义：事件仍按现状在 `quiet_hours` 内停放（恢复后保留 `background`），任务结算仍不停放；后台任务本身照常启动 | 免打扰针对「主动打扰」，不是「后台算力」；不引入第二套调度规则。 |
@@ -110,7 +110,7 @@
 
 | 位置 | 内容 |
 |---|---|
-| `<background_context>`（`system-prompt.ts`，位置在 `<self_management>` 之后、`<user_profile>` 之前） | turn / task 两版。turn 版说明「本轮是后台事务、用户看不到过程 / 状态 / 最终回复；不发状态句、不用 present；需要用户知道 / 协助 / 决定时才 `send_message` / `ask_user`；失败先自行修复；自我维护不打扰」；task 版说明「用户看不到任务卡 / 过程 / 结果；不写汇报、没有 `send_message` / `present`；需要决定用 `ask_user`；无内容交回时 `skip_reply`」。两版都**显式列出本工具面没有的工具**（turn：`present` / `schedule` / `offer_schedule` / `delegate_to_bot` / `relay_to_bot` / `propose_handover` / `widget_publish` / `widget_craft` / `settings_change`；task：`send_message` / `present` / `schedule` / `offer_schedule` / `widget_publish` / `widget_craft` / `settings_change` / `propose_handover`），并要求平台规则里点名这些工具的地方按「不可用」处理；静态平台规则本身不裁剪，靠该段覆盖。**前台 run 整段省略（其余段不受影响）。** |
+| `<background_context>`（`system-prompt.ts`，位置在 `<self_management>` 之后、`<user_profile>` 之前） | turn / task 两版。turn 版说明「本轮是后台事务、用户看不到过程 / 状态 / 最终回复；不发状态句、不用 present；需要用户知道 / 协助 / 决定时才 `send_message` / `ask_user`；失败先自行修复；自我维护不打扰」；task 版说明「用户看不到任务卡 / 过程 / 结果；不写汇报、没有 `send_message` / `present`；需要决定用 `ask_user`；无内容交回时 `skip_reply`」。两版都**显式列出本工具面没有的工具**（turn：`message_bot` / `delegate_to_bot` / `relay_to_bot` / `cancel_delegation` / `update_delegation` / `list_delegations` / `propose_handover` / `inspect_task_process` / `present` / `schedule` / `offer_schedule` / `widget_publish` / `widget_craft` / `settings_change`；task：`send_message` / `message_bot` / `delegate_to_bot` / `relay_to_bot` / `cancel_delegation` / `update_delegation` / `list_delegations` / `propose_handover` / `present` / `schedule` / `offer_schedule` / `widget_publish` / `widget_craft` / `settings_change`），并要求平台规则里点名这些工具的地方按「不可用」处理；静态平台规则本身不裁剪，靠该段覆盖。**前台 run 整段省略（其余段不受影响）。** |
 | `<self_management>` 改写 | 首条改为「你是独立的个体，与用户是合作关系，不是被动应答的工具」；补「资产由用户赋予、由你打理」「需要用户知道 / 决定 / 协助的事在对话里说清楚；自我维护、自检、巡视、整理自己做，过程与结果不必展示」「值得用户知道的结论要回到对话里说」；「到点自检并汇报」改为「到点自检；有值得用户知道的结论才在对话里说，否则静默处理」。turn / task 共用。 |
 | 触发段 | `buildTriggerSegment({ background })` 输出 `<trigger reason="…" background="true">`，段末追加宿主说明：「本轮是后台事务——用户看不到你的过程与最终回复。需要用户知道或决定时才用 send_message / ask_user 主动说一句；其余直接完成并结束。」 |
 | 任务简报 | `buildTaskBriefSegment` 按 `brief.task.background` 切换：后台版不承诺进度可见，明确「用户看不到任务卡、过程状态与结果；结果只交回后台对话轮；需要决定用 `ask_user`；生成媒体不会自动进对话，文件留在 workspace，需要用户看到时在结果里写路径」。前台版保持原文。 |
@@ -124,7 +124,7 @@ ACP 外部智能体走自己的 `buildAgentSessionPrompt` / `buildAgentRunContex
 
 | | 后台轮（turn） | 后台任务（task） |
 |---|---|---|
-| 不注册 | `present`、`schedule`、`offer_schedule`、`delegate_to_bot`、`relay_to_bot`、`propose_handover`、`widget_publish`、`widget_craft`、`settings_change` | `send_message`、`present`、`schedule`、`offer_schedule`、`widget_publish`、`widget_craft`、`settings_change`、`propose_handover` |
+| 不注册 | `present`、`schedule`、`offer_schedule`、`delegate_to_bot`、`relay_to_bot`、`message_bot`、`cancel_delegation`、`update_delegation`、`list_delegations`、`propose_handover`、`widget_publish`、`widget_craft`、`settings_change`、`inspect_task_process` | `send_message`、`present`、`schedule`、`offer_schedule`、`widget_publish`、`widget_craft`、`settings_change`、`message_bot`、`delegate_to_bot`、`relay_to_bot`、`cancel_delegation`、`update_delegation`、`list_delegations`、`propose_handover`、`create_group_member`、`delete_group_member`、`set_member_workdir`、`set_member_plugins`、`enable_member_plugin` |
 | 保留 | `send_message`（唯一升级通道）、`ask_user`、`propose_profile_change`、`start_task` / `inject_task` / `cancel_task` / `list_tasks`、只读设置工具（`settings_search` / `settings_read`）、记忆 / Wiki / 技能、能力两件套、`skip_reply` | `ask_user`、`propose_profile_change`、`remember` / Wiki / 技能、只读设置工具（`settings_search` / `settings_read`）、`generate_*`（投递被抑制）、`skip_reply`、正常执行工具 |
 
 - 提示词同步：`<background_context>` 的 turn / task 两版显式列出上表工具，并声明平台规则里点名它们的地方按「不可用」处理；静态平台规则不裁剪，由该段覆盖（见 §7.1）。

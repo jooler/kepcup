@@ -7553,6 +7553,10 @@ export class Orchestrator {
             // （拼接宿主工具 + 过滤策略之后的 finalToolNames），被策略拒绝的工具
             // 不会再被任何静态规则点名。未提供策略 / 宿主工具时每个推导结果与
             // 旧「按 facade 是否存在」的判定逐一等价（工具注册与 facade 同源）。
+            // 协作渠道按实际工具面门控：把最终工具名集合交给 <teamwork_rules>，
+            // 被委派 / 被代发（无 delegation facade）、后台裁剪或策略拒绝的工具
+            // 都不会被点名。
+            availableToolNames: [...finalToolNames],
             // D91：mail_request_setup 有 mail 就注册（有无绑定都一样，与工具注册同源）；其余读写工具另按绑定门控（D144 起含邮箱内部写操作）。
             ...(finalToolNames.has('mail_request_setup') ? { hasMailSetup: true } : {}),
             // D152：`<ssh_hosts>` 与 SSH 规则只在 ssh_hosts 确实注册、清单非空时注入
