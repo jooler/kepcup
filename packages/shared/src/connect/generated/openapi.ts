@@ -2177,6 +2177,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/plugins/{pluginId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：插件详情
+         * @description 返回单个插件（结构同 `GET /api/v1/admin/plugins` 的 items 元素 `AdminPlugin`），含待审版本、托管到期时间、
+         *     下架原因与销毁时间（包含已下架 / 已销毁 / 已删除的插件）。插件不存在返回 404 `PLUGIN_NOT_FOUND`。
+         */
+        get: operations["adminGetPlugin"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/plugins/{pluginId}/unpublish": {
         parameters: {
             query?: never;
@@ -3622,10 +3643,7 @@ export interface components {
             packageSize?: number | null;
             encrypted?: boolean;
             fileName?: string | null;
-            /** @description 服务端预审结果（ZIP / manifest / 单文件行数等） */
-            precheck?: {
-                [key: string]: unknown;
-            };
+            precheck?: components["schemas"]["AdminPluginReviewPrecheck"];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -3636,6 +3654,38 @@ export interface components {
         AdminPluginReviewListResponse: {
             items: components["schemas"]["AdminPluginReview"][];
             nextCursor: string | null;
+        };
+        /** @description 服务端预审结果（包元数据 / manifest 事实 / 单文件行数规则） */
+        AdminPluginReviewPrecheck: {
+            package: components["schemas"]["AdminPluginReviewPrecheckPackage"];
+            manifest?: components["schemas"]["AdminPluginReviewPrecheckManifest"];
+            lineLimit: components["schemas"]["AdminPluginReviewPrecheckLineLimit"];
+        };
+        AdminPluginReviewPrecheckPackage: {
+            encrypted: boolean;
+            fileName?: string;
+            sha256?: string;
+            /** Format: int64 */
+            sizeBytes?: number;
+        };
+        /** @description 插件 / 版本的 manifest 事实（审核单列表接口不带 manifest 时不返回该字段） */
+        AdminPluginReviewPrecheckManifest: {
+            id: string;
+            name: string;
+            version?: string;
+            categories: string[];
+            capabilitySummary?: string;
+            iconEmbedded?: boolean;
+            platforms?: string[];
+            encrypted?: boolean;
+            objectKey?: string;
+            engines?: {
+                [key: string]: string;
+            };
+        };
+        AdminPluginReviewPrecheckLineLimit: {
+            maxLinesPerFile: number;
+            passed: boolean;
         };
         AdminApprovePluginReviewRequest: {
             note?: string;
@@ -3890,7 +3940,11 @@ export interface components {
         AttachmentId: string;
         OfficialAccountId: string;
         FriendRequestId: string;
-        /** @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`） */
+        /**
+         * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+         *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+         *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+         */
         PluginId: string;
         /** @description 插件 semver 版本 */
         PluginVersion: string;
@@ -6648,7 +6702,11 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`） */
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
                 pluginId: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -6671,13 +6729,17 @@ export interface operations {
     };
     getPluginMedia: {
         parameters: {
-            query: {
-                /** @description 媒体临时令牌（详情接口下发） */
-                token: string;
+            query?: {
+                /** @description 媒体临时令牌（详情接口下发）；缺失按无效令牌处理，返回 403 `PLUGIN_MEDIA_TOKEN_INVALID` */
+                token?: string;
             };
             header?: never;
             path: {
-                /** @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`） */
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
                 pluginId: components["parameters"]["PluginId"];
                 /** @description 媒体 key（截图 / 图标） */
                 mediaKey: components["parameters"]["PluginMediaKey"];
@@ -6708,7 +6770,11 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`） */
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
                 pluginId: components["parameters"]["PluginId"];
                 /** @description 插件 semver 版本 */
                 version: components["parameters"]["PluginVersion"];
@@ -6736,7 +6802,11 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`） */
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
                 pluginId: components["parameters"]["PluginId"];
                 /** @description 插件 semver 版本 */
                 version: components["parameters"]["PluginVersion"];
@@ -6858,7 +6928,11 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`） */
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
                 pluginId: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -6892,7 +6966,11 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`） */
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
                 pluginId: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -6921,7 +6999,11 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`） */
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
                 pluginId: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -6950,7 +7032,11 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`） */
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
                 pluginId: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -7137,12 +7223,48 @@ export interface operations {
             504: components["responses"]["GatewayTimeout"];
         };
     };
+    adminGetPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 插件详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPlugin"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
     adminUnpublishPlugin: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`） */
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
                 pluginId: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -7176,7 +7298,11 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`） */
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
                 pluginId: components["parameters"]["PluginId"];
             };
             cookie?: never;

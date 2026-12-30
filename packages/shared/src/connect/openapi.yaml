@@ -3567,11 +3567,11 @@ paths:
         - $ref: '#/components/parameters/PluginMediaKey'
         - name: token
           in: query
-          required: true
+          required: false
           schema:
             type: string
             maxLength: 512
-          description: 媒体临时令牌（详情接口下发）
+          description: 媒体临时令牌（详情接口下发）；缺失按无效令牌处理，返回 403 `PLUGIN_MEDIA_TOKEN_INVALID`
       responses:
         '302':
           description: 重定向到 OSS 预签名 GET URL
@@ -4126,6 +4126,35 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/plugins/{pluginId}:
+    get:
+      operationId: adminGetPlugin
+      summary: 管理端：插件详情
+      description: |
+        返回单个插件（结构同 `GET /api/v1/admin/plugins` 的 items 元素 `AdminPlugin`），含待审版本、托管到期时间、
+        下架原因与销毁时间（包含已下架 / 已销毁 / 已删除的插件）。插件不存在返回 404 `PLUGIN_NOT_FOUND`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PluginId'
+      responses:
+        '200':
+          description: 插件详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPlugin'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /api/v1/admin/plugins/{pluginId}/unpublish:
     post:
       operationId: adminUnpublishPlugin
@@ -4411,7 +4440,10 @@ components:
       name: pluginId
       in: path
       required: true
-      description: 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）
+      description: |
+        插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+        （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+        （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
       schema:
         type: string
         minLength: 3
@@ -7093,9 +7125,7 @@ components:
           type: [string, 'null']
           maxLength: 255
         precheck:
-          type: object
-          additionalProperties: true
-          description: 服务端预审结果（ZIP / manifest / 单文件行数等）
+          $ref: '#/components/schemas/AdminPluginReviewPrecheck'
         createdAt:
           type: string
           format: date-time
@@ -7115,6 +7145,75 @@ components:
             $ref: '#/components/schemas/AdminPluginReview'
         nextCursor:
           type: [string, 'null']
+    AdminPluginReviewPrecheck:
+      type: object
+      description: 服务端预审结果（包元数据 / manifest 事实 / 单文件行数规则）
+      required: [package, lineLimit]
+      properties:
+        package:
+          $ref: '#/components/schemas/AdminPluginReviewPrecheckPackage'
+        manifest:
+          $ref: '#/components/schemas/AdminPluginReviewPrecheckManifest'
+        lineLimit:
+          $ref: '#/components/schemas/AdminPluginReviewPrecheckLineLimit'
+    AdminPluginReviewPrecheckPackage:
+      type: object
+      required: [encrypted]
+      properties:
+        encrypted:
+          type: boolean
+        fileName:
+          type: string
+          maxLength: 255
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        sizeBytes:
+          type: integer
+          format: int64
+    AdminPluginReviewPrecheckManifest:
+      type: object
+      description: 插件 / 版本的 manifest 事实（审核单列表接口不带 manifest 时不返回该字段）
+      required: [id, name, categories]
+      properties:
+        id:
+          type: string
+          maxLength: 200
+        name:
+          type: string
+          maxLength: 100
+        version:
+          type: string
+          maxLength: 64
+        categories:
+          type: array
+          items:
+            type: string
+        capabilitySummary:
+          type: string
+          maxLength: 200
+        iconEmbedded:
+          type: boolean
+        platforms:
+          type: array
+          items:
+            type: string
+        encrypted:
+          type: boolean
+        objectKey:
+          type: string
+        engines:
+          type: object
+          additionalProperties:
+            type: string
+    AdminPluginReviewPrecheckLineLimit:
+      type: object
+      required: [maxLinesPerFile, passed]
+      properties:
+        maxLinesPerFile:
+          type: integer
+        passed:
+          type: boolean
     AdminApprovePluginReviewRequest:
       type: object
       properties:
