@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import type { PaneAPI } from 'paneforge';
   import * as Resizable from '$lib/components/ui/resizable';
@@ -26,8 +26,12 @@
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { sidebarLayout } from '$lib/features/sidebar/sidebar-layout.svelte';
   import {
+    loadRightPanelSize,
     PANEL_DRAWER_WIDTH,
-    WIDE_RIGHT_PANEL_DEFAULT_SHARE,
+    resolveWidthStorage,
+    saveRightPanelSize,
+    WIDE_RIGHT_PANEL_MIN_SIZE_PERCENT,
+    wideRightPanelDefaultResizePercent,
   } from '$lib/features/sidebar/sidebar-layout';
   import {
     blurEditableTarget,
@@ -66,8 +70,19 @@
   /** 抽屉形态下右栏是否可见（开着）。 */
   const drawerOpen = $derived(drawerMode && !rightCollapsed);
 
-  /** 展开后的默认占比；也是每次收起后 expand() 恢复的目标宽度（单一来源见 sidebar-layout）。 */
-  const PANEL_DEFAULT_SIZE = Math.round(WIDE_RIGHT_PANEL_DEFAULT_SHARE * 100);
+  /**
+   * 用户上次拖拽记下的右栏宽度（paneforge 的百分比）；null = 无记录。挂载时读取，
+   * 重挂载（切页回来 / 宽窄切换）会重新读：有记录优先恢复记录值，无记录才回落
+   * 默认宽度 min(41%, 430px)（见 sidebar-layout 的 wideRightPanelDefaultResizePercent）。
+   */
+  const storedRightPanelSize = loadRightPanelSize(resolveWidthStorage());
+
+  /** 把当前右栏宽度落 localStorage；收起态（size = 0）不记。 */
+  function persistRightPanelSize(): void {
+    const pane = rightPane;
+    if (pane === null || pane.isCollapsed()) return;
+    saveRightPanelSize(resolveWidthStorage(), pane.getSize());
+  }
 
   let rightPane = $state<PaneAPI | null>(null);
   /**
@@ -116,13 +131,63 @@
       }
       if (sizedPane !== pane) {
         sizedPane = pane;
-        pane.resize(PANEL_DEFAULT_SIZE);
+        // 群组宽 = 窗口宽 − 有效侧栏宽（与 sidebar-layout 的群组宽定义一致）。
+        // untrack：只在首次摆位取一次当前值，之后窗口 / 侧栏变化不重摆（占比本身随群组缩放）。
+        const groupWidth = untrack(() => narrowLayout.windowWidth - sidebarLayout.effectiveWidth);
+        // 默认占比夹到右栏 pane 的 minSize 下界：超宽屏下 430px 封顶算出的占比会低于
+        // 20%，不夹住 paneforge 会钳回 minSize 甚至吸附成收起（实际默认宽 = 20% 群组宽）。
+        pane.resize(storedRightPanelSize ?? wideRightPanelDefaultResizePercent(groupWidth));
         return;
       }
       pane.expand();
     });
     return () => cancelAnimationFrame(frame);
   });
+
+  /**
+   * 右栏拖拽手柄：拖拽中只切过渡类（逐帧跟手），松手（dragging=false）才把当前
+   * 右栏宽度落 localStorage——记录的是 paneforge 的百分比（随群组宽等比缩放，
+   * 窗口尺寸变化后仍合理）。收起的 pane（size = 0）不记，抽屉形态没有手柄。
+   */
+  function onHandleDraggingChange(dragging: boolean): void {
+    resizing = dragging;
+    if (dragging) return;
+    persistRightPanelSize();
+  }
+
+  /** paneforge 响应键盘调宽的键（方向键 / Home / End）；Enter 是折叠展开，不记宽度。 */
+  const KEYBOARD_RESIZE_KEYS = new Set([
+    'ArrowDown',
+    'ArrowLeft',
+    'ArrowRight',
+    'ArrowUp',
+    'End',
+    'Home',
+  ]);
+
+  /**
+   * 键盘调宽（handle 聚焦后按方向键 / Home / End）不触发 onDraggingChange：
+   * paneforge 在自己的 onkeydown 里同步 resize 并更新 layout；透传的 onkeydown 与
+   * 内部 handler 组合执行，排一个微任务等本次键盘处理完再读新尺寸——尺寸真的变了
+   * 才落存储（已在边界上按了无效方向键不把当前默认值固化成用户偏好）。
+   *
+   * 从收起态（collapsed 0）按方向键展开时跳过落存储：paneforge 只是把 0 吸附回
+   * minSize 20%，不是用户调宽，写进去会覆盖用户原先保存的宽度。paneforge 虽提供
+   * onCollapse / onExpand，但初始布局结算就会触发 onCollapse（会把默认展开的右栏
+   * 误标成收起），且 Enter 折叠路径不经过 callPaneCallbacks，故不改用它同步 shell
+   * 状态（键盘折叠后 shell 不同步是 paneforge 既有行为），只在持久化路径加此守卫。
+   */
+  function onHandleKeydown(event: KeyboardEvent): void {
+    if (event.defaultPrevented || !KEYBOARD_RESIZE_KEYS.has(event.key)) return;
+    const pane = rightPane;
+    if (pane === null) return;
+    const before = pane.getSize();
+    const wasCollapsed = pane.isCollapsed();
+    queueMicrotask(() => {
+      if (wasCollapsed && !pane.isCollapsed()) return;
+      if (pane.getSize() !== before) persistRightPanelSize();
+    });
+  }
 
   // 抽屉开着时 Esc 收抽屉（escape-layers 仲裁：行内编辑 / bits-ui 弹层已处理的
   // Esc 不再关抽屉；优先级对齐 BotDetailOverlay 的全屏覆盖层）。
@@ -332,15 +397,16 @@
              过渡才能跟手。抽屉形态没有并排分割线：手柄只在并排形态渲染。 -->
         <Resizable.Handle
           label={t('chats.resizeHandleDrag')}
-          onDraggingChange={(dragging) => (resizing = dragging)}
+          onDraggingChange={onHandleDraggingChange}
+          onkeydown={onHandleKeydown}
         />
       {/if}
-      <!-- 收起态 defaultSize 0：挂载即闭合，展开时 resize 到默认占比才有动画；
+      <!-- 收起态 defaultSize 0：挂载即闭合，展开时 resize 到记录值 / 默认宽度才有动画；
            抽屉形态下 pane 恒收起（对话占满），右栏由宿主 div 浮层渲染。 -->
       <Resizable.Pane
         bind:this={rightPane}
         defaultSize={0}
-        minSize={20}
+        minSize={WIDE_RIGHT_PANEL_MIN_SIZE_PERCENT}
         collapsible
         collapsedSize={0}
         class={paneTransition}

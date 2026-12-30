@@ -7,6 +7,7 @@ import {
   nextPanelDrawer,
   isSidebarCollapsed,
   loadSidebarWidth,
+  resolveWidthStorage,
   saveSidebarWidth,
   settleSidebarWidth,
   SIDEBAR_DEFAULT_WIDTH,
@@ -18,7 +19,7 @@ import {
  * 图标模式（最小宽 = macOS 红绿灯占位），宽度落 localStorage。
  */
 class SidebarLayoutState {
-  width = $state(loadSidebarWidth(globalThis.localStorage ?? null));
+  width = $state(loadSidebarWidth(resolveWidthStorage()));
   /**
    * 独立对话窗口没有左栏（BotChatWindowApp 启动时置起）：effectiveWidth 归零，
    * 文件 / 组件查看器的 left 偏移铺满整窗。每个渲染窗口各一份 store 实例，
@@ -39,7 +40,7 @@ class SidebarLayoutState {
 
   /**
    * 宽屏内右栏是否走覆盖抽屉（中窄窗口）：并排会把对话区挤到舒适宽以下（右栏按
-   * 比例切宽，见 nextPanelDrawer）。带滞回（530 进 / 570 出，对话可用宽轴）——历史
+   * 比例切宽，见 nextPanelDrawer）。带滞回（680 进 / 700 出，对话可用宽轴）——历史
    * 状态是滞回的一部分，不能用 $derived；初始值按当前窗口算一次，后续由 effect
    * 维护（单例构造不在组件上下文，$effect.root 包裹才能在模块加载时建立）。窗口 /
    * 侧栏宽度任一变化都可能翻转；窄屏下无意义（整树换 NarrowShell），消费点都在
@@ -89,7 +90,7 @@ class SidebarLayoutState {
 
   setWidth(width: number): void {
     this.width = clampSidebarWidth(width);
-    saveSidebarWidth(globalThis.localStorage ?? null, this.width);
+    saveSidebarWidth(resolveWidthStorage(), this.width);
   }
 
   /** 双击手柄复位默认宽。 */
@@ -132,7 +133,7 @@ class SidebarLayoutState {
       this.dragging = false;
       body.style.cursor = prevCursor;
       body.style.userSelect = prevUserSelect;
-      saveSidebarWidth(globalThis.localStorage ?? null, this.width);
+      saveSidebarWidth(resolveWidthStorage(), this.width);
     };
     handle.addEventListener('pointermove', onMove);
     handle.addEventListener('pointerup', onUp);
