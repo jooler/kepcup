@@ -50,9 +50,9 @@ function view(overrides: Partial<TaskView> = {}): TaskView {
 describe('taskCardModel capabilities (D91)', () => {
   it('shows the declared capability ids; an undeclared task has none', () => {
     expect(taskCardModel(view()).capabilities).toEqual([]);
-    expect(
-      taskCardModel(view({ capabilities: ['app:github', 'mcp:notes'] })).capabilities,
-    ).toEqual(['app:github', 'mcp:notes']);
+    expect(taskCardModel(view({ capabilities: ['app:github', 'mcp:notes'] })).capabilities).toEqual(
+      ['app:github', 'mcp:notes'],
+    );
   });
 });
 
@@ -103,18 +103,17 @@ describe('taskCardModel', () => {
       taskCardModel(view({ lastProgress: '先写第一份笔记' }), { progress: '正在写入 notes/a.md' })
         .progress,
     ).toBe('先写第一份笔记');
-    expect(taskCardModel(view({ lastProgress: null }), { progress: '正在执行命令 echo x' }).progress).toBe(
-      '正在执行命令 echo x',
-    );
     expect(
-      taskCardModel(view({ lastProgress: '我先看看文件' }), { progress: '  ' }).progress,
-    ).toBe('我先看看文件');
+      taskCardModel(view({ lastProgress: null }), { progress: '正在执行命令 echo x' }).progress,
+    ).toBe('正在执行命令 echo x');
+    expect(taskCardModel(view({ lastProgress: '我先看看文件' }), { progress: '  ' }).progress).toBe(
+      '我先看看文件',
+    );
     // 中途失败 / 取消只保留状态句，不被仍在飞的工具自报盖住。
     expect(
-      taskCardModel(
-        view({ state: 'failed', status: 'failed', lastProgress: '我先看看文件' }),
-        { progress: 'Read a.md' },
-      ).progress,
+      taskCardModel(view({ state: 'failed', status: 'failed', lastProgress: '我先看看文件' }), {
+        progress: 'Read a.md',
+      }).progress,
     ).toBe('我先看看文件');
   });
 
@@ -125,20 +124,33 @@ describe('taskCardModel', () => {
     const withFull = taskCardModel(view({ lastProgress: clipped, lastProgressFull: full }));
     expect(withFull.progress).toBe(clipped);
     expect(withFull.progressFull).toBe(full);
-    // 旧 core / 旧行 / 空字符串：回退到卡片正文同文本。
-    expect(taskCardModel(view({ lastProgress: '正在跑测试' })).progressFull).toBe('正在跑测试');
-    expect(
-      taskCardModel(view({ lastProgress: clipped, lastProgressFull: '   ' })).progressFull,
-    ).toBe(clipped);
-    // 只有 live 工具自报时，tooltip 与正文一致。
+    // 只有完整文本比卡面长时才挂 tooltip（短文本悬停不弹同文）。
+    expect(withFull.progressTooltip).toBe(full);
+    // 旧 core / 旧行 / 空字符串：回退到卡片正文同文本，且不挂 tooltip。
+    const short = taskCardModel(view({ lastProgress: '正在跑测试' }));
+    expect(short.progressFull).toBe('正在跑测试');
+    expect(short.progressTooltip).toBeNull();
+    const blankFull = taskCardModel(view({ lastProgress: clipped, lastProgressFull: '   ' }));
+    expect(blankFull.progressFull).toBe(clipped);
+    expect(blankFull.progressTooltip).toBeNull();
+    // 完整文本与截断行恰好相同：不挂 tooltip。
+    const sameFull = taskCardModel(
+      view({ lastProgress: '正在跑测试', lastProgressFull: '正在跑测试' }),
+    );
+    expect(sameFull.progressTooltip).toBeNull();
+    // 只有 live 工具自报时，tooltip 与正文一致 → 不挂 tooltip。
     const live = taskCardModel(view({ lastProgress: null }), { progress: '正在执行命令 echo x' });
     expect(live.progressFull).toBe('正在执行命令 echo x');
+    expect(live.progressTooltip).toBeNull();
     // 没有进度行（完成 / 排队）时没有 tooltip 文本。
-    expect(
-      taskCardModel(view({ state: 'completed', status: 'completed', lastProgress: '不应再显示' }))
-        .progressFull,
-    ).toBeNull();
-    expect(taskCardModel(view({ state: 'submitted', status: 'queued' })).progressFull).toBeNull();
+    const completed = taskCardModel(
+      view({ state: 'completed', status: 'completed', lastProgress: '不应再显示' }),
+    );
+    expect(completed.progressFull).toBeNull();
+    expect(completed.progressTooltip).toBeNull();
+    const queued = taskCardModel(view({ state: 'submitted', status: 'queued' }));
+    expect(queued.progressFull).toBeNull();
+    expect(queued.progressTooltip).toBeNull();
   });
 
   it('only a running task shimmers its progress line', () => {
