@@ -71,6 +71,8 @@ tags:
     description: Centrifugo 实时连接令牌
   - name: IM
     description: 即时通讯（会话、群聊、消息、已读、增量同步、举报）
+  - name: Plugins
+    description: 插件市场（索引、详情、包下载、投稿审核、加密解锁、托管年费）
   - name: Admin
     description: 管理接口（运维 / 管理台使用）
 paths:
@@ -3505,6 +3507,828 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/plugins/index:
+    get:
+      operationId: getPluginIndex
+      summary: 插件市场索引（Connect 直接下发，不再使用 Ed25519 签名）
+      description: |
+        返回 JSON 索引 `{version, generatedAt, keyId, entries, revoked}`，`Cache-Control: public, max-age=300`。
+        信任根改为 Connect 直接下发：不再提供 `index.json.sig`；客户端官方端点跳过验签，但**必须保留**
+        `generatedAt` 严格递增棘轮。`keyId` 固定 `connect-direct`，仅用于兼容旧解析器。
+        条目字段对齐现有 `PluginIndexEntry`，新增 `encrypted`（加密包为 true，需要先 unlock 再下载）。
+        错误：503 `PLUGIN_SERVICE_UNAVAILABLE`。
+      tags: [Plugins]
+      responses:
+        '200':
+          description: 插件市场索引
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginMarketIndex'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/plugins/{pluginId}:
+    get:
+      operationId: getPluginDetail
+      summary: 插件详情（README、版本、媒体）
+      description: |
+        只返回已上架（`published`）插件；不存在 / 未上架返回 404 `PLUGIN_NOT_FOUND`。
+        加密插件在 `latestVersion` 与对应 version 项标注 `encrypted=true`；`versions[].downloadUrl`
+        指向 package 端点（非加密包 302 到 OSS 预签名；加密包需要 unlockToken）。
+        `media[].url` 已带媒体临时令牌，可直接供客户端 `<img>` / 富文本展示。
+      tags: [Plugins]
+      parameters:
+        - $ref: '#/components/parameters/PluginId'
+      responses:
+        '200':
+          description: 插件详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/plugins/{pluginId}/media/{mediaKey}:
+    get:
+      operationId: getPluginMedia
+      summary: 插件媒体（截图 / 图标）临时令牌访问
+      description: |
+        校验 `token`（详情接口下发的短时效 HMAC 临时令牌）后 302 到 OSS 预签名 GET URL。
+        令牌缺失 / 无效 / 过期返回 403 `PLUGIN_MEDIA_TOKEN_INVALID`；媒体不存在 404 `PLUGIN_MEDIA_NOT_FOUND`。
+      tags: [Plugins]
+      parameters:
+        - $ref: '#/components/parameters/PluginId'
+        - $ref: '#/components/parameters/PluginMediaKey'
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 512
+          description: 媒体临时令牌（详情接口下发）
+      responses:
+        '302':
+          description: 重定向到 OSS 预签名 GET URL
+          headers:
+            Location:
+              schema:
+                type: string
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/plugins/{pluginId}/versions/{version}/package:
+    get:
+      operationId: downloadPluginPackage
+      summary: 下载插件包（非加密包 302 到 OSS 预签名；加密包需 unlockToken）
+      description: |
+        非加密包直接 302 到 OSS 预签名 GET URL（短时效）。加密包必须携带 unlock 接口返回的
+        `unlockToken`（query 参数），缺失或失效返回 403 `PLUGIN_UNLOCK_REQUIRED`；未购买 / 已过期
+        托管年费时 unlock 本身返回 403 `PLUGIN_HOSTING_REQUIRED`。
+        插件 / 版本不存在分别返回 404 `PLUGIN_NOT_FOUND` / `PLUGIN_VERSION_NOT_FOUND`。
+      tags: [Plugins]
+      parameters:
+        - $ref: '#/components/parameters/PluginId'
+        - $ref: '#/components/parameters/PluginVersion'
+        - name: unlockToken
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 512
+          description: 加密包解锁令牌（unlock 接口返回）
+      responses:
+        '302':
+          description: 重定向到 OSS 预签名 GET URL（加密包为密文容器）
+          headers:
+            Location:
+              schema:
+                type: string
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/plugins/{pluginId}/versions/{version}/unlock:
+    post:
+      operationId: unlockPluginVersion
+      summary: 解锁加密插件包（校验密码，限流）
+      description: |
+        请求 `{password}`（8-128 字节）；服务端按容器 header 的 salt / scrypt 参数派生 key 并与保存的
+        `password_verifier` 常量时间比对。成功后返回短时效下载 URL（`url`，带 unlockToken，TTL 默认 300s）
+        与 `token` / `expiresAt`。按 IP + 插件版本限流，超限 429 `PLUGIN_RATE_LIMITED`（带 Retry-After）。
+        错误：403 `PLUGIN_PASSWORD_INVALID`、403 `PLUGIN_HOSTING_REQUIRED`（未购买/年费过期）、
+        404 `PLUGIN_NOT_FOUND` / `PLUGIN_VERSION_NOT_FOUND`。
+      tags: [Plugins]
+      parameters:
+        - $ref: '#/components/parameters/PluginId'
+        - $ref: '#/components/parameters/PluginVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UnlockPluginVersionRequest'
+      responses:
+        '200':
+          description: 解锁成功，返回短时效下载 URL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnlockPluginVersionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/me/plugins:
+    get:
+      operationId: listMyPlugins
+      summary: 我的插件列表（投稿 / 已上架 / 已下架 / 被拒绝）
+      description: |
+        返回当前用户作为投稿人（`owner_user_id`）的全部插件，含最新状态、待审版本、托管年费到期时间。
+      tags: [Plugins]
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: 我的插件列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyPluginListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    post:
+      operationId: submitPlugin
+      summary: 提交新插件投稿（用 uploadId，可选加密 + 密码）
+      description: |
+        使用 `POST /api/v1/me/plugins/uploads` 得到的 `uploadId` 提交投稿，进入 `pending_review`。
+        服务端校验暂存对象 sha256 / size、合法 `.kepcup` ZIP、manifest 与「单文件 ≤500 行」；
+        `encrypted=true` 时必须带 `password`（8-128 字节），服务端流式加密后写入最终对象并只保存
+        `password_verifier`。错误：400 `PLUGIN_PACKAGE_INVALID` / `PLUGIN_PACKAGE_LINE_LIMIT`、
+        404 `PLUGIN_UPLOAD_NOT_FOUND`、409 `PLUGIN_VERSION_EXISTS`、413 `PLUGIN_PACKAGE_TOO_LARGE`、
+        429 `PLUGIN_RATE_LIMITED`。
+      tags: [Plugins]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitPluginRequest'
+      responses:
+        '201':
+          description: 投稿已提交，等待审核
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyPlugin'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/me/plugins/uploads:
+    post:
+      operationId: createPluginUpload
+      summary: 申请插件包直传（预签名 PUT，≤200MiB）
+      description: |
+        校验 `pluginId` / `version` / `fileName` / `sizeBytes`（1..209715200）/ `sha256`（64 位小写 hex），
+        创建 24h 有效的直传会话并返回 OSS 预签名 PUT URL（客户端直传，不经 Connect 中转）。
+        `uploadHeaders` 需原样带到 PUT 请求头。错误：413 `PLUGIN_PACKAGE_TOO_LARGE`、
+        429 `PLUGIN_RATE_LIMITED`、503 `PLUGIN_SERVICE_UNAVAILABLE`。
+      tags: [Plugins]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePluginUploadRequest'
+      responses:
+        '201':
+          description: 直传票据（预签名 PUT URL）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginUploadTicket'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/me/plugins/{pluginId}:
+    patch:
+      operationId: updateMyPlugin
+      summary: 修改我的插件信息（名称 / 简介 / README）
+      description: |
+        仅投稿人本人可改；待审核或已上架状态均可修改，修改后需重新审核的字段语义由实现定（骨架占位）。
+        非本人 403 `PLUGIN_FORBIDDEN`，不存在 404 `PLUGIN_NOT_FOUND`。
+      tags: [Plugins]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PluginId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMyPluginRequest'
+      responses:
+        '200':
+          description: 更新后的插件信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyPlugin'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/me/plugins/{pluginId}/withdraw:
+    post:
+      operationId: withdrawPluginSubmission
+      summary: 撤回投稿（仅待审核状态）
+      description: |
+        仅 `pending_review` 的投稿可撤回，审核单置 `withdrawn`；否则 409 `PLUGIN_STATE_CONFLICT`。
+        非本人 403 `PLUGIN_FORBIDDEN`。
+      tags: [Plugins]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PluginId'
+      responses:
+        '200':
+          description: 撤回后的插件信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyPlugin'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/me/plugins/{pluginId}/unpublish:
+    post:
+      operationId: unpublishMyPlugin
+      summary: 自主下架我的插件（加密插件不退托管年费）
+      description: |
+        仅已上架插件可自主下架；状态置 `unpublished`，索引移除该插件。加密插件已交年费不退，
+        订阅保留到期时间（见设计 72 §6.5）。非本人 403 `PLUGIN_FORBIDDEN`；
+        当前状态不允许 409 `PLUGIN_STATE_CONFLICT`。
+      tags: [Plugins]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PluginId'
+      responses:
+        '200':
+          description: 下架后的插件信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyPlugin'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/me/plugins/{pluginId}/versions:
+    post:
+      operationId: submitPluginVersion
+      summary: 投稿新版本（用 uploadId，可选加密 + 密码）
+      description: |
+        已有插件投稿新版本：版本号必须大于当前 latest（禁止回滚），同版本已存在 409 `PLUGIN_VERSION_EXISTS`。
+        新版本先进入 `pending_review`，当前已发布版本继续有效；通过审核后切换 latest 并推进索引 `generatedAt`。
+      tags: [Plugins]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PluginId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitPluginVersionRequest'
+      responses:
+        '201':
+          description: 新版本投稿已提交
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyPlugin'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/plugins/reviews:
+    get:
+      operationId: adminListPluginReviews
+      summary: 管理端：插件审核单列表
+      description: 过滤 `status` / `kind`；按 `created_at DESC, id DESC` 键集游标分页（`limit` 默认 20，1–100）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PluginReviewStatus'
+        - name: kind
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PluginReviewKind'
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 审核单分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPluginReviewListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/plugins/reviews/{reviewId}:
+    get:
+      operationId: adminGetPluginReview
+      summary: 管理端：插件审核单详情
+      description: 含包元数据（sha256 / size / encrypted）、manifest、预审结果与提交者摘要（手机号脱敏）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PluginReviewId'
+      responses:
+        '200':
+          description: 审核单详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPluginReview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/plugins/reviews/{reviewId}/approve:
+    post:
+      operationId: adminApprovePluginReview
+      summary: 管理端：通过审核并上架
+      description: 审核单 `pending → approved`，发布插件 / 新版本，推进索引 `generatedAt`，写审计 `admin.plugin_review_approved`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PluginReviewId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminApprovePluginReviewRequest'
+      responses:
+        '200':
+          description: 审核单详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPluginReview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/plugins/reviews/{reviewId}/reject:
+    post:
+      operationId: adminRejectPluginReview
+      summary: 管理端：拒绝审核
+      description: 审核单 `pending → rejected`，写入 `reason` 并通知投稿人（状态可见），写审计 `admin.plugin_review_rejected`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PluginReviewId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminRejectPluginReviewRequest'
+      responses:
+        '200':
+          description: 审核单详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPluginReview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/plugins:
+    get:
+      operationId: adminListPlugins
+      summary: 管理端：插件列表
+      description: 过滤 `status` / `tier` / `ownerUserId` / `q`；键集游标分页（`limit` 默认 20，1–100）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PluginStatus'
+        - name: tier
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PluginTier'
+        - name: ownerUserId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 100
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 插件分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPluginListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/plugins/{pluginId}/unpublish:
+    post:
+      operationId: adminUnpublishPlugin
+      summary: 管理端：强制下架插件
+      description: 置 `unpublished`、从索引移除并推进 `generatedAt`；加密插件年费不退；写审计 `admin.plugin_unpublished`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PluginId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminUnpublishPluginRequest'
+      responses:
+        '200':
+          description: 下架后的插件
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPlugin'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/plugins/{pluginId}/destroy:
+    post:
+      operationId: adminDestroyPlugin
+      summary: 管理端：销毁插件（不可恢复）
+      description: |
+        强制下架 + 删除 OSS 上的包与媒体 + 置 `destroyed`（终态）+ 撤销托管订阅（不退费）+ 本条进入索引 `revoked`
+        （action=disable），写审计 `admin.plugin_destroyed`。回收站策略不限，操作不可恢复。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PluginId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminDestroyPluginRequest'
+      responses:
+        '200':
+          description: 销毁后的插件
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPlugin'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/plugins/orders:
+    get:
+      operationId: adminListPluginHostingOrders
+      summary: 管理端：托管年费订单列表（占位）
+      description: 过滤 `status` / `pluginId`；键集游标分页。骨架期返回 501 `NOT_IMPLEMENTED`，Jeepay 实现阶段补齐。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PluginHostingOrderStatus'
+        - name: pluginId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 订单分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPluginHostingOrderListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/plugins/hosting/orders:
+    post:
+      operationId: createPluginHostingOrder
+      summary: 创建加密插件托管年费订单（300 元/年，Jeepay，占位）
+      description: |
+        对加密插件创建 300 元/年（`amountFen=30000`，CNY）托管年费支付单，经 Jeepay `/api/pay/unifiedOrder`
+        下单并返回支付参数（`wayCode` 生产仅 `ALI_PC` / `WX_NATIVE`）。同一插件未支付订单复用首次下单结果
+        （避免重复 `mchOrderNo` 报「商户订单已存在」）。骨架期返回 501 `NOT_IMPLEMENTED`。
+      tags: [Plugins]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePluginHostingOrderRequest'
+      responses:
+        '201':
+          description: 订单与支付参数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginHostingOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/plugins/hosting/jeepay/notify:
+    post:
+      operationId: pluginHostingJeepayNotify
+      summary: Jeepay 支付结果回调（留位，保留 raw body 验签）
+      description: |
+        仅接受 `application/x-www-form-urlencoded`（必须保留 raw body 验签），body ≤64KB，按 IP 限流。
+        验签 → 校验 mchNo/appId → 金额/币种一致 → 状态映射（2→succeeded，3/4/6→failed，0/1→pending）→
+        以渠道交易号（channelOrderNo ?? payOrderId）幂等。成功 / 重复 / pending / 已终态失败均 HTTP 200、
+        `Content-Type: text/plain`、body 固定 `success`；验签失败、金额或币种不符返回 4xx 并落
+        `plugin_hosting_webhook_events`。骨架期返回 501 `NOT_IMPLEMENTED`。
+      tags: [Plugins]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties:
+                type: string
+      responses:
+        '200':
+          description: 处理成功（固定 ack 文本 success）
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
 components:
   securitySchemes:
     BearerAuth:
@@ -3578,6 +4402,41 @@ components:
         format: uuid
     FriendRequestId:
       name: requestId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PluginId:
+      name: pluginId
+      in: path
+      required: true
+      description: 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）
+      schema:
+        type: string
+        minLength: 3
+        maxLength: 200
+        pattern: '^[A-Za-z0-9][A-Za-z0-9.-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
+    PluginVersion:
+      name: version
+      in: path
+      required: true
+      description: 插件 semver 版本
+      schema:
+        type: string
+        maxLength: 64
+        pattern: '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$'
+    PluginMediaKey:
+      name: mediaKey
+      in: path
+      required: true
+      description: 媒体 key（截图 / 图标）
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    PluginReviewId:
+      name: reviewId
       in: path
       required: true
       schema:
@@ -5715,3 +6574,775 @@ components:
         updates:
           type: object
           additionalProperties: true
+    PluginTier:
+      type: string
+      enum: [verified, community]
+      x-enum-varnames: [PluginTierVerified, PluginTierCommunity]
+    PluginStatus:
+      type: string
+      enum: [pending_review, published, rejected, unpublished, destroyed]
+      x-enum-varnames:
+        [PluginStatusPendingReview, PluginStatusPublished, PluginStatusRejected, PluginStatusUnpublished, PluginStatusDestroyed]
+    PluginVersionStatus:
+      type: string
+      enum: [pending_review, published, rejected, withdrawn, unpublished]
+      x-enum-varnames:
+        [PluginVersionStatusPendingReview, PluginVersionStatusPublished, PluginVersionStatusRejected, PluginVersionStatusWithdrawn, PluginVersionStatusUnpublished]
+    PluginReviewStatus:
+      type: string
+      enum: [pending, approved, rejected, withdrawn]
+      x-enum-varnames:
+        [PluginReviewStatusPending, PluginReviewStatusApproved, PluginReviewStatusRejected, PluginReviewStatusWithdrawn]
+    PluginReviewKind:
+      type: string
+      enum: [new_plugin, new_version]
+      x-enum-varnames: [PluginReviewKindNewPlugin, PluginReviewKindNewVersion]
+    PluginMediaKind:
+      type: string
+      enum: [screenshot, icon]
+      x-enum-varnames: [PluginMediaKindScreenshot, PluginMediaKindIcon]
+    PluginHostingOrderStatus:
+      type: string
+      enum: [pending, succeeded, failed, closed, refunded]
+      x-enum-varnames:
+        [PluginHostingOrderStatusPending, PluginHostingOrderStatusSucceeded, PluginHostingOrderStatusFailed, PluginHostingOrderStatusClosed, PluginHostingOrderStatusRefunded]
+    PluginPlatform:
+      type: string
+      enum: [darwin, win32, linux]
+      x-enum-varnames: [PluginPlatformDarwin, PluginPlatformWin32, PluginPlatformLinux]
+    PluginContributionKind:
+      type: string
+      enum: [skill, connector, mcp, mail, im, capability-model]
+      x-enum-varnames:
+        [PluginContributionKindSkill, PluginContributionKindConnector, PluginContributionKindMcp, PluginContributionKindMail, PluginContributionKindIm, PluginContributionKindCapabilityModel]
+    PluginIndexSummary:
+      type: object
+      required: [name, description, author, icon]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        author:
+          type: [string, 'null']
+          maxLength: 100
+        icon:
+          type: [string, 'null']
+          description: 内联 data URI（data:image/svg+xml;base64,… 或 data:image/png;base64,…），无图标为 null
+    PluginRuntimeScanStatus:
+      type: string
+      enum: [pass, warn]
+      x-enum-varnames: [PluginRuntimeScanStatusPass, PluginRuntimeScanStatusWarn]
+    PluginRuntimeScan:
+      type: object
+      required: [status, errors, warnings]
+      properties:
+        status:
+          $ref: '#/components/schemas/PluginRuntimeScanStatus'
+        errors:
+          type: array
+          items:
+            type: string
+            maxLength: 500
+          maxItems: 50
+        warnings:
+          type: array
+          items:
+            type: string
+            maxLength: 500
+          maxItems: 50
+    PluginEngines:
+      type: object
+      required: [kepcup]
+      properties:
+        kepcup:
+          type: string
+          minLength: 1
+          maxLength: 100
+    PluginIndexEntry:
+      type: object
+      required:
+        [id, version, tier, sha256, size, downloadUrl, categories, summary, updatedAt, encrypted]
+      properties:
+        id:
+          type: string
+          minLength: 3
+          maxLength: 200
+          pattern: '^[A-Za-z0-9][A-Za-z0-9.-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
+        version:
+          type: string
+          maxLength: 64
+          pattern: '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$'
+        tier:
+          $ref: '#/components/schemas/PluginTier'
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        size:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 209715200
+        downloadUrl:
+          type: string
+          maxLength: 500
+          description: Connect package 下载端点（非加密包 302 到 OSS 预签名；加密包需 unlockToken）
+        engines:
+          $ref: '#/components/schemas/PluginEngines'
+        platforms:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/PluginPlatform'
+        categories:
+          type: array
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/PluginContributionKind'
+        capabilitySummary:
+          type: string
+          maxLength: 200
+        runtimeScan:
+          $ref: '#/components/schemas/PluginRuntimeScan'
+        summary:
+          $ref: '#/components/schemas/PluginIndexSummary'
+        updatedAt:
+          type: integer
+          format: int64
+          minimum: 0
+          description: epoch 毫秒
+        encrypted:
+          type: boolean
+          default: false
+          description: 加密插件包（外层 AES-256-GCM 分块容器），下载前需先 unlock
+    PluginIndexRevoked:
+      type: object
+      required: [id, action, reason]
+      properties:
+        id:
+          type: string
+          minLength: 3
+          maxLength: 200
+        version:
+          type: string
+          maxLength: 64
+        action:
+          type: string
+          enum: [warn, disable]
+          x-enum-varnames: [PluginIndexRevokedActionWarn, PluginIndexRevokedActionDisable]
+        reason:
+          type: string
+          maxLength: 200
+    PluginMarketIndex:
+      type: object
+      required: [version, generatedAt, keyId, entries, revoked]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+          x-enum-varnames: [PluginMarketIndexVersion1]
+        generatedAt:
+          type: integer
+          format: int64
+          minimum: 1
+          description: epoch 毫秒；严格递增棘轮（必须大于客户端已采纳值与线上最后一条）
+        keyId:
+          type: string
+          description: 固定 `connect-direct`（兼容旧解析器，不再用于验签）
+        entries:
+          type: array
+          maxItems: 5000
+          items:
+            $ref: '#/components/schemas/PluginIndexEntry'
+        revoked:
+          type: array
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/PluginIndexRevoked'
+    PluginDetailVersion:
+      type: object
+      required: [version, sha256, size, encrypted, publishedAt, downloadUrl]
+      properties:
+        version:
+          type: string
+          maxLength: 64
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        size:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 209715200
+        encrypted:
+          type: boolean
+        publishedAt:
+          type: string
+          format: date-time
+        releaseNotes:
+          type: [string, 'null']
+          maxLength: 4000
+        downloadUrl:
+          type: string
+          maxLength: 500
+    PluginMedia:
+      type: object
+      required: [key, kind, mime, url]
+      properties:
+        key:
+          type: string
+          maxLength: 128
+        kind:
+          $ref: '#/components/schemas/PluginMediaKind'
+        mime:
+          type: string
+          maxLength: 100
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+        width:
+          type: [integer, 'null']
+        height:
+          type: [integer, 'null']
+        url:
+          type: string
+          maxLength: 1000
+          description: 带临时令牌的媒体访问 URL（/api/v1/plugins/{id}/media/{key}?token=…）
+    PluginDetail:
+      type: object
+      required:
+        [id, tier, name, description, author, categories, latestVersion, encrypted, readmeMarkdown, media, versions, updatedAt]
+      properties:
+        id:
+          type: string
+          maxLength: 200
+        tier:
+          $ref: '#/components/schemas/PluginTier'
+        name:
+          type: string
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 1000
+        author:
+          type: [string, 'null']
+          maxLength: 100
+        iconDataUri:
+          type: [string, 'null']
+        categories:
+          type: array
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/PluginContributionKind'
+        capabilitySummary:
+          type: [string, 'null']
+          maxLength: 200
+        latestVersion:
+          type: string
+          maxLength: 64
+        encrypted:
+          type: boolean
+        readmeMarkdown:
+          type: string
+        media:
+          type: array
+          items:
+            $ref: '#/components/schemas/PluginMedia'
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PluginDetailVersion'
+        updatedAt:
+          type: string
+          format: date-time
+    MyPlugin:
+      type: object
+      required:
+        [id, ownerUserId, tier, status, name, description, author, categories, latestVersion, encrypted, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          maxLength: 200
+        ownerUserId:
+          type: [string, 'null']
+          format: uuid
+        tier:
+          $ref: '#/components/schemas/PluginTier'
+        status:
+          $ref: '#/components/schemas/PluginStatus'
+        name:
+          type: string
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 1000
+        author:
+          type: [string, 'null']
+          maxLength: 100
+        iconDataUri:
+          type: [string, 'null']
+        categories:
+          type: array
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/PluginContributionKind'
+        capabilitySummary:
+          type: [string, 'null']
+          maxLength: 200
+        readmeMarkdown:
+          type: [string, 'null']
+        latestVersion:
+          type: [string, 'null']
+          maxLength: 64
+        encrypted:
+          type: boolean
+        pendingVersion:
+          type: [string, 'null']
+          maxLength: 64
+        rejectReason:
+          type: [string, 'null']
+          maxLength: 500
+        hostingExpiresAt:
+          type: [string, 'null']
+          format: date-time
+        publishedAt:
+          type: [string, 'null']
+          format: date-time
+        unpublishedAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    MyPluginListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MyPlugin'
+    AdminPlugin:
+      type: object
+      required:
+        [id, ownerUserId, tier, status, name, description, author, categories, latestVersion, encrypted, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          maxLength: 200
+        ownerUserId:
+          type: [string, 'null']
+          format: uuid
+        tier:
+          $ref: '#/components/schemas/PluginTier'
+        status:
+          $ref: '#/components/schemas/PluginStatus'
+        name:
+          type: string
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 1000
+        author:
+          type: [string, 'null']
+          maxLength: 100
+        iconDataUri:
+          type: [string, 'null']
+        categories:
+          type: array
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/PluginContributionKind'
+        capabilitySummary:
+          type: [string, 'null']
+          maxLength: 200
+        readmeMarkdown:
+          type: [string, 'null']
+        latestVersion:
+          type: [string, 'null']
+          maxLength: 64
+        encrypted:
+          type: boolean
+        pendingVersion:
+          type: [string, 'null']
+          maxLength: 64
+        rejectReason:
+          type: [string, 'null']
+          maxLength: 500
+        unpublishedReason:
+          type: [string, 'null']
+          maxLength: 500
+        hostingExpiresAt:
+          type: [string, 'null']
+          format: date-time
+        publishedAt:
+          type: [string, 'null']
+          format: date-time
+        unpublishedAt:
+          type: [string, 'null']
+          format: date-time
+        destroyedAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AdminPluginListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminPlugin'
+        nextCursor:
+          type: [string, 'null']
+    PluginReview:
+      type: object
+      required: [id, pluginId, kind, status, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        pluginId:
+          type: string
+          maxLength: 200
+        version:
+          type: [string, 'null']
+          maxLength: 64
+        kind:
+          $ref: '#/components/schemas/PluginReviewKind'
+        status:
+          $ref: '#/components/schemas/PluginReviewStatus'
+        submitterUserId:
+          type: string
+          format: uuid
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+        rejectReason:
+          type: [string, 'null']
+          maxLength: 500
+        reviewerAdminId:
+          type: [string, 'null']
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        decidedAt:
+          type: [string, 'null']
+          format: date-time
+    AdminPluginReview:
+      type: object
+      required:
+        [id, pluginId, kind, status, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        pluginId:
+          type: string
+          maxLength: 200
+        version:
+          type: [string, 'null']
+          maxLength: 64
+        kind:
+          $ref: '#/components/schemas/PluginReviewKind'
+        status:
+          $ref: '#/components/schemas/PluginReviewStatus'
+        submitterUserId:
+          type: string
+          format: uuid
+        submitterDisplayName:
+          type: [string, 'null']
+          maxLength: 100
+        submitterPhoneMasked:
+          type: [string, 'null']
+          maxLength: 32
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+        rejectReason:
+          type: [string, 'null']
+          maxLength: 500
+        reviewerAdminId:
+          type: [string, 'null']
+          format: uuid
+        packageSha256:
+          type: [string, 'null']
+          pattern: '^[0-9a-f]{64}$'
+        packageSize:
+          type: [integer, 'null']
+          format: int64
+        encrypted:
+          type: boolean
+        fileName:
+          type: [string, 'null']
+          maxLength: 255
+        precheck:
+          type: object
+          additionalProperties: true
+          description: 服务端预审结果（ZIP / manifest / 单文件行数等）
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        decidedAt:
+          type: [string, 'null']
+          format: date-time
+    AdminPluginReviewListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminPluginReview'
+        nextCursor:
+          type: [string, 'null']
+    AdminApprovePluginReviewRequest:
+      type: object
+      properties:
+        note:
+          type: string
+          maxLength: 500
+    AdminRejectPluginReviewRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    AdminUnpublishPluginRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+    AdminDestroyPluginRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    CreatePluginUploadRequest:
+      type: object
+      required: [pluginId, version, fileName, sizeBytes, sha256]
+      properties:
+        pluginId:
+          type: string
+          minLength: 3
+          maxLength: 200
+          pattern: '^[A-Za-z0-9][A-Za-z0-9.-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
+        version:
+          type: string
+          maxLength: 64
+          pattern: '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$'
+        fileName:
+          type: string
+          minLength: 1
+          maxLength: 255
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 209715200
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        encrypted:
+          type: boolean
+          default: false
+    PluginUploadTicket:
+      type: object
+      required: [uploadId, pluginId, version, uploadUrl, uploadMethod, expiresAt, encrypted]
+      properties:
+        uploadId:
+          type: string
+          format: uuid
+        pluginId:
+          type: string
+        version:
+          type: string
+        uploadUrl:
+          type: string
+          description: OSS 预签名 PUT URL（客户端直传，不经 Connect 中转）
+        uploadMethod:
+          type: string
+          enum: [PUT]
+          x-enum-varnames: [PluginUploadMethodPut]
+        uploadHeaders:
+          type: object
+          additionalProperties:
+            type: string
+          description: 需原样带入 PUT 请求的请求头
+        expiresAt:
+          type: string
+          format: date-time
+        encrypted:
+          type: boolean
+    SubmitPluginRequest:
+      type: object
+      required: [uploadId]
+      properties:
+        uploadId:
+          type: string
+          format: uuid
+        encrypted:
+          type: boolean
+          default: false
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: 加密包密码（encrypted=true 时必填；服务端不保存密码，只保存 verifier）
+        readmeMarkdown:
+          type: string
+          maxLength: 65536
+    SubmitPluginVersionRequest:
+      type: object
+      required: [uploadId]
+      properties:
+        uploadId:
+          type: string
+          format: uuid
+        encrypted:
+          type: boolean
+          default: false
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        releaseNotes:
+          type: string
+          maxLength: 4000
+    UpdateMyPluginRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 1000
+        readmeMarkdown:
+          type: string
+          maxLength: 65536
+    UnlockPluginVersionRequest:
+      type: object
+      required: [password]
+      properties:
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+    UnlockPluginVersionResponse:
+      type: object
+      required: [url, token, expiresAt]
+      properties:
+        url:
+          type: string
+          maxLength: 1000
+          description: 带 unlockToken 的短时效下载 URL
+        token:
+          type: string
+          maxLength: 512
+        expiresAt:
+          type: string
+          format: date-time
+    CreatePluginHostingOrderRequest:
+      type: object
+      required: [pluginId, wayCode]
+      properties:
+        pluginId:
+          type: string
+          maxLength: 200
+        wayCode:
+          type: string
+          enum: [ALI_PC, WX_NATIVE]
+          x-enum-varnames: [PluginWayCodeAliPc, PluginWayCodeWxNative]
+    PluginHostingOrder:
+      type: object
+      required:
+        [id, pluginId, ownerUserId, mchOrderNo, status, amountFen, currency, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        pluginId:
+          type: string
+        ownerUserId:
+          type: string
+          format: uuid
+        mchOrderNo:
+          type: string
+        provider:
+          type: string
+          enum: [jeepay]
+          x-enum-varnames: [PluginHostingProviderJeepay]
+        wayCode:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/PluginHostingOrderStatus'
+        amountFen:
+          type: integer
+          description: 整数分（300 元 = 30000）
+        currency:
+          type: string
+          enum: [CNY]
+          x-enum-varnames: [PluginHostingCurrencyCny]
+        subject:
+          type: [string, 'null']
+        providerOrderId:
+          type: [string, 'null']
+        providerTradeNo:
+          type: [string, 'null']
+        payUrl:
+          type: [string, 'null']
+        paidAt:
+          type: [string, 'null']
+          format: date-time
+        periodStart:
+          type: [string, 'null']
+          format: date-time
+        periodEnd:
+          type: [string, 'null']
+          format: date-time
+        expiresAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AdminPluginHostingOrderListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PluginHostingOrder'
+        nextCursor:
+          type: [string, 'null']
