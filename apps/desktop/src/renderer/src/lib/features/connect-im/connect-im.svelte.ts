@@ -39,6 +39,17 @@ import {
   selfJoinedSeq,
   visibleMessagesForMember,
 } from './connect-im-format';
+import {
+  applyMessageToConversation,
+  applyMessagesToPreviews,
+  isSameMessage,
+  mergeMessages,
+  reuseConversationList,
+  reuseMemberList,
+  reusePreviews,
+  sameMessageRecord,
+  withInFlightStatus,
+} from './connect-im-messages';
 
 export type ConnectImStatus = 'idle' | 'loading' | 'ready' | 'unauthenticated' | 'error';
 export type ConnectImRealtimeStatus =
@@ -184,6 +195,8 @@ export class ConnectImState {
   #syncingPromise: Promise<void> | null = null;
   #syncQueued = false;
   #flushingOutbox = false;
+  /** flushOutbox 单飞期间又被触发：当前轮结束后补跑一次（不依赖定时器）。 */
+  #flushQueued = false;
   /** 上一轮 restart 的旧会话清理（停实时 / 退出本地库）：并发 restart 串行等待，避免新开库撞旧退出。 */
   #cleanup: Promise<void> = Promise.resolve();
   /** 正在清理中的 restart：期间并发调用的 init 等它完成由该 restart 统一重新 init，不抢先开库。 */
@@ -438,6 +451,7 @@ export class ConnectImState {
     this.#syncingPromise = null;
     this.#syncQueued = false;
     this.#flushingOutbox = false;
+    this.#flushQueued = false;
     this.#stopTimers();
     this.#unregisterListeners();
     const chat = this.#chat;
@@ -513,6 +527,7 @@ export class ConnectImState {
     this.#syncingPromise = null;
     this.#syncQueued = false;
     this.#flushingOutbox = false;
+    this.#flushQueued = false;
     this.#disposed = false;
     await this.init();
   }
@@ -787,21 +802,29 @@ export class ConnectImState {
       merged.sort((a, b) => (b.lastMessageAt ?? b.updatedAt) - (a.lastMessageAt ?? a.updatedAt));
       // 本次加载期间 refreshConversationDetail 拉到过新详情（代次变化）时，不用旧快照覆盖它。
       const previousMembers = this.membersByConversation;
-      this.conversations = merged.map((item) => {
-        const id = item.conversationId;
-        if ((this.#detailRevision.get(id) ?? 0) !== (capturedRevisions[id] ?? 0)) {
-          return this.conversations.find((existing) => existing.conversationId === id) ?? item;
-        }
-        return item;
-      });
-      this.previews = previews;
+      const previousConversations = this.conversations;
+      this.conversations = reuseConversationList(
+        previousConversations,
+        merged.map((item) => {
+          const id = item.conversationId;
+          if ((this.#detailRevision.get(id) ?? 0) !== (capturedRevisions[id] ?? 0)) {
+            return previousConversations.find((existing) => existing.conversationId === id) ?? item;
+          }
+          return item;
+        }),
+      );
+      this.previews = reusePreviews(this.previews, previews);
       const nextMembers: Record<string, MemberRecord[]> = {};
       for (const [id, value] of Object.entries(members)) {
         const currentRevision = this.#detailRevision.get(id) ?? 0;
-        nextMembers[id] =
+        const resolved =
           currentRevision !== (capturedRevisions[id] ?? 0) ? (previousMembers[id] ?? value) : value;
+        nextMembers[id] = reuseMemberList(previousMembers[id], resolved);
       }
-      this.membersByConversation = nextMembers;
+      const sameMembers =
+        Object.keys(nextMembers).length === Object.keys(previousMembers).length &&
+        Object.keys(nextMembers).every((id) => nextMembers[id] === previousMembers[id]);
+      this.membersByConversation = sameMembers ? previousMembers : nextMembers;
       if (reloadSelectedMessages && this.selectedConversationId !== null) {
         // 本人 joinedSeq 增大、旧缓存被裁剪：退出游离窗口并重载最新消息。
         this.jumpWindowSeq = null;
@@ -839,7 +862,7 @@ export class ConnectImState {
 
   async loadCurrentMessages(
     limit?: number,
-    options: { preserveJumpWindow?: boolean } = {},
+    options: { preserveJumpWindow?: boolean; keepJumpWindowOnError?: boolean } = {},
   ): Promise<void> {
     const chat = this.#chat;
     const conversationId = this.selectedConversationId;
@@ -851,9 +874,18 @@ export class ConnectImState {
     ) {
       return;
     }
-    this.jumpWindowSeq = null;
-    this.#clearHighlight();
+    // 发送后退出游离窗口回最新：仅在本次加载成功后清除游离位与高亮，
+    // 失败（网络错误等）保留游离态与当前窗口，等下次同步 / 重试。
+    const deferJumpClear = options.keepJumpWindowOnError === true && this.jumpWindowSeq !== null;
+    if (!deferJumpClear) {
+      this.jumpWindowSeq = null;
+      this.#clearHighlight();
+    }
     if (chat === null || conversationId === null) {
+      if (deferJumpClear) {
+        this.jumpWindowSeq = null;
+        this.#clearHighlight();
+      }
       this.#messagesLoadSeq += 1;
       this.messages = [];
       this.messagesHasMore = false;
@@ -875,12 +907,38 @@ export class ConnectImState {
         this.selfUserId,
       );
       const visible = visibleMessagesForMember(page.items, joinedSeq);
-      this.messages = visible;
+      // 在途读取期间可能有乐观插入 / 增量回执写入内存：与内存合并而非直接覆盖，
+      // 保留更新的内存条目（发送中 / 已确认 / 新收到的消息），不回退状态也不丢新消息；
+      // 早于本次窗口下界的旧内存消息由 mergeMessages 丢弃。
+      const memory = visibleMessagesForMember(
+        this.messages.filter((message) => message.conversationId === conversationId),
+        joinedSeq,
+      );
+      const pageMaxSeq = visible.reduce<number | null>(
+        (max, message) =>
+          message.seq === null ? max : max === null ? message.seq : Math.max(max, message.seq),
+        null,
+      );
+      // 页面覆盖的 seq 范围以本次读取为准：内存里只有待发（seq=null）、页面之后的新消息
+      // 或页面内已存在消息的更新才并入，避免把旧快照里的过期条目当新消息插入。
+      // 空页（pageMaxSeq === null，会话消息被清空 / 裁剪）只保留待发消息，不复活旧服务端消息。
+      const memoryToMerge = memory.filter((message) => {
+        if (message.seq === null) return true;
+        if (pageMaxSeq === null) return false;
+        if (message.seq > pageMaxSeq) return true;
+        return visible.some((item) => isSameMessage(item, message));
+      });
+      const merged = mergeMessages(visible, memoryToMerge);
+      if (deferJumpClear) {
+        this.jumpWindowSeq = null;
+        this.#clearHighlight();
+      }
+      this.messages = merged;
       this.messagesHasMore =
         joinedSeq === null
           ? page.hasMore
-          : page.hasMore && hasVisibleOlderMessages(visible, joinedSeq);
-      for (const message of visible) {
+          : page.hasMore && hasVisibleOlderMessages(merged, joinedSeq);
+      for (const message of merged) {
         if (message.attachment) this.#rememberAttachment(message.attachment);
       }
     } catch (error) {
@@ -1106,6 +1164,17 @@ export class ConnectImState {
     }
   }
 
+  /** 增量同步后是否需要补一次会话级刷新（元数据 / 未知会话 / 群系统消息）。 */
+  #needsMetadataRefresh(changed: readonly MessageRecord[], metadataChanged: boolean): boolean {
+    if (metadataChanged) return true;
+    if (changed.length === 0) return false;
+    return changed.some(
+      (message) =>
+        isSystemMessage(message) ||
+        !this.conversations.some((item) => item.conversationId === message.conversationId),
+    );
+  }
+
   async triggerSync(): Promise<void> {
     const chat = this.#chat;
     if (chat === null || this.status !== 'ready' || this.#disposed) return;
@@ -1129,11 +1198,37 @@ export class ConnectImState {
           }
           this.lastSyncError = null;
           this.syncRevision += 1;
-          await this.loadLocal();
-          if (generation !== this.#generation) return;
-          if (this.selectedConversationId !== null) {
-            await this.loadCurrentMessages(undefined, { preserveJumpWindow: true });
+          // 新版主进程在 sync / outbox 回执里附带本次实际变动的消息：只做增量合并，
+          // 不整表重取消息列表（避免发送 / 收到消息时全量刷新导致界面闪烁）。
+          // 全量重建（resynced）或旧版主进程缺增量回执时退回整表加载。
+          const changedMessages = Array.isArray(syncResult?.messages) ? syncResult.messages : null;
+          const incremental = changedMessages !== null && syncResult?.resynced !== true;
+          if (incremental) {
+            // 增量同步：只合并本次变动的消息，不整表 loadLocal / 不重取消息窗口。
+            this.#applyIncomingMessages(changedMessages ?? []);
             if (generation !== this.#generation) return;
+            // 会话 / 成员元数据变更、未知会话的新消息、系统消息才补一次会话级刷新。
+            if (
+              this.#needsMetadataRefresh(
+                changedMessages ?? [],
+                syncResult?.metadataChanged === true,
+              )
+            ) {
+              await this.loadLocal();
+              if (generation !== this.#generation) return;
+            } else {
+              // 增量分支不走 loadLocal（它负责刷新 usage）：单独补一次用量 / 待发计数刷新。
+              void this.refreshUsage();
+            }
+          } else {
+            await this.loadLocal();
+            if (generation !== this.#generation) return;
+            if (this.selectedConversationId !== null) {
+              await this.loadCurrentMessages(undefined, { preserveJumpWindow: true });
+              if (generation !== this.#generation) return;
+            }
+          }
+          if (this.selectedConversationId !== null) {
             await this.markSelectedRead();
             if (generation !== this.#generation) return;
           }
@@ -1157,9 +1252,25 @@ export class ConnectImState {
 
   async flushOutbox(): Promise<void> {
     const chat = this.#chat;
-    if (chat === null || this.status !== 'ready' || this.#flushingOutbox) return;
-    this.#flushingOutbox = true;
+    if (chat === null || this.status !== 'ready') return;
+    if (this.#flushingOutbox) {
+      // 单飞进行中：记为待续跑，当前轮结束后自动补跑一次（避免本次触发被直接丢弃、依赖 2s 定时器）。
+      this.#flushQueued = true;
+      return;
+    }
     const generation = this.#generation;
+    this.#flushingOutbox = true;
+    try {
+      do {
+        this.#flushQueued = false;
+        await this.#flushOutboxOnce(chat, generation);
+      } while (this.#flushQueued && !this.#disposed && generation === this.#generation);
+    } finally {
+      if (generation === this.#generation) this.#flushingOutbox = false;
+    }
+  }
+
+  async #flushOutboxOnce(chat: PlatformChatApi, generation: number): Promise<void> {
     try {
       const result = await chat.flushOutbox();
       if (generation !== this.#generation) return;
@@ -1168,13 +1279,23 @@ export class ConnectImState {
         if (this.lastSyncError === t('connectIm.networkRetry')) this.lastSyncError = null;
       }
       if (result.sent > 0 || result.failed > 0 || result.retried > 0) {
-        await this.loadLocal();
-        if (generation !== this.#generation) return;
-        if (this.selectedConversationId !== null) {
-          await this.loadCurrentMessages(undefined, { preserveJumpWindow: true });
+        if (Array.isArray(result.messages)) {
+          // 增量回执：只原地更新本次发送中 / 已确认 / 失败的消息，不重载整页。
+          this.#applyIncomingMessages(result.messages);
+          if (this.selectedConversationId !== null) {
+            await this.markSelectedRead();
+            if (generation !== this.#generation) return;
+          }
+        } else {
+          // 旧版主进程无增量回执：退回整页加载保持状态一致。
+          await this.loadLocal();
           if (generation !== this.#generation) return;
-          await this.markSelectedRead();
-          if (generation !== this.#generation) return;
+          if (this.selectedConversationId !== null) {
+            await this.loadCurrentMessages(undefined, { preserveJumpWindow: true });
+            if (generation !== this.#generation) return;
+            await this.markSelectedRead();
+            if (generation !== this.#generation) return;
+          }
         }
       }
       await this.refreshUsage();
@@ -1182,8 +1303,6 @@ export class ConnectImState {
       if (generation !== this.#generation) return;
       this.lastSyncError = this.#errorText(error);
       await this.refreshUsage();
-    } finally {
-      if (generation === this.#generation) this.#flushingOutbox = false;
     }
   }
 
@@ -1193,33 +1312,119 @@ export class ConnectImState {
     const generation = this.#generation;
     try {
       const result = await chat.flushPendingActions();
-      if (!this.#isActive(generation)) return;
-      if (result.done > 0) {
-        await this.loadLocal();
-        if (!this.#isActive(generation)) return;
-        if (this.selectedConversationId !== null) {
-          await this.loadCurrentMessages(undefined, { preserveJumpWindow: true });
-        }
-      }
+      await this.#applyPendingActionsResult(result, generation);
     } catch {
       // 离线时保留 pending_actions 等下次重试。
     }
   }
 
+  /** 应用 pending_actions 回执：有增量消息回执时只合并改动消息，旧主进程退回整页加载。 */
+  async #applyPendingActionsResult(
+    result: { done: number; retried: number; dropped: number; messages?: MessageRecord[] },
+    generation: number,
+  ): Promise<void> {
+    if (!this.#isActive(generation)) return;
+    if (result.done === 0) return;
+    if (Array.isArray(result.messages)) {
+      this.#applyIncomingMessages(result.messages);
+      return;
+    }
+    await this.loadLocal();
+    if (!this.#isActive(generation)) return;
+    if (this.selectedConversationId !== null) {
+      await this.loadCurrentMessages(undefined, { preserveJumpWindow: true });
+    }
+  }
+
+  /**
+   * 把本次变动的消息增量合并进当前消息列表与会话摘要 / 预览：
+   * 只替换对应那一条消息对象并保留其余消息引用（keyed each 只更新被改的那条），
+   * 不整表重取、不重建 DOM。
+   */
+  #applyIncomingMessages(incoming: readonly MessageRecord[]): void {
+    if (incoming.length === 0) return;
+    const selectedId = this.selectedConversationId;
+    if (selectedId !== null) {
+      const forSelected = incoming.filter((message) => message.conversationId === selectedId);
+      if (forSelected.length > 0) {
+        const merged = mergeMessages(this.messages, forSelected, {
+          detached: this.jumpWindowSeq !== null,
+        });
+        if (merged !== this.messages) {
+          this.messages = merged;
+          for (const message of forSelected) {
+            if (message.attachment) this.#rememberAttachment(message.attachment);
+          }
+        }
+      }
+    }
+    let nextConversations: ConversationRecord[] | null = null;
+    for (const message of incoming) {
+      const list: ConversationRecord[] =
+        nextConversations === null ? this.conversations : nextConversations;
+      const index = list.findIndex((item) => item.conversationId === message.conversationId);
+      if (index < 0) continue;
+      const updated = applyMessageToConversation(list[index]!, message, this.selfUserId);
+      if (updated === list[index]) continue;
+      if (nextConversations === null) nextConversations = [...list];
+      nextConversations[index] = updated;
+    }
+    if (nextConversations !== null) this.conversations = nextConversations;
+    // 只更新已存在会话的预览键：未知会话等会话级刷新 loadLocal 后再写，不留下孤立键。
+    const previewMessages = incoming.filter((message) =>
+      this.conversations.some((item) => item.conversationId === message.conversationId),
+    );
+    const nextPreviews = applyMessagesToPreviews(this.previews, previewMessages);
+    if (nextPreviews !== this.previews) this.previews = nextPreviews;
+  }
+
+  /** 原地替换单条消息（重试状态切换等），同步左栏预览，其余消息引用保持不变。 */
+  #replaceMessage(updated: MessageRecord): void {
+    const index = this.messages.findIndex((message) => message.localId === updated.localId);
+    if (index < 0) return;
+    if (sameMessageRecord(this.messages[index]!, updated)) return;
+    const next = [...this.messages];
+    next[index] = updated;
+    this.messages = next;
+    if (this.conversations.some((item) => item.conversationId === updated.conversationId)) {
+      const nextPreviews = applyMessagesToPreviews(this.previews, [updated]);
+      if (nextPreviews !== this.previews) this.previews = nextPreviews;
+    }
+  }
+
+  /**
+   * 发送成功后把本地待发消息读到界面：若当前处于搜索跳转的游离窗口，先退出游离并回到
+   * 最新窗口（与旧行为一致），再并入新消息，避免消息落库发出但界面停在旧窗口看不到。
+   */
+  async #presentSentMessage(message: MessageRecord, generation: number): Promise<void> {
+    if (this.jumpWindowSeq !== null && this.selectedConversationId === message.conversationId) {
+      await this.loadCurrentMessages(undefined, { keepJumpWindowOnError: true });
+      if (!this.#isActive(generation)) return;
+      // 退出游离失败：保留游离窗口与高亮，不把新消息拼进旧窗口。
+      if (this.jumpWindowSeq !== null) return;
+    }
+    this.#applyIncomingMessages([withInFlightStatus(message)]);
+  }
+
   async sendText(text: string): Promise<void> {
     const chat = this.#chat;
     const conversationId = this.selectedConversationId;
+    const generation = this.#generation;
     if (chat === null || conversationId === null)
       throw new Error(t('connectIm.selectConversationFirst'));
     const trimmed = text.trim();
     if (trimmed === '') return;
+    let message: MessageRecord;
     try {
-      await chat.sendText({ conversationId, text: trimmed });
+      ({ message } = await chat.sendText({ conversationId, text: trimmed }));
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
     }
-    await this.loadCurrentMessages();
-    await this.loadLocal();
+    if (!this.#isActive(generation)) return;
+    // 本地待发消息落库即上屏（发送中）：只 upsert 这一条，不整表重取 / 不 loadLocal；
+    // 网络发送交由 outbox 后台完成，确认或失败后按回执原地替换。
+    await this.#presentSentMessage(message, generation);
+    if (!this.#isActive(generation)) return;
     void this.flushOutbox();
   }
 
@@ -1242,17 +1447,19 @@ export class ConnectImState {
     const limitError = validateMediaLimits({ kind, sizeBytes: file.size });
     if (limitError !== null) throw new Error(this.#mediaLimitMessage(limitError));
     this.sendingAttachment = true;
+    const generation = this.#generation;
     try {
       const bytesBase64 = await readFileAsBase64(file);
-      await chat.sendAttachment({
+      const { message } = await chat.sendAttachment({
         conversationId,
         fileName: file.name,
         messageType: kind,
         bytesBase64,
         ...(caption.trim() === '' ? {} : { caption: caption.trim() }),
       });
-      await this.loadCurrentMessages();
-      await this.loadLocal();
+      if (!this.#isActive(generation)) return;
+      await this.#presentSentMessage(message, generation);
+      if (!this.#isActive(generation)) return;
       void this.flushOutbox();
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
@@ -1277,19 +1484,21 @@ export class ConnectImState {
       throw new Error(t('connectIm.voiceTooLong'));
     }
     this.sendingVoice = true;
+    const generation = this.#generation;
     try {
       const fileName = `voice-${Date.now()}.wav`;
       const file = new File([blob], fileName, { type: 'audio/wav' });
       const bytesBase64 = await readFileAsBase64(file);
-      await chat.sendAttachment({
+      const { message } = await chat.sendAttachment({
         conversationId,
         fileName,
         messageType: 'voice',
         bytesBase64,
         durationMs: Math.round(durationMs),
       });
-      await this.loadCurrentMessages();
-      await this.loadLocal();
+      if (!this.#isActive(generation)) return;
+      await this.#presentSentMessage(message, generation);
+      if (!this.#isActive(generation)) return;
       void this.flushOutbox();
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
@@ -1301,19 +1510,30 @@ export class ConnectImState {
   async retryMessage(localId: string): Promise<void> {
     const chat = this.#chat;
     if (chat === null) return;
+    const generation = this.#generation;
+    const previous = this.messages.find((message) => message.localId === localId) ?? null;
+    if (previous !== null && previous.status === 'failed') {
+      this.#replaceMessage({ ...previous, status: 'sending', errorCode: null });
+    }
     try {
-      await chat.retryMessage({ localId });
+      const result = await chat.retryMessage({ localId });
+      if (!this.#isActive(generation)) return;
+      if (!result.ok) {
+        if (previous !== null) this.#replaceMessage(previous);
+        return;
+      }
     } catch (error) {
+      if (this.#isActive(generation) && previous !== null) this.#replaceMessage(previous);
       throw new Error(this.#errorText(error), { cause: error });
     }
-    await this.loadCurrentMessages();
-    await this.loadLocal();
+    if (!this.#isActive(generation)) return;
     void this.flushOutbox();
   }
 
   async recallMessage(message: MessageRecord): Promise<{ dropped: number; retried: number }> {
     const chat = this.#chat;
     if (chat === null || message.messageId === null) throw new Error(t('connectIm.cannotRecall'));
+    const generation = this.#generation;
     try {
       await chat.queuePendingAction({
         actionType: 'recall',
@@ -1321,8 +1541,7 @@ export class ConnectImState {
         payload: { messageId: message.messageId },
       });
       const result = await chat.flushPendingActions();
-      await this.loadCurrentMessages();
-      await this.loadLocal();
+      await this.#applyPendingActionsResult(result, generation);
       return { dropped: result.dropped, retried: result.retried };
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
@@ -1689,11 +1908,13 @@ export class ConnectImState {
   }
 
   #applyAttachmentRecord(attachment: AttachmentRecord): void {
-    this.messages = this.messages.map((message) =>
-      message.attachment && message.attachment.attachmentId === attachment.attachmentId
-        ? { ...message, attachment }
-        : message,
+    const index = this.messages.findIndex(
+      (message) => message.attachment?.attachmentId === attachment.attachmentId,
     );
+    if (index < 0) return;
+    const next = [...this.messages];
+    next[index] = { ...this.messages[index]!, attachment };
+    this.messages = next;
   }
 
   async loadAttachmentPreview(attachmentId: string): Promise<void> {

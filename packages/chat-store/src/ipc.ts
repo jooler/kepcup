@@ -14,7 +14,10 @@ import type {
   ImMessageSearchResult,
   ImUserSearchResult,
   ImUserSummary,
+  ProcessActionsChangesResult,
+  SendOutboxChangesResult,
   ServerConversation,
+  SyncOnceChangesResult,
   UpdateImContactMetaInput,
 } from './types.js';
 import type { ChatKeyStore } from './key-store.js';
@@ -627,7 +630,7 @@ export class ChatIpcHost {
     return { user: await api.getImUserProfile(userId) };
   }
 
-  /** 通讯录：第一项恒为自己（isSelf），其后为联系人（含备注 / 标签 / 拉黑状态）。 */
+  /** 通讯录：第一项恒为自己（isSelf），其后为联系人（含备注 / 备注头像 / 标签 / 拉黑状态）。 */
   async listImContacts(): Promise<ImContactListResult> {
     const api = await this.#apiForCurrent();
     if (api.listImContacts === undefined) {
@@ -645,7 +648,7 @@ export class ChatIpcHost {
     };
   }
 
-  /** 设置 / 更新联系人备注与标签（PUT 全量替换；省略的字段视为清空）。 */
+  /** 设置 / 更新联系人备注、备注头像与标签（PUT 全量替换；省略的字段视为清空）。 */
   async updateImContactMeta(input: unknown): Promise<ImContact> {
     const obj = expectObject(input);
     const userId = requireString(obj, 'userId');
@@ -653,6 +656,14 @@ export class ChatIpcHost {
     if (obj.remark !== undefined && obj.remark !== null) {
       const rawRemark = expectString(obj, 'remark');
       if (rawRemark !== null) remark = rawRemark;
+    }
+    let remarkAvatar: string | null | undefined;
+    if (obj.remarkAvatar !== undefined) {
+      if (obj.remarkAvatar === null) {
+        remarkAvatar = null;
+      } else {
+        remarkAvatar = expectString(obj, 'remarkAvatar');
+      }
     }
     let tags: string[] | undefined;
     if (obj.tags !== undefined && obj.tags !== null) {
@@ -667,12 +678,13 @@ export class ChatIpcHost {
     }
     const body: UpdateImContactMetaInput = {
       ...(remark === undefined ? {} : { remark }),
+      ...(remarkAvatar === undefined ? {} : { remarkAvatar }),
       ...(tags === undefined ? {} : { tags }),
     };
     return api.updateImContactMeta(userId, body);
   }
 
-  /** 清空联系人备注与标签（保留联系人与拉黑状态）。 */
+  /** 清空联系人备注、备注头像与标签（保留联系人与拉黑状态）。 */
   async clearImContactMeta(input: unknown): Promise<{ ok: true }> {
     const obj = expectObject(input);
     const userId = requireString(obj, 'userId');
@@ -993,12 +1005,12 @@ export class ChatIpcHost {
     return { ok: (await this.#store()).retryFailedMessage(localId) };
   }
 
-  async flushOutbox(): Promise<{ sent: number; failed: number; retried: number }> {
-    return (await this.#store()).flushOutbox(await this.#apiForCurrent());
+  async flushOutbox(): Promise<SendOutboxChangesResult> {
+    return (await this.#store()).flushOutboxWithChanges(await this.#apiForCurrent());
   }
 
-  async sync(): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }> {
-    return (await this.#store()).syncOnce(await this.#apiForCurrent());
+  async sync(): Promise<SyncOnceChangesResult> {
+    return (await this.#store()).syncOnceWithChanges(await this.#apiForCurrent());
   }
 
   async loadOlderMessages(input: unknown): Promise<{ items: unknown[]; hasMore: boolean }> {
@@ -1117,8 +1129,8 @@ export class ChatIpcHost {
     };
   }
 
-  async flushPendingActions(): Promise<{ done: number; retried: number; dropped: number }> {
-    return (await this.#store()).processPendingActions(await this.#apiForCurrent());
+  async flushPendingActions(): Promise<ProcessActionsChangesResult> {
+    return (await this.#store()).processPendingActionsWithChanges(await this.#apiForCurrent());
   }
 
   async clearConversation(

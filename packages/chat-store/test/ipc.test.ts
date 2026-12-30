@@ -128,6 +128,7 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         done: 1,
         retried: 0,
         dropped: 0,
+        messages: [],
       });
 
       const sent = (await invoke('platform:chat:sendText', {
@@ -143,11 +144,17 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
           clientMessageId: body.clientMessageId,
           createdAt: FIXED_ISO,
         });
-      expect(await invoke('platform:chat:flushOutbox')).toEqual({
-        sent: 1,
-        failed: 0,
-        retried: 0,
-      });
+      const flushed = (await invoke('platform:chat:flushOutbox')) as {
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: Array<{ messageId: string | null; status: string; body: string }>;
+      };
+      expect(flushed).toMatchObject({ sent: 1, failed: 0, retried: 0 });
+      expect(flushed.messages.map((message) => [message.messageId, message.status])).toEqual([
+        ['m-i3', 'sent'],
+      ]);
+      expect(flushed.messages[0]?.body).toBe('IPC 发送');
       const page = (await invoke('platform:chat:getMessages', {
         conversationId: 'conv-ipc',
       })) as {
@@ -836,6 +843,7 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         displayName: '我自己',
         avatarUrl: null,
         remark: '',
+        remarkAvatar: null,
         tags: [],
         blocked: false,
         isSelf: true,
@@ -846,11 +854,13 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         displayName: '张三',
         avatarUrl: null,
         remark: '老张',
+        remarkAvatar: null,
         tags: ['同事'],
         blocked: false,
         isSelf: false,
         updatedAt: '2026-12-29T00:00:00Z',
       };
+      const avatar = 'data:image/png;base64,aW1n';
       api.listImContactsImpl = async () => ({
         items: [self, peer],
         pendingRequestCount: 2,
@@ -865,15 +875,29 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         await invoke('platform:chat:updateImContactMeta', {
           userId: 'u-peer',
           remark: '老张',
+          remarkAvatar: avatar,
           tags: ['同事'],
         }),
-      ).toEqual({ ...peer, remark: '老张', tags: ['同事'] });
+      ).toEqual({ ...peer, remark: '老张', remarkAvatar: avatar, tags: ['同事'] });
       expect(api.calls.updateImContactMeta).toEqual([
-        { userId: 'u-peer', body: { remark: '老张', tags: ['同事'] } },
+        { userId: 'u-peer', body: { remark: '老张', remarkAvatar: avatar, tags: ['同事'] } },
       ]);
-      // 省略字段即清空：body 里不带 remark / tags。
+      // remarkAvatar 传 null 透传清除语义。
+      await invoke('platform:chat:updateImContactMeta', {
+        userId: 'u-peer',
+        remarkAvatar: null,
+      });
+      expect(api.calls.updateImContactMeta.at(-1)).toEqual({
+        userId: 'u-peer',
+        body: { remarkAvatar: null },
+      });
+      // 省略字段即清空：body 里不带 remark / remarkAvatar / tags。
       await invoke('platform:chat:updateImContactMeta', { userId: 'u-peer' });
       expect(api.calls.updateImContactMeta.at(-1)).toEqual({ userId: 'u-peer', body: {} });
+      await expectIpcCode(
+        () => invoke('platform:chat:updateImContactMeta', { userId: 'u-peer', remarkAvatar: 123 }),
+        'CHAT_INVALID_INPUT',
+      );
       await expectIpcCode(
         () => invoke('platform:chat:updateImContactMeta', { userId: 'u-peer', tags: 'x' }),
         'CHAT_INVALID_INPUT',

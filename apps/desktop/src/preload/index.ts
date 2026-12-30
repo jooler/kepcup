@@ -468,6 +468,7 @@ const api = {
         conversationId: string;
         text: string;
         replyToId?: string;
+        clientMessageId?: string;
       }): Promise<{ message: unknown }> => ipcRenderer.invoke('platform:chat:sendText', input),
       sendAttachment: (input: {
         conversationId: string;
@@ -476,15 +477,25 @@ const api = {
         caption?: string;
         durationMs?: number;
         replyToId?: string;
+        clientMessageId?: string;
         bytesBase64?: string;
       }): Promise<{ message: unknown; attachment: unknown }> =>
         ipcRenderer.invoke('platform:chat:sendAttachment', input),
       retryMessage: (input: { localId: string }): Promise<{ ok: boolean }> =>
         ipcRenderer.invoke('platform:chat:retryMessage', input),
-      flushOutbox: (): Promise<{ sent: number; failed: number; retried: number }> =>
-        ipcRenderer.invoke('platform:chat:flushOutbox'),
-      sync: (): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }> =>
-        ipcRenderer.invoke('platform:chat:sync'),
+      flushOutbox: (): Promise<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages?: unknown[];
+      }> => ipcRenderer.invoke('platform:chat:flushOutbox'),
+      sync: (): Promise<{
+        appliedEvents: number;
+        resynced: boolean;
+        cursor: number;
+        messages?: unknown[];
+        metadataChanged?: boolean;
+      }> => ipcRenderer.invoke('platform:chat:sync'),
       loadOlderMessages: (input: {
         conversationId: string;
         beforeSeq?: number;
@@ -514,8 +525,12 @@ const api = {
         conversationId?: string;
         payload?: Record<string, unknown>;
       }): Promise<{ id: string }> => ipcRenderer.invoke('platform:chat:queuePendingAction', input),
-      flushPendingActions: (): Promise<{ done: number; retried: number; dropped: number }> =>
-        ipcRenderer.invoke('platform:chat:flushPendingActions'),
+      flushPendingActions: (): Promise<{
+        done: number;
+        retried: number;
+        dropped: number;
+        messages?: unknown[];
+      }> => ipcRenderer.invoke('platform:chat:flushPendingActions'),
       clearConversation: (input: {
         conversationId: string;
       }): Promise<{ removedMessages: number; removedAttachments: number }> =>

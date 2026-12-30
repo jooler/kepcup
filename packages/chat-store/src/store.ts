@@ -40,7 +40,9 @@ import {
   type MessageStatus,
   type OutboxRecord,
   type PendingActionRecord,
+  type ProcessActionsChangesResult,
   type ProcessActionsResult,
+  type SendOutboxChangesResult,
   type SendOutboxResult,
   type SendMessageBody,
   type ServerAttachment,
@@ -48,6 +50,7 @@ import {
   type ServerConversationMember,
   type ServerEvent,
   type ServerMessage,
+  type SyncOnceChangesResult,
   type SyncOnceResult,
   type UploadAttachmentInput,
 } from './types.js';
@@ -629,8 +632,8 @@ export class ChatStore {
   readonly #downloads = new Map<string, Promise<DownloadAttachmentResult>>();
   /** 落盘目标互斥锁（key = `${attachmentId}:${resolvedVariant}`）：不同请求变体降级到同一变体时串行落盘。 */
   readonly #targetLocks = new Map<string, Promise<void>>();
-  #flushing: Promise<SendOutboxResult> | null = null;
-  #syncing: Promise<SyncOnceResult> | null = null;
+  #flushing: Promise<SendOutboxChangesResult> | null = null;
+  #syncing: Promise<SyncOnceChangesResult> | null = null;
 
   constructor(options: ChatStoreOptions) {
     this.#options = options;
@@ -734,6 +737,16 @@ export class ChatStore {
     const db = this.#db;
     if (db === null) throw new ChatStoreError('CHAT_NOT_OPEN', '聊天本地库尚未打开');
     return db;
+  }
+
+  /** 把本次写入触碰过的消息 localId 集合转为最新记录（已删行跳过），供渲染层增量更新。 */
+  #collectChangedMessages(changed: ReadonlySet<string>): MessageRecord[] {
+    const out: MessageRecord[] = [];
+    for (const localId of changed) {
+      const message = this.getMessageByLocalId(localId);
+      if (message !== null) out.push(message);
+    }
+    return out;
   }
 
   transaction<T>(fn: () => T): T {
@@ -914,6 +927,7 @@ export class ChatStore {
 
   #upsertConversationSnapshotInternal(
     snapshot: Partial<ServerConversation> & { id: string; lastMessageAt?: string | null },
+    changed?: Set<string>,
   ): void {
     const db = this.#requireDb();
     const existing = this.getConversation(snapshot.id);
@@ -1030,6 +1044,7 @@ export class ChatStore {
     if (lastMessage !== null) {
       const applied = this.#applyServerMessageInternal(lastMessage, {
         skipConversationUpdate: true,
+        ...(changed === undefined ? {} : { changed }),
       });
       if (!applied) {
         // 预览消息属于入群前历史（被 joinedSeq 下界丢弃）：会话指针不能指向未入库的消息，
@@ -1156,7 +1171,12 @@ export class ChatStore {
 
   #applyServerMessageInternal(
     message: ServerMessage,
-    options: { skipConversationUpdate?: boolean; senderDeviceId?: string } = {},
+    options: {
+      skipConversationUpdate?: boolean;
+      senderDeviceId?: string;
+      /** 传入时记录被合并 / 新增的消息 localId（增量回执用）。 */
+      changed?: Set<string>;
+    } = {},
   ): boolean {
     const db = this.#requireDb();
     // 入群历史隔离写入兜底：`seq` 为有限数字且 `seq <= joinedSeq` 的服务端消息不落库
@@ -1294,6 +1314,8 @@ export class ChatStore {
       );
     }
 
+    options.changed?.add(localId);
+
     if (message.clientMessageId !== null && message.clientMessageId !== '') {
       // 回执与同步竞争：任一路径先到都清掉 outbox，另一路径再到达仍按 client_msg_id 合并到同一行。
       db.prepare('delete from outbox where client_msg_id = ?').run(message.clientMessageId);
@@ -1395,7 +1417,13 @@ export class ChatStore {
     return true;
   }
 
-  #applyRecalledByIdInternal(messageId: string, when: number): void {
+  #applyRecalledByIdInternal(messageId: string, when: number, changed?: Set<string>): void {
+    if (changed !== undefined) {
+      const rows = this.#requireDb()
+        .prepare('select local_id from messages where message_id = ?')
+        .all(messageId) as Array<{ local_id: string }>;
+      for (const row of rows) changed.add(row.local_id);
+    }
     this.#requireDb()
       .prepare(
         `update messages set body = '', payload_json = null, duration_ms = null,
@@ -1408,7 +1436,7 @@ export class ChatStore {
   // --- 事件应用 / 同步 ------------------------------------------------------
 
   /** 应用单条账号级同步事件（未知事件忽略但游标照常推进；未知消息类型保留原样）。 */
-  applyEvent(event: ServerEvent): void {
+  applyEvent(event: ServerEvent, changed?: Set<string>): void {
     const payload = asRecord(event.payload) ?? {};
     switch (event.eventType) {
       case 'message.created': {
@@ -1417,7 +1445,7 @@ export class ChatStore {
             payload.conversation,
             event.conversationId,
           );
-          if (snapshot !== null) this.#upsertConversationSnapshotInternal(snapshot);
+          if (snapshot !== null) this.#upsertConversationSnapshotInternal(snapshot, changed);
         } else if (event.conversationId !== null) {
           this.#ensureConversationPlaceholder(
             event.conversationId,
@@ -1427,10 +1455,10 @@ export class ChatStore {
         const msg = normalizeServerMessage(payload.message, event.conversationId, event.messageId);
         if (msg !== null) {
           const senderDeviceId = asString(payload.senderDeviceId) ?? undefined;
-          this.#applyServerMessageInternal(
-            msg,
-            senderDeviceId === undefined ? {} : { senderDeviceId },
-          );
+          this.#applyServerMessageInternal(msg, {
+            ...(senderDeviceId === undefined ? {} : { senderDeviceId }),
+            ...(changed === undefined ? {} : { changed }),
+          });
         }
         break;
       }
@@ -1445,23 +1473,24 @@ export class ChatStore {
                 event.createdAt !== '' ? event.createdAt : new Date(this.#now()).toISOString(),
             };
           }
-          this.#applyServerMessageInternal(msg);
+          this.#applyServerMessageInternal(msg, changed === undefined ? {} : { changed });
         } else if (event.messageId !== null) {
           this.#applyRecalledByIdInternal(
             event.messageId,
             parseTimeMs(event.createdAt) ?? this.#now(),
+            changed,
           );
         }
         break;
       }
       case 'conversation.updated': {
         const snapshot = normalizeConversationSnapshot(payload.conversation, event.conversationId);
-        if (snapshot !== null) this.#upsertConversationSnapshotInternal(snapshot);
+        if (snapshot !== null) this.#upsertConversationSnapshotInternal(snapshot, changed);
         break;
       }
       case 'conversation.member_changed': {
         const snapshot = normalizeConversationSnapshot(payload.conversation, event.conversationId);
-        if (snapshot !== null) this.#upsertConversationSnapshotInternal(snapshot);
+        if (snapshot !== null) this.#upsertConversationSnapshotInternal(snapshot, changed);
         const conversationId = event.conversationId ?? asString(payload.conversationId);
         const userId = asString(payload.userId);
         const change = asString(payload.change);
@@ -1543,13 +1572,43 @@ export class ChatStore {
       messagesPerConversation?: number;
     } = {},
   ): Promise<SyncOnceResult> {
+    const result = await this.#syncOnceRun(api, options);
+    return {
+      appliedEvents: result.appliedEvents,
+      resynced: result.resynced,
+      cursor: result.cursor,
+    };
+  }
+
+  /** 同 syncOnce，但附带本次事件应用实际新增 / 改动的消息（渲染层增量合并，不整表重取）。 */
+  async syncOnceWithChanges(
+    api: ChatApi,
+    options: {
+      limit?: number;
+      signal?: AbortSignal;
+      maxPages?: number;
+      messagesPerConversation?: number;
+    } = {},
+  ): Promise<SyncOnceChangesResult> {
+    return this.#syncOnceRun(api, options);
+  }
+
+  async #syncOnceRun(
+    api: ChatApi,
+    options: {
+      limit?: number;
+      signal?: AbortSignal;
+      maxPages?: number;
+      messagesPerConversation?: number;
+    },
+  ): Promise<SyncOnceChangesResult> {
     if (this.#syncing !== null) return this.#syncing;
     const run = this.#syncOnceInternal(api, options);
     this.#syncing = run;
     try {
       return await run;
     } finally {
-      this.#syncing = null;
+      if (this.#syncing === run) this.#syncing = null;
     }
   }
 
@@ -1561,10 +1620,12 @@ export class ChatStore {
       maxPages?: number;
       messagesPerConversation?: number;
     },
-  ): Promise<SyncOnceResult> {
+  ): Promise<SyncOnceChangesResult> {
+    const changed = new Set<string>();
     let cursor = this.getAccountCursor();
     let appliedEvents = 0;
     let resynced = false;
+    let metadataChanged = false;
     const pendingRebuild = this.#getMetaInternal('pending_rebuild') === '1';
     if (cursor === null || pendingRebuild) {
       const init = await api.syncImEvents({}, options.signal);
@@ -1575,6 +1636,7 @@ export class ChatStore {
       cursor = init.cursor;
       this.#commitSyncCursor(cursor);
       resynced = true;
+      metadataChanged = true;
     }
     const maxPages = options.maxPages ?? MAX_SYNC_PAGES;
     for (let page = 0; page < maxPages; page += 1) {
@@ -1588,13 +1650,17 @@ export class ChatStore {
         cursor = latest.cursor;
         this.#commitSyncCursor(cursor);
         resynced = true;
+        metadataChanged = true;
         continue;
       }
       const events = res.events;
       let nextCursor: number = cursor;
       if (events.length > 0) {
         this.transaction(() => {
-          for (const event of events) this.applyEvent(event);
+          for (const event of events) {
+            if (this.#eventChangesConversationMetadata(event)) metadataChanged = true;
+            this.applyEvent(event, changed);
+          }
           nextCursor = events[events.length - 1]!.seq;
           this.#setMetaInternal('account_cursor', String(nextCursor));
         });
@@ -1607,7 +1673,91 @@ export class ChatStore {
       if (!res.hasMore) break;
     }
     this.#afterWrite();
-    return { appliedEvents, resynced, cursor };
+    return {
+      appliedEvents,
+      resynced,
+      cursor,
+      messages: this.#collectChangedMessages(changed),
+      metadataChanged,
+    };
+  }
+
+  /**
+   * 事件是否影响会话列表元数据：非消息类事件、为本地未知会话建占位，
+   * 或 message.created 携带的会话快照改动了本地会话元数据（标题 / 状态 / 头像 / 公告 /
+   * 群主 / 静音 / 己端已读水位 / 成员）时为 true，渲染层需补一次会话级刷新。
+   */
+  #eventChangesConversationMetadata(event: ServerEvent): boolean {
+    if (event.eventType !== 'message.created' && event.eventType !== 'message.recalled') {
+      return true;
+    }
+    if (event.eventType === 'message.created') {
+      const payload = asRecord(event.payload) ?? {};
+      if (payload.conversation !== undefined) {
+        const snapshot = normalizeConversationSnapshot(payload.conversation, event.conversationId);
+        if (snapshot === null) return false;
+        const existing = this.getConversation(snapshot.id);
+        if (existing === null) return true;
+        return this.#conversationSnapshotChangesMetadata(existing, snapshot);
+      }
+      return event.conversationId !== null && this.getConversation(event.conversationId) === null;
+    }
+    // message.recalled：未知会话会经快照 / 消息入库建占位（或更新已有占位），需刷新列表。
+    return event.conversationId !== null && this.getConversation(event.conversationId) === null;
+  }
+
+  /** 会话快照相对本地会话是否改动了元数据字段（消息序号 / 最新预览派生字段由消息增量更新）。 */
+  #conversationSnapshotChangesMetadata(
+    existing: ConversationRecord,
+    snapshot: Partial<ServerConversation> & { id: string; lastMessageAt?: string | null },
+  ): boolean {
+    if (snapshot.type !== undefined && snapshot.type !== existing.type) return true;
+    if (snapshot.title !== undefined && snapshot.title !== existing.title) return true;
+    if (snapshot.status !== undefined && snapshot.status !== existing.status) return true;
+    if (snapshot.avatarUrl !== undefined && snapshot.avatarUrl !== existing.avatarUrl) return true;
+    if (snapshot.announcement !== undefined && snapshot.announcement !== existing.announcement) {
+      return true;
+    }
+    if (snapshot.ownerUserId !== undefined && snapshot.ownerUserId !== existing.ownerUserId) {
+      return true;
+    }
+    if (snapshot.mutedUntil !== undefined) {
+      const mutedUntil = snapshot.mutedUntil === null ? null : parseTimeMs(snapshot.mutedUntil);
+      if (mutedUntil !== existing.mutedUntil) return true;
+    }
+    if (snapshot.lastReadSeq !== undefined && snapshot.lastReadSeq > existing.lastReadSeq) {
+      return true;
+    }
+    if (
+      snapshot.members !== undefined &&
+      snapshot.members !== null &&
+      this.#conversationMembersDiffer(existing.conversationId, snapshot.members)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  /** 快照成员列表与本地成员是否不一致（成员集合 / 名片 / 角色 / 状态 / 已读 / 入群水位）。 */
+  #conversationMembersDiffer(
+    conversationId: string,
+    members: readonly ServerConversationMember[],
+  ): boolean {
+    const existing = this.getMembers(conversationId);
+    if (existing.length !== members.length) return true;
+    const byUserId = new Map(existing.map((member) => [member.userId, member]));
+    for (const member of members) {
+      const current = byUserId.get(member.userId);
+      if (current === undefined) return true;
+      if (current.status !== 'active') return true;
+      if (current.role !== (member.role ?? 'member')) return true;
+      if (current.displayName !== (member.displayName ?? '')) return true;
+      if (current.avatarUrl !== (member.avatarUrl ?? null)) return true;
+      if (current.lastReadSeq !== (member.lastReadSeq ?? 0)) return true;
+      if (current.joinedSeq !== (member.joinedSeq ?? current.joinedSeq)) return true;
+      if (current.joinedAt !== (parseTimeMs(member.joinedAt) ?? 0)) return true;
+    }
+    return false;
   }
 
   /** 重建成功后提交同步游标并清除 pending_rebuild 标志（同一事务）。 */
@@ -2149,20 +2299,37 @@ export class ChatStore {
     api: ChatApi,
     options: { limit?: number; signal?: AbortSignal; force?: boolean } = {},
   ): Promise<SendOutboxResult> {
+    const result = await this.#flushOutboxRun(api, options);
+    return { sent: result.sent, failed: result.failed, retried: result.retried };
+  }
+
+  /** 同 flushOutbox，但附带本次实际变动的消息（发送中 / 已确认 / 失败 / 待重试）。 */
+  async flushOutboxWithChanges(
+    api: ChatApi,
+    options: { limit?: number; signal?: AbortSignal; force?: boolean } = {},
+  ): Promise<SendOutboxChangesResult> {
+    return this.#flushOutboxRun(api, options);
+  }
+
+  async #flushOutboxRun(
+    api: ChatApi,
+    options: { limit?: number; signal?: AbortSignal; force?: boolean },
+  ): Promise<SendOutboxChangesResult> {
     if (this.#flushing !== null) return this.#flushing;
     const run = this.#flushOutboxInternal(api, options);
     this.#flushing = run;
     try {
       return await run;
     } finally {
-      this.#flushing = null;
+      if (this.#flushing === run) this.#flushing = null;
     }
   }
 
   async #flushOutboxInternal(
     api: ChatApi,
     options: { limit?: number; signal?: AbortSignal; force?: boolean },
-  ): Promise<SendOutboxResult> {
+  ): Promise<SendOutboxChangesResult> {
+    const changed = new Set<string>();
     const now = this.#now();
     const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
     const rows = (
@@ -2178,19 +2345,20 @@ export class ChatStore {
     ) as OutboxRow[];
     const result: SendOutboxResult = { sent: 0, failed: 0, retried: 0 };
     for (const row of rows) {
-      const outcome = await this.#processOutboxRow(api, row, options.signal);
+      const outcome = await this.#processOutboxRow(api, row, options.signal, changed);
       if (outcome === 'sent') result.sent += 1;
       else if (outcome === 'failed') result.failed += 1;
       else result.retried += 1;
     }
     this.#afterWrite();
-    return result;
+    return { ...result, messages: this.#collectChangedMessages(changed) };
   }
 
   async #processOutboxRow(
     api: ChatApi,
     row: OutboxRow,
     signal?: AbortSignal,
+    changed?: Set<string>,
   ): Promise<'sent' | 'failed' | 'retried'> {
     const now = this.#now();
     const message = this.getMessageByClientId(row.conversation_id, row.client_msg_id);
@@ -2209,6 +2377,7 @@ export class ChatStore {
         message.localId,
       );
     });
+    changed?.add(message.localId);
     let attachmentId = row.attachment_id;
     let uploadStage = false;
     try {
@@ -2275,7 +2444,7 @@ export class ChatStore {
       if (row.reply_to_id !== null) body.replyToId = row.reply_to_id;
       const sent = await api.sendMessage(row.conversation_id, body, signal);
       this.transaction(() => {
-        this.#applyServerMessageInternal(sent);
+        this.#applyServerMessageInternal(sent, changed === undefined ? {} : { changed });
         this.#requireDb()
           .prepare('delete from outbox where client_msg_id = ?')
           .run(row.client_msg_id);
@@ -2297,6 +2466,7 @@ export class ChatStore {
             db.prepare(
               "update messages set status = 'pending', error_code = null, updated_at = ? where local_id = ?",
             ).run(this.#now(), message.localId);
+            changed?.add(message.localId);
           }
           if (uploadStage && attachmentId !== null) {
             db.prepare(
@@ -2312,6 +2482,7 @@ export class ChatStore {
           db.prepare(
             "update messages set status = 'failed', error_code = ?, updated_at = ? where local_id = ?",
           ).run(classified.code, this.#now(), message.localId);
+          changed?.add(message.localId);
         }
         db.prepare('delete from outbox where client_msg_id = ?').run(row.client_msg_id);
         if (uploadStage && attachmentId !== null) {
@@ -2552,6 +2723,23 @@ export class ChatStore {
     api: ChatApi,
     options: { limit?: number; signal?: AbortSignal } = {},
   ): Promise<ProcessActionsResult> {
+    const result = await this.#processPendingActionsInternal(api, options);
+    return { done: result.done, retried: result.retried, dropped: result.dropped };
+  }
+
+  /** 同 processPendingActions，但附带本次动作（如撤回）实际改动的消息。 */
+  async processPendingActionsWithChanges(
+    api: ChatApi,
+    options: { limit?: number; signal?: AbortSignal } = {},
+  ): Promise<ProcessActionsChangesResult> {
+    return this.#processPendingActionsInternal(api, options);
+  }
+
+  async #processPendingActionsInternal(
+    api: ChatApi,
+    options: { limit?: number; signal?: AbortSignal },
+  ): Promise<ProcessActionsChangesResult> {
+    const changed = new Set<string>();
     const now = this.#now();
     const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
     const rows = this.#requireDb()
@@ -2580,6 +2768,7 @@ export class ChatStore {
             this.#applyRecalledByIdInternal(
               messageId,
               parseTimeMs(payload.recalledAt) ?? this.#now(),
+              changed,
             ),
           );
         } else if (row.action_type === 'report') {
@@ -2626,7 +2815,7 @@ export class ChatStore {
       }
     }
     this.#afterWrite();
-    return result;
+    return { ...result, messages: this.#collectChangedMessages(changed) };
   }
 
   // --- 附件下载 / LRU / 清空 ------------------------------------------------

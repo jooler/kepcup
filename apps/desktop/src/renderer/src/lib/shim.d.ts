@@ -340,6 +340,7 @@ declare global {
             conversationId: string;
             text: string;
             replyToId?: string;
+            clientMessageId?: string;
           }): Promise<{ message: unknown }>;
           sendAttachment(input: {
             conversationId: string;
@@ -348,11 +349,23 @@ declare global {
             caption?: string;
             durationMs?: number;
             replyToId?: string;
+            clientMessageId?: string;
             bytesBase64?: string;
           }): Promise<{ message: unknown; attachment: unknown }>;
           retryMessage(input: { localId: string }): Promise<{ ok: boolean }>;
-          flushOutbox(): Promise<{ sent: number; failed: number; retried: number }>;
-          sync(): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }>;
+          flushOutbox(): Promise<{
+            sent: number;
+            failed: number;
+            retried: number;
+            messages?: unknown[];
+          }>;
+          sync(): Promise<{
+            appliedEvents: number;
+            resynced: boolean;
+            cursor: number;
+            messages?: unknown[];
+            metadataChanged?: boolean;
+          }>;
           loadOlderMessages(input: {
             conversationId: string;
             beforeSeq?: number;
@@ -380,7 +393,12 @@ declare global {
             conversationId?: string;
             payload?: Record<string, unknown>;
           }): Promise<{ id: string }>;
-          flushPendingActions(): Promise<{ done: number; retried: number; dropped: number }>;
+          flushPendingActions(): Promise<{
+            done: number;
+            retried: number;
+            dropped: number;
+            messages?: unknown[];
+          }>;
           clearConversation(input: {
             conversationId: string;
           }): Promise<{ removedMessages: number; removedAttachments: number }>;
