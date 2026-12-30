@@ -1190,21 +1190,25 @@ test('list_my_submissions：查询投稿审核状态', async (t) => {
   });
 });
 
-test('build.mjs 在仓库根与插件目录构建出相同字节的 MCPB', async () => {
-  const mcpbPath = path.join(pluginDir, 'mcp', 'shiyanpai-post.mcpb');
-  const sha256 = async () =>
-    createHash('sha256')
-      .update(await readFile(mcpbPath))
-      .digest('hex');
-  execFileSync(process.execPath, [path.join(pluginDir, 'build.mjs')], {
-    cwd: repoRoot,
-    stdio: 'pipe',
-  });
-  const fromRepoRoot = await sha256();
-  execFileSync(process.execPath, [path.join(pluginDir, 'build.mjs')], {
-    cwd: pluginDir,
-    stdio: 'pipe',
-  });
-  const fromPluginDir = await sha256();
-  assert.equal(fromRepoRoot, fromPluginDir);
-});
+test(
+  'build.mjs 在仓库根与插件目录构建出相同字节的 MCPB',
+  { skip: process.platform === 'win32' ? 'Windows CI 没有系统 zip 命令' : false },
+  async () => {
+    const mcpbPath = path.join(pluginDir, 'mcp', 'shiyanpai-post.mcpb');
+    const sha256 = async () =>
+      createHash('sha256')
+        .update(await readFile(mcpbPath))
+        .digest('hex');
+    execFileSync(process.execPath, [path.join(pluginDir, 'build.mjs')], {
+      cwd: repoRoot,
+      stdio: 'pipe',
+    });
+    const fromRepoRoot = await sha256();
+    execFileSync(process.execPath, [path.join(pluginDir, 'build.mjs')], {
+      cwd: pluginDir,
+      stdio: 'pipe',
+    });
+    const fromPluginDir = await sha256();
+    assert.equal(fromRepoRoot, fromPluginDir);
+  },
+);
