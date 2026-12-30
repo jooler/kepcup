@@ -12,7 +12,7 @@
    * Connect 真人对话右栏外壳（对应数字员工对话的 RightPanel）：顶栏拖拽区 +
    * 关闭按钮（与 RightPanel 同款圆形描边按钮，走 shell.rightPanelCollapsed 收起
    * 右栏——与数字员工对话药丸 / 右栏共享同一个开合状态）；内容按会话类型分派：
-   * 1:1 → 联系人资料与备注；自我会话 → 个人资料编辑（见 ConnectContactPanel）。
+   * 1:1 → 联系人资料与备注；自我会话 → 自己在 KepCup Connect 上的账号资料（见 ConnectContactPanel）。
    */
   let { conversation }: { conversation: ConversationRecord } = $props();
 

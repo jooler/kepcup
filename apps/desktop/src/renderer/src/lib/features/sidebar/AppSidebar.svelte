@@ -131,6 +131,8 @@
     buildConnectSidebarViews,
     connectKindLabelKey,
     connectSidebarSyncItems,
+    connectUnreadBadgeText,
+    connectViewingConversationId,
     createConnectSidebarSyncScheduler,
     layoutMixedSidebarSections,
     localConversationItemKind,
@@ -742,6 +744,10 @@
       botPairs.setActive(false);
     }
   });
+  /** 正在查看的 Connect 会话（聊天页挂载 + 已选中）：左栏该条目不显示未读红点。 */
+  const connectViewingId = $derived(
+    connectViewingConversationId(connectIm.viewActive, connectIm.selectedConversationId),
+  );
   /** Connect 会话左栏视图：桌面端点且本地聊天库就绪时展示；本地映射表提供分组归属。 */
   const connectSidebarViews = $derived.by(() => {
     if (!connectImVisible || connectIm.status !== 'ready') return [];
@@ -753,6 +759,7 @@
       connectIm.selfUserId,
       connectIm.account?.displayName ?? null,
       connectIm.account?.avatarUrl ?? null,
+      connectViewingId,
     );
   });
   // 把 Connect 会话的最小元数据同步进 main.db 映射表（同签名去重；在途写入串行）。
@@ -1695,10 +1702,10 @@
             <span class="flex min-h-4 min-w-0 items-center gap-1 text-xs text-muted-foreground">
               {#if view.unreadCount > 0}
                 <span
-                  class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
+                  class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-medium text-white tabular-nums"
                   data-testid="connect-unread"
                 >
-                  {view.unreadCount > 99 ? '99+' : view.unreadCount}
+                  {connectUnreadBadgeText(view.unreadCount)}
                 </span>
               {/if}
               {#if view.preview.length > 0}

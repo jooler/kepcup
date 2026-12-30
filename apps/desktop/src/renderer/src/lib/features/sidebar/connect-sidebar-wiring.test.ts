@@ -93,6 +93,25 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     );
   });
 
+  it('左栏真人条目未读红点：数字角标红底、>99 显示 99+、正在查看的会话不计未读', () => {
+    const connectRow = sidebar.slice(
+      sidebar.indexOf('{#snippet connectRow'),
+      sidebar.indexOf('{#snippet conversationRow'),
+    );
+    expect(connectRow).toContain('data-testid="connect-unread"');
+    expect(connectRow).toContain('connectUnreadBadgeText(view.unreadCount)');
+    expect(connectRow).toContain('bg-destructive');
+    // 正在查看的会话不计未读：视图构造传入 viewingConversationId（来自 Connect 聊天页挂载 + 选中态）。
+    expect(sidebar).toContain('connectViewingConversationId(connectIm.viewActive, connectIm.selectedConversationId)');
+    expect(sidebar).toContain('connectViewingId,');
+    // 已读上报只在真正查看时发生：状态层有视图挂载标记，ConnectImView 挂载 / 卸载时切换。
+    expect(connectState).toContain('setViewActive(');
+    expect(connectState).toContain('isViewingConversation(');
+    expect(connectView).toContain('connectIm.setViewActive(true)');
+    expect(connectView).toContain('connectIm.setViewActive(false)');
+    expect(connectView).toContain('connectIm.resumeViewing()');
+  });
+
   it('类型标记文案中英文齐全', () => {
     for (const key of [
       'sidebar.connectKindHuman',

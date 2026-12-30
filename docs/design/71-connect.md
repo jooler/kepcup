@@ -1360,9 +1360,6 @@ type PresignOptions struct {
 **联系人 / 备注标签 / 拉黑 / 删除**
 
 - 联系人关系语义：每个 `(user_id, contact_user_id)` 一行；1:1 会话创建（含幂等重入）自动为双方 upsert 联系人（恢复已软删联系人）；设置备注 / 备注头像 / 标签或拉黑也会创建 / 恢复联系人；`deleted_at` 非空表示已从当前用户通讯录删除（软删，清空 remark / remark_avatar / tags / blocked）。
-- `GET /api/v1/im/contacts`（`listImContacts`，Bearer）：返回 `{items: ImContact[]}`；第一项恒为当前用户自己（`isSelf=true`、`remark=""`、`remarkAvatar=null`、`tags=[]`、`blocked=false`、`updatedAt=null`），其后为 `deleted_at IS NULL` 的联系人（按 `lower(displayName) ASC, userId ASC`）；条目字段 `{userId, displayName, avatarUrl, remark, remarkAvatar, tags, blocked, isSelf, updatedAt}`，同时作为批量 meta 同步接口。`remark` / `remarkAvatar` / `tags` / `blocked` 仅当前用户可见，不改对方公开资料（`remarkAvatar` 是「当前用户方便自己识别」的私有备注头像，不是对方 `avatarUrl`）。
-- `PUT /api/v1/im/contacts/{userId}/meta`（`updateImContactMeta`，Bearer）：PUT 全量替换，body `{remark?: string, remarkAvatar?: string | null, tags?: string[]}`；`remark` trim 后 ≤64 字符（空串 / 省略视为清除）；`remarkAvatar` 仅接受 `data:image/(png|jpeg|webp);base64,<data>`，payload 严格 base64，解码后 1–128 KiB（字符串约 ≤175 KiB），省略 / 空串 / `null` 视为清除，不合法返回 400 `INVALID_REQUEST`（`details.field=remarkAvatar`）；`tags` 逐项 trim、去重，最多 20 个、单个 1–20 字符（空项 / 超限 400 `INVALID_REQUEST`，details.field）；`remark` / `remarkAvatar` / `tags` 均为空时仅清除已有 meta、不新建联系人；目标为自己 400 `INVALID_REQUEST`；目标不存在 / 已删除 404 `USER_NOT_FOUND`；成功 200 返回 `ImContact`（`remarkAvatar` 无值为 `null`）。
-- `DELETE /api/v1/im/contacts/{userId}/meta`（`clearImContactMeta`，Bearer）：清空 remark / remarkAvatar 与 tags（保留联系人与拉黑状态），204；幂等；自己 400；目标不存在 404 `USER_NOT_FOUND`。
 - `DELETE /api/v1/im/contacts/{userId}`（`deleteImContact`，Bearer）：软删联系人并清空备注 / 备注头像 / 标签 / 拉黑，204 幂等；删除自己 400 `INVALID_REQUEST`；目标不存在 404 `USER_NOT_FOUND`。**已有 1:1 会话与历史消息保留**（不删除会话、不隐藏历史），重新发起 1:1 会话 / 设置 meta / 拉黑可恢复联系人。
 - `POST /api/v1/im/contacts/{userId}/block`（`blockImContact`，Bearer）：拉黑（幂等；恢复已软删联系人；`blocked=true`），200 返回 `ImContact`；自己 400 `INVALID_REQUEST`；目标不存在 404 `USER_NOT_FOUND`。
 - `DELETE /api/v1/im/contacts/{userId}/block`（`unblockImContact`，Bearer）：解除拉黑（幂等：联系人存在但未拉黑也返回 200 `blocked=false`）；联系人不存在 / 已删除 404 `CONTACT_NOT_FOUND`；自己 400；目标不存在 404 `USER_NOT_FOUND`。
@@ -1746,7 +1743,7 @@ type PresignOptions struct {
 
 ### 11.34 真人对话顶栏拖拽、消息组件复用与右栏真人资料（2026-12-30，宿主仓）
 
-**范围**：桌面端 Connect 真人对话收口——顶栏接入窗口拖拽 + 真人名称药丸；消息组件向数字员工对话对齐（可复用部分抽成共用组件、Connect 专属数据组件对齐外观）；聊天头药丸打开右栏，1:1 显示对端基础资料 + 当前用户私有备注（备注名 / 标签），自我会话显示个人资料编辑（ProfileSection）。输入区沿用 §11.31–11.33 的标准 Composer（无新增改动）。不改 Connect 服务端。
+**范围**：桌面端 Connect 真人对话收口——顶栏接入窗口拖拽 + 真人名称药丸；消息组件向数字员工对话对齐（可复用部分抽成共用组件、Connect 专属数据组件对齐外观）；聊天头药丸打开右栏，1:1 显示对端基础资料 + 当前用户私有备注（备注名 / 标签），自我会话显示自己在 KepCup Connect 上的账号资料（`ConnectAccountPanel`，可改 Connect 头像 / 昵称 / 简介）。输入区沿用 §11.31–11.33 的标准 Composer（无新增改动）。不改 Connect 服务端。
 
 **1. 顶栏拖拽与真人名称药丸（ConnectChatWindow）**
 
@@ -1762,8 +1759,7 @@ type PresignOptions struct {
 - `ConnectRightPanel`：与 RightPanel 同款顶栏（`app-drag` + 圆形描边关闭钮 `connect-right-panel-hide` → `shell.rightPanelCollapsed = true`；按钮组位置按 `IS_MAC_DESKTOP` 分支：mac 贴右 `justify-end`，win/linux 移到左侧 `justify-start`，避开原生 caption 三键，与 RightPanel 一致），内容按会话 id 重挂载后交给 `ConnectContactPanel`。
 - `ConnectContactPanel`：
   - 1:1：对端基础资料（`MemberAvatar` 大头像、显示名 = 备注名优先否则对端显示名、设置备注名后下方显示原显示名、拉黑徽标、标签 chips）+ 「备注」区：备注名（≤64 码点）、标签（逗号 / 顿号 / 换行分隔，≤20 个、单个 ≤20 字）输入 + 保存，走 `connectContacts.saveMeta`（`PUT /api/v1/im/contacts/{userId}/meta`，仅当前用户可见）复用 `contact-edit.ts` 的校验 / 草稿口径（`parseContactRemarkInput` / `resolveContactTagsDraft` / `formatContactTagsInput`）；保存成功 toast 并刷新草稿基线，失败 toast 错误文案。进面板确保通讯录已加载（idle → `load()`；sync 变化时静默刷新），加载失败显示错误 + 重试（`connectContacts.load()`）；`connectContacts.status === 'unauthenticated'` 显示未登录提示 + 「去设置登录」入口（`connect-contact-unauthenticated` / `connect-contact-go-settings`）；非联系人（已从通讯录删除）显示提示不可编辑。`saveMeta` 先校验 `connectContacts.canAct(id)`（不在联系人 / 有动作在途直接返回，不弹上次残留的 `lastError`）。
-  - 自我会话（`type='self'`）：右栏直接渲染设置里的 `ProfileSection`（与 MemberContactPanel 的自我会话分支一致），不渲染联系人备注。
-- **联系人私有备注头像（remarkAvatar，服务端已实现）**：`im_contact_meta.remark_avatar`（迁移 0023）+ `ImContact.remarkAvatar: string | null` + `UpdateImContactMetaRequest.remarkAvatar?: string | null`（仅本人可见的 data URL，不是对方 `avatarUrl`）：PUT 全量替换（省略 / 空串 / `null` 清除），`DELETE /meta` 与删除联系人一并清空，拉黑 / 解除拉黑保留；校验 `data:image/(png|jpeg|webp);base64,...` 且解码后 ≤128 KiB，否则 400 `INVALID_REQUEST`（`details.field=remarkAvatar`）。chat-store `ImContact` / `UpdateImContactMetaInput` 与 IPC 已透传 `remarkAvatar`；客户端右栏 / 通讯录编辑入口的头像选择与裁切 UI 由后续任务实现。
+  - 自我会话（`type='self'`）：右栏展示自己在 KepCup Connect 上的账号资料，复用设置 → 个人资料 → KepCup Connect 的 `ConnectAccountPanel`（头像悬停裁切上传、昵称 ≤60 码点、简介 ≤500 字；走 `platform.connectAccount.updateProfile / uploadAvatar`，保存后 `connectIm.applyAccountProfile` 同步左栏 / 头部药丸 / 成员快照；含脱敏手机号、用户 id 与退出登录），不渲染联系人备注。不再嵌 KepCup 应用的 `ProfileSection`（那是给 Bot 用的应用个人资料）。
 
 **3. 消息组件复用（MessageTextBubble / ConnectMessageItem / ConnectVoiceMessage / ConnectAttachment）**
 
@@ -1773,6 +1769,17 @@ type PresignOptions struct {
 - `ConnectAttachment` 图片缩略图对齐数字员工 MessageAttachments：86px 方形缩略图（`size-[86px] rounded-xl border-border/50`，`object-cover`；加载 / 占位同尺寸），原图过期徽标保留；视频仍为 ArtVideoPlayer 内联；文件卡片保留原有打开 / 显示位置 / 下载能力。
 - **无法直接复用（保留 Connect 专属数据组件）**：`MessageList` / `ChatMessageRow` / `MessageBody` 绑定 `getChatSession()` 与 core 会话视图（RunStatusLine / 权限卡 / 协作草稿 / 附件 RPC / reactions / 隐藏与便签等），Connect 消息是本地加密 SQLite（`MessageRecord`）经 `platform.chat.*` 独立同步、附件走 Connect 媒体变体管线，直接套用需重写整层数据适配（同 §11.24 结论）；`MessageAttachments` / `VoiceMessageBubble` 绑定 core 附件存储与 TTS 声道，亦不直接复用——改为共用气泡外壳 + Markdown 管线并对齐外观。
 
-**测试**：`connect-im-ui.test.ts`（消息容器 / 气泡共用 `MessageTextBubble`（MessageBody 同源）/ 行结构与 MemberAvatar / 附件在上方 / 撤回灰字 / 顶栏 `app-drag` + `app-no-drag` + 药丸 `connect-im-contact-pill` toggle 右栏 / 右栏 pane 布局与抽屉 / ConnectRightPanel 关闭钮 / ConnectContactPanel 复用 ProfileSection、saveMeta、校验与 testid）、`connect-im-format.svelte.test.ts`（`directPeerOf`）、`composer-inject.test.ts`（发送键条件同步含 connect 在途）、`code-block-surface-style.test.ts`（`MessageTextBubble` 用户气泡带 `data-user-markdown` + surface、Bot 气泡不传；MessageBody 经其渲染）、`table-viewer-wiring.test.ts`（MessageBody 仍声明 `tableFullscreen="pane"`）。`pnpm --filter @kepcup/desktop typecheck` 通过。
+**测试**：`connect-im-ui.test.ts`（消息容器 / 气泡共用 `MessageTextBubble`（MessageBody 同源）/ 行结构与 MemberAvatar / 附件在上方 / 撤回灰字 / 顶栏 `app-drag` + `app-no-drag` + 药丸 `connect-im-contact-pill` toggle 右栏 / 右栏 pane 布局与抽屉 / ConnectRightPanel 关闭钮 / ConnectContactPanel 自我会话复用 ConnectAccountPanel（非 ProfileSection）、saveMeta、校验与 testid）、`connect-im-format.svelte.test.ts`（`directPeerOf`）、`composer-inject.test.ts`（发送键条件同步含 connect 在途）、`code-block-surface-style.test.ts`（`MessageTextBubble` 用户气泡带 `data-user-markdown` + surface、Bot 气泡不传；MessageBody 经其渲染）、`table-viewer-wiring.test.ts`（MessageBody 仍声明 `tableFullscreen="pane"`）。`pnpm --filter @kepcup/desktop typecheck` 通过。
 
-**未做 / 说明**：联系人私有备注头像的服务端契约 / chat-store 通道已实现（见上 `remarkAvatar`），客户端头像选择 / 裁切 UI 尚未接入；消息时间已移除，状态元数据行只保留 Connect 特有状态（发送中 / 失败 / 已读 / 撤回）；群聊右栏沿用群管理面板；e2e / 真机视觉未运行。
+**未做 / 说明**：消息时间已移除，状态元数据行只保留 Connect 特有状态（发送中 / 失败 / 已读 / 撤回）；群聊右栏沿用群管理面板；e2e / 真机视觉未运行。
+
+
+### 11.35 真人对话左栏未读数字红点（2026-12-31，宿主仓）
+
+**需求**：真人对话收到消息后，左栏真人会话条目上显示带数字的红色未读角标；当前打开的会话不计未读，打开 / 切到该会话即清零。
+
+- 左栏 `connectRow` 未读角标沿用既有 `connect-unread` 位置（预览行左侧），改为红底白字数字（`bg-destructive text-white`，与主题 destructive 红色一致），`connectUnreadBadgeText` 统一文案：1–99 原样，>99 显示 `99+`，0 不渲染。
+- 未读数来源沿用本地库 `conversations.unreadCount`（chat-store 以 `lastSeq - lastReadSeq` 维护：收到别人消息递增、本人发出的消息推进 lastReadSeq 不计未读、服务端会话快照 / `conversation.read` 事件同步其它端已读；重启 / 重载后与主进程 SQLite 一致）。`connectUnreadCountFor` 再叠加两个 UI 口径：正在查看的会话强制 0、负数 / 非有限值收敛为 0。
+- 「正在查看」由聊天页挂载态决定：状态新增 `viewActive`（`ConnectImView` onMount `setViewActive(true)` / onDestroy `setViewActive(false)`），`isViewingConversation` 要求已选中该会话 + 页面挂载 + 文档可见；`markSelectedRead` 在此之前直接 no-op——修复离开 Connect 页（如去看 Bot 对话 / 打开设置 / 应用在后台）时同步仍把上次选中会话标已读、导致新消息不出现未读红点的问题。回到聊天页时 `resumeViewing()` 重新加载最新消息并上报已读。
+- 左栏视图 `buildConnectSidebarViews` 新增 `viewingConversationId` 参数（`connectViewingConversationId(viewActive, selectedConversationId)`），AppSidebar 传入后该条目未读恒为 0；`sidebar.connect.sync` 上报仍用真实未读数。
+- **测试**：`sidebar-connect.svelte.test.ts`（`connectUnreadCountFor` 正在查看清零 / 负数与非有限值收敛、`connectUnreadBadgeText` 99+ 边界、`connectViewingConversationId`、`buildConnectSidebarViews` 传 viewingConversationId 时归零 / 其它会话保留未读）、`connect-im.svelte.test.ts`（离开页面时 `triggerSync` 不调用 `markRead` 且 unreadCount 保留；`setViewActive(true)` 后标记已读并清零）、`connect-sidebar-wiring.test.ts`（`connect-unread` 红底、`connectUnreadBadgeText`、viewActive 接线）。

@@ -432,12 +432,14 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(rightPanel).toContain('IS_MAC_DESKTOP');
     expect(rightPanel).toMatch(/isMac\s*\?\s*'justify-end'\s*:\s*'justify-start'/);
     // 内容：1:1 → 联系人资料与备注编辑（connectContacts.saveMeta，走现有 Connect 通讯录 API）；
-    // 自我会话 → 复用设置里的 ProfileSection（个人资料编辑，与 MemberContactPanel 一致）。
+    // 自我会话 → 复用设置里的 ConnectAccountPanel（KepCup Connect 账号资料，非 KepCup 个人资料）。
+    // 自我会话展示自己在 KepCup Connect 上的账号资料（不是 KepCup 应用的 ProfileSection）。
+    expect(contactPanel).not.toContain('ProfileSection');
     expect(contactPanel).toContain(
-      "import ProfileSection from '$lib/features/settings/ProfileSection.svelte'",
+      "import ConnectAccountPanel from '$lib/features/settings/ConnectAccountPanel.svelte'",
     );
     expect(contactPanel).toContain("conversation.type === 'self'");
-    expect(contactPanel).toContain('<ProfileSection />');
+    expect(contactPanel).toContain('<ConnectAccountPanel />');
     expect(contactPanel).toContain('connectContacts.saveMeta(');
     expect(contactPanel).toContain('connectContacts.load(');
     expect(contactPanel).toContain('parseContactRemarkInput(');

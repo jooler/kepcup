@@ -1568,6 +1568,7 @@ describe('ConnectImState 代次校验与 restart / init 串行（阶段 D 复审
     const state = await readyState();
     try {
       state.selectedConversationId = 'conv-g';
+      state.setViewActive(true);
       const gate = deferred<{ lastReadSeq: number }>();
       mocks.chat.markRead.mockImplementationOnce(() => gate.promise);
       const marking = state.markSelectedRead();
@@ -1584,6 +1585,32 @@ describe('ConnectImState 代次校验与 restart / init 串行（阶段 D 复审
       await marking;
       expect(state.conversations[0]?.lastReadSeq).toBe(0);
       expect(state.conversations[0]?.unreadCount).toBe(3);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.markRead.mockClear();
+      await cleanupState(state);
+    }
+  });
+
+  it('不在查看（离开 Connect 页 / 未挂载）时同步不标已读，未读计数保留；正在查看时清零', async () => {
+    const conversation = groupConversation({ lastReadSeq: 1, lastSeq: 3, unreadCount: 2 });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members: [] });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-g';
+      mocks.chat.markRead.mockClear();
+      await state.triggerSync();
+      expect(mocks.chat.markRead).not.toHaveBeenCalled();
+      expect(state.conversations[0]?.unreadCount).toBe(2);
+      expect(state.isViewingConversation('conv-g')).toBe(false);
+
+      state.setViewActive(true);
+      expect(state.isViewingConversation('conv-g')).toBe(true);
+      await state.triggerSync();
+      expect(mocks.chat.markRead).toHaveBeenCalledWith({ conversationId: 'conv-g', seq: 3 });
+      expect(state.conversations[0]?.unreadCount).toBe(0);
     } finally {
       mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
       mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });

@@ -5,7 +5,7 @@
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import { shell } from '$lib/stores/shell.svelte';
-  import ProfileSection from '$lib/features/settings/ProfileSection.svelte';
+  import ConnectAccountPanel from '$lib/features/settings/ConnectAccountPanel.svelte';
   import MemberAvatar from '../team/MemberAvatar.svelte';
   import { connectContacts } from '../contacts/connect-contacts.svelte';
   import {
@@ -22,7 +22,9 @@
    * - 1:1 会话：对端基础资料（头像 / 备注名优先的显示名 / 原显示名 / 标签 /
    *   拉黑标记）+ 当前用户私有的备注名与标签编辑（走 Connect 通讯录 API
    *   `PUT /api/v1/im/contacts/{userId}/meta`，仅自己可见，`connectContacts.saveMeta`）；
-   * - 自我会话：直接复用「设置 → 个人资料」的 ProfileSection（编辑自己的资料）。
+   * - 自我会话：复用「设置 → 个人资料 → KepCup Connect」的 ConnectAccountPanel，展示并编辑
+   *   自己在 KepCup Connect 上的账号资料（头像 / 昵称 / 简介，走 connectAccount 接口，
+   *   保存后 connectIm.applyAccountProfile 同步左栏 / 头部药丸与成员快照）。
    *
    * Connect 服务端联系人 meta 目前只有 remark / tags（无自定义联系人头像字段），
    * 头像展示对端公开头像，不做本地私有覆盖（契约缺口见设计 71 §11.34）。
@@ -148,9 +150,11 @@
 
 <div class="flex min-h-0 flex-1 flex-col" data-testid="connect-contact-panel">
   {#if isSelf}
-    <!-- 自己对自己的会话：右栏直接复用「设置 → 个人资料」（与数字员工对话自我会话右栏一致）。 -->
+    <!-- 自己对自己的会话：右栏展示自己在 KepCup Connect 上的账号资料（不是 KepCup 应用里给
+         Bot 用的个人资料）；复用设置 → 个人资料 → KepCup Connect 的同一组件（含头像裁切上传 /
+         昵称 / 简介编辑）。 -->
     <div class="min-h-0 flex-1 overflow-y-auto p-4" data-testid="connect-contact-self-profile">
-      <ProfileSection />
+      <ConnectAccountPanel />
     </div>
   {:else if loading}
     <div

@@ -121,6 +121,45 @@ function truncateUtf16(value: string, max: number): string {
   return out;
 }
 
+/** 未读红点最大显示数：超过 99 显示 `99+`（与左栏好友请求角标同口径）。 */
+export const CONNECT_UNREAD_BADGE_CAP = 99;
+
+/**
+ * 纯函数：左栏真人会话条目的未读条数。
+ *
+ * - 基准取本地库 `conversations.unreadCount`（chat-store 以 `lastSeq - lastReadSeq`
+ *   维护：收到别人消息递增、本人消息推进 lastReadSeq 不计未读、服务端会话快照 /
+ *   `conversation.read` 事件同步其它端已读）；
+ * - 当前正在查看的会话（`viewingConversationId`）强制 0：切换 / 打开会话的已读上报
+ *   在途时左栏也不应闪出未读；
+ * - 负数 / 非有限值收敛为 0。
+ */
+export function connectUnreadCountFor(
+  conversation: Pick<ConversationRecord, 'conversationId' | 'unreadCount'>,
+  viewingConversationId: string | null = null,
+): number {
+  if (conversation.conversationId === viewingConversationId) return 0;
+  const raw = conversation.unreadCount;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  return Math.max(0, Math.trunc(raw));
+}
+
+/** 纯函数：未读角标文案（1–99 原样数字，>99 显示 `99+`，0 返回 null 不渲染）。 */
+export function connectUnreadBadgeText(count: number): string | null {
+  if (typeof count !== 'number' || !Number.isFinite(count)) return null;
+  const n = Math.max(0, Math.trunc(count));
+  if (n <= 0) return null;
+  return n > CONNECT_UNREAD_BADGE_CAP ? `${CONNECT_UNREAD_BADGE_CAP}+` : String(n);
+}
+
+/** 正在查看的 Connect 会话 id：聊天页未挂载（未打开 / 在设置页等）时为 null。 */
+export function connectViewingConversationId(
+  viewActive: boolean,
+  selectedConversationId: string | null,
+): string | null {
+  return viewActive && selectedConversationId !== null ? selectedConversationId : null;
+}
+
 /**
  * 从本地聊天库的会话状态构造左栏视图。只展示当前账号本地实际存在的会话
  * （映射表里遗留的旧条目不在界面上出现，但分组归属仍保留在库里）。
@@ -134,6 +173,7 @@ export function buildConnectSidebarViews(
   selfUserId: string | null,
   selfDisplayName: string | null = null,
   selfAvatarUrl: string | null = null,
+  viewingConversationId: string | null = null,
 ): ConnectSidebarView[] {
   const normalized = normalizeSidebarSections(state);
   const stored = new Map(
@@ -158,7 +198,7 @@ export function buildConnectSidebarViews(
     const rawPreview =
       previewSource === undefined ? (item?.lastPreview ?? '') : messageSummary(previewSource);
     const preview = truncate(rawPreview.trim(), PREVIEW_MAX);
-    const unreadCount = Math.max(0, Math.trunc(conversation.unreadCount ?? 0));
+    const unreadCount = connectUnreadCountFor(conversation, viewingConversationId);
     const lastActiveAt =
       conversation.lastMessageAt ?? conversation.updatedAt ?? item?.lastActiveAt ?? null;
     // 头像：群聊 / 官方账号用会话头像；单聊取对端成员的头像（会话本身无头像）；

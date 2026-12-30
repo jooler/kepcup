@@ -27,7 +27,10 @@
   import ConnectRightPanel from './ConnectRightPanel.svelte';
 
   onMount(() => {
+    connectIm.setViewActive(true);
     void connectIm.init();
+    // 重新进入聊天页（之前已选过会话、且这次没有新的待打开目标）时刷新并上报已读。
+    if (shell.connectImConversationId === null) void connectIm.resumeViewing();
   });
 
   // Connect 状态是应用级常驻的（左栏混排也读它），离开聊天页不销毁。
@@ -37,6 +40,8 @@
   let unmounted = false;
   onDestroy(() => {
     unmounted = true;
+    // 离开 Connect 聊天页：之后收到的消息不再自动标已读，保留左栏未读红点。
+    connectIm.setViewActive(false);
   });
   $effect(() => {
     const status = connectIm.status;

@@ -3,8 +3,12 @@ import type { SidebarConnectItem } from '@kepcup/shared';
 import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
 import {
   CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS,
+  CONNECT_UNREAD_BADGE_CAP,
   MAX_CONNECT_SIDEBAR_SYNC_ITEMS,
   buildConnectSidebarViews,
+  connectUnreadBadgeText,
+  connectUnreadCountFor,
+  connectViewingConversationId,
   connectItemKindOf,
   connectKindLabelKey,
   connectSidebarSyncItems,
@@ -112,6 +116,61 @@ describe('Connect 左栏视图', () => {
     c_official: null,
     c_group: null,
   };
+
+  test('未读红点纯函数：正在查看的会话清零、负数收敛、>99 显示 99+', () => {
+    expect(
+      connectUnreadCountFor({ conversationId: 'c1', unreadCount: 3 }, null),
+    ).toBe(3);
+    expect(
+      connectUnreadCountFor({ conversationId: 'c1', unreadCount: 3 }, 'c2'),
+    ).toBe(3);
+    // 当前正在查看的会话不计未读。
+    expect(
+      connectUnreadCountFor({ conversationId: 'c1', unreadCount: 3 }, 'c1'),
+    ).toBe(0);
+    expect(
+      connectUnreadCountFor({ conversationId: 'c1', unreadCount: -5 }, null),
+    ).toBe(0);
+    expect(
+      connectUnreadCountFor({ conversationId: 'c1', unreadCount: Number.NaN }, null),
+    ).toBe(0);
+    expect(connectUnreadBadgeText(0)).toBeNull();
+    expect(connectUnreadBadgeText(-2)).toBeNull();
+    expect(connectUnreadBadgeText(1)).toBe('1');
+    expect(connectUnreadBadgeText(CONNECT_UNREAD_BADGE_CAP)).toBe('99');
+    expect(connectUnreadBadgeText(CONNECT_UNREAD_BADGE_CAP + 1)).toBe('99+');
+    expect(connectUnreadBadgeText(1_200)).toBe('99+');
+    expect(connectViewingConversationId(false, 'c1')).toBeNull();
+    expect(connectViewingConversationId(true, null)).toBeNull();
+    expect(connectViewingConversationId(true, 'c1')).toBe('c1');
+  });
+
+  test('buildConnectSidebarViews：正在查看的会话 unreadCount 归零，其余条目保留累加未读', () => {
+    const views = buildConnectSidebarViews(
+      stateWithConnect([]),
+      conversations,
+      previews,
+      members,
+      'u_self',
+      null,
+      null,
+      'c_human',
+    );
+    expect(views.find((v) => v.conversationId === 'c_human')?.unreadCount).toBe(0);
+    expect(views.find((v) => v.conversationId === 'c_official')?.unreadCount).toBe(0);
+    // 未在查看的会话保留原未读数（此处再构造一个带未读的群聊验证）。
+    const withUnread = buildConnectSidebarViews(
+      stateWithConnect([]),
+      [convo('c_group', { type: 'group', title: '家庭群', unreadCount: 7 })],
+      {},
+      {},
+      'u_self',
+      null,
+      null,
+      'c_human',
+    );
+    expect(withUnread[0]?.unreadCount).toBe(7);
+  });
 
   test('类型判定：official 会话 → official，普通会话 → human', () => {
     expect(connectItemKindOf({ type: 'official' })).toBe('official');

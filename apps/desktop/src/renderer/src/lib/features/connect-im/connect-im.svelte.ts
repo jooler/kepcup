@@ -123,6 +123,8 @@ export class ConnectImState {
   previews = $state<Record<string, MessageRecord | null>>({});
 
   selectedConversationId = $state<string | null>(null);
+  /** Connect 聊天页是否挂载着（只有页面真正展示时才上报已读，离开页面期间收到的消息保留未读）。 */
+  viewActive = $state(false);
   messages = $state<MessageRecord[]>([]);
   messagesHasMore = $state(false);
   loadingMessages = $state(false);
@@ -487,6 +489,7 @@ export class ConnectImState {
     this.membersByConversation = {};
     this.previews = {};
     this.selectedConversationId = null;
+    this.viewActive = false;
     this.messages = [];
     this.messagesHasMore = false;
     this.loadingMessages = false;
@@ -977,10 +980,36 @@ export class ConnectImState {
     }
   }
 
+  /** Connect 聊天页挂载 / 卸载时由 ConnectImView 调用。 */
+  setViewActive(active: boolean): void {
+    if (this.viewActive === active) return;
+    this.viewActive = active;
+  }
+
+  /**
+   * 当前是否真正在查看该会话：聊天页已挂载 + 已选中该会话 + 文档可见。
+   * 离开 Connect 页（切到 Bot 对话 / 设置）或应用在后台时，收到消息不得标已读。
+   */
+  isViewingConversation(conversationId: string | null = this.selectedConversationId): boolean {
+    if (conversationId === null || this.selectedConversationId !== conversationId) return false;
+    if (!this.viewActive) return false;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
+    return true;
+  }
+
+  /** 重新进入 Connect 聊天页（之前已选过会话）时刷新最新消息并上报已读。 */
+  async resumeViewing(): Promise<void> {
+    if (this.status !== 'ready' || !this.viewActive) return;
+    const conversationId = this.selectedConversationId;
+    if (conversationId === null) return;
+    await this.selectConversation(conversationId);
+  }
+
   async markSelectedRead(): Promise<void> {
     const chat = this.#chat;
     const conversation = this.activeConversation;
     if (chat === null || conversation === null) return;
+    if (!this.isViewingConversation(conversation.conversationId)) return;
     if (conversation.lastReadSeq >= conversation.lastSeq) return;
     const generation = this.#generation;
     const conversationId = conversation.conversationId;
