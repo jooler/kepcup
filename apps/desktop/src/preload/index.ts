@@ -233,6 +233,28 @@ const api = {
         bio: string | null;
         phoneMasked: string | null;
       }> => ipcRenderer.invoke('platform:connectAccount:uploadAvatar', input),
+      listOAuthProviders: (): Promise<{
+        providers: Array<{
+          provider: string;
+          enabled: boolean;
+          displayName: string | null;
+          reason: string | null;
+        }>;
+        smsEnabled: boolean;
+      }> => ipcRenderer.invoke('platform:connectAccount:listOAuthProviders'),
+      oauthLogin: (input: { provider: string }): Promise<{
+        authenticated: true;
+        user: {
+          userId: string;
+          displayName: string;
+          avatarUrl: string | null;
+          bio: string | null;
+          phoneMasked: string | null;
+        };
+        isNewUser: boolean;
+      }> => ipcRenderer.invoke('platform:connectAccount:oauthLogin', input),
+      cancelOAuth: (): Promise<{ cancelled: boolean }> =>
+        ipcRenderer.invoke('platform:connectAccount:cancelOAuth'),
     },
     /**
      * 扩展中心「我的」tab（设计 72 §3.2）：Connect 插件投稿 / 管理端点。token 永不出

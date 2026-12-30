@@ -33,6 +33,39 @@ export interface ConnectLoginResult {
   isNewUser: boolean;
 }
 
+export type ConnectOAuthProvider = 'github' | 'microsoft' | 'google' | 'apple' | 'wechat';
+
+export interface ConnectOAuthProviderInfo {
+  provider: ConnectOAuthProvider;
+  enabled: boolean;
+  displayName: string | null;
+  /** 服务端返回的不可用原因：`not_configured` / `region_restricted`。 */
+  reason: string | null;
+}
+
+export interface ConnectOAuthProvidersResult {
+  providers: ConnectOAuthProviderInfo[];
+  smsEnabled: boolean;
+}
+
+const CONNECT_OAUTH_PROVIDER_FALLBACK_LABELS: Record<string, string> = {
+  github: 'GitHub',
+  microsoft: 'Microsoft',
+  google: 'Google',
+  apple: 'Apple',
+  wechat: '微信',
+};
+
+/** 按钮展示名：优先服务端 `displayName`，缺省用各 provider 标准名。 */
+export function connectOAuthProviderLabel(info: {
+  provider: string;
+  displayName?: string | null;
+}): string {
+  const explicit = typeof info.displayName === 'string' ? info.displayName.trim() : '';
+  if (explicit !== '') return explicit;
+  return CONNECT_OAUTH_PROVIDER_FALLBACK_LABELS[info.provider] ?? info.provider;
+}
+
 export interface ConnectAccountApi {
   status(): Promise<ConnectAccountStatus>;
   sendCode(input: { phone: string }): Promise<ConnectSmsSendResult>;
@@ -41,6 +74,9 @@ export interface ConnectAccountApi {
   getProfile(): Promise<ConnectAccountUser | null>;
   updateProfile(input: { displayName?: string; bio?: string }): Promise<ConnectAccountUser>;
   uploadAvatar(input: { mime: string; bytesBase64: string }): Promise<ConnectAccountUser>;
+  listOAuthProviders(): Promise<ConnectOAuthProvidersResult>;
+  oauthLogin(input: { provider: string }): Promise<ConnectLoginResult>;
+  cancelOAuth(): Promise<{ cancelled: boolean }>;
 }
 
 export interface ConnectAccountErrorInfo {
@@ -66,6 +102,9 @@ export function getConnectAccountApi(): ConnectAccountApi | null {
     'getProfile',
     'updateProfile',
     'uploadAvatar',
+    'listOAuthProviders',
+    'oauthLogin',
+    'cancelOAuth',
   ];
   return required.every((name) => typeof candidate[name] === 'function')
     ? (candidate as unknown as ConnectAccountApi)

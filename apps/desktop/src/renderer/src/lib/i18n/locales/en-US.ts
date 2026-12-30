@@ -819,6 +819,9 @@ export const enUS = {
   'contacts.friendRequestLoadFailed': 'Could not load friend requests',
   'contacts.friendRequestsLoading': 'Loading friend requests…',
   'contacts.friendRequestsBadge': '{count} pending friend requests',
+  'contacts.friendRequestsEntry': 'Friend requests received',
+  'contacts.friendRequestsDialogTitle': 'Friend requests',
+  'contacts.friendRequestNoMessage': 'Wants to add you as a friend',
   'contacts.errFriendRequestFailed': 'Friend request action failed',
   'contacts.errAlreadyContacts': 'They are already your contact',
   'contacts.errRequestBlocked': 'A block is in effect — the friend request cannot be sent',
@@ -2185,6 +2188,34 @@ export const enUS = {
   'settings.profileConnectErrorAvatarTooLarge': 'Avatar must be 2 MB or smaller',
   'settings.profileConnectErrorAvatarType': 'Avatar must be a PNG or JPEG image',
   'settings.profileConnectErrorUnauthorized': 'Your session has expired. Please sign in again.',
+  'settings.profileConnectOrPhone': 'Or sign in with phone number',
+  'settings.profileConnectOAuthButton': 'Continue with {provider}',
+  'settings.profileConnectOAuthWaiting': 'Complete authorization in your browser…',
+  'settings.profileConnectOAuthCancel': 'Cancel',
+  'settings.profileConnectOAuthRegionRestricted': '{providers} is unavailable in your region',
+  'settings.profileConnectErrorProviderUnavailable':
+    'This third-party sign-in method is currently unavailable',
+  'settings.profileConnectErrorOAuthRateLimited':
+    'Too many attempts. Please wait {seconds}s and try again.',
+  'settings.profileConnectErrorOAuthExchangeFailed':
+    'Third-party authorization verification failed. Please try again.',
+  'settings.profileConnectErrorOAuthState':
+    'The sign-in request expired or failed verification. Please start again.',
+  'settings.profileConnectErrorOAuthTimeout': 'Third-party sign-in timed out. Please try again.',
+  'settings.profileConnectErrorOAuthCancelled': 'Third-party sign-in cancelled',
+  'settings.profileConnectErrorOAuthPortInUse':
+    'Local callback port 53682 is in use. Close the app using it and try again.',
+  'settings.profileConnectErrorOAuthInProgress':
+    'Another third-party sign-in is in progress. Complete it in the browser or cancel it first.',
+  'settings.profileConnectErrorOAuthExchangeExpired':
+    'The sign-in credential expired or is invalid. Please sign in again.',
+  'settings.profileConnectErrorAccountUnavailable': 'This account is currently unavailable',
+  'settings.profileConnectErrorServiceUnavailable':
+    'KepCup Connect service is temporarily unavailable. Please try again later.',
+  'settings.profileConnectErrorOAuthOpenBrowser':
+    'Unable to open the system browser. Check your default browser settings and try again.',
+  'settings.profileConnectErrorOAuthBlockedUrl':
+    'The third-party authorization URL cannot be opened',
   'settings.usageSection': 'Usage',
   'settings.usageViewStats': 'Statistics',
   'settings.usageNote':
@@ -6524,6 +6555,7 @@ export const enUS = {
   'connectIm.read': 'Read',
   'connectIm.membersCount': '{count} members',
   'connectIm.messagePlaceholder': 'Type a message, Enter to send',
+  'connectIm.officialReadOnly': 'Official messages cannot be replied to',
   'connectIm.selfLabel': 'Me',
   'connectIm.selfConversation': 'My self chat',
   'connectIm.selfChatNotReady': 'KepCup Connect is not ready yet. Please try again shortly.',

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  connectOAuthProviderLabel,
   getConnectAccountApi,
   parseConnectAccountError,
   type ConnectAccountApi,
@@ -65,6 +66,16 @@ describe('platform.connectAccount 访问口', () => {
         getProfile: async () => user,
         updateProfile: async () => user,
         uploadAvatar: async () => user,
+        listOAuthProviders: async () => ({
+          providers: [{ provider: 'github', enabled: true, displayName: null, reason: null }],
+          smsEnabled: true,
+        }),
+        oauthLogin: async () => ({
+          authenticated: true,
+          user,
+          isNewUser: false,
+        }),
+        cancelOAuth: async () => ({ cancelled: false }),
       };
       scope.window = { kepcup: { platform: { connectAccount: api } } };
       expect(getConnectAccountApi()).toBe(api);
@@ -94,5 +105,18 @@ describe('platform.connectAccount 访问口', () => {
         scope.window = previous;
       }
     }
+  });
+
+  it('第三方登录按钮展示名优先用服务端 displayName，缺省用各 provider 标准名', () => {
+    expect(connectOAuthProviderLabel({ provider: 'github', displayName: null })).toBe('GitHub');
+    expect(connectOAuthProviderLabel({ provider: 'microsoft', displayName: 'Microsoft' })).toBe(
+      'Microsoft',
+    );
+    expect(connectOAuthProviderLabel({ provider: 'google' })).toBe('Google');
+    expect(connectOAuthProviderLabel({ provider: 'apple', displayName: '  ' })).toBe('Apple');
+    expect(connectOAuthProviderLabel({ provider: 'wechat' })).toBe('微信');
+    expect(connectOAuthProviderLabel({ provider: 'github', displayName: 'GitHub 登录' })).toBe(
+      'GitHub 登录',
+    );
   });
 });

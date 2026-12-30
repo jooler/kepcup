@@ -72,6 +72,7 @@ import { resolveRemoteMode, type RemoteModeTarget } from './remote-mode';
 import { TeamServers, writeTeamServersState } from './team-servers';
 import {
   ConnectAccount,
+  inferConnectRegion,
   mapConnectDevicePlatform,
   removeConnectAccountState,
   writeConnectAccountState,
@@ -700,10 +701,12 @@ function bootstrap(): void {
     ipcMain.handle(channel, handler);
   });
 
-  // KepCup Connect 账号（设置 → 个人资料 → KepCup Connect）：手机验证码登录，令牌
-  // 经 safeStorage 加密落 <userData>/connect-account.json，永不出主进程（返回值只有
-  // userId / displayName / phoneMasked 等展示信息）。API base URL 默认
-  // https://connect.yihu.team，可用 KEPCUP_CONNECT_API_URL 覆盖（非法值在调用时报错）。
+  // KepCup Connect 账号（设置 → 个人资料 → KepCup Connect）：手机验证码 + 第三方
+  // OAuth 登录，令牌经 safeStorage 加密落 <userData>/connect-account.json，永不出
+  // 主进程（返回值只有 userId / displayName / phoneMasked 等展示信息）。API base
+  // URL 默认 https://connect.yihu.team，可用 KEPCUP_CONNECT_API_URL 覆盖（非法值
+  // 在调用时报错）。第三方登录的 authorizeUrl 走系统浏览器（已按外部 URL 白名单
+  // 校验，见 shell-methods.ts），本地 loopback 固定 127.0.0.1:53682/callback。
   const connectAccountHost = new ConnectAccount({
     statePath: () => join(app.getPath('userData'), 'connect-account.json'),
     readFile: async (path) => {
@@ -724,6 +727,14 @@ function bootstrap(): void {
       osVersion: release(),
       appVersion: app.getVersion(),
     }),
+    openExternal: (url) => shell.openExternal(url),
+    region: () => {
+      try {
+        return inferConnectRegion(app.getLocale());
+      } catch {
+        return undefined;
+      }
+    },
     log: (message, error) => {
       const detail = error instanceof Error ? ` — ${error.message}` : (error ?? '');
       console.warn(`[connect-account] ${message}${detail}`);

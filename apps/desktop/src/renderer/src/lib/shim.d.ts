@@ -181,6 +181,27 @@ declare global {
             bio: string | null;
             phoneMasked: string | null;
           }>;
+          listOAuthProviders(): Promise<{
+            providers: Array<{
+              provider: string;
+              enabled: boolean;
+              displayName: string | null;
+              reason: string | null;
+            }>;
+            smsEnabled: boolean;
+          }>;
+          oauthLogin(input: { provider: string }): Promise<{
+            authenticated: true;
+            user: {
+              userId: string;
+              displayName: string;
+              avatarUrl: string | null;
+              bio: string | null;
+              phoneMasked: string | null;
+            };
+            isNewUser: boolean;
+          }>;
+          cancelOAuth(): Promise<{ cancelled: boolean }>;
         };
         /**
          * T8 客户端本地缓存（platform.teamCache.*，README 固定契约）：分区整库加密的

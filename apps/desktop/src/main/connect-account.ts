@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmod as fsChmod,
   rename as fsRename,
@@ -6,6 +6,16 @@ import {
   writeFile as fsWriteFile,
 } from 'node:fs/promises';
 import type { SafeStorageLike } from './team-servers';
+import { isOpenableExternalUrl } from './shell-methods';
+import {
+  CONNECT_OAUTH_CALLBACK_PATH,
+  CONNECT_OAUTH_PORT,
+  CONNECT_OAUTH_REDIRECT_URI,
+  createHttpLoopbackServer,
+  type ConnectOAuthCallbackParams,
+  type ConnectOAuthLoopbackFactory,
+  type ConnectOAuthLoopbackServer,
+} from './connect-oauth-loopback';
 
 /**
  * KepCup Connect 账号（设置 → 个人资料 → KepCup Connect）：手机验证码登录 /
@@ -28,7 +38,48 @@ import type { SafeStorageLike } from './team-servers';
 
 export const DEFAULT_CONNECT_API_URL = 'https://connect.yihu.team';
 export const CONNECT_REQUEST_TIMEOUT_MS = 15_000;
+/** 第三方登录 loopback 等待回调超时：5 分钟。 */
+export const CONNECT_OAUTH_TIMEOUT_MS = 5 * 60_000;
 const CONNECT_STATE_VERSION = 1;
+
+/** 第三方登录服务商枚举（桌面端按此顺序展示：GitHub → Microsoft → Google → Apple → 微信）。 */
+export type ConnectOAuthProvider = 'github' | 'microsoft' | 'google' | 'apple' | 'wechat';
+export const CONNECT_OAUTH_PROVIDER_ORDER: readonly ConnectOAuthProvider[] = [
+  'github',
+  'microsoft',
+  'google',
+  'apple',
+  'wechat',
+];
+
+export interface ConnectOAuthProviderInfo {
+  provider: ConnectOAuthProvider;
+  enabled: boolean;
+  displayName: string | null;
+  /** 不可用原因（服务端字段）：`not_configured` / `region_restricted`。 */
+  reason: string | null;
+}
+
+export interface ConnectOAuthProvidersResult {
+  providers: ConnectOAuthProviderInfo[];
+  smsEnabled: boolean;
+}
+
+/** 错误码 → 主进程可读中文兜底文案（渲染层仍按 code 映射本地化文案）。 */
+const OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  PROVIDER_NOT_AVAILABLE: '该第三方登录方式暂不可用（服务端未启用）',
+  OAUTH_RATE_LIMITED: '第三方登录操作过于频繁，请稍后再试',
+  INVALID_STATE: '登录请求已失效或已使用，请重新发起登录',
+  OAUTH_EXCHANGE_FAILED: '第三方授权校验失败，请重试',
+  OAUTH_ID_TOKEN_INVALID: '第三方登录凭据校验失败，请重试',
+  INVALID_EXCHANGE_CODE: '登录凭据不存在或已使用，请重新登录',
+  EXCHANGE_CODE_EXPIRED: '登录凭据已过期，请重新登录',
+  PKCE_VERIFICATION_FAILED: '登录安全校验失败，请重新登录',
+  ACCOUNT_SUSPENDED: '账号已被停用',
+  ACCOUNT_UNAVAILABLE: '账号当前不可用',
+  SERVICE_UNAVAILABLE: 'KepCup Connect 服务暂不可用，请稍后再试',
+  INVALID_REQUEST: '第三方登录请求参数不合法',
+};
 
 export interface ConnectAccountDeps {
   /** 状态文件完整路径（`<userData>/connect-account.json`）。 */
@@ -51,6 +102,20 @@ export interface ConnectAccountDeps {
   log?(message: string, error?: unknown): void;
   /** 请求超时（毫秒），默认 15s（测试可缩短）。 */
   requestTimeoutMs?: number;
+  /**
+   * 第三方登录：用系统浏览器打开服务端返回的 authorizeUrl（主进程注入
+   * `shell.openExternal`；打开前已按外部 URL 白名单校验）。
+   */
+  openExternal?(url: string): Promise<void>;
+  /**
+   * 客户端地区（ISO 3166-1 alpha-2，如 `CN` / `US`）：作为可选 `region` 查询参数
+   * 传给 `/api/v1/auth/oauth/providers` 以裁剪展示；拿不到时不传。
+   */
+  region?(): string | undefined;
+  /** loopback 回调服务工厂；缺省使用真实 HTTP 服务（监听固定端口 53682）。 */
+  loopback?: ConnectOAuthLoopbackFactory;
+  /** 第三方登录等待回调的超时（毫秒），默认 5 分钟（测试可缩短）。 */
+  oauthTimeoutMs?: number;
 }
 
 /** ipcMain.handle 的最小结构面（测试注入用）。 */
@@ -77,6 +142,120 @@ export interface ConnectPublicUser {
   bio: string | null;
   /** 服务端返回的脱敏手机号（如 `+86 138****0000`）。 */
   phoneMasked: string | null;
+}
+
+export function isConnectOAuthProvider(value: unknown): value is ConnectOAuthProvider {
+  return typeof value === 'string' && CONNECT_OAUTH_PROVIDER_ORDER.includes(value as ConnectOAuthProvider);
+}
+
+/** 生成 PKCE code_verifier（43~128 位，base64url 无 padding，32 字节随机数 → 43 位）。 */
+export function generatePkceVerifier(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+/** PKCE S256 code_challenge = base64url(sha256(code_verifier))。 */
+export function pkceChallengeS256(verifier: string): string {
+  return createHash('sha256').update(verifier, 'ascii').digest('base64url');
+}
+
+export function generatePkcePair(): { codeVerifier: string; codeChallenge: string } {
+  const codeVerifier = generatePkceVerifier();
+  return { codeVerifier, codeChallenge: pkceChallengeS256(codeVerifier) };
+}
+
+/**
+ * 从客户端 locale 推断地区码（ISO 3166-1 alpha-2，如 `zh-CN` → `CN`）；无法确定时返回
+ * undefined（调用方不传 `region` 查询参数）。
+ */
+export function inferConnectRegion(locale: string | undefined | null): string | undefined {
+  if (typeof locale !== 'string') return undefined;
+  const normalized = locale.trim().replace(/_/g, '-');
+  if (normalized === '') return undefined;
+  const parts = normalized.split('-');
+  for (let index = 1; index < parts.length; index += 1) {
+    const candidate = parts[index]?.toUpperCase() ?? '';
+    if (/^[A-Z]{2}$/.test(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** region 查询参数归一：接受两字母地区码（cn / CN）或 locale（zh-CN）→ `CN`。 */
+function resolveConnectRegionParameter(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (/^[A-Za-z]{2}$/.test(trimmed)) return trimmed.toUpperCase();
+  return inferConnectRegion(trimmed);
+}
+
+function parseOAuthProvidersResponse(body: unknown): ConnectOAuthProvidersResult {
+  const obj = asRecord(body);
+  const rawProviders = obj?.providers;
+  if (!Array.isArray(rawProviders)) {
+    throw connectRpcError('INVALID_RESPONSE', 'KepCup Connect 返回了不完整的第三方登录方式列表');
+  }
+  const providers: ConnectOAuthProviderInfo[] = [];
+  for (const entry of rawProviders) {
+    const row = asRecord(entry);
+    if (row === null) continue;
+    const provider = row.provider;
+    if (!isConnectOAuthProvider(provider)) continue;
+    if (typeof row.enabled !== 'boolean') continue;
+    const displayName =
+      typeof row.displayName === 'string' && row.displayName.trim() !== ''
+        ? row.displayName.trim()
+        : null;
+    const reason =
+      typeof row.reason === 'string' && row.reason.trim() !== '' ? row.reason.trim() : null;
+    providers.push({ provider, enabled: row.enabled, displayName, reason });
+  }
+  const rank = new Map(CONNECT_OAUTH_PROVIDER_ORDER.map((provider, index) => [provider, index]));
+  providers.sort((a, b) => (rank.get(a.provider) ?? 99) - (rank.get(b.provider) ?? 99));
+  return {
+    providers,
+    smsEnabled: typeof obj?.smsEnabled === 'boolean' ? obj.smsEnabled : true,
+  };
+}
+
+function parseOAuthStartResponse(body: unknown): {
+  flowId: string;
+  state: string;
+  authorizeUrl: string;
+  expiresAt: string;
+} {
+  const obj = asRecord(body);
+  const flowId = obj?.flowId;
+  const state = obj?.state;
+  const authorizeUrl = obj?.authorizeUrl;
+  const expiresAt = obj?.expiresAt;
+  if (
+    typeof flowId !== 'string' ||
+    flowId === '' ||
+    typeof state !== 'string' ||
+    state === '' ||
+    typeof authorizeUrl !== 'string' ||
+    authorizeUrl === '' ||
+    typeof expiresAt !== 'string'
+  ) {
+    throw connectRpcError('INVALID_RESPONSE', 'KepCup Connect 返回了不完整的第三方登录响应');
+  }
+  return { flowId, state, authorizeUrl, expiresAt };
+}
+
+function parseOAuthCallbackResponse(body: unknown): {
+  flowId: string;
+  isNewUser: boolean;
+  exchangeCode: string;
+} {
+  const obj = asRecord(body);
+  const exchangeCode = obj?.exchangeCode;
+  if (typeof exchangeCode !== 'string' || exchangeCode === '' || typeof obj?.isNewUser !== 'boolean') {
+    throw connectRpcError('INVALID_RESPONSE', 'KepCup Connect 返回了不完整的登录响应');
+  }
+  return {
+    flowId: typeof obj.flowId === 'string' ? obj.flowId : '',
+    isNewUser: obj.isNewUser,
+    exchangeCode,
+  };
 }
 
 export type ConnectAccountStatus =
@@ -372,6 +551,8 @@ export class ConnectAccount {
   #loadPromise: Promise<void> | null = null;
   #refreshInFlight: Promise<RefreshResult> | null = null;
   #persistChain: Promise<void> = Promise.resolve();
+  /** 当前进行中的第三方登录流程（并发点击只允许一个流程；取消用 abort 通知 loopback）。 */
+  #oauthFlow: { abort: AbortController; provider: ConnectOAuthProvider } | null = null;
 
   constructor(deps: ConnectAccountDeps) {
     this.#deps = deps;
@@ -386,6 +567,9 @@ export class ConnectAccount {
     register('platform:connectAccount:getProfile', () => this.getProfile());
     register('platform:connectAccount:updateProfile', (_event, input) => this.updateProfile(input));
     register('platform:connectAccount:uploadAvatar', (_event, input) => this.uploadAvatar(input));
+    register('platform:connectAccount:listOAuthProviders', () => this.listOAuthProviders());
+    register('platform:connectAccount:oauthLogin', (_event, input) => this.oauthLogin(input));
+    register('platform:connectAccount:cancelOAuth', () => this.cancelOAuth());
   }
 
   #baseUrl(): string {
@@ -590,6 +774,36 @@ export class ConnectAccount {
       return connectRpcError(code, message, extra);
     }
     return connectRpcError(`HTTP_${res.status}`, `KepCup Connect 服务返回 HTTP ${res.status}`);
+  }
+
+  /**
+   * 第三方登录错误映射：把服务端错误体 `{ error: { code, message, details? } }` 映射成
+   * IPC 错误，并把已知错误码替换成用户可读中文文案（details / retryAfterSec 保留）。
+   */
+  async #oauthErrorFromResponse(res: Response): Promise<Error> {
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      // 响应体不是 JSON：按空对象处理。
+    }
+    const errorBody = asRecord(asRecord(body)?.error);
+    const rawCode = errorBody?.code;
+    const code =
+      typeof rawCode === 'string' && rawCode !== '' ? rawCode : `HTTP_${res.status}`;
+    const serverMessage =
+      typeof errorBody?.message === 'string' && errorBody.message !== ''
+        ? errorBody.message
+        : `KepCup Connect 服务返回 HTTP ${res.status}`;
+    const message = OAUTH_ERROR_MESSAGES[code] ?? serverMessage;
+    const details = errorBody?.details;
+    const extra: { details?: unknown; retryAfterSec?: number } = {};
+    if (details !== undefined && details !== null) extra.details = details;
+    if (res.status === 429 || code === 'OAUTH_RATE_LIMITED') {
+      const retryAfterSec = extractRetryAfterSec(details, res.headers);
+      if (retryAfterSec !== null) extra.retryAfterSec = retryAfterSec;
+    }
+    return connectRpcError(code, message, extra);
   }
 
   #jsonHeaders(bearer?: string): Record<string, string> {
@@ -814,6 +1028,21 @@ export class ConnectAccount {
     });
     if (res.status !== 200) throw await this.#errorFromResponse(res);
     const pair = parseTokenPair(await this.#readJson(res));
+    return await this.#finishLogin(base, pair, {
+      isNewUser: pair.isNewUser,
+      fallbackPhoneMasked: maskConnectPhone(phone),
+    });
+  }
+
+  /**
+   * 登录收尾（短信登录与第三方登录共用）：保存轮换得到的令牌对后取 `/api/v1/me`
+   * 组装展示信息；`/me` 失败不影响已完成的登录，用登录响应兜底。
+   */
+  async #finishLogin(
+    base: string,
+    pair: ConnectTokenPair,
+    options: { isNewUser: boolean; fallbackPhoneMasked: string | null },
+  ): Promise<ConnectLoginResult> {
     this.#replaceSession({
       accessToken: pair.accessToken,
       refreshToken: pair.refreshToken,
@@ -831,7 +1060,7 @@ export class ConnectAccount {
       displayName: pair.user.displayName,
       avatarUrl: pair.user.avatarUrl,
       bio: pair.user.bio,
-      phoneMasked: maskConnectPhone(phone),
+      phoneMasked: options.fallbackPhoneMasked,
     };
     if (this.#session === loginSession) {
       try {
@@ -854,9 +1083,185 @@ export class ConnectAccount {
           '登录期间 Connect 会话已登出或变更，请重新登录',
         );
       }
-      return { authenticated: true, user: current.user, isNewUser: pair.isNewUser };
+      return { authenticated: true, user: current.user, isNewUser: options.isNewUser };
     }
-    return { authenticated: true, user, isNewUser: pair.isNewUser };
+    return { authenticated: true, user, isNewUser: options.isNewUser };
+  }
+
+  /** 查询可用的第三方登录方式（`GET /api/v1/auth/oauth/providers`，region 可选）。 */
+  async listOAuthProviders(): Promise<ConnectOAuthProvidersResult> {
+    const base = this.#baseUrl();
+    const rawRegion = this.#deps.region?.();
+    const region = resolveConnectRegionParameter(rawRegion);
+    const query = region === undefined ? '' : `?region=${region}`;
+    const res = await this.#rawFetch(base, `/api/v1/auth/oauth/providers${query}`, {
+      method: 'GET',
+      headers: this.#jsonHeaders(),
+    });
+    if (res.status !== 200) throw await this.#oauthErrorFromResponse(res);
+    return parseOAuthProvidersResponse(await this.#readJson(res));
+  }
+
+  /**
+   * 第三方 OAuth 登录（主进程完成全流程）：
+   * PKCE（S256）→ start → 本地 loopback 回调服务（127.0.0.1:53682/callback）→
+   * 系统浏览器打开 authorizeUrl → 收 code/state → callback 换 exchangeCode →
+   * exchange 换令牌对 → 写入同一套会话存储并刷新 `/me`。
+   *
+   * 错误：state 不匹配 / 用户取消（第三方返回 error 或调 `cancelOAuth`）/ 超时（5 分钟）
+   * / 端口被占用 / provider 未启用 / 限流 等都映射为带 code 的 IPC 错误；并发点击只允许
+   * 一个流程（`OAUTH_IN_PROGRESS`），重试时重新生成 PKCE。
+   */
+  async oauthLogin(input: unknown): Promise<ConnectLoginResult> {
+    const obj = requireObject(input);
+    const provider = obj.provider;
+    if (!isConnectOAuthProvider(provider)) {
+      throw connectRpcError('INVALID_INPUT', '不支持的第三方登录方式');
+    }
+    if (this.#oauthFlow !== null) {
+      throw connectRpcError(
+        'OAUTH_IN_PROGRESS',
+        '已有第三方登录流程正在进行中，请先在浏览器完成授权或取消当前流程',
+      );
+    }
+    const controller = new AbortController();
+    const flow = { abort: controller, provider };
+    this.#oauthFlow = flow;
+    let loopback: ConnectOAuthLoopbackServer | null = null;
+    try {
+      const base = this.#baseUrl();
+      // 每次重试都重新生成 PKCE（不复用上一次的 verifier / challenge）。
+      const { codeVerifier, codeChallenge } = generatePkcePair();
+      const startRes = await this.#rawFetch(base, `/api/v1/auth/oauth/${provider}/start`, {
+        method: 'POST',
+        headers: this.#jsonHeaders(),
+        body: JSON.stringify({
+          clientType: 'desktop',
+          redirectUri: CONNECT_OAUTH_REDIRECT_URI,
+          codeChallenge,
+          codeChallengeMethod: 'S256',
+          intent: 'login',
+        }),
+      });
+      if (startRes.status !== 200) throw await this.#oauthErrorFromResponse(startRes);
+      const start = parseOAuthStartResponse(await this.#readJson(startRes));
+      if (!isOpenableExternalUrl(start.authorizeUrl)) {
+        throw connectRpcError('OAUTH_BLOCKED_URL', '第三方登录授权地址不被允许打开');
+      }
+      const factory = this.#deps.loopback ?? createHttpLoopbackServer;
+      try {
+        loopback = await factory({
+          port: CONNECT_OAUTH_PORT,
+          callbackPath: CONNECT_OAUTH_CALLBACK_PATH,
+          log: this.#deps.log,
+        });
+      } catch (error) {
+        const errorCode = (error as NodeJS.ErrnoException | null)?.code;
+        if (errorCode === 'EADDRINUSE') {
+          throw connectRpcError(
+            'OAUTH_PORT_IN_USE',
+            `本地登录回调端口 ${CONNECT_OAUTH_PORT} 已被占用，请关闭占用该端口的程序后重试`,
+          );
+        }
+        const detail = error instanceof Error ? error.message : String(error ?? '');
+        throw connectRpcError(
+          'OAUTH_LOOPBACK_FAILED',
+          `无法启动本地登录回调服务${detail === '' ? '' : `：${detail}`}`,
+        );
+      }
+      const outcomePromise = loopback.wait({
+        timeoutMs: this.#deps.oauthTimeoutMs ?? CONNECT_OAUTH_TIMEOUT_MS,
+        signal: controller.signal,
+      });
+      const openExternal = this.#deps.openExternal;
+      if (openExternal === undefined) {
+        controller.abort();
+        throw connectRpcError('OAUTH_OPEN_BROWSER_FAILED', '无法打开系统浏览器');
+      }
+      try {
+        await openExternal(start.authorizeUrl);
+      } catch (error) {
+        controller.abort();
+        const detail = error instanceof Error ? error.message : String(error ?? '');
+        throw connectRpcError(
+          'OAUTH_OPEN_BROWSER_FAILED',
+          `无法打开系统浏览器${detail === '' ? '' : `：${detail}`}`,
+        );
+      }
+      const outcome = await outcomePromise;
+      // 回调已到（或失败 / 超时 / 取消）：先关掉 loopback，释放固定端口后再继续网络请求。
+      await this.#closeOAuthLoopback(loopback);
+      loopback = null;
+      if (outcome.kind === 'timeout') {
+        throw connectRpcError('OAUTH_TIMEOUT', '第三方登录超时（5 分钟），请重试');
+      }
+      if (outcome.kind === 'cancelled' || controller.signal.aborted) {
+        throw connectRpcError('OAUTH_CANCELLED', '已取消第三方登录');
+      }
+      const params: ConnectOAuthCallbackParams = outcome.params;
+      if (params.state !== start.state) {
+        throw connectRpcError(
+          'OAUTH_STATE_MISMATCH',
+          '第三方登录状态校验失败（state 不匹配），请重新发起登录',
+        );
+      }
+      if (params.error !== undefined && params.error !== '') {
+        if (params.error === 'access_denied') {
+          throw connectRpcError('OAUTH_CANCELLED', '已取消第三方登录');
+        }
+        const summary =
+          params.errorDescription !== undefined && params.errorDescription !== ''
+            ? `${params.error}：${params.errorDescription}`
+            : params.error;
+        throw connectRpcError('OAUTH_PROVIDER_ERROR', `第三方授权失败（${summary}）`);
+      }
+      const code = params.code;
+      if (typeof code !== 'string' || code === '') {
+        throw connectRpcError('OAUTH_CALLBACK_INVALID', '第三方登录回调缺少授权码');
+      }
+      const device = this.#deps.deviceInfo();
+      const callbackRes = await this.#rawFetch(base, `/api/v1/auth/oauth/${provider}/callback`, {
+        method: 'POST',
+        headers: this.#jsonHeaders(),
+        body: JSON.stringify({ state: params.state, code, device }),
+      });
+      if (callbackRes.status !== 200) throw await this.#oauthErrorFromResponse(callbackRes);
+      const callbackBody = parseOAuthCallbackResponse(await this.#readJson(callbackRes));
+      const exchangeRes = await this.#rawFetch(base, '/api/v1/auth/exchange', {
+        method: 'POST',
+        headers: this.#jsonHeaders(),
+        body: JSON.stringify({ exchangeCode: callbackBody.exchangeCode, codeVerifier, device }),
+      });
+      if (exchangeRes.status !== 200) throw await this.#oauthErrorFromResponse(exchangeRes);
+      const pair = parseTokenPair(await this.#readJson(exchangeRes));
+      return await this.#finishLogin(base, pair, {
+        isNewUser: callbackBody.isNewUser,
+        fallbackPhoneMasked: null,
+      });
+    } finally {
+      await this.#closeOAuthLoopback(loopback);
+      if (this.#oauthFlow === flow) this.#oauthFlow = null;
+    }
+  }
+
+  /** 取消当前进行中的第三方登录（关闭 loopback 并给调用方 `OAUTH_CANCELLED`）。 */
+  async cancelOAuth(): Promise<{ cancelled: boolean }> {
+    const flow = this.#oauthFlow;
+    if (flow === null) return { cancelled: false };
+    flow.abort.abort();
+    return { cancelled: true };
+  }
+
+  async #closeOAuthLoopback(loopback: ConnectOAuthLoopbackServer | null): Promise<void> {
+    if (loopback === null) return;
+    try {
+      await loopback.close();
+    } catch (error) {
+      this.#deps.log?.(
+        '关闭 Connect OAuth 本地回调服务失败',
+        error instanceof Error ? error.message : error,
+      );
+    }
   }
 
   /**
