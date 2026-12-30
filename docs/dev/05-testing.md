@@ -208,8 +208,11 @@ docker run --rm -v "$WT:$WT" -v "$NODE_DIR:$NODE_DIR:ro" -w "$WT" --user "$(id -
 | 打包冒烟 | P13 | P13 | P13 |
 
 - CI 配置写在 `.github/workflows/`；仓库托管在其他平台时按同等内容改写。
-- **PR 阶段矩阵缩减**：`pull_request` 事件下 `test` / `e2e` 只跑 Ubuntu 与 Windows；macOS 列（托管 runner 容量不足时容易被取消）只在 `push` 到 main 时跑，作为合并前的全矩阵兜底。`quality` 不变。
+- **CI 矩阵去重**（2026-12-30）：`pull_request` 跑 5 job 快速门（`quality` + Ubuntu/Windows 的 `test` / `e2e`）；`push` 到 `main` 只跑 `quality` 兜底，不再重复跑 test / e2e。macOS 单测与 E2E 移入 `release.yml` 的 `verify-macos` job，与发版构建并行，`publish` 依赖它、失败不发布。PR 阶段去掉 macOS 列是因为托管 macOS runner 容量不足时常被取消，拖慢 PR 迭代。
+- **时区与 locale**：test / e2e / `verify-macos` 都固定 `TZ: Asia/Shanghai`（原为 e2e 已有）；渲染层默认语言按时区推断（`locale-detect.ts` 中国时区 → zh-CN），CI runner 默认 UTC 会落到 en-US。**断言具体文案的测试仍应显式 `i18n.setLocale('zh-CN')`**（如 `connect-im-format.svelte.test.ts`），不要只靠默认时区。
+- **macOS 验证位置**：PR 门不跑 macOS；发版时 `release.yml` 的 `verify-macos`（`macos-latest`）跑 `pnpm test` / 插件 / release-skill 测试与 `pnpm build` + `pnpm test:e2e`，与 `build` 并行。
 - **端到端测试从 P01 开始加入 CI。**
+- **main-first 备选**：若用户明确要求发版前直接合 main、在 main 修到全绿，需要同时改 main 分支保护（允许直接 push / 去掉必需检查）与 `ci.yml` 矩阵（恢复 `push: main` 的 test/e2e），不作默认。
 
 ### 本地预跑：`pnpm ci:local`
 

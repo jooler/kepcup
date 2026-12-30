@@ -21,8 +21,10 @@ KepCup 怎么打包、发布到哪些渠道、用户怎么收到更新，以及�
 
 ## 分支与版本
 
-- `main`：只接收「要发布的东西」。推送到 main 只跑 CI（`.github/workflows/ci.yml`，三平台矩阵兜底）；**不会自动发版**。
-- 版本分支 `vX.Y.Z`（如 `v0.6`/`v0.6.28`）：日常开发在这里。发版时把版本分支经 PR 合并进 main，让 main 同步为该版本分支的状态；main CI 全绿后手动触发发行流水线（`gh workflow run release.yml --ref main`）。
+- `main`：只接收「要发布的东西」。**不会自动发版**。推送/合并到 `main` 只跑 `ci.yml` 的 `quality` 兜底（几分钟）；PR 阶段已经跑过双 OS 测试门，不再在 `main` 上重复跑 test / e2e。
+- 版本分支 `vX.Y.Z`（如 `v0.6`/`v0.6.28`）：日常开发在这里。发版时把版本分支经 PR 合并进 main，让 main 同步为该版本分支的状态；PR CI（5 job 快速门，约 30 分钟）全绿后合并，手动触发发行流水线（`gh workflow run release.yml --ref main`）。
+- **CI 去重（2026-12-30）**：PR 保留 `quality` + `test` / `e2e`（Ubuntu + Windows）快速门；`push` 到 main 只跑 `quality`；macOS 单测与 E2E 移入 `release.yml` 的 `verify-macos` job，与 `build` 并行执行，`publish` 依赖它（macOS 验证失败不发布）。相比旧的 PR 5 job + main 7 job + release 三段，每次发版省去合并后重复的双 OS test/e2e，并保留 macOS 覆盖。
+- **main-first（不做默认）**：若用户明确要求「发版前直接合并 main、在 main 修到全绿再发版」，技术上可行，但会撞 main 分支保护（要求 PR + 必需检查），且每次修复都吃多 job 矩阵；需要同时改分支保护与 `ci.yml` 矩阵（恢复 `push: main` 的 test/e2e，并决定 `verify-macos` 是否保留）。改前先与用户确认。
 - 版本号来源：`apps/desktop/package.json` 的 `version`（electron-builder 只读这里，根 `package.json` 与 `apps/mobile/package.json` 同步更新）。
 - **是否真正发版由版本号决定。** release.yml 的 prepare job 读版本号：tag `vX.Y.Z` 不存在就构建并发布，已存在就跳过。所以：
   - 手动触发时版本号没改（tag 已存在）→ 什么都不发布（Actions 的运行摘要里写明「已发布，跳过」）。
@@ -42,11 +44,13 @@ git add -A && git commit -m "release: v0.2.0"
 
 # 2. 合并进 main 并推送（经 PR 合并，merge commit，与历史一致）
 gh pr create --base main --head v0.2 && gh pr merge --merge
-#    → main CI（ci.yml 三平台全矩阵）跑完并全绿
+#    → PR CI（5 job 快速门：quality + Ubuntu/Windows test/e2e）全绿后合并
+#    → 合并到 main 只再跑 quality 兜底（不重复跑 test/e2e）
 
 # 3. 手动触发发行流水线（只从 main 发）
 gh workflow run release.yml --ref main
-#    → release.yml 构建 5 个平台 job（约 30–60 分钟，macOS 公证占大头）
+#    → release.yml 构建 5 个平台 job（约 30–60 分钟，macOS 公证占大头）；
+#      verify-macos（macOS 单测 + E2E）与 build 并行，publish 依赖它，失败不发布
 #    → 全部成功后：草稿 Release 上传所有文件 → 转为正式 → 已安装的用户开始收到更新
 
 # 4. Release 发布后，本地提交 Microsoft Store
@@ -55,7 +59,16 @@ node scripts/release/store-upload.mjs 0.2.0   # 可加 --draft 先只上传不�
 
 `docs/releases/vX.Y.Z.md` 是 GitHub Release 的正文；没有这个文件时用 GitHub 自动生成的说明。
 
-任一平台构建失败时整个版本都不发布（publish job 依赖全部 build job）。修好后再手动重跑 release 工作流（`gh workflow run release.yml --ref main` 或在 Actions 页 Run workflow）。tag 还没建，所以版本号不用改。
+任一平台构建或 `verify-macos` 失败时整个版本都不发布（publish job 依赖全部 build job 与 `verify-macos`），**不会**先把缺文件的草稿发出去；修好后重新手动重跑 release 工作流（`gh workflow run release.yml --ref main` 或在 Actions 页 Run workflow），tag 还没建，版本号不用改。
+
+### 等待 CI 时的轮询与注入响应（任务约定）
+
+发版任务（Bot 任务）盯 CI / release 进度时遵守以下约定，避免一条长命令把注入卡死：
+
+- **禁止** `gh run watch`（阻塞到结束、输出刷屏且打断不了）和 **超过 30 秒的 sleep**（例如一次 `sleep 180` 或循环 `sleep 30 × 18`）。
+- 改为**短查询 + 短等待**：一次只做 `gh run view <run-id> --json status,conclusion,jobs`（加 `--jq` 只取需要的字段），需要等时单独 `sleep 20`（≤ 30 秒），再查下一轮。
+- **收到注入（用户消息 / 邮件 / `inject_task`）后立即重查当前状态并响应**，不要先把当前轮询跑完；单条命令短、无阻塞，宿主才能及时把新消息投递进来。
+- 轮询间隔可以放宽到 20–30 秒，不要用 `sleep` 堆出分钟级静默；等待期间发现 job 失败先抓失败 job 的日志（`gh run view --job <id> --log-failed`）再决定是否修/重跑。
 
 ## 一次性准备
 
@@ -132,14 +145,15 @@ MSIX 不需要代码签名证书：Partner Center 接受未签名的 `.msix`，�
    - `windows-latest`：`--x64 --arm64` 在同一次构建里出合并的 NSIS 安装包和唯一的 `latest.yml`（分开构建的话，两个 `latest.yml` 会互相覆盖）。配了商店变量时再单独构建一次 x64 MSIX（`.msix`，不签名；用 Windows 证书签会因为发布者和商店身份不符而失败），输出到 `release-store/`，并跑 `Verify store MSIX` 校验包内身份/版本/架构/资产（见「Microsoft Store」）。
    - 每个 job 都写全目标（如 `--mac dmg zip --arm64`）：只给架构时 electron-builder 会沿用配置里的 arch 列表，两个架构都构建。
    - `ubuntu-24.04` / `ubuntu-24.04-arm`：AppImage + deb。
-4. **linux-rpm**（2 个 job：x86_64 / aarch64）：在 `almalinux:9` 容器里 `pnpm install` + `pnpm -r build` + `dist.mjs --linux rpm`，而不是在 Ubuntu 上交叉打包。选 RHEL 9 作基线是因为 glibc 向后兼容（RHEL 10 能跑 2.34 构建的二进制），一份 rpm 同时支持 RHEL 9/10；同时避免 Ubuntu 24.04 的 glibc 2.39 污染原生模块（RHEL 9 加载时报 missing symbol）。构建容器里还要 `dnf install` 与 `rpm.depends` 相同的 Electron 运行时库（`nss` 等）：`afterPack` 会用打包后的二进制做组件查询冒烟，最小镜像里没有 `libnspr4.so`。另外要装 `libxcrypt-compat`（`libcrypt.so.1`）：electron-builder 自带的 fpm Ruby 在 AlmaLinux 9 上缺这个库，冒烟通过后打包会失败。
+4. **verify-macos**（`macos-latest`）：跑 macOS 单测（含插件 / release-skill 测试）与 `pnpm build` + E2E，与 build 并行、不占 build 的串行时间。`publish` 依赖它，失败则整个版本不发布。原 `ci.yml` 的 `push: main` 三 OS 矩阵已取消，macOS 覆盖只剩这里。
+5. **linux-rpm**（2 个 job：x86_64 / aarch64）：在 `almalinux:9` 容器里 `pnpm install` + `pnpm -r build` + `dist.mjs --linux rpm`，而不是在 Ubuntu 上交叉打包。选 RHEL 9 作基线是因为 glibc 向后兼容（RHEL 10 能跑 2.34 构建的二进制），一份 rpm 同时支持 RHEL 9/10；同时避免 Ubuntu 24.04 的 glibc 2.39 污染原生模块（RHEL 9 加载时报 missing symbol）。构建容器里还要 `dnf install` 与 `rpm.depends` 相同的 Electron 运行时库（`nss` 等）：`afterPack` 会用打包后的二进制做组件查询冒烟，最小镜像里没有 `libnspr4.so`。另外要装 `libxcrypt-compat`（`libcrypt.so.1`）：electron-builder 自带的 fpm Ruby 在 AlmaLinux 9 上缺这个库，冒烟通过后打包会失败。
    - `es-git@0.7.0` 的官方 gnu 预编译绑定引用 glibc 2.38 才有的 `__isoc23_strtol`，RHEL 9 上 Node 加载即失败（core 启动就 import es-git）。构建前跑 `scripts/release/rebuild-es-git.sh`：官方绑定已能在构建机加载则跳过重建（`0.6.0` 只要求 GLIBC_2.17，源码也没有 `rust-toolchain.toml`）；否则从同一 tag 源码重建。
    - rpm job 产出的 `latest-linux*.yml` 里有 rpm 的 sha512/size；publish 会把它和 AppImage/deb 的清单合并，rpm 安装才能走应用内更新。
-5. **linux-rpm-verify**（5 个 job：RHEL 9/10 × x86_64/aarch64 + Fedora x64）：下载 rpm 后在对应发行版容器里 `dnf install`，再对 `/opt/KepCup/KepCup` 跑 `ldd` 确认没有 missing shared library，并断言默认沙箱依赖 `bwrap` / `socat` 已安装。rpm 的 AutoReq 被 fpm 关闭，只校验我们显式声明的 `depends`，所以必须真装一遍。
-6. **linux-flatpak**（x64 / arm64）：Ubuntu runner 上安装 `flatpak` + `flatpak-builder`，从 Flathub 拉 freedesktop `26.08` runtime/sdk 和 `org.electronjs.Electron2.BaseApp`，由 electron-builder 的 `flatpak` target 打 `.flatpak` bundle；构建后用 `flatpak build-import-bundle` 导入一遍验证结构。
-7. **linux-snap**（x64 / arm64）：Ubuntu runner 上 `snap install snapcraft --classic --channel=8.x/stable`（不要装 latest：snapcraft 9.1+ 的 GUI 中介回归会让 `meta/gui/*.desktop` 在 prime 时找不到，见 [canonical/snapcraft#6519](https://github.com/canonical/snapcraft/issues/6519)），electron-builder 生成 `snapcraft.yaml`（core24、classic）并以 `--destructive-mode` 构建（不需要 LXD/Multipass）；构建后用 `unsquashfs -l` 校验 `meta/snap.yaml` 与应用入口。
-8. **publish**：同名文件出现在两个 job 的产物里时直接失败。两个 macOS job 各写了一份 `latest-mac.yml`，用 `scripts/release/merge-update-manifests.mjs` 合并成一份（electron-updater 按文件名里有没有 `arm64` 选架构）；Linux 每个架构的 AppImage/deb 与 rpm 清单同样合并。确认 4 份更新清单齐全后，建草稿 Release、上传全部文件，再转为正式版并标记为 latest。上次中途失败留下的同名草稿会先删掉。
-9. **store**：`MSSTORE_AUTO_PUBLISH=true` 时，在 Release 正式发布后下载构建 job 的 `store-msix` 工件，用 `msstore publish` 提交 Microsoft Store 认证（`scripts/release/store-submit.mjs`）。首次提交仍必须在 Partner Center 手工完成；失败不回滚 Release，本地 `store-upload.mjs` 可重试。
+6. **linux-rpm-verify**（5 个 job：RHEL 9/10 × x86_64/aarch64 + Fedora x64）：下载 rpm 后在对应发行版容器里 `dnf install`，再对 `/opt/KepCup/KepCup` 跑 `ldd` 确认没有 missing shared library，并断言默认沙箱依赖 `bwrap` / `socat` 已安装。rpm 的 AutoReq 被 fpm 关闭，只校验我们显式声明的 `depends`，所以必须真装一遍。
+7. **linux-flatpak**（x64 / arm64）：Ubuntu runner 上安装 `flatpak` + `flatpak-builder`，从 Flathub 拉 freedesktop `26.08` runtime/sdk 和 `org.electronjs.Electron2.BaseApp`，由 electron-builder 的 `flatpak` target 打 `.flatpak` bundle；构建后用 `flatpak build-import-bundle` 导入一遍验证结构。
+8. **linux-snap**（x64 / arm64）：Ubuntu runner 上 `snap install snapcraft --classic --channel=8.x/stable`（不要装 latest：snapcraft 9.1+ 的 GUI 中介回归会让 `meta/gui/*.desktop` 在 prime 时找不到，见 [canonical/snapcraft#6519](https://github.com/canonical/snapcraft/issues/6519)），electron-builder 生成 `snapcraft.yaml`（core24、classic）并以 `--destructive-mode` 构建（不需要 LXD/Multipass）；构建后用 `unsquashfs -l` 校验 `meta/snap.yaml` 与应用入口。
+9. **publish**：依赖 `build`、`verify-macos` 与各 Linux 渠道 job。同名文件出现在两个 job 的产物里时直接失败。两个 macOS job 各写了一份 `latest-mac.yml`，用 `scripts/release/merge-update-manifests.mjs` 合并成一份（electron-updater 按文件名里有没有 `arm64` 选架构）；Linux 每个架构的 AppImage/deb 与 rpm 清单同样合并。确认 4 份更新清单齐全后，建草稿 Release、上传全部文件，再转为正式版并标记为 latest。上次中途失败留下的同名草稿会先删掉。
+10. **store**：`MSSTORE_AUTO_PUBLISH=true` 时，在 Release 正式发布后下载构建 job 的 `store-msix` 工件，用 `msstore publish` 提交 Microsoft Store 认证（`scripts/release/store-submit.mjs`）。首次提交仍必须在 Partner Center 手工完成；失败不回滚 Release，本地 `store-upload.mjs` 可重试。
 
 上传到 Release 的文件：
 
