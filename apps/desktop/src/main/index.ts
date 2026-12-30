@@ -581,9 +581,15 @@ function bootstrap(): void {
     void bridge.close().catch(() => {});
   });
 
-  // 真实浏览器可选驱动：只创建对象（不监听）；首次 ensurePage / 配对 / 状态查询
-  // 才在 127.0.0.1 随机端口启动本地 relay。
+  // 真实浏览器可选驱动：已配对时启动即监听（扩展可免配对自动重连）；未配对时
+  // 等 core 按「真实浏览器」开关调用 realBrowser.ensureStarted，或首次配对 / ensurePage。
   realBrowserHost = new RealBrowserHost({ dataDir: sessionDataRoot(process.env) });
+  void realBrowserHost.startIfPaired().catch((error: unknown) => {
+    console.warn(
+      '[real-browser-relay] auto start failed:',
+      error instanceof Error ? error.message : String(error),
+    );
+  });
   browserHost = new BrowserHost(process.env, {
     // W8 自动接管 · 交还: the core tells the page's running tasks to snapshot
     // before going on. Best effort — a core restart window just drops it.

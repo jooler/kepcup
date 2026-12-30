@@ -142,6 +142,18 @@ export class RealBrowserHost {
     return this.#relay.resetPairing();
   }
 
+  /** 启动本地 relay（优先持久端口，其次固定候选端口段），返回实际监听端口。 */
+  async ensureStarted(): Promise<{ ok: true; port: number }> {
+    const port = await this.#relay.ensureStarted();
+    return { ok: true, port };
+  }
+
+  /** 启动时已配对则自动监听（无需等到首次配对 / 使用）。 */
+  async startIfPaired(): Promise<void> {
+    if (!this.#relay.paired) return;
+    await this.#relay.ensureStarted();
+  }
+
   /** 应用退出：关闭本地 relay 与所有页面状态（与 browser.* 的 close 不同名）。 */
   async shutdown(): Promise<void> {
     if (this.#closed) return;

@@ -15,10 +15,22 @@
 
 const STORAGE_KEY = 'kepcupRelay'; // { port, token }
 const BOT_TABS_KEY = 'kepcupBotTabs'; // { [botId]: { tabId, paused, downloadsDir, profileKey } }
+const AUTO_CONNECT_DISABLED_KEY = 'kepcupAutoConnectDisabled'; // 手动断开后暂停自动重连
+const REPLACED_COOLDOWN_KEY = 'kepcupReplacedCooldownUntil'; // 被另一扩展替换后的冷却截止时间（ms）
 const KEEPALIVE_MS = 20_000;
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 8_000;
+const REPLACED_COOLDOWN_MS = 5 * 60 * 1000;
+const PROBE_TIMEOUT_MS = 2_000;
 const REQUEST_TIMEOUT_MS = 15_000;
+// 与 @kepcup/shared 的 real-browser-extension.ts 保持一致（real-browser-extension.test.ts 校验）。
+const RELAY_PORTS = [
+  17420, 17421, 17422, 17423, 17424, 17425, 17426, 17427, 17428, 17429, 17430, 17431, 17432, 17433,
+  17434, 17435,
+];
+const RELAY_SIGNING_PUBLIC_KEY_B64 = 'O19HBrq+FS23rGluWUAXy8+flBQjNrcgUl/tT63//w4=';
+const RELAY_SIGNING_PREFIX = 'kepcup-real-browser-relay-auth/v1:';
+const BRIDGE_NAME = 'KepCup 真实浏览器桥接';
 const STATE_PROPS = new Set(['checked', 'expanded', 'selected', 'pressed']);
 const CDP_ALLOWED = new Set([
   'DOM.enable',
@@ -52,11 +64,13 @@ class ExtensionError extends Error {
 let socket = null;
 let authed = false;
 let connecting = false;
-let pendingCode = null;
+let connectionEpoch = 0;
 let lastError = '';
 let keepAliveTimer = null;
 let reconnectTimer = null;
 let reconnectDelay = RECONNECT_MIN_MS;
+let autoConnectDisabled = false;
+let replacedCooldownUntil = 0;
 let nextReqId = 1;
 const pendingRelayReqs = new Map(); // id -> { resolve, reject, timer }
 const botMetas = new Map(); // botId -> { tabId, paused, downloadsDir, profileKey }
@@ -66,9 +80,18 @@ const attachedTabs = new Set();
 // --- storage helpers ---------------------------------------------------------
 
 async function loadStorage() {
-  const stored = await chrome.storage.local.get([STORAGE_KEY, BOT_TABS_KEY]);
+  const stored = await chrome.storage.local.get([
+    STORAGE_KEY,
+    BOT_TABS_KEY,
+    AUTO_CONNECT_DISABLED_KEY,
+    REPLACED_COOLDOWN_KEY,
+  ]);
   const relay = stored[STORAGE_KEY] || {};
   const tabs = stored[BOT_TABS_KEY] || {};
+  autoConnectDisabled = stored[AUTO_CONNECT_DISABLED_KEY] === true;
+  const cooldownUntil = stored[REPLACED_COOLDOWN_KEY];
+  replacedCooldownUntil =
+    typeof cooldownUntil === 'number' && Number.isFinite(cooldownUntil) ? cooldownUntil : 0;
   for (const [botId, meta] of Object.entries(tabs)) {
     if (meta && typeof meta.tabId === 'number') {
       botMetas.set(botId, {
@@ -83,7 +106,38 @@ async function loadStorage() {
   return {
     port: typeof relay.port === 'number' ? relay.port : null,
     token: typeof relay.token === 'string' ? relay.token : null,
+    autoConnectDisabled,
+    replacedCooldownUntil,
   };
+}
+
+async function setAutoConnectDisabled(disabled) {
+  autoConnectDisabled = disabled === true;
+  if (autoConnectDisabled) {
+    await chrome.storage.local.set({ [AUTO_CONNECT_DISABLED_KEY]: true });
+  } else {
+    await chrome.storage.local.remove(AUTO_CONNECT_DISABLED_KEY);
+  }
+}
+
+function replacedCooldownActive() {
+  return replacedCooldownUntil > Date.now();
+}
+
+function replacedCooldownMessage() {
+  return `连接已被另一个扩展连接替换，${Math.round(REPLACED_COOLDOWN_MS / 60_000)} 分钟内不再自动重连`;
+}
+
+async function setReplacedCooldown() {
+  replacedCooldownUntil = Date.now() + REPLACED_COOLDOWN_MS;
+  await chrome.storage.local
+    .set({ [REPLACED_COOLDOWN_KEY]: replacedCooldownUntil })
+    .catch(() => undefined);
+}
+
+async function clearReplacedCooldown() {
+  replacedCooldownUntil = 0;
+  await chrome.storage.local.remove(REPLACED_COOLDOWN_KEY).catch(() => undefined);
 }
 
 async function saveRelay(port, token) {
@@ -107,80 +161,534 @@ async function saveBotTabs() {
   await chrome.storage.local.set({ [BOT_TABS_KEY]: out });
 }
 
-// --- relay connection --------------------------------------------------------
+// --- ed25519 verify (pure JS, WebCrypto only for SHA-512) -------------------
+// 只用于验证桌面端 relay 对握手 nonce 的签名；不依赖 Chromium 版本的
+// WebCrypto Ed25519 支持（旧版 116+ 也能验签）。
+// --- ed25519 verify begin ---
+const ED_P = (1n << 255n) - 19n;
+const ED_L = (1n << 252n) + 27742317777372353535851937790883648493n;
+const ED_D = 37095705934669439343138083508754565189542113879843219016388785533085940283555n;
+const ED_SQRT_M1 = 19681161376707505956807079304988542015446066515923890162744021073123829784752n;
+const ED_BASE = [
+  15112221349535400772501151409588531511454012693041857206046113283949847762202n,
+  46316835694926478169428394003475163141307993866256225615783033603165251855960n,
+  1n,
+  (46316835694926478169428394003475163141307993866256225615783033603165251855960n *
+    15112221349535400772501151409588531511454012693041857206046113283949847762202n) %
+    ED_P,
+];
 
-async function connect(port, token, code) {
-  if (connecting) return;
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new ExtensionError('INVALID_INPUT', '配对码无效（缺少端口）');
+function edMod(value) {
+  const r = value % ED_P;
+  return r >= 0n ? r : r + ED_P;
+}
+
+function edPow(base, exp) {
+  let result = 1n;
+  let b = edMod(base);
+  let e = exp;
+  while (e > 0n) {
+    if ((e & 1n) === 1n) result = edMod(result * b);
+    b = edMod(b * b);
+    e >>= 1n;
   }
-  connecting = true;
-  pendingCode = code || null;
+  return result;
+}
+
+function edInv(value) {
+  return edPow(value, ED_P - 2n);
+}
+
+function edIntLE(bytes) {
+  let value = 0n;
+  for (let i = bytes.length - 1; i >= 0; i -= 1) value = (value << 8n) | BigInt(bytes[i]);
+  return value;
+}
+
+function edDecodePoint(bytes) {
+  if (!bytes || bytes.length !== 32) return null;
+  const raw = Uint8Array.from(bytes);
+  const sign = (raw[31] & 0x80) !== 0;
+  raw[31] &= 0x7f;
+  const y = edIntLE(raw);
+  if (y >= ED_P) return null;
+  const y2 = edMod(y * y);
+  const x2 = edMod(edMod(y2 - 1n) * edInv(edMod(ED_D * y2 + 1n)));
+  let x = edPow(x2, (ED_P + 3n) / 8n);
+  if (edMod(x * x - x2) !== 0n) x = edMod(x * ED_SQRT_M1);
+  if (edMod(x * x - x2) !== 0n) return null;
+  if (x === 0n && sign) return null;
+  if ((x & 1n) !== (sign ? 1n : 0n)) x = ED_P - x;
+  return [x, y, 1n, edMod(x * y)];
+}
+
+function edAdd(p1, p2) {
+  const [x1, y1, z1, t1] = p1;
+  const [x2, y2, z2, t2] = p2;
+  const a = edMod((y1 - x1) * (y2 - x2));
+  const b = edMod((y1 + x1) * (y2 + x2));
+  const c = edMod(t1 * 2n * ED_D * t2);
+  const d = edMod(z1 * 2n * z2);
+  const e = edMod(b - a);
+  const f = edMod(d - c);
+  const g = edMod(d + c);
+  const h = edMod(b + a);
+  return [edMod(e * f), edMod(g * h), edMod(f * g), edMod(e * h)];
+}
+
+function edDouble(p) {
+  const [x1, y1, z1] = p;
+  const a = edMod(x1 * x1);
+  const b = edMod(y1 * y1);
+  const c = edMod(2n * z1 * z1);
+  const h = edMod(a + b);
+  const e = edMod(h - edMod((x1 + y1) * (x1 + y1)));
+  const g = edMod(a - b);
+  const f = edMod(c + g);
+  return [edMod(e * f), edMod(g * h), edMod(f * g), edMod(e * h)];
+}
+
+function edScalarMult(point, scalar) {
+  let result = [0n, 1n, 1n, 0n];
+  let addend = point;
+  let k = scalar;
+  while (k > 0n) {
+    if ((k & 1n) === 1n) result = edAdd(result, addend);
+    addend = edDouble(addend);
+    k >>= 1n;
+  }
+  return result;
+}
+
+function edEqual(p1, p2) {
+  return edMod(p1[0] * p2[2] - p2[0] * p1[2]) === 0n && edMod(p1[1] * p2[2] - p2[1] * p1[2]) === 0n;
+}
+
+async function verifyEd25519Signature(publicKeyBytes, signatureBytes, messageBytes) {
   try {
-    if (socket) {
-      try {
-        socket.onclose = null;
-        socket.close();
-      } catch {
-        // ignore
-      }
-      socket = null;
-    }
-    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
-    socket = ws;
-    ws.onopen = () => {
-      lastError = '';
-      const auth = {
-        type: 'auth',
-        name: 'KepCup 真实浏览器桥接',
-        version: chrome.runtime.getManifest().version,
-      };
-      if (pendingCode) auth.code = pendingCode;
-      else if (token) auth.token = token;
-      try {
-        ws.send(JSON.stringify(auth));
-      } catch {
-        ws.close();
-      }
-    };
-    ws.onmessage = (event) => {
-      void onRelayMessage(ws, event.data);
-    };
-    ws.onclose = (event) => {
-      if (socket === ws) socket = null;
-      authed = false;
-      connecting = false;
-      stopKeepalive();
-      rejectPending(new ExtensionError('BROWSER_UNAVAILABLE', '真实浏览器扩展与桌面的连接已断开'));
-      void detachAllTabs();
-      if (event && event.code === 4003) {
-        lastError = pendingCode
-          ? '配对码无效或已过期，请在设置页重新生成'
-          : '配对令牌已失效，请重新配对';
-        pendingCode = null;
-      }
-      if (!pendingCode || event.code !== 4003) scheduleReconnect();
-    };
-    ws.onerror = () => {
-      if (socket === ws)
-        lastError = lastError || '无法连接桌面端本地 relay（请确认 KepCup 正在运行）';
-    };
-  } finally {
-    connecting = false;
+    if (!publicKeyBytes || publicKeyBytes.length !== 32) return false;
+    if (!signatureBytes || signatureBytes.length !== 64) return false;
+    const pub = edDecodePoint(publicKeyBytes);
+    if (pub === null) return false;
+    const rPoint = edDecodePoint(signatureBytes.slice(0, 32));
+    if (rPoint === null) return false;
+    const s = edIntLE(signatureBytes.slice(32, 64));
+    if (s >= ED_L) return false;
+    const hashInput = new Uint8Array(64 + messageBytes.length);
+    hashInput.set(signatureBytes.slice(0, 32), 0);
+    hashInput.set(publicKeyBytes, 32);
+    hashInput.set(messageBytes, 64);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-512', hashInput));
+    const h = edIntLE(digest) % ED_L;
+    const left = edScalarMult(ED_BASE, s);
+    const right = edAdd(rPoint, edScalarMult(pub, h));
+    return edEqual(left, right);
+  } catch {
+    return false;
+  }
+}
+// --- ed25519 verify end ---
+
+function base64ToBytes(base64) {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function randomNonceHex() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  let hex = '';
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+}
+
+async function verifyRelaySignature(nonce, signatureB64) {
+  try {
+    if (typeof signatureB64 !== 'string') return false;
+    const publicKey = base64ToBytes(RELAY_SIGNING_PUBLIC_KEY_B64);
+    const signature = base64ToBytes(signatureB64);
+    const message = new TextEncoder().encode(`${RELAY_SIGNING_PREFIX}${nonce}`);
+    return await verifyEd25519Signature(publicKey, signature, message);
+  } catch {
+    return false;
   }
 }
 
-function scheduleReconnect() {
-  if (reconnectTimer) return;
-  reconnectTimer = setTimeout(async () => {
+// --- relay connection --------------------------------------------------------
+
+function bridgeMeta() {
+  return { name: BRIDGE_NAME, version: chrome.runtime.getManifest().version };
+}
+
+function stopCurrentSocket(reason) {
+  connectionEpoch += 1;
+  connecting = false;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
     reconnectTimer = null;
-    const { port, token } = await loadStorage().catch(() => ({ port: null, token: null }));
-    if (port && token && !authed && !connecting) {
-      reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
-      void connect(port, token, null);
+  }
+  stopKeepalive();
+  const ws = socket;
+  socket = null;
+  authed = false;
+  rejectPending(new ExtensionError('BROWSER_UNAVAILABLE', '真实浏览器扩展与桌面的连接已断开'));
+  if (ws) {
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    try {
+      ws.close(1000, reason || 'close');
+    } catch {
+      // ignore
     }
-  }, reconnectDelay);
+  }
+}
+
+function adoptSocket(ws, port, token) {
+  socket = ws;
+  authed = true;
+  connecting = false;
+  lastError = '';
+  reconnectDelay = RECONNECT_MIN_MS;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  ws.onopen = null;
+  ws.onmessage = (event) => {
+    void onRelayMessage(ws, event.data);
+  };
+  ws.onerror = () => {
+    if (socket === ws) {
+      lastError = lastError || '无法连接桌面端本地 relay（请确认 KepCup 正在运行）';
+    }
+  };
+  ws.onclose = (event) => handleSocketClose(ws, event);
+  startKeepalive();
+  void (async () => {
+    const existing = await loadStorage().catch(() => ({ port: null, token: null }));
+    const effectiveToken = token || existing.token;
+    if (effectiveToken && (existing.port !== port || existing.token !== effectiveToken)) {
+      await saveRelay(port, effectiveToken).catch(() => undefined);
+    }
+  })();
+}
+
+function handleSocketClose(ws, event) {
+  if (socket !== ws) return;
+  socket = null;
+  authed = false;
+  connecting = false;
+  stopKeepalive();
+  rejectPending(new ExtensionError('BROWSER_UNAVAILABLE', '真实浏览器扩展与桌面的连接已断开'));
+  void detachAllTabs();
+  const code = event && typeof event.code === 'number' ? event.code : 0;
+  const reason = event && typeof event.reason === 'string' ? event.reason : '';
+  if (code === 4001) {
+    // 被另一连接替换 / 被桌面端重置：不立即重连。replaced 写入带 TTL 的冷却截止时间
+    // （持久化），冷却期内 alarm / 退避路径都跳过自动探测，避免多扩展并存时每 ≤60s 互相
+    // 替换；reset 走 autoConnectDisabled 暂停自动连接。
+    if (/reset/i.test(reason)) {
+      lastError = '配对已被桌面端重置，已暂停自动连接';
+      void clearRelay();
+      void setAutoConnectDisabled(true);
+    } else if (/replaced/i.test(reason)) {
+      lastError = replacedCooldownMessage();
+      void setReplacedCooldown();
+    } else {
+      lastError = '连接已被桌面端关闭';
+    }
+    return;
+  }
+  if (code === 4003) {
+    // 旧凭证失效：清除旧 token，转为按退避重新探测握手（不再重放旧 token）。
+    lastError = '配对凭证已失效，正在重新连接桌面端';
+    void clearRelay();
+    scheduleReconnect();
+    return;
+  }
+  scheduleReconnect();
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer || authed || connecting || autoConnectDisabled || replacedCooldownActive()) {
+    return;
+  }
+  const delayMs = reconnectDelay;
+  reconnectDelay = Math.min(
+    Math.max(RECONNECT_MIN_MS, Math.round(delayMs * 1.5)),
+    RECONNECT_MAX_MS,
+  );
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (!autoConnectDisabled && !replacedCooldownActive()) void connectAuto();
+  }, delayMs);
   reconnectTimer?.unref?.();
+}
+
+/**
+ * 单端口一次自动握手：hello(nonce) → 验签 signed → auth(auto) → auth_ok。
+ * 显式状态机 awaiting-signed → verifying → awaiting-auth-ok：
+ * - 只有 awaiting-signed 接受 signed；verifying / awaiting-auth-ok 收到重复或乱序消息一律失败；
+ * - 验签通过且 auth {mode:'auto'} 成功发出后才进入 awaiting-auth-ok；
+ * - 只有在该阶段收到非空 token 的 auth_ok 才会 adoptSocket（闭包内状态，无法仅凭消息类型伪造）。
+ */
+function probeAndHandshake(port, epoch) {
+  return new Promise((resolve) => {
+    if (epoch !== connectionEpoch) {
+      resolve({ ok: false });
+      return;
+    }
+    const nonce = randomNonceHex();
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+    let settled = false;
+    let stage = 'awaiting-signed'; // 'awaiting-signed' | 'verifying' | 'awaiting-auth-ok'
+    let verified = false;
+    const timer = setTimeout(() => finish(false), PROBE_TIMEOUT_MS);
+    function finish(ok) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!ok) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      resolve({ ok });
+    }
+    function fail() {
+      finish(false);
+    }
+    ws.onopen = () => {
+      if (epoch !== connectionEpoch) {
+        fail();
+        return;
+      }
+      try {
+        ws.send(JSON.stringify({ type: 'hello', nonce, ...bridgeMeta() }));
+      } catch {
+        fail();
+      }
+    };
+    ws.onerror = fail;
+    ws.onclose = fail;
+    ws.onmessage = (event) => {
+      if (settled) return;
+      if (epoch !== connectionEpoch) {
+        fail();
+        return;
+      }
+      let msg;
+      try {
+        msg = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data));
+      } catch {
+        fail();
+        return;
+      }
+      if (!msg || typeof msg !== 'object') {
+        fail();
+        return;
+      }
+      if (msg.type === 'signed') {
+        if (stage !== 'awaiting-signed' || typeof msg.signature !== 'string') {
+          fail();
+          return;
+        }
+        stage = 'verifying';
+        void verifyRelaySignature(nonce, msg.signature).then((ok) => {
+          if (settled) return;
+          if (epoch !== connectionEpoch) {
+            fail();
+            return;
+          }
+          if (!ok || stage !== 'verifying') {
+            fail();
+            return;
+          }
+          try {
+            ws.send(JSON.stringify({ type: 'auth', mode: 'auto', nonce, ...bridgeMeta() }));
+          } catch {
+            fail();
+            return;
+          }
+          verified = true;
+          stage = 'awaiting-auth-ok';
+        });
+        return;
+      }
+      if (msg.type === 'auth_ok') {
+        if (stage !== 'awaiting-auth-ok' || !verified) {
+          fail();
+          return;
+        }
+        const token =
+          typeof msg.token === 'string' && /^[0-9a-f]{64}$/.test(msg.token) ? msg.token : null;
+        if (token === null) {
+          fail();
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        adoptSocket(ws, port, token);
+        resolve({ ok: true });
+        return;
+      }
+      // 握手期间的任何其它消息（提前到达的 req / 重复 signed 等）都视为顺序不符。
+      fail();
+    };
+  });
+}
+
+async function connectAuto() {
+  if (authed || connecting) return;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (socket) stopCurrentSocket('reconnect');
+  connectionEpoch += 1;
+  const epoch = connectionEpoch;
+  connecting = true;
+  try {
+    const stored = await loadStorage().catch(() => ({
+      port: null,
+      token: null,
+      autoConnectDisabled,
+    }));
+    if (epoch !== connectionEpoch) return;
+    if (stored.autoConnectDisabled) {
+      // 暂停态由 popup 状态行「已断开（自动连接已暂停）」展示，不再写成红色错误。
+      lastError = '';
+      return;
+    }
+    if (replacedCooldownActive()) {
+      lastError = replacedCooldownMessage();
+      return;
+    }
+    if (replacedCooldownUntil > 0) void clearReplacedCooldown();
+    const ports = [];
+    if (
+      typeof stored.port === 'number' &&
+      Number.isInteger(stored.port) &&
+      stored.port >= 1 &&
+      stored.port <= 65535
+    ) {
+      ports.push(stored.port);
+    }
+    for (const port of RELAY_PORTS) {
+      if (!ports.includes(port)) ports.push(port);
+    }
+    for (const port of ports) {
+      if (epoch !== connectionEpoch) return;
+      if (authed) return;
+      const result = await probeAndHandshake(port, epoch);
+      if (result.ok) return;
+    }
+    if (epoch === connectionEpoch) {
+      lastError = '未发现正在运行的 KepCup 桌面端（请确认 KepCup 已启动并开启真实浏览器）';
+    }
+  } finally {
+    if (epoch === connectionEpoch) {
+      connecting = false;
+      if (!authed && !autoConnectDisabled) scheduleReconnect();
+    }
+  }
+}
+
+/** 手动配对码（兜底）：直接连配对码里的端口并发送 auth { code }。 */
+function pairWithCode(port, code) {
+  return new Promise((resolve) => {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      resolve({ ok: false, error: '配对码无效（缺少端口）' });
+      return;
+    }
+    stopCurrentSocket('pair');
+    connectionEpoch += 1;
+    const epoch = connectionEpoch;
+    connecting = true;
+    lastError = '';
+    let settled = false;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+    const timer = setTimeout(() => fail('连接桌面端本地 relay 超时'), PROBE_TIMEOUT_MS);
+    function fail(message) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (epoch === connectionEpoch) connecting = false;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+      lastError = message;
+      resolve({ ok: false, error: message });
+    }
+    ws.onopen = () => {
+      if (epoch !== connectionEpoch) {
+        fail('配对已取消');
+        return;
+      }
+      try {
+        ws.send(JSON.stringify({ type: 'auth', code, ...bridgeMeta() }));
+      } catch {
+        fail('发送配对请求失败');
+      }
+    };
+    ws.onerror = () => fail('无法连接桌面端本地 relay（请确认 KepCup 正在运行）');
+    ws.onclose = (event) => {
+      if (event && event.code === 4003) fail('配对码无效或已过期，请在设置页重新生成');
+      else fail('连接桌面端本地 relay 失败');
+    };
+    ws.onmessage = (event) => {
+      if (settled) return;
+      if (epoch !== connectionEpoch) {
+        fail('配对已取消');
+        return;
+      }
+      let msg;
+      try {
+        msg = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'auth_ok') {
+        if (settled) return;
+        if (epoch !== connectionEpoch) {
+          fail('配对已取消');
+          return;
+        }
+        const token =
+          typeof msg.token === 'string' && /^[0-9a-f]{64}$/.test(msg.token) ? msg.token : null;
+        if (token === null) {
+          fail('配对响应无效（令牌格式不符）');
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        connecting = false;
+        autoConnectDisabled = false;
+        replacedCooldownUntil = 0;
+        void chrome.storage.local.remove(AUTO_CONNECT_DISABLED_KEY).catch(() => undefined);
+        void chrome.storage.local.remove(REPLACED_COOLDOWN_KEY).catch(() => undefined);
+        adoptSocket(ws, port, token);
+        resolve({ ok: true });
+      }
+    };
+  });
 }
 
 function stopKeepalive() {
@@ -220,22 +728,7 @@ async function onRelayMessage(ws, data) {
     return;
   }
   if (!msg || typeof msg !== 'object') return;
-  if (msg.type === 'auth_ok') {
-    authed = true;
-    lastError = '';
-    pendingCode = null;
-    reconnectDelay = RECONNECT_MIN_MS;
-    const { port } = await loadStorage().catch(() => ({ port: null }));
-    const effectivePort = typeof port === 'number' ? port : parsePortFromWsUrl(ws.url);
-    if (typeof msg.token === 'string' && msg.token.length > 0) {
-      await saveRelay(effectivePort, msg.token);
-    } else {
-      const existing = await loadStorage().catch(() => ({ token: null }));
-      if (existing.token) await saveRelay(effectivePort, existing.token);
-    }
-    startKeepalive();
-    return;
-  }
+  if (msg.type === 'auth_ok') return;
   if (msg.type === 'pong') return;
   if (msg.type === 'req') {
     const id = msg.id;
@@ -772,7 +1265,8 @@ function statusSnapshot() {
   return {
     port: socket ? parsePortFromWsUrl(socket.url) : null,
     connected: Boolean(socket && authed),
-    connecting: Boolean(socket && !authed),
+    connecting: Boolean(connecting),
+    autoConnectDisabled,
     lastError,
     bots: [...botMetas.entries()].map(([botId, meta]) => ({
       botId,
@@ -796,23 +1290,27 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const match = /^kepcup-(\d{1,5})-([0-9a-f]{8,64})$/.exec(code);
         if (!match)
           throw new ExtensionError('INVALID_INPUT', '配对码格式应为 kepcup-<端口>-<密钥>');
-        await connect(Number(match[1]), null, code);
-        sendResponse({ ok: true });
+        const result = await pairWithCode(Number(match[1]), code);
+        sendResponse(result);
         return;
       }
       if (message.type === 'kc.reset') {
         await clearRelay();
-        pendingCode = null;
+        await setAutoConnectDisabled(true);
+        await clearReplacedCooldown();
+        stopCurrentSocket('reset');
         lastError = '';
-        try {
-          socket?.close(1000, 'reset');
-        } catch {
-          // ignore
-        }
-        socket = null;
-        authed = false;
         await detachAllTabs();
-        sendResponse({ ok: true });
+        sendResponse({ ok: true, status: statusSnapshot() });
+        return;
+      }
+      if (message.type === 'kc.reconnect') {
+        await setAutoConnectDisabled(false);
+        await clearReplacedCooldown();
+        lastError = '';
+        reconnectDelay = RECONNECT_MIN_MS;
+        void connectAuto();
+        sendResponse({ ok: true, status: statusSnapshot() });
         return;
       }
       if (message.type === 'kc.control') {
@@ -856,18 +1354,13 @@ function delay(ms) {
 }
 
 chrome.alarms?.onAlarm.addListener(async () => {
-  if (authed || connecting) return;
-  const { port, token } = await loadStorage().catch(() => ({ port: null, token: null }));
-  if (port && token) void connect(port, token, null);
+  if (authed || connecting || autoConnectDisabled || replacedCooldownActive()) return;
+  reconnectDelay = RECONNECT_MIN_MS;
+  await connectAuto();
 });
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms?.create('kepcup-reconnect', { periodInMinutes: 1 }).catch?.(() => {});
 });
 
-void (async () => {
-  const stored = await loadStorage().catch(() => ({ port: null, token: null }));
-  if (stored.port && stored.token) {
-    void connect(stored.port, stored.token, null);
-  }
-})();
+void connectAuto();

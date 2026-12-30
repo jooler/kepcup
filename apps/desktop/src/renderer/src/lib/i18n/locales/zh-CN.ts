@@ -3824,10 +3824,10 @@ export const zhCN = {
   'browserReal.saveFailed': '保存失败：{error}',
   'browserReal.installExtension': '从 Edge 扩展商店安装',
   'browserReal.installExtensionHint':
-    '打开 Microsoft Edge 加载项商店安装扩展；Chrome 用户可等待 Chrome 应用商店上架，或在 chrome://extensions 开启开发者模式加载本地扩展；安装后打开扩展弹窗粘贴配对码完成配对。',
+    '打开 Microsoft Edge 加载项商店安装扩展；Chrome 用户可等待 Chrome 应用商店上架，或在 chrome://extensions 开启开发者模式加载本地扩展。安装并开启开关后扩展会自动发现并连接 KepCup，重启无需重新配对；配对码仅作兜底。',
   'browserReal.installExtensionFailed': '无法打开扩展商店链接，请手动访问：{url}',
   'browserReal.relay': '本地 relay（仅 127.0.0.1）',
-  'browserReal.relayNotStarted': '未启动（首次配对或使用时才启动）',
+  'browserReal.relayNotStarted': '未启动（开启真实浏览器或已配对时启动）',
   'browserReal.relayRunning': '监听 127.0.0.1:{port}',
   'browserReal.paired': '已配对',
   'browserReal.unpaired': '未配对',
@@ -3837,11 +3837,13 @@ export const zhCN = {
   'browserReal.createPairing': '生成配对码',
   'browserReal.resetPairing': '重置配对',
   'browserReal.pairingExpires': '配对码（{time} 前有效，一次有效）',
-  'browserReal.pairingReset': '配对已重置，扩展需要重新配对',
-  'browserReal.pairingHint': '安装扩展后，在扩展弹窗粘贴配对码完成配对；配对码含本地端口。',
+  'browserReal.pairingReset':
+    '配对已重置；本地 relay 已停止监听，扩展已暂停自动连接（需重新开启开关或手动配对）',
+  'browserReal.pairingHint':
+    '扩展会自动连接本机 KepCup，通常无需配对；仅在自动连接不可用时，在扩展弹窗粘贴手动配对码（含本地端口）。',
   'browserReal.riskTitle': '风险提示',
   'browserReal.riskBody':
-    '真实浏览器共用你当前 Chrome 的登录态与 profile：无法按 Bot 隔离 Cookie / 网站存储；站点权限无法像内置浏览器一样全部拒绝；service worker 请求不经页面 Fetch 拦截；网页监看（watch）仍走内置宿主。需要登录 / 验证码时，请在扩展弹窗点「暂停 Bot」手动完成后点「恢复 Bot」。「清理数据」只关闭归属标签页并清宿主状态，不会清空真实 Chrome 的 Cookie / 站点存储。',
+    '真实浏览器共用你当前 Chrome 的登录态与 profile：无法按 Bot 隔离 Cookie / 网站存储；站点权限无法像内置浏览器一样全部拒绝；service worker 请求不经页面 Fetch 拦截；网页监看（watch）仍走内置宿主。需要登录 / 验证码时，请在扩展弹窗点「暂停 Bot」手动完成后点「恢复 Bot」。「清理数据」只关闭归属标签页并清宿主状态，不会清空真实 Chrome 的 Cookie / 站点存储。免配对签名握手把「本机同用户进程」整体视为可信边界：Origin 白名单只阻止网页与其它扩展，本机其它进程可伪造扩展来源或代理握手取得令牌。',
   'settings.browserProfilesRename': '重命名',
   'settings.browserProfilesRenameSave': '保存',
   'settings.browserProfilesRenameCancel': '取消',

@@ -1624,6 +1624,29 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     services.browserRpc.configureDriver({
       isRealEnabled: async () => (await settings.get()).browserRealEnabled === true,
     });
+    // 真实浏览器开关开启时自动启动本地 relay（固定端口段）；已配对时主进程启动
+    // 也会自行监听。设置变更后立即补起监听，不等用户点「生成配对码」。
+    const ensureRealBrowserRelay = async (): Promise<void> => {
+      try {
+        if ((await settings.get()).browserRealEnabled !== true) return;
+        await services.browserRpc.browserRealEnsureStarted();
+      } catch (error) {
+        // 端口 B 尚未绑定（process-entry 随后才 bind）：onBound 会再试，不告警。
+        if (error instanceof AppError && error.code === 'BROWSER_UNAVAILABLE') return;
+        logger.warn(
+          { error: error instanceof Error ? error.message : String(error) },
+          'real browser relay auto start skipped',
+        );
+      }
+    };
+    void ensureRealBrowserRelay();
+    events.on('settings.changed', ({ itemIds }) => {
+      if (!itemIds.includes('browser.real-driver')) return;
+      void ensureRealBrowserRelay();
+    });
+    services.browserRpc.onBound(() => {
+      void ensureRealBrowserRelay();
+    });
     // D154 补充 2「Bot Home 信任模式」：网关 / 审批 / ACP 权限桥共用同一个读取
     // 口（全局设置，默认开启）；每次现读，用户在设置里改完即刻生效。
     const botHomeTrusted = async () => (await settings.get()).botHomeTrusted === true;

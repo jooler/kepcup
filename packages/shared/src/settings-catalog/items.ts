@@ -882,8 +882,13 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     id: 'browser.real-driver',
     group: 'browser',
     title: '真实浏览器（可选）',
-    summary: '通过 Chrome 扩展驱动本机真实浏览器（复用登录态）；默认关闭，开启后替换内置浏览器',
-    enables: ['复用真实浏览器的登录态', '在真实 Chromium 浏览器中执行 browser_* 工具'],
+    summary:
+      '通过 Chrome 扩展驱动本机真实浏览器（复用登录态）；开启后自动发现连接、重启免配对，默认关闭，开启后替换内置浏览器',
+    enables: [
+      '复用真实浏览器的登录态',
+      '在真实 Chromium 浏览器中执行 browser_* 工具',
+      '无需每次配对，重启后自动重连',
+    ],
     keywords: ['真实浏览器', 'Chrome', 'Edge', '扩展', 'relay', 'CDP'],
     scope: 'global',
     fields: [field('enabled', '启用真实浏览器', 'toggle', { path: 'browserRealEnabled' })],

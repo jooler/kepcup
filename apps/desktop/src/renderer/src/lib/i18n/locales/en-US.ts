@@ -3990,11 +3990,11 @@ export const enUS = {
   'browserReal.saveFailed': 'Save failed: {error}',
   'browserReal.installExtension': 'Install from Edge Add-ons',
   'browserReal.installExtensionHint':
-    'Install the extension from the Microsoft Edge Add-ons store; Chrome users can wait for the Chrome Web Store listing, or load the local extension in developer mode at chrome://extensions; then open the extension popup and paste the pairing code to pair.',
+    'Install the extension from the Microsoft Edge Add-ons store; Chrome users can wait for the Chrome Web Store listing, or load the local extension in developer mode at chrome://extensions. Once installed and enabled, the extension discovers and reconnects to KepCup automatically — no re-pairing after restarts; the pairing code is only a fallback.',
   'browserReal.installExtensionFailed':
     'Could not open the extension store link. Open it manually: {url}',
   'browserReal.relay': 'Local relay (127.0.0.1 only)',
-  'browserReal.relayNotStarted': 'Not started (starts on first pairing or use)',
+  'browserReal.relayNotStarted': 'Not started (starts when enabled or paired)',
   'browserReal.relayRunning': 'Listening on 127.0.0.1:{port}',
   'browserReal.paired': 'Paired',
   'browserReal.unpaired': 'Not paired',
@@ -4004,12 +4004,13 @@ export const enUS = {
   'browserReal.createPairing': 'Create pairing code',
   'browserReal.resetPairing': 'Reset pairing',
   'browserReal.pairingExpires': 'Pairing code (valid until {time}, single use)',
-  'browserReal.pairingReset': 'Pairing reset; the extension must pair again',
+  'browserReal.pairingReset':
+    'Pairing reset; the local relay stopped listening and the extension paused auto-connect (re-enable the switch or pair manually)',
   'browserReal.pairingHint':
-    'After installing the extension, paste the pairing code into its popup. The code carries the local port.',
+    'The extension connects to local KepCup automatically and usually needs no pairing; only if auto-connect is unavailable, paste a manual pairing code (carries the local port) into the extension popup.',
   'browserReal.riskTitle': 'Risk notice',
   'browserReal.riskBody':
-    'The real browser shares your current Chrome sign-in state and profile: cookies / site storage cannot be isolated per Bot; site permissions cannot be denied globally like the built-in browser; service-worker requests bypass page Fetch interception; web watches (watch) still use the built-in host. For login / 2FA, use “Pause Bot” in the extension popup, finish manually, then “Resume Bot”. Clearing data only closes owned tabs and host state; it does not wipe cookies or site storage from the real Chrome.',
+    'The real browser shares your current Chrome sign-in state and profile: cookies / site storage cannot be isolated per Bot; site permissions cannot be denied globally like the built-in browser; service-worker requests bypass page Fetch interception; web watches (watch) still use the built-in host. For login / 2FA, use “Pause Bot” in the extension popup, finish manually, then “Resume Bot”. Clearing data only closes owned tabs and host state; it does not wipe cookies or site storage from the real Chrome. The unpaired signature handshake treats local same-user processes as trusted: the Origin allowlist only blocks web pages and other extensions, while local processes can forge the extension origin or proxy the handshake to obtain a token.',
   'settings.browserProfilesRename': 'Rename',
   'settings.browserProfilesRenameSave': 'Save',
   'settings.browserProfilesRenameCancel': 'Cancel',

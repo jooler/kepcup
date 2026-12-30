@@ -3511,9 +3511,17 @@ export type RealBrowserCreatePairingOutput = z.infer<typeof realBrowserCreatePai
 
 export const realBrowserResetPairingOutputSchema = okOutputSchema;
 
+/** 启动（或确认已启动）本地 relay，返回实际监听端口；已配对时应用启动自动调用。 */
+export const realBrowserEnsureStartedOutputSchema = z.object({
+  ok: z.literal(true),
+  port: z.number().int().positive(),
+});
+export type RealBrowserEnsureStartedOutput = z.infer<typeof realBrowserEnsureStartedOutputSchema>;
+
 export const realBrowserRelayStatusInputSchema = z.void();
 export const realBrowserCreatePairingInputSchema = z.void();
 export const realBrowserResetPairingInputSchema = z.void();
+export const realBrowserEnsureStartedInputSchema = z.void();
 
 // --- computer (D105, docs/design/52-computer-use.md §3) ------------------------------
 // Served by the MAIN process on port B (mirrors browser.*): core's computer_*
@@ -4880,6 +4888,10 @@ export const rpcMethodSchemas = {
     input: realBrowserResetPairingInputSchema,
     output: realBrowserResetPairingOutputSchema,
   },
+  'realBrowser.ensureStarted': {
+    input: realBrowserEnsureStartedInputSchema,
+    output: realBrowserEnsureStartedOutputSchema,
+  },
   // 真实浏览器设置卡（renderer → core）：转调端口 B 的 realBrowser.* 控制面。
   'browserReal.status': { input: voidInput, output: realBrowserRelayStatusOutputSchema },
   'browserReal.createPairing': {
@@ -5176,6 +5188,7 @@ export const REAL_BROWSER_RPC_METHODS = [
   'realBrowser.relayStatus',
   'realBrowser.createPairing',
   'realBrowser.resetPairing',
+  'realBrowser.ensureStarted',
 ] as const satisfies readonly RpcMethodName[];
 
 /** Methods the MAIN process serves on port B for core's use (D73): system-shell integration. */

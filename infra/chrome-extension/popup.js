@@ -6,6 +6,7 @@ const errorText = document.getElementById('error-text');
 const pairInput = document.getElementById('pair-code');
 const pairBtn = document.getElementById('pair-btn');
 const resetBtn = document.getElementById('reset-btn');
+const reconnectBtn = document.getElementById('reconnect-btn');
 const botsList = document.getElementById('bots-list');
 const botsEmpty = document.getElementById('bots-empty');
 const botsCount = document.getElementById('bots-count');
@@ -82,9 +83,11 @@ function renderStatus(status) {
   if (status.connected) {
     statusText.textContent = `已连接（127.0.0.1:${status.port ?? '?'}）`;
   } else if (status.connecting) {
-    statusText.textContent = '连接中…';
+    statusText.textContent = '自动连接中…';
+  } else if (status.autoConnectDisabled) {
+    statusText.textContent = '已断开（自动连接已暂停）';
   } else {
-    statusText.textContent = '未连接';
+    statusText.textContent = '未连接（自动探测中）';
   }
   setError(status.lastError || '');
   renderBots(Array.isArray(status.bots) ? status.bots : []);
@@ -116,6 +119,12 @@ resetBtn.addEventListener('click', async () => {
   await send({ type: 'kc.reset' });
   setError('');
   void refresh();
+});
+
+reconnectBtn.addEventListener('click', async () => {
+  await send({ type: 'kc.reconnect' });
+  setError('');
+  setTimeout(() => void refresh(), 300);
 });
 
 void refresh();

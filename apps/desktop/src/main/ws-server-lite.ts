@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import type { Duplex } from 'node:stream';
+import { REAL_BROWSER_ALLOWED_EXTENSION_ORIGINS } from '@kepcup/shared';
 
 /**
  * 最小本地 WebSocket 服务端（RFC 6455，文本帧即可）：真实浏览器扩展 ↔ 桌面主进程
@@ -8,8 +9,9 @@ import type { Duplex } from 'node:stream';
  *
  * 不引入 ws 依赖：只实现升级握手、掩码解析、分片重组、ping/pong、close 与 4 MiB
  * 消息上限（足够扩展回传 AX 树 / 截图基准）。只监听 127.0.0.1，并拒绝非本机来源
- * 与 HTTP(S) 网页 Origin（任何网页都能连 localhost，纵深防御）。鉴权由上层
- * RealBrowserRelay 的一次性配对码 / 持久令牌负责。
+ * 与 HTTP(S) 网页 Origin（任何网页都能连 localhost，纵深防御）。Origin 必须精确
+ * 命中已知扩展白名单（侧载 / Edge 商店版）；无 Origin 的连接同样拒绝。鉴权由上层
+ * RealBrowserRelay 的一次性配对码 / 持久令牌 / 公钥签名握手负责。
  */
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -47,13 +49,13 @@ export function isLoopbackAddress(address: string | undefined): boolean {
 }
 
 /**
- * 是否允许的 WS 连接来源：扩展 / service worker 可能不带 Origin 或带
- * `chrome-extension://…` / `moz-extension://…`；普通网页（http/https）一律拒绝。
+ * 是否允许的 WS 连接来源：只接受精确命中白名单的已知扩展 Origin
+ * （侧载 `dadnflioflaefjdeafmlbojpdpffojij` 与 Edge 商店版 `peaepahlajfkekkckhfpdmokmnaomnjg`）；
+ * 无 Origin、任意其它扩展、普通网页（http/https）一律拒绝。
  */
 export function isAllowedWsOrigin(origin: string | undefined): boolean {
-  if (origin === undefined || origin.length === 0) return true;
-  const value = origin.trim().toLowerCase();
-  return value.startsWith('chrome-extension://') || value.startsWith('moz-extension://');
+  if (origin === undefined || origin.length === 0) return false;
+  return REAL_BROWSER_ALLOWED_EXTENSION_ORIGINS.has(origin.trim().toLowerCase());
 }
 
 function encodeFrame(opcode: number, payload: Buffer): Buffer {
@@ -305,7 +307,8 @@ export class LocalWsServer {
     return this.#server !== null;
   }
 
-  async start(): Promise<number> {
+  /** 在指定端口开始监听（0 = 系统分配随机端口）；端口被占用时 reject。 */
+  async start(port = 0): Promise<number> {
     if (this.#server !== null) return this.#port;
     const server = http.createServer((_req, res) => {
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
@@ -315,11 +318,17 @@ export class LocalWsServer {
       this.#handleUpgrade(request, socket);
     });
     await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, this.#options.host ?? '127.0.0.1', () => {
-        server.off('error', reject);
+      const onError = (error: Error): void => {
+        server.off('listening', onListening);
+        reject(error);
+      };
+      const onListening = (): void => {
+        server.off('error', onError);
         resolve();
-      });
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(port, this.#options.host ?? '127.0.0.1');
     });
     const address = server.address();
     this.#port = typeof address === 'object' && address !== null ? address.port : 0;
@@ -328,6 +337,11 @@ export class LocalWsServer {
   }
 
   async close(): Promise<void> {
+    await this.stop();
+  }
+
+  /** 停止监听并断开现有连接，之后可以再次 start()（供 resetPairing「停止监听」使用）。 */
+  async stop(): Promise<void> {
     const server = this.#server;
     this.#server = null;
     this.#port = 0;

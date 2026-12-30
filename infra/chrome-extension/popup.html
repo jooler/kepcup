@@ -18,10 +18,13 @@
         <span id="status-text" class="value">读取中…</span>
       </div>
       <p id="error-text" class="error" hidden></p>
+      <div class="row">
+        <button id="reconnect-btn" type="button" class="secondary">立即自动连接</button>
+      </div>
     </section>
 
     <section class="card" id="pair-section">
-      <label class="label" for="pair-code">配对码</label>
+      <label class="label" for="pair-code">手动配对码（兜底）</label>
       <div class="row gap">
         <input
           id="pair-code"
@@ -32,10 +35,16 @@
         />
         <button id="pair-btn" type="button">配对</button>
       </div>
-      <p class="hint">在 KepCup 设置 → 浏览器 → 真实浏览器里点「生成配对码」，复制到这里。</p>
+      <p class="hint">
+        扩展通常会自动发现并连接本机 KepCup（无需配对）。仅在自动连接不可用时，在 KepCup 设置 →
+        浏览器 → 真实浏览器里点「生成配对码」，复制到这里。
+      </p>
       <div class="row">
-        <button id="reset-btn" type="button" class="secondary">断开并清除配对</button>
+        <button id="reset-btn" type="button" class="secondary">断开并暂停自动连接</button>
       </div>
+      <p class="hint">
+        「断开并暂停自动连接」会清除扩展保存的凭证并暂停自动重连，直到点击上方「立即自动连接」或重新手动配对。
+      </p>
     </section>
 
     <section class="card">

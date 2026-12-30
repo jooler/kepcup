@@ -20,6 +20,8 @@ import {
   realBrowserCreatePairingInputSchema,
   realBrowserCreatePairingOutputSchema,
   realBrowserEnsurePageInputSchema,
+  realBrowserEnsureStartedInputSchema,
+  realBrowserEnsureStartedOutputSchema,
   realBrowserRelayStatusInputSchema,
   realBrowserRelayStatusOutputSchema,
   realBrowserResetPairingInputSchema,
@@ -127,6 +129,11 @@ export function realBrowserMethodSpecs(
       input: realBrowserResetPairingInputSchema,
       output: realBrowserResetPairingOutputSchema,
       handle: () => host.resetPairing(),
+    },
+    'realBrowser.ensureStarted': {
+      input: realBrowserEnsureStartedInputSchema,
+      output: realBrowserEnsureStartedOutputSchema,
+      handle: () => host.ensureStarted(),
     },
   };
 }
