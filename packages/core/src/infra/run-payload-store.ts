@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import path from 'node:path';
 import type { Database } from '../data/types.js';
 import { isInsidePath, runStepRequestPayloadDir, type AppPaths } from './paths.js';
@@ -7,7 +8,9 @@ import { isInsidePath, runStepRequestPayloadDir, type AppPaths } from './paths.j
 /**
  * `run_steps.request` 的完整模型请求载荷很大（单条常规也 100KB–1MB，历史脏数据
  * 可达几十 MB），不适合无限留在 runs.db 的行记录里。落成本地 JSON 文件并在 DB
- * 行里只存相对地址：`{ "localPayload": { "path": "media/run-steps/requests/..." } }`。
+ * 行里只存相对地址：`{ "localPayload": { "path": "media/run-steps/requests/...json.gz" } }`。
+ * 写入侧 gzip 压缩（文本 JSON 实测压后约 0.31 倍）；读取兼容历史 `.json`，
+ * 并兼容数据库仍指向 `.json`、磁盘已就地压成 `.json.gz` 的过渡态。
  *
  * 文件名带 hash 分片（避免单目录过长）；`RunsService` 在需要完整请求载荷时
  * （默认 `stepsFor` / `stepsPage`）按引用读回，迁移与写入都走这里。
@@ -53,14 +56,14 @@ export class RunRequestPayloadStore {
         'run-steps',
         'requests',
         digest.slice(0, 2),
-        `${digest}.json`,
+        `${digest}.json.gz`,
       );
       const absolute = this.#resolve(rel);
       if (absolute === null) return null;
       mkdirSync(path.dirname(absolute), { recursive: true, mode: 0o700 });
       const temp = `${absolute}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
       try {
-        writeFileSync(temp, payloadJson, { encoding: 'utf8', mode: 0o600 });
+        writeFileSync(temp, gzipSync(Buffer.from(payloadJson, 'utf8')), { mode: 0o600 });
         renameSync(temp, absolute);
       } catch (error) {
         rmSync(temp, { force: true });
@@ -72,29 +75,34 @@ export class RunRequestPayloadStore {
     }
   }
 
-  /** Best-effort removal of a stored request payload file. */
+  /** Best-effort removal of a stored request payload file (both .json and .json.gz variants). */
   remove(localPath: string): void {
-    const absolute = this.#resolve(localPath);
-    if (absolute === null) return;
-    try {
-      rmSync(absolute, { force: true });
-    } catch {
-      // orphan cleanup is best-effort
+    for (const candidate of requestPayloadPathVariants(localPath)) {
+      const absolute = this.#resolve(candidate);
+      if (absolute === null) continue;
+      try {
+        rmSync(absolute, { force: true });
+      } catch {
+        // orphan cleanup is best-effort
+      }
     }
   }
 
   /**
    * 读回完整载荷 JSON 文本；文件丢失 / 路径不合法 / 超过读取上限返回 null。
    * 上限与数据库内联载荷的 2M 字符保护同量级，避免单个本地文件重新打爆堆。
+   * `.json` 与 `.json.gz` 都支持；旧 `.json` 引用缺文件时回退读同路径 `.json.gz`。
    */
   readText(localPath: string, maxBytes = 8_000_000): string | null {
     const absolute = this.#resolve(localPath);
     if (absolute === null) return null;
+    if (localPath.endsWith('.gz')) return readCompressedPayload(absolute, maxBytes);
     try {
       if (statSync(absolute).size > maxBytes) return null;
       return readFileSync(absolute, 'utf8');
     } catch {
-      return null;
+      const compressed = this.#resolve(`${localPath}.gz`);
+      return compressed === null ? null : readCompressedPayload(compressed, maxBytes);
     }
   }
 
@@ -107,6 +115,23 @@ export class RunRequestPayloadStore {
     const absolute = path.resolve(this.#home, ...segments);
     if (!isInsidePath(absolute, this.#root)) return null;
     return absolute;
+  }
+}
+
+/** Relative-path variants for a stored request payload reference (.json ↔ .json.gz siblings). */
+export function requestPayloadPathVariants(localPath: string): string[] {
+  if (localPath.endsWith('.json.gz')) return [localPath, localPath.slice(0, -3)];
+  if (localPath.endsWith('.json')) return [localPath, `${localPath}.gz`];
+  return [localPath];
+}
+
+function readCompressedPayload(absolute: string, maxBytes: number): string | null {
+  try {
+    if (statSync(absolute).size > maxBytes) return null;
+    const buffer = gunzipSync(readFileSync(absolute), { maxOutputLength: maxBytes });
+    return buffer.toString('utf8');
+  } catch {
+    return null;
   }
 }
 

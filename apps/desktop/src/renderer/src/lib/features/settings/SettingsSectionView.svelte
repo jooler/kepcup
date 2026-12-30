@@ -13,6 +13,7 @@
   import RemoteSection from './RemoteSection.svelte';
   import TeamServerSection from './TeamServerSection.svelte';
   import UsageSection from './UsageSection.svelte';
+  import StorageSection from './StorageSection.svelte';
   import WebSearchSection from './WebSearchSection.svelte';
   import BrowserProfilesSection from './BrowserProfilesSection.svelte';
   import BrowserRealSection from './BrowserRealSection.svelte';
@@ -168,6 +169,12 @@
 {:else if section === 'usage'}
   <div data-settings-section="usage">
     <UsageSection />
+  </div>
+{:else if section === 'storage'}
+  <div data-settings-section="storage">
+    <div data-settings-anchor="storage">
+      <StorageSection />
+    </div>
   </div>
 {:else if section === 'diagnostics'}
   <div data-settings-section="diagnostics">

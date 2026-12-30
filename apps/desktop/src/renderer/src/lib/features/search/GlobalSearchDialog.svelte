@@ -15,6 +15,7 @@
     CalendarClock,
     Cpu,
     Database,
+    HardDrive,
     Monitor,
     Moon,
     MoonStar,
@@ -359,6 +360,14 @@
         subtitle: parent,
         keywords: 'usage',
         section: 'usage',
+      },
+      {
+        id: 'nav-storage',
+        icon: HardDrive,
+        label: t('settings.navStorage'),
+        subtitle: parent,
+        keywords: 'storage cleanup disk',
+        section: 'storage',
       },
       {
         id: 'nav-diagnostics',

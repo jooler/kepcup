@@ -29,6 +29,9 @@ import {
   providersFetchModelsOutputSchema,
   providersListOutputSchema,
   okOutputSchema,
+  storageUsageOutputSchema,
+  storageCleanupInputSchema,
+  storageCleanupOutputSchema,
   shareFailedListInputSchema,
   shareFailedListOutputSchema,
   shareFailedRetryInputSchema,
@@ -2159,6 +2162,22 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // P13 任务 6 诊断页: the aggregate lives in start.ts's system methods so
     // it stays reachable on locked/errored cores — exactly when diagnostics
     // matters. See createSystemMethods().
+
+    // --- 存储管理（设置「存储」分区）：本机能力，只读扫描 + 白名单清理 ---
+    'storage.usage': method(voidInput, storageUsageOutputSchema, async () => {
+      const storage = services.storage;
+      if (storage === null) throw new AppError('NOT_IMPLEMENTED', 'storage maintenance unavailable');
+      return storage.scanUsage();
+    }),
+    'storage.cleanup': method(
+      storageCleanupInputSchema,
+      storageCleanupOutputSchema,
+      async (input) => {
+        const storage = services.storage;
+        if (storage === null) throw new AppError('NOT_IMPLEMENTED', 'storage maintenance unavailable');
+        return storage.cleanup(input);
+      },
+    ),
 
     // --- P12-B Windows 沙箱准备向导 (docs/dev/phases/P12 任务 7) -------------------
     // All three are void-input (callers must not pass `{}`). Non-applicable

@@ -38,6 +38,7 @@ import {
   teamMessageInboundInputSchema,
   teamMessageInboundOutputSchema,
   LOCAL_BOTS_FIELD_MAX_CHARS,
+  STORAGE_MAINTENANCE_SWEEP_INTERVAL_MS,
   LOCAL_BOTS_REPORT_MAX_BOTS,
   browserControlReturnedInputSchema,
   browserControlReturnedOutputSchema,
@@ -126,6 +127,7 @@ import { DelegationsService } from './domain/delegations.js';
 import { RemoteDelegationsService } from './domain/remote-delegations.js';
 import { ProvidersService } from './domain/providers.js';
 import { AuditService } from './domain/audit.js';
+import { StorageMaintenanceService } from './domain/storage-maintenance.js';
 import { BotHomeService } from './domain/bot-home.js';
 import { GrantsService } from './permissions/grants.js';
 import { PermissionRevocations } from './permissions/revocations.js';
@@ -790,6 +792,8 @@ export interface CoreServices {
   keystoreKind: 'system' | 'memory' | 'file' | 'unavailable';
   /** Null while locked / errored (no business services are constructed). */
   domain: CoreDomainServices | null;
+  /** 存储扫描 / 清理 / 自动维护（设置「存储」分区，storage.* RPC）。 */
+  storage: StorageMaintenanceService | null;
   orchestrator: Orchestrator | null;
   /**
    * 62.11 C15 宿主写入口（`principal/ops.ts`）：加人 / 系统消息 / 卡片 / 唤醒
@@ -1222,6 +1226,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
   let taskSweepTimer: NodeJS.Timeout | null = null;
   /** D140-4: daily orphan worktree reaper (cleared by close()). */
   let worktreeReaperTimer: NodeJS.Timeout | null = null;
+  /** 存储自动维护（启动 + 每日孤儿/超期请求存档/未引用媒体，cleared by close()). */
+  let storageSweepTimer: NodeJS.Timeout | null = null;
 
   /** Never logs after close: pino's sync write throw would reject unhandled. */
   const warnQuietly = (message: string, error: unknown) => {
@@ -1271,6 +1277,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     dbProvider: null,
     keystoreKind: 'unavailable',
     domain: null,
+    storage: null,
     orchestrator: null,
     principalOps: null,
     share: null,
@@ -1406,6 +1413,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       taskSweepTimer = null;
       if (worktreeReaperTimer !== null) clearInterval(worktreeReaperTimer);
       worktreeReaperTimer = null;
+      if (storageSweepTimer !== null) clearInterval(storageSweepTimer);
+      storageSweepTimer = null;
       // Environment installs and doctor rechecks are fire-and-forget (approval
       // callback / settings download / startup + daily check). Drain them
       // (including the post-install publish and the embedding-model rebuild
@@ -1760,6 +1769,20 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     });
     const providers = new ProvidersService({ settings, secrets, logger, media });
     const audit = new AuditService({ db: mainDb, clock });
+    // 存储维护只对本机 SQLite 数据目录有意义：team-server 走 PostgreSQL、
+    // 没有本机请求存档，扫 run_steps 全表毫无收益，因此非 SQLite 宿主不构造。
+    const storage =
+      mainDb.dialect === 'sqlite' && runsDb.dialect === 'sqlite'
+        ? new StorageMaintenanceService({
+            paths,
+            mainDb,
+            runsDb,
+            audit,
+            clock,
+            logger,
+          })
+        : null;
+    services.storage = storage;
     // D154 Bot Home: filesystem owner of `bots/{botId}/home/`. Constructed as
     // soon as runs / audit exist (gateway + approvals + Phase-4 RPC consume it).
     const botHome = new BotHomeService({ paths, runs, audit, clock });
@@ -4991,6 +5014,46 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     reapWorktrees();
     worktreeReaperTimer = setInterval(reapWorktrees, WORKTREE_REAPER_INTERVAL_MS);
     worktreeReaperTimer.unref?.();
+
+    // 存储自动维护（设置「存储」分区的后台部分）：仅本机 SQLite 宿主，启动 + 每日，
+    // 只做 auto-safe 动作（孤儿/超期请求存档、未引用海报）；失败只 warn，不阻塞启动。
+    if (storage !== null) {
+      const runStorageMaintenance = (): void => {
+        if (servicesClosed.closed) return;
+        void storage
+          .sweep()
+          .then((results) => {
+            if (results === null) return;
+            const changed = results.filter(
+              (item) =>
+                item.freedBytes > 0 ||
+                item.deletedFiles > 0 ||
+                item.compressedFiles > 0 ||
+                item.failures.length > 0,
+            );
+            if (changed.length > 0) {
+              logger.info(
+                {
+                  results: changed.map((item) => ({
+                    id: item.id,
+                    freedBytes: item.freedBytes,
+                    deletedFiles: item.deletedFiles,
+                    compressedFiles: item.compressedFiles,
+                    failures: item.failures.length,
+                  })),
+                },
+                'storage maintenance sweep finished',
+              );
+            }
+          })
+          .catch((error) => {
+            warnQuietly('storage maintenance sweep failed', error);
+          });
+      };
+      runStorageMaintenance();
+      storageSweepTimer = setInterval(runStorageMaintenance, STORAGE_MAINTENANCE_SWEEP_INTERVAL_MS);
+      storageSweepTimer.unref?.();
+    }
 
     // Exposed for diagnostics and tests; the provider opened them and closes
     // them in `close()`.

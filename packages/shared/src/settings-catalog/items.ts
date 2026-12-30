@@ -1598,6 +1598,19 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     deepLink: { surface: 'settings', section: 'usage' },
     store: { kind: 'none' },
   }),
+  item({
+    id: 'diagnostics.storage',
+    group: 'diagnostics',
+    title: '存储管理',
+    summary: '查看应用数据目录占用并安全清理旧文件',
+    keywords: ['存储', '存储管理', '磁盘', '清理', '空间', '旧文件', 'storage'],
+    scope: 'global',
+    readOnly: true,
+    write: write('link'),
+    card: null,
+    deepLink: { surface: 'settings', section: 'storage', anchor: 'storage' },
+    store: { kind: 'none' },
+  }),
 
   // --- 远程遥控（D96，design 46 §5.4）---------------------------------------
   item({

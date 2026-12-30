@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -9,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { STORAGE_WIDGET_POSTER_GRACE_MS } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
 import { isInsidePath, widgetPosterDir, type AppPaths } from './paths.js';
 
@@ -41,24 +43,132 @@ export function storeWidgetPosterFile(paths: AppPaths, base64Png: string): strin
   }
 }
 
+export interface WidgetPosterCleanupOptions {
+  /** Reference time in epoch ms (defaults to Date.now()). */
+  now?: number;
+  /** Only delete unreferenced posters older than this grace period. */
+  graceMs?: number;
+}
+
+/**
+ * Resolve the poster directory and verify every path segment from the app home
+ * down to it is a real directory (never a symlink). Returns null when the
+ * directory is missing; otherwise carries an `error` when unsafe.
+ */
+function resolvePosterDir(paths: AppPaths): { dir: string; error?: string } | null {
+  const home = path.resolve(paths.home);
+  const dir = path.resolve(widgetPosterDir(paths));
+  if (dir !== home && !isInsidePath(dir, home)) {
+    return { dir, error: 'poster dir escaped home' };
+  }
+  const rel = path.relative(home, dir);
+  let current = home;
+  const segments = rel === '' ? [] : rel.split(path.sep);
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch {
+      return null;
+    }
+    if (stat.isSymbolicLink()) return { dir, error: `${path.relative(home, current)} is a symlink` };
+    if (!stat.isDirectory()) {
+      return { dir, error: `${path.relative(home, current)} is not a directory` };
+    }
+  }
+  if (segments.length === 0) {
+    let stat;
+    try {
+      stat = lstatSync(home);
+    } catch {
+      return null;
+    }
+    if (stat.isSymbolicLink()) return { dir, error: 'home is a symlink' };
+    if (!stat.isDirectory()) return { dir, error: 'home is not a directory' };
+  }
+  return { dir };
+}
+
+async function referencedPosterNames(db: Database): Promise<Set<string>> {
+  const rows = (await db
+    .prepare('select poster_png from widget_versions where poster_png like ?')
+    .all(`${WIDGET_POSTER_LOCAL_PREFIX}%`)) as Array<{ poster_png: string }>;
+  return new Set(rows.map((row) => row.poster_png.slice(WIDGET_POSTER_LOCAL_PREFIX.length)));
+}
+
+interface PosterFileEntry {
+  name: string;
+  abs: string;
+  size: number;
+  mtimeMs: number;
+}
+
+function listPosterFiles(dir: string): PosterFileEntry[] {
+  const files: PosterFileEntry[] = [];
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return files;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.isSymbolicLink()) continue;
+    const abs = path.join(dir, entry.name);
+    let stat;
+    try {
+      stat = lstatSync(abs);
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) continue;
+    if (!isInsidePath(path.resolve(abs), dir)) continue;
+    files.push({ name: entry.name, abs, size: stat.size, mtimeMs: stat.mtimeMs });
+  }
+  return files;
+}
+
+/** Estimate bytes/files of unreferenced posters already past the grace period. */
+export async function scanReclaimableWidgetPosters(
+  db: Database,
+  paths: AppPaths,
+  options: WidgetPosterCleanupOptions = {},
+): Promise<{ bytes: number; files: number }> {
+  const resolved = resolvePosterDir(paths);
+  if (resolved === null || resolved.error !== undefined) return { bytes: 0, files: 0 };
+  const now = options.now ?? Date.now();
+  const graceMs = options.graceMs ?? STORAGE_WIDGET_POSTER_GRACE_MS;
+  const referenced = await referencedPosterNames(db);
+  let bytes = 0;
+  let files = 0;
+  for (const file of listPosterFiles(resolved.dir)) {
+    if (referenced.has(file.name)) continue;
+    if (file.mtimeMs >= now - graceMs) continue;
+    bytes += file.size;
+    files += 1;
+  }
+  return { bytes, files };
+}
+
 /** Remove content-addressed poster files no longer referenced by any widget version. */
 export async function cleanupUnreferencedWidgetPosters(
   db: Database,
   paths: AppPaths,
+  options: WidgetPosterCleanupOptions = {},
 ): Promise<number> {
-  const dir = path.resolve(widgetPosterDir(paths));
-  if (!existsSync(dir)) return 0;
-  const rows = (await db
-    .prepare('select poster_png from widget_versions where poster_png like ?')
-    .all(`${WIDGET_POSTER_LOCAL_PREFIX}%`)) as Array<{ poster_png: string }>;
-  const referenced = new Set(
-    rows.map((row) => row.poster_png.slice(WIDGET_POSTER_LOCAL_PREFIX.length)),
-  );
+  const resolved = resolvePosterDir(paths);
+  if (resolved === null || resolved.error !== undefined) return 0;
+  const dir = resolved.dir;
+  const now = options.now ?? Date.now();
+  const graceMs = options.graceMs ?? STORAGE_WIDGET_POSTER_GRACE_MS;
+  const referenced = await referencedPosterNames(db);
   let removed = 0;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (!entry.isFile() || referenced.has(entry.name)) continue;
+  for (const file of listPosterFiles(dir)) {
+    if (referenced.has(file.name)) continue;
+    // Grace period: posters are written before the widget version row commits.
+    if (file.mtimeMs >= now - graceMs) continue;
     try {
-      rmSync(path.join(dir, entry.name), { force: true });
+      rmSync(file.abs, { force: true });
       removed += 1;
     } catch {
       // best-effort cleanup

@@ -5,6 +5,8 @@
 export const ERROR_CODES = [
   // generic
   'INVALID_INPUT',
+  /** 存储清理已有一次在跑（同一时刻只允许一个 storage.cleanup / 自动维护）。 */
+  'STORAGE_CLEANUP_BUSY',
   'INTERNAL',
   'NOT_IMPLEMENTED',
   'NOT_FOUND',

@@ -3643,6 +3643,177 @@ export const remoteRegisterPushTokenOutputSchema = z.object({
   ok: z.literal(true),
 });
 
+// --- 存储管理（设置「存储」分区）--------------------------------------------------
+// 路径永不出现在 RPC 入参里：所有可清理目标由 core 从 AppPaths 推导；action id 是
+// 白名单枚举，params 只允许该 action 自己的数字参数（strict object 拒收 path 等字段）。
+
+export const storageSafetySchema = z.enum(['auto-safe', 'confirm', 'protected']);
+export type StorageSafety = z.infer<typeof storageSafetySchema>;
+
+export const storageActionIdSchema = z.enum([
+  'clean-orphan-requests',
+  'prune-old-requests',
+  'compress-old-requests',
+  'clean-unreferenced-media',
+  'clean-unreferenced-widget-posters',
+  'clear-logs',
+  'prune-backups',
+  'clear-cache',
+  'clear-browser-cache',
+  'clear-expired-share',
+  'purge-old-runs',
+  'vacuum-dbs',
+  'gc-workdir-checkpoints',
+]);
+export type StorageActionId = z.infer<typeof storageActionIdSchema>;
+
+export const storageCategoryBreakdownEntrySchema = z.object({
+  id: z.string(),
+  bytes: z.number().int().nonnegative(),
+  files: z.number().int().nonnegative(),
+  truncated: z.boolean().optional(),
+});
+export type StorageCategoryBreakdownEntry = z.infer<typeof storageCategoryBreakdownEntrySchema>;
+
+export const storageCategorySchema = z.object({
+  id: z.string(),
+  bytes: z.number().int().nonnegative(),
+  files: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  safety: storageSafetySchema,
+  availableActions: z.array(storageActionIdSchema),
+  /** 请求存档类：可自动清理的孤儿文件（未引用且超过 24h 宽限期）。 */
+  orphanBytes: z.number().int().nonnegative().optional(),
+  orphanFiles: z.number().int().nonnegative().optional(),
+  /** 请求存档类：仍被 run_steps.request 引用的字节数。 */
+  referencedBytes: z.number().int().nonnegative().optional(),
+  /** 请求存档类：终态 run 超过保留期、可被 prune-old-requests 删除的字节/文件数。 */
+  olderThanRetentionBytes: z.number().int().nonnegative().optional(),
+  olderThanRetentionFiles: z.number().int().nonnegative().optional(),
+  /** 请求存档类：现存未压缩 .json 文件数/字节（全部 .json）。 */
+  legacyJsonFiles: z.number().int().nonnegative().optional(),
+  legacyJsonBytes: z.number().int().nonnegative().optional(),
+  /** 请求存档类：早于压缩默认阈值、可被 compress-old-requests 压缩的 .json 数/字节。 */
+  compressibleJsonFiles: z.number().int().nonnegative().optional(),
+  compressibleJsonBytes: z.number().int().nonnegative().optional(),
+  /**
+   * 该分类按默认清理动作实际可回收的估算字节数（`bytes` 仍是分类总量）。
+   * 请求存档只算孤儿 + 超保留期部分；browser 只算缓存白名单；logs 扣掉活跃日志与
+   * 决策日志；backups 只算超出默认保留份数的部分；无法静态估算时省略。
+   */
+  reclaimableBytes: z.number().int().nonnegative().optional(),
+  /** 最老文件 mtime（毫秒时间戳）；空目录为 null。 */
+  oldestMtime: z.number().int().nonnegative().nullable().optional(),
+  /** 数据库类：主文件与 -wal / -shm 大小。 */
+  walBytes: z.number().int().nonnegative().optional(),
+  shmBytes: z.number().int().nonnegative().optional(),
+  mainBytes: z.number().int().nonnegative().optional(),
+  /** runs-db：终态且早于默认阈值的可删 runs 行数。 */
+  deletableRuns: z.number().int().nonnegative().optional(),
+  /** 大目录的逐项拆分（如 bots 按 Bot、conversation-workspaces 按 Bot）。 */
+  breakdown: z.array(storageCategoryBreakdownEntrySchema).optional(),
+});
+export type StorageCategory = z.infer<typeof storageCategorySchema>;
+
+export const storageUsageOutputSchema = z.object({
+  generatedAt: z.number().int(),
+  totalBytes: z.number().int().nonnegative(),
+  /**
+   * 可清理总量：safety 非 protected 且有 action 的分类的 `reclaimableBytes` 之和
+   * （不是分类的整目录 bytes 之和）；与 protectedBytes 分开给 UI 汇总。
+   */
+  cleanableBytes: z.number().int().nonnegative(),
+  protectedBytes: z.number().int().nonnegative(),
+  autoSafeBytes: z.number().int().nonnegative(),
+  confirmBytes: z.number().int().nonnegative(),
+  categories: z.array(storageCategorySchema),
+});
+export type StorageUsageOutput = z.infer<typeof storageUsageOutputSchema>;
+
+const storageNoParamsActionSchema = <T extends StorageActionId>(id: T) =>
+  z.object({ id: z.literal(id) }).strict();
+const storageDaysActionSchema = <T extends StorageActionId>(id: T) =>
+  z
+    .object({
+      id: z.literal(id),
+      params: z
+        .object({ olderThanDays: z.number().int().min(1).max(3650).optional() })
+        .strict()
+        .optional(),
+    })
+    .strict();
+const storageKeepActionSchema = <T extends StorageActionId>(id: T) =>
+  z
+    .object({
+      id: z.literal(id),
+      params: z
+        .object({ keep: z.number().int().min(1).max(1000).optional() })
+        .strict()
+        .optional(),
+    })
+    .strict();
+
+export const storageCleanupActionSchema = z.discriminatedUnion('id', [
+  storageNoParamsActionSchema('clean-orphan-requests'),
+  storageDaysActionSchema('prune-old-requests'),
+  storageDaysActionSchema('compress-old-requests'),
+  storageNoParamsActionSchema('clean-unreferenced-media'),
+  storageNoParamsActionSchema('clean-unreferenced-widget-posters'),
+  storageNoParamsActionSchema('clear-logs'),
+  storageKeepActionSchema('prune-backups'),
+  storageNoParamsActionSchema('clear-cache'),
+  storageNoParamsActionSchema('clear-browser-cache'),
+  storageNoParamsActionSchema('clear-expired-share'),
+  storageDaysActionSchema('purge-old-runs'),
+  storageNoParamsActionSchema('vacuum-dbs'),
+  storageNoParamsActionSchema('gc-workdir-checkpoints'),
+]);
+export type StorageCleanupAction = z.infer<typeof storageCleanupActionSchema>;
+
+export const storageCleanupInputSchema = z
+  .object({
+    actions: z.array(storageCleanupActionSchema).min(1).max(32),
+    confirm: z.literal(true),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const seen = new Set<string>();
+    for (let index = 0; index < value.actions.length; index += 1) {
+      const id = value.actions[index]!.id;
+      if (seen.has(id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['actions', index, 'id'],
+          message: `duplicate action id: ${id}`,
+        });
+      }
+      seen.add(id);
+    }
+  });
+export type StorageCleanupInput = z.infer<typeof storageCleanupInputSchema>;
+
+export const storageCleanupResultItemSchema = z.object({
+  id: storageActionIdSchema,
+  /** 删除文件释放的字节数（压缩/合并动作的节省不计入这里）。 */
+  freedBytes: z.number().int().nonnegative(),
+  deletedFiles: z.number().int().nonnegative(),
+  deletedRows: z.number().int().nonnegative(),
+  /** 压缩动作：被压成 .json.gz 的文件数；其它动作恒为 0。 */
+  compressedFiles: z.number().int().nonnegative(),
+  /** 压缩动作：压缩前后体积差（节省字节）；其它动作恒为 0。 */
+  compressionSavedBytes: z.number().int().nonnegative(),
+  /** 因已有目标 / 状态不适用而跳过的文件数（不算失败）。 */
+  skippedFiles: z.number().int().nonnegative(),
+  failures: z.array(z.string()),
+});
+export type StorageCleanupResultItem = z.infer<typeof storageCleanupResultItemSchema>;
+
+export const storageCleanupOutputSchema = z.object({
+  results: z.array(storageCleanupResultItemSchema),
+  usage: storageUsageOutputSchema,
+});
+export type StorageCleanupOutput = z.infer<typeof storageCleanupOutputSchema>;
+
 /**
  * Method registry keyed by wire name. Port A (renderer <-> core) and port B
  * (main <-> core) share this registry; each server binds only its subset.
@@ -3651,6 +3822,8 @@ export const rpcMethodSchemas = {
   'system.ping': { input: voidInput, output: systemPingOutputSchema },
   'system.info': { input: voidInput, output: systemInfoOutputSchema },
   'diagnostics.get': { input: voidInput, output: diagnosticsOutputSchema },
+  'storage.usage': { input: voidInput, output: storageUsageOutputSchema },
+  'storage.cleanup': { input: storageCleanupInputSchema, output: storageCleanupOutputSchema },
   'system.shutdown': { input: voidInput, output: systemShutdownOutputSchema },
   // P13 任务 2: served by core on port B for the main process's update gate.
   'update.activeRuns': { input: voidInput, output: updateActiveRunsOutputSchema },
@@ -5044,6 +5217,8 @@ export const APP_METHODS = [
   'system.ping',
   'system.info',
   'diagnostics.get',
+  'storage.usage',
+  'storage.cleanup',
   'settings.get',
   'settings.update',
   'inkcop.health',

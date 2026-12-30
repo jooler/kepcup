@@ -177,6 +177,41 @@ export function widgetPosterDir(paths: AppPaths): string {
   return path.join(paths.home, 'media', 'widget-posters');
 }
 
+/** Root of every bot directory: `{home}/bots/`. */
+export function botsRootDir(paths: AppPaths): string {
+  return path.join(paths.home, 'bots');
+}
+
+/** Root of conversation attachment folders: `{home}/conversations/`. */
+export function conversationsRootDir(paths: AppPaths): string {
+  return path.join(paths.home, 'conversations');
+}
+
+/** Root of project data: `{home}/projects/`. */
+export function projectsRootDir(paths: AppPaths): string {
+  return path.join(paths.home, 'projects');
+}
+
+/** Root of workdir records and checkpoints: `{home}/workdirs/`. */
+export function workdirsRootDir(paths: AppPaths): string {
+  return path.join(paths.home, 'workdirs');
+}
+
+/** Root of sandbox runtime data: `{home}/sandbox/`. */
+export function sandboxRootDir(paths: AppPaths): string {
+  return path.join(paths.home, 'sandbox');
+}
+
+/** Root of external agent state: `{home}/agents/`. */
+export function agentsRootDir(paths: AppPaths): string {
+  return path.join(paths.home, 'agents');
+}
+
+/** Built-in browser data directory (Chromium user data dir): `{home}/browser/`. */
+export function browserDataDir(paths: AppPaths): string {
+  return path.join(paths.home, 'browser');
+}
+
 /** Workspace of one bot in one conversation: `bots/{botId}/workspaces/{conversationId}/`. */
 export function workspacePathFor(paths: AppPaths, botId: string, conversationId: string): string {
   return path.join(paths.home, 'bots', botId, 'workspaces', conversationId);

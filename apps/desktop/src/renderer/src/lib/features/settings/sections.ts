@@ -27,6 +27,7 @@ export type SettingsSectionId =
   | 'team-server'
   | 'environment'
   | 'usage'
+  | 'storage'
   | 'diagnostics'
   | 'about'
   /** 旧深链 id：shell.openSettings 改开扩展中心，不会渲染成设置分区。 */
@@ -69,6 +70,7 @@ const SECTION_FALLBACK_ORDER: ReadonlyArray<
   'team-server',
   'environment',
   'usage',
+  'storage',
   'diagnostics',
   'about',
 ];

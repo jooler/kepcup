@@ -21,7 +21,7 @@ import { segmentForFts } from './text-segment.js';
  * `image_url` data URI（带截图任务每轮请求重复写入整段 base64，单个 150 轮任务 >4 GB），
  * 又把完整模型请求 JSON 永久留在 runs.db，导致 runs.db 涨到 11 GB、启动恢复读取步骤时 OOM。
  *
- * - `run_steps.request`：完整请求载荷写入 `{home}/media/run-steps/requests/...json`，
+ * - `run_steps.request`：完整请求载荷写入 `{home}/media/run-steps/requests/...json.gz`，
  *   DB 行改为 `{ localPayload: { path } }`；旧行内的图片内容块先按内容寻址抽到
  *   `{home}/media/run-steps/<sha256>.<ext>`（重复出现只落一份），块内保留 `localPath`
  *   与体积/类型占位；
