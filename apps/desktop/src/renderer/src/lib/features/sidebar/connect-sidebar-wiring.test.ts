@@ -67,6 +67,22 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(sidebar).toContain("{#if view.conversationType !== 'self'}");
   });
 
+  it('左栏 Connect 真人无头像占位：圆形反色背景（随明暗自动反色），群聊 / 官方 / Bot 保持 bg-muted', () => {
+    const snippet = sidebar.slice(
+      sidebar.indexOf('{#snippet connectAvatar'),
+      sidebar.indexOf('{#snippet connectRow'),
+    );
+    // 真人对端（1:1）与自我会话的 User 图标占位：亮色深底浅图标、暗色浅底深图标。
+    expect(snippet).toContain('bg-foreground text-background');
+    expect(snippet).toContain('rounded-full');
+    // 群聊 / 官方 / 数字员工占位不属于真人好友头像，保持原 bg-muted 样式。
+    expect(snippet).toContain("'bg-muted text-muted-foreground'");
+    expect(snippet).toContain("view.conversationType !== 'group'");
+    expect(snippet).toContain("view.itemKind !== 'official'");
+    expect(snippet).toContain("view.itemKind !== 'bot'");
+    expect(snippet).toContain('<User class="size-5! shrink-0" />');
+  });
+
   it('左栏选中态互斥：Connect 条目与普通条目 / 工作台 / 设置共用同一份 sidebar-selection 判定', () => {
     // 回归：真人条目高亮来自 imOpen + connectIm.selectedConversationId，普通条目高亮来自
     // chat.activeId；各自拼条件会在点真人条目时两个同时高亮。所有选中态必须从统一判定派生。

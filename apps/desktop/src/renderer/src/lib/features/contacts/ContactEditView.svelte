@@ -4,6 +4,7 @@
   import type { ImContact } from '@kepcup/chat-store';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
+  import AvatarEditButton from '$lib/avatars/AvatarEditButton.svelte';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import {
     Dialog,
@@ -14,6 +15,8 @@
   } from '$lib/components/ui/dialog';
   import { connectContacts } from './connect-contacts.svelte';
   import {
+    CONTACT_REMARK_AVATAR_MAX_BYTES,
+    contactAvatarUrl,
     contactDisplayName,
     contactMetaDraftOf,
     formatContactTagsInput,
@@ -62,6 +65,7 @@
     else onSendMessage?.();
   }
   const shownName = $derived(contactDisplayName(contact) || contact.userId);
+  const avatarSrc = $derived(contactAvatarUrl(contact));
   const remarkShown = $derived(contact.remark.trim());
   const realName = $derived(
     remarkShown.length > 0 && contact.displayName.trim().length > 0 ? contact.displayName : null,
@@ -127,6 +131,7 @@
     const ok = await connectContacts.saveMeta(contact.userId, {
       remark: remark.remark,
       tags: parsed.tags,
+      remarkAvatar: contact.remarkAvatar ?? null,
     });
     if (!ok) {
       toast.error(connectContacts.lastError ?? t('contacts.errSaveMetaFailed'));
@@ -135,6 +140,32 @@
     const updated = connectContacts.contactOf(contact.userId);
     if (updated !== null) resetDraftBaseline(updated.remark, updated.tags);
     toast.success(t('contacts.saved'));
+  }
+
+  /**
+   * 裁切确认后立即上传备注头像（与个人资料头像同一套交互）；PUT 是全量替换，
+   * 由 connectContacts.saveRemarkAvatar 用已保存的备注名 / 标签拼齐其余字段，
+   * 不带上未保存的输入框草稿。
+   */
+  async function saveRemarkAvatar(dataUrl: string): Promise<boolean> {
+    if (isSelf || busy) return false;
+    const ok = await connectContacts.saveRemarkAvatar(contact.userId, dataUrl);
+    if (!ok) {
+      toast.error(connectContacts.lastError ?? t('contacts.errSaveMetaFailed'));
+      return false;
+    }
+    toast.success(t('contacts.remarkAvatarSaved'));
+    return true;
+  }
+
+  async function removeRemarkAvatar(): Promise<void> {
+    if (isSelf || busy) return;
+    const ok = await connectContacts.saveRemarkAvatar(contact.userId, null);
+    if (!ok) {
+      toast.error(connectContacts.lastError ?? t('contacts.errSaveMetaFailed'));
+      return;
+    }
+    toast.success(t('contacts.remarkAvatarRemoved'));
   }
 
   async function runConfirm(): Promise<void> {
@@ -240,13 +271,34 @@
   </div>
 
   <div class="flex items-center gap-3 rounded-xl border p-4">
-    <div
-      class="flex size-12 shrink-0 items-center justify-center rounded-full bg-muted text-base font-medium text-muted-foreground"
-      aria-hidden="true"
-      data-testid="contact-edit-avatar"
-    >
-      {initialOfContact(contact.displayName)}
-    </div>
+    {#if isSelf}
+      <div
+        class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-foreground text-base font-medium text-background"
+        aria-hidden="true"
+        data-testid="contact-edit-avatar"
+      >
+        {#if avatarSrc !== null}
+          <img src={avatarSrc} alt="" class="size-full object-cover" draggable="false" />
+        {:else}
+          {initialOfContact(contact.displayName)}
+        {/if}
+      </div>
+    {:else}
+      <AvatarEditButton
+        src={avatarSrc}
+        name={shownName}
+        class="size-12"
+        textClass="text-base"
+        {busy}
+        maxBytes={CONTACT_REMARK_AVATAR_MAX_BYTES}
+        onsaved={(payload) => saveRemarkAvatar(payload.dataUrl)}
+        testId="contact-edit-avatar"
+        pickTestId="contact-edit-avatar-pick"
+        inputTestId="contact-edit-avatar-input"
+        ariaLabel={t('contacts.remarkAvatarChange')}
+        title={t('contacts.remarkAvatarChange')}
+      />
+    {/if}
     <div class="min-w-0 flex-1">
       <p class="flex min-w-0 items-center gap-1.5">
         <span class="truncate text-base font-semibold" data-testid="contact-edit-name"
@@ -297,6 +349,22 @@
     </p>
   {:else}
     <section class="space-y-3 rounded-xl border p-4" data-testid="contact-edit-meta">
+      <div class="flex items-start justify-between gap-2">
+        <p class="text-[11px] text-muted-foreground" data-testid="contact-edit-remark-avatar-hint">
+          {t('contacts.remarkAvatarHint')}
+        </p>
+        {#if contact.remarkAvatar !== null}
+          <button
+            type="button"
+            class="shrink-0 cursor-pointer text-xs text-destructive hover:text-destructive/80 hover:underline disabled:cursor-wait disabled:opacity-60"
+            disabled={busy}
+            onclick={() => void removeRemarkAvatar()}
+            data-testid="contact-edit-remark-avatar-remove"
+          >
+            {t('contacts.remarkAvatarRemove')}
+          </button>
+        {/if}
+      </div>
       <label class="block space-y-1">
         <span class="text-xs text-muted-foreground">{t('contacts.remarkLabel')}</span>
         <input

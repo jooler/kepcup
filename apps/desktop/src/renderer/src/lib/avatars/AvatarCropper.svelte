@@ -7,22 +7,26 @@
    */
   import { ZoomIn, ZoomOut } from '@lucide/svelte';
   import type { BotAvatarMask } from '@kepcup/shared';
+  import { toast } from 'svelte-sonner';
   import { avatarMaskClass } from './presets';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import * as Dialog from '$lib/components/ui/dialog';
   import {
     canvasToAvatarPayload,
+    canvasToCompressedAvatarPayload,
     isSvgImage,
     loadImageFromFile,
     rasterizeSvgImage,
     revokeLoadedImage,
+    type AvatarPayload,
   } from './upload-image';
 
   let {
     file,
     mask = null,
     busy = false,
+    maxBytes = null,
     onconfirm,
     oncancel,
   }: {
@@ -30,7 +34,9 @@
     /** Bot 头像的遮罩形状：右下预览小窗跟随（缺省 / null = 圆形）。 */
     mask?: BotAvatarMask | null;
     busy?: boolean;
-    onconfirm: (payload: { mime: 'image/png'; bytesBase64: string }) => void;
+    /** 设置后把裁切结果压到不超过该字节数（备注头像 128 KiB 上限）；缺省仍输出 PNG。 */
+    maxBytes?: number | null;
+    onconfirm: (payload: AvatarPayload) => void;
     oncancel: () => void;
   } = $props();
 
@@ -47,6 +53,8 @@
   let ox = $state(0);
   let oy = $state(0);
   let dragging = $state(false);
+  /** 压缩 / 编码进行中：本地拦截重复确认，防止压缩尚未回调时连点触发多次上传。 */
+  let confirming = $state(false);
   let lastX = 0;
   let lastY = 0;
 
@@ -149,6 +157,7 @@
   }
 
   async function confirm(): Promise<void> {
+    if (confirming || busy) return;
     if (!image || !cropSource || !sourceSize || !dims) return;
     const sw = VIEW / dims.s;
     const sx = (dims.dw - VIEW) / 2 / dims.s - ox / dims.s;
@@ -162,14 +171,25 @@
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(cropSource, clampedSx, clampedSy, sw, sw, 0, 0, VIEW, VIEW);
-    onconfirm(await canvasToAvatarPayload(canvas));
+    confirming = true;
+    try {
+      const payload =
+        maxBytes === null
+          ? await canvasToAvatarPayload(canvas)
+          : await canvasToCompressedAvatarPayload(canvas, maxBytes, { maxSide: VIEW });
+      onconfirm(payload);
+    } catch {
+      toast.error(t('avatars.crop.encodeFailed'));
+    } finally {
+      confirming = false;
+    }
   }
 </script>
 
 <Dialog.Root
   open
   onOpenChange={(open) => {
-    if (!open && !busy) oncancel();
+    if (!open && !busy && !confirming) oncancel();
   }}
 >
   <Dialog.Content class="sm:max-w-sm" data-testid="avatar-cropper">
@@ -272,18 +292,18 @@
     <Dialog.Footer>
       <Button
         variant="outline"
-        disabled={busy}
+        disabled={busy || confirming}
         onclick={oncancel}
         data-testid="avatar-cropper-cancel"
       >
         {t('common.cancel')}
       </Button>
       <Button
-        disabled={!image || busy}
+        disabled={!image || busy || confirming}
         onclick={() => void confirm()}
         data-testid="avatar-cropper-confirm"
       >
-        {busy ? t('avatars.crop.saving') : t('avatars.crop.confirm')}
+        {busy || confirming ? t('avatars.crop.saving') : t('avatars.crop.confirm')}
       </Button>
     </Dialog.Footer>
   </Dialog.Content>

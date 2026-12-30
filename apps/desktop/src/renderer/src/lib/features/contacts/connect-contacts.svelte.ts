@@ -7,6 +7,7 @@ import {
   type PlatformChatApi,
 } from '$lib/features/connect-im/platform-chat';
 import { registerConnectAccountReset } from '$lib/features/connect-im/connect-account-reset';
+import { isValidRemarkAvatarDataUrl } from './contact-edit';
 
 /**
  * 通讯录「真人联系人」tab 的状态与动作（Connect 真人 IM 通讯录，服务端
@@ -34,6 +35,11 @@ export interface ConnectContactsDeps {
 export interface ContactMetaPatch {
   remark: string;
   tags: string[];
+  /**
+   * 备注头像 data URL；`null` 表示清除。省略时保留服务端当前值（PUT 是全量替换，
+   * 省略字段会被服务端当成清除，这里在状态下层兜底避免只改备注名时误清头像）。
+   */
+  remarkAvatar?: string | null;
 }
 
 function normalizeContact(raw: ImContact): ImContact {
@@ -45,15 +51,20 @@ function normalizeContact(raw: ImContact): ImContact {
       if (trimmed.length > 0 && !tags.includes(trimmed)) tags.push(trimmed);
     }
   }
+  const isSelf = raw.isSelf === true;
   return {
     ...raw,
     // 服务端字段缺失 / 非字符串时兜底成空串（视图多处 trim / Array.from，不能是 undefined）。
     displayName: typeof raw.displayName === 'string' ? raw.displayName : '',
     avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : null,
     remark: typeof raw.remark === 'string' ? raw.remark : '',
+    remarkAvatar:
+      !isSelf && typeof raw.remarkAvatar === 'string' && raw.remarkAvatar.length > 0
+        ? raw.remarkAvatar
+        : null,
     tags,
     blocked: raw.blocked === true,
-    isSelf: raw.isSelf === true,
+    isSelf,
   };
 }
 
@@ -226,11 +237,19 @@ export class ConnectContactsState {
     }
   }
 
-  /** 保存联系人备注与标签（PUT 全量替换）。成功返回 true 并原地更新列表项。 */
+  /** 保存联系人备注、备注头像与标签（PUT 全量替换）。成功返回 true 并原地更新列表项。 */
   async saveMeta(userId: string, patch: ContactMetaPatch): Promise<boolean> {
     const api = this.#deps.api();
     if (api === null || typeof api.updateImContactMeta !== 'function') return false;
     if (!this.canAct(userId)) return false;
+    const remarkAvatar =
+      patch.remarkAvatar === undefined
+        ? (this.contactOf(userId)?.remarkAvatar ?? null)
+        : patch.remarkAvatar;
+    if (remarkAvatar !== null && !isValidRemarkAvatarDataUrl(remarkAvatar)) {
+      this.lastError = t('contacts.errRemarkAvatarInvalid');
+      return false;
+    }
     const epoch = this.#epoch;
     this.#setPending(userId, 'meta');
     this.lastError = null;
@@ -238,6 +257,7 @@ export class ConnectContactsState {
       const updated = await api.updateImContactMeta({
         userId,
         remark: patch.remark,
+        remarkAvatar,
         tags: patch.tags,
       });
       if (epoch !== this.#epoch) return false;
@@ -253,7 +273,22 @@ export class ConnectContactsState {
     }
   }
 
-  /** 删除联系人（服务端软删：清备注 / 标签 / 拉黑并从通讯录移除；1:1 会话保留）。 */
+  /**
+   * 只更新备注头像（保存后立即调用）：PUT 是全量替换，用服务端已保存的备注名与标签
+   * 拼齐其余字段，不带上用户尚未点保存的草稿，避免改头像顺带提交半成品文字。
+   * `remarkAvatar` 传 null 表示清除备注头像（回落对方公开头像）。
+   */
+  async saveRemarkAvatar(userId: string, remarkAvatar: string | null): Promise<boolean> {
+    const current = this.contactOf(userId);
+    if (current === null) return false;
+    return this.saveMeta(userId, {
+      remark: current.remark,
+      tags: [...current.tags],
+      remarkAvatar,
+    });
+  }
+
+  /** 删除联系人（服务端软删：清备注 / 备注头像 / 标签 / 拉黑并从通讯录移除；1:1 会话保留）。 */
   async deleteContact(userId: string): Promise<boolean> {
     const api = this.#deps.api();
     if (api === null || typeof api.deleteImContact !== 'function') return false;

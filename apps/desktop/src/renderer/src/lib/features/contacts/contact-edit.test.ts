@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CONTACT_REMARK_AVATAR_MAX_BYTES,
+  contactAvatarUrl,
   contactDisplayName,
   contactMetaDraftOf,
   formatContactTagsInput,
+  isValidRemarkAvatarDataUrl,
   normalizeContactRemarkInput,
   parseContactRemarkInput,
   parseContactTagsInput,
+  remarkAvatarBase64DecodedBytes,
   resolveContactTagsDraft,
 } from './contact-edit';
 
@@ -39,6 +43,7 @@ describe('contact-edit：备注名 / 标签输入处理', () => {
       displayName: '我自己',
       avatarUrl: null,
       remark: 'x',
+      remarkAvatar: null,
       tags: ['t'],
       blocked: false,
       isSelf: true,
@@ -66,6 +71,40 @@ describe('contact-edit：备注名 / 标签输入处理', () => {
     expect(parseContactRemarkInput('😀'.repeat(65)).error).toBe('tooLong');
     // trim 后再计数。
     expect(parseContactRemarkInput(`  ${'张'.repeat(64)}  `).error).toBeNull();
+  });
+
+  it('备注头像：严格 base64 与 128 KiB 上限校验', () => {
+    expect(isValidRemarkAvatarDataUrl('data:image/png;base64,YQ==')).toBe(true);
+    expect(isValidRemarkAvatarDataUrl('data:image/jpeg;base64,YWI=')).toBe(true);
+    expect(isValidRemarkAvatarDataUrl('data:image/webp;base64,YWJj')).toBe(true);
+    // 前缀 / 字符 / 长度 / 非规范填充都拒绝（与服务端 Strict base64 同口径）。
+    expect(isValidRemarkAvatarDataUrl('data:image/gif;base64,YQ==')).toBe(false);
+    expect(isValidRemarkAvatarDataUrl('data:image/png;base64,YQ=')).toBe(false);
+    expect(isValidRemarkAvatarDataUrl('data:image/png;base64,not-base64!')).toBe(false);
+    expect(isValidRemarkAvatarDataUrl('data:image/png;base64,YR==')).toBe(false);
+    expect(isValidRemarkAvatarDataUrl('data:image/png;base64,')).toBe(false);
+    expect(isValidRemarkAvatarDataUrl(null)).toBe(false);
+    // 128 KiB 边界：恰好上限通过，多 1 字节拒绝。
+    const maxPayload = `${'A'.repeat(174760 + 3)}=`;
+    expect(remarkAvatarBase64DecodedBytes(maxPayload)).toBe(CONTACT_REMARK_AVATAR_MAX_BYTES);
+    expect(isValidRemarkAvatarDataUrl(`data:image/png;base64,${maxPayload}`)).toBe(true);
+    const tooLarge = 'A'.repeat(174764);
+    expect(remarkAvatarBase64DecodedBytes(tooLarge)).toBe(CONTACT_REMARK_AVATAR_MAX_BYTES + 1);
+    expect(isValidRemarkAvatarDataUrl(`data:image/png;base64,${tooLarge}`)).toBe(false);
+  });
+
+  it('头像显示值：备注头像（仅自己可见）优先，其次公开头像，再回落兜底；自己条目忽略备注头像', () => {
+    const remark = 'data:image/png;base64,YQ==';
+    const pub = 'https://example.test/a.png';
+    expect(contactAvatarUrl({ avatarUrl: pub, remarkAvatar: remark, isSelf: false })).toBe(remark);
+    expect(contactAvatarUrl({ avatarUrl: pub, remarkAvatar: null, isSelf: false })).toBe(pub);
+    expect(contactAvatarUrl({ avatarUrl: null, remarkAvatar: null, isSelf: false })).toBeNull();
+    expect(
+      contactAvatarUrl({ avatarUrl: null, remarkAvatar: null, isSelf: false }, 'blob:fallback'),
+    ).toBe('blob:fallback');
+    // 自己条目不受备注头像影响（服务端也恒为 null，双保险）。
+    expect(contactAvatarUrl({ avatarUrl: pub, remarkAvatar: remark, isSelf: true })).toBe(pub);
+    expect(contactAvatarUrl({ avatarUrl: '  ', remarkAvatar: '  ', isSelf: false }, 'x')).toBe('x');
   });
 
   it('标签草稿未改动时保留服务端原标签（含逗号的标签不被拆分）；改动后才重新拆分', () => {

@@ -59,6 +59,13 @@ export function rasterizeSvgImage(
   return canvas;
 }
 
+export type AvatarImageMime = 'image/png' | 'image/jpeg' | 'image/webp';
+
+export interface AvatarPayload {
+  mime: AvatarImageMime;
+  bytesBase64: string;
+}
+
 /**
  * 裁切结果（canvas 已按方形画好）→ 头像上传载荷：统一缩到 ≤256×256 再编码 PNG，
  * 控制 RPC 体积与落盘大小（core 侧另有 3 MB 上限兜底）。
@@ -78,4 +85,120 @@ export async function canvasToAvatarPayload(
   if (!blob) throw new Error('png encode failed');
   const bytes = new Uint8Array(await blob.arrayBuffer());
   return { mime: 'image/png', bytesBase64: await bytesToBase64(bytes) };
+}
+
+export interface AvatarCompressionAttempt {
+  mime: AvatarImageMime;
+  /** 编码质量（0–1；PNG 忽略质量）。 */
+  quality: number;
+  /** 输出正方形边长（像素）。 */
+  side: number;
+}
+
+/** 备注头像裁剪后的最大边长（与个人头像裁切同口径）。 */
+export const AVATAR_CROP_MAX_SIDE = 256;
+/** 压缩迭代的最小边长：再小也放不进上限时视为失败（正常 64px 一定放得下）。 */
+export const AVATAR_CROP_MIN_SIDE = 64;
+
+/**
+ * 压缩尝试序列：先无损 PNG（纯色 / 图标体积最小），超限后按体积迭代——
+ * 先在同一尺寸逐级降 WebP / JPEG 质量，再缩小边长重复；JPEG 不带透明，
+ * 编码时铺白底。导出供单测验证顺序与边界。
+ */
+export function avatarCompressionAttempts(
+  maxSide = AVATAR_CROP_MAX_SIDE,
+): AvatarCompressionAttempt[] {
+  const cap = Math.max(AVATAR_CROP_MIN_SIDE, Math.min(AVATAR_CROP_MAX_SIDE, Math.round(maxSide)));
+  const sides: number[] = [];
+  let side = cap;
+  while (side > AVATAR_CROP_MIN_SIDE) {
+    sides.push(side);
+    side = Math.floor(side * 0.8);
+  }
+  if (sides[sides.length - 1] !== AVATAR_CROP_MIN_SIDE) sides.push(AVATAR_CROP_MIN_SIDE);
+  const attempts: AvatarCompressionAttempt[] = [];
+  for (let index = 0; index < sides.length; index += 1) {
+    const current = sides[index]!;
+    if (index === 0) attempts.push({ mime: 'image/png', quality: 1, side: current });
+    for (const quality of [0.9, 0.72, 0.55, 0.4]) {
+      attempts.push({ mime: 'image/webp', quality, side: current });
+    }
+    for (const quality of [0.82, 0.62, 0.42, 0.3]) {
+      attempts.push({ mime: 'image/jpeg', quality, side: current });
+    }
+  }
+  return attempts;
+}
+
+function drawSquare(
+  source: HTMLCanvasElement,
+  side: number,
+  background: string | null,
+): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = side;
+  canvas.height = side;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('canvas 2d unavailable');
+  if (background !== null) {
+    ctx.fillStyle = background;
+    ctx.fillRect(0, 0, side, side);
+  }
+  // 源画布默认是裁好的正方形；万一不是，按 cover 取中心正方形。
+  const sourceSide = Math.min(source.width, source.height);
+  const sx = (source.width - sourceSide) / 2;
+  const sy = (source.height - sourceSide) / 2;
+  ctx.drawImage(source, sx, sy, sourceSide, sourceSide, 0, 0, side, side);
+  return canvas;
+}
+
+async function encodeCanvasBlob(
+  canvas: HTMLCanvasElement,
+  mime: AvatarImageMime,
+  quality: number,
+): Promise<Blob | null> {
+  return new Promise<Blob | null>((resolve) => {
+    canvas.toBlob(resolve, mime, quality >= 1 ? undefined : quality);
+  });
+}
+
+/**
+ * 裁切结果 → 体积受控的头像载荷：按 {@link avatarCompressionAttempts} 依次编码，
+ * 取第一个字节数（解码后）不超过 `maxBytes` 的结果；全部超限则抛错。
+ * 浏览器不支持 WebP 编码时会回落成 PNG，按实际 `blob.type` 输出对应 mime。
+ */
+export async function canvasToCompressedAvatarPayload(
+  source: HTMLCanvasElement,
+  maxBytes: number,
+  options: { maxSide?: number } = {},
+): Promise<AvatarPayload> {
+  if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
+    throw new Error('invalid avatar size limit');
+  }
+  const attempts = avatarCompressionAttempts(options.maxSide ?? AVATAR_CROP_MAX_SIDE);
+  let lastSize = -1;
+  const cache = new Map<string, HTMLCanvasElement>();
+  for (const attempt of attempts) {
+    const background = attempt.mime === 'image/jpeg' ? '#ffffff' : null;
+    const cacheKey = `${attempt.side}:${background ?? 'alpha'}`;
+    let canvas = cache.get(cacheKey);
+    if (canvas === undefined) {
+      canvas = drawSquare(source, attempt.side, background);
+      cache.set(cacheKey, canvas);
+    }
+    const blob = await encodeCanvasBlob(canvas, attempt.mime, attempt.quality);
+    if (blob === null) continue;
+    lastSize = blob.size;
+    if (blob.size > maxBytes) continue;
+    const actualMime = (blob.type || attempt.mime) as AvatarImageMime;
+    if (actualMime !== 'image/png' && actualMime !== 'image/jpeg' && actualMime !== 'image/webp') {
+      continue;
+    }
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) continue;
+    return { mime: actualMime, bytesBase64: await bytesToBase64(bytes) };
+  }
+  throw new Error(
+    `avatar exceeds size limit (${maxBytes} bytes; smallest attempt was ${lastSize} bytes)`,
+  );
 }

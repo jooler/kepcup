@@ -80,6 +80,7 @@
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { connectFriendRequests } from '$lib/features/contacts/connect-friend-requests.svelte';
+  import { connectContacts } from '$lib/features/contacts/connect-contacts.svelte';
   import { permissions } from '$lib/stores/permissions.svelte';
   import { onboarding } from '$lib/stores/onboarding.svelte';
   import { createBotConversational, createTeamBotConversational } from '$lib/features/bot-setup';
@@ -760,6 +761,7 @@
       connectIm.account?.displayName ?? null,
       connectIm.account?.avatarUrl ?? null,
       connectViewingId,
+      connectContacts.contacts,
     );
   });
   // 把 Connect 会话的最小元数据同步进 main.db 映射表（同签名去重；在途写入串行）。
@@ -1637,6 +1639,8 @@
      icon 占位（与数字员工无头像时的图标占位一致），不用首字母占位。自我会话条目同样走这里
      （有自己头像显示头像，无头像时由下面的 User 图标占位）。 -->
 {#snippet connectAvatar(view: ConnectSidebarView)}
+  {@const realPerson =
+    view.conversationType !== 'group' && view.itemKind !== 'official' && view.itemKind !== 'bot'}
   {#if view.avatarUrl !== null && view.avatarUrl.trim() !== ''}
     <span
       class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted"
@@ -1645,8 +1649,13 @@
       <img src={view.avatarUrl} alt="" class="size-full object-cover" draggable="false" />
     </span>
   {:else}
+    <!-- 真人（1:1 好友 / 自我会话）无头像占位：圆形反色背景（亮色深底浅图标、
+         暗色浅底深图标），随明暗主题自动切换，避免 bg-muted 融进背景不显眼。
+         群聊 / 官方 / 数字员工占位保持原 bg-muted 样式（不属于真人好友头像）。 -->
     <span
-      class="flex size-12 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground"
+      class="flex size-12 shrink-0 items-center justify-center rounded-full {realPerson
+        ? 'bg-foreground text-background'
+        : 'bg-muted text-muted-foreground'}"
       aria-hidden="true"
     >
       {#if view.conversationType === 'group'}

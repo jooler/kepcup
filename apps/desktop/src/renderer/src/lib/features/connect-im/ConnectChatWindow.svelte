@@ -10,6 +10,7 @@
   import { SensorDisabledError } from '$lib/sensors/types';
   import MemberAvatar from '../team/MemberAvatar.svelte';
   import { connectContacts } from '../contacts/connect-contacts.svelte';
+  import { contactAvatarUrl } from '../contacts/contact-edit';
   import { connectIm } from './connect-im.svelte';
   import ConnectAddMembersDialog from './ConnectAddMembersDialog.svelte';
   import ConnectGroupPanel from './ConnectGroupPanel.svelte';
@@ -104,7 +105,8 @@
   const pillAvatar = $derived(
     conversation?.type === 'self'
       ? (selfMember?.avatarUrl ?? connectIm.account?.avatarUrl ?? null)
-      : (pillContact?.avatarUrl ?? directPeer?.avatarUrl ?? null),
+      : // 1:1 对端：备注头像（仅自己可见）优先，其次公开头像 / 会话成员快照（统一回落口径）。
+        contactAvatarUrl(pillContact, directPeer?.avatarUrl ?? null),
   );
   const panelCollapsed = $derived(shell.rightPanelCollapsed);
 

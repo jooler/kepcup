@@ -984,7 +984,7 @@
           </span>
         {:else}
           <span
-            class="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground"
+            class="flex size-10 shrink-0 items-center justify-center rounded-full bg-foreground text-background"
           >
             <UserRound class="size-5" aria-hidden="true" />
           </span>

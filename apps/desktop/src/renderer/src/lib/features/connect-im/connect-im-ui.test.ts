@@ -369,12 +369,13 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(messageItem.indexOf('<MemberAvatar')).toBeLessThan(
       messageItem.indexOf('{#if showSender && !own && !merge.above}'),
     );
-    expect(messageItem).toContain("import { connectContacts } from '../contacts/connect-contacts.svelte'");
+    expect(messageItem).toContain(
+      "import { connectContacts } from '../contacts/connect-contacts.svelte'",
+    );
     expect(messageItem).toContain('connectContacts.contactOf(message.senderUserId)');
     expect(messageItem).toContain('connectIm.account?.avatarUrl');
     expect(messageItem).toContain('selfMember?.avatarUrl');
-    expect(messageItem).toContain('peerContact?.avatarUrl');
-    expect(messageItem).toContain('senderMember?.avatarUrl');
+    expect(messageItem).toContain('contactAvatarUrl(peerContact, senderMember?.avatarUrl ?? null)');
     // 群聊发送者名仍只在对方消息上方显示（showSender && !own，连排后续条不重复）。
     expect(messageItem).toContain('{#if showSender && !own && !merge.above}');
     // 连排（merge.above）不重复渲染头像，给等宽占位与首条对齐（与 ChatMessageRow 一致）。
@@ -394,6 +395,7 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(chatWindow).toContain('aria-expanded={!panelCollapsed}');
     expect(chatWindow).toContain('showContactPill');
     expect(chatWindow).toContain('pillContact');
+    expect(chatWindow).toContain('contactAvatarUrl(pillContact, directPeer?.avatarUrl ?? null)');
     expect(chatWindow).toContain('connectContacts.contactOf(');
     expect(chatWindow).toContain('MemberAvatar');
     // 群聊 / 官方 / 无会话仍显示标题文字（不变更原有群聊入口）。
@@ -448,11 +450,25 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(contactPanel).toContain('data-testid="connect-contact-tags-input"');
     expect(contactPanel).toContain('data-testid="connect-contact-save"');
     expect(contactPanel).toContain('data-testid="connect-contact-self-profile"');
+    // 备注头像（remarkAvatar）：展示优先于公开头像；点头像复用公用 AvatarEditButton（裁切 + 128 KiB 压缩），
+    // 保存走 saveRemarkAvatar（PUT 全量替换带 remarkAvatar），可移除（传 null）。
+    expect(contactPanel).toContain(
+      "import AvatarEditButton from '$lib/avatars/AvatarEditButton.svelte'",
+    );
+    expect(contactPanel).toContain('<AvatarEditButton');
+    expect(contactPanel).not.toContain('AvatarCropper');
+    expect(contactPanel).toContain('contactAvatarUrl(contact, peer?.avatarUrl ?? null)');
+    expect(contactPanel).toContain('maxBytes={CONTACT_REMARK_AVATAR_MAX_BYTES}');
+    expect(contactPanel).toContain('connectContacts.saveRemarkAvatar(id, dataUrl)');
+    expect(contactPanel).toContain('connectContacts.saveRemarkAvatar(id, null)');
+    expect(contactPanel).toContain('remarkAvatar: contact?.remarkAvatar ?? null');
+    expect(contactPanel).toContain('data-testid="connect-contact-remark-avatar-remove"');
+    expect(contactPanel).toContain("t('contacts.remarkAvatarHint')");
     // 边界态：未登录显示提示 + 去设置入口；canAct 不成立时不弹残留 lastError。
     expect(contactPanel).toContain('data-testid="connect-contact-unauthenticated"');
     expect(contactPanel).toContain("connectContacts.status === 'unauthenticated'");
     expect(contactPanel).toContain('connectContacts.canAct(id)');
-    expect(contactPanel).toContain('shell.openSettings(\'profile\')');
+    expect(contactPanel).toContain("shell.openSettings('profile')");
     // 不直连 Connect API（全部走 chat-store IPC / connectContacts）。
     expect(contactPanel).not.toMatch(/fetch\(/);
     expect(rightPanel).not.toMatch(/fetch\(/);

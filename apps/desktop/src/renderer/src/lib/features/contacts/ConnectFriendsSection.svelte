@@ -130,7 +130,7 @@
             data-testid={`connect-friend-request-${request.id}`}
           >
             <span
-              class="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground"
+              class="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-medium text-background"
               aria-hidden="true">{initialOf(request.requester.displayName)}</span
             >
             <div class="min-w-0 flex-1">
@@ -180,7 +180,7 @@
             data-testid={`connect-friend-request-sent-${request.id}`}
           >
             <span
-              class="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground"
+              class="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-medium text-background"
               aria-hidden="true">{initialOf(request.addressee.displayName)}</span
             >
             <div class="min-w-0 flex-1">
@@ -277,7 +277,7 @@
               {@const alreadySent = sentTargetIds.has(user.userId)}
               <li class="flex items-center gap-3 rounded-lg border p-2">
                 <span
-                  class="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground"
+                  class="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-medium text-background"
                   aria-hidden="true">{initialOf(user.displayName)}</span
                 >
                 <div class="min-w-0 flex-1">

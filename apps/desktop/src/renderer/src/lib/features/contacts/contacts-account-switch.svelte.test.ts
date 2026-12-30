@@ -115,6 +115,7 @@ function contact(
     displayName,
     avatarUrl: null,
     remark: '',
+    remarkAvatar: null,
     tags: [],
     blocked: false,
     isSelf: false,

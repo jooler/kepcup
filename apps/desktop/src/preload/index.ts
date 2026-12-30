@@ -395,6 +395,7 @@ const api = {
       updateImContactMeta: (input: {
         userId: string;
         remark?: string;
+        remarkAvatar?: string | null;
         tags?: string[];
       }): Promise<unknown> => ipcRenderer.invoke('platform:chat:updateImContactMeta', input),
       clearImContactMeta: (input: { userId: string }): Promise<{ ok: true }> =>

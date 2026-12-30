@@ -10,6 +10,7 @@ function contact(overrides: Partial<ImContact> = {}): ImContact {
     displayName: '张三',
     avatarUrl: null,
     remark: '',
+    remarkAvatar: null,
     tags: [],
     blocked: false,
     isSelf: false,
@@ -43,8 +44,18 @@ function makeApi(overrides: Partial<Record<string, unknown>> = {}): PlatformChat
   return {
     listImContacts: vi.fn(async () => ({ items: [SELF, contact()], pendingRequestCount: 0 })),
     updateImContactMeta: vi.fn(
-      async (input: { userId: string; remark?: string; tags?: string[] }) =>
-        contact({ userId: input.userId, remark: input.remark ?? '', tags: input.tags ?? [] }),
+      async (input: {
+        userId: string;
+        remark?: string;
+        remarkAvatar?: string | null;
+        tags?: string[];
+      }) =>
+        contact({
+          userId: input.userId,
+          remark: input.remark ?? '',
+          remarkAvatar: input.remarkAvatar ?? null,
+          tags: input.tags ?? [],
+        }),
     ),
     deleteImContact: vi.fn(async () => ({ ok: true as const })),
     blockImContact: vi.fn(async (input: { userId: string }) =>
@@ -132,6 +143,7 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     expect(api.updateImContactMeta).toHaveBeenCalledWith({
       userId: 'u-peer',
       remark: '老张',
+      remarkAvatar: null,
       tags: ['同事'],
     });
     expect(state.contactOf('u-peer')?.remark).toBe('老张');
@@ -148,6 +160,95 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     expect(failed).toBe(false);
     expect(state2.lastError).toBeTruthy();
     expect(state2.contactOf('u-peer')?.remark).toBe('');
+  });
+
+  it('备注头像：saveMeta 透传 remarkAvatar；省略时保留已存值；非法 data URL 本地拦下', async () => {
+    const avatar = 'data:image/png;base64,YQ==';
+    const api = makeApi();
+    const state = new ConnectContactsState(makeDeps(api));
+    await state.load();
+
+    const ok = await state.saveMeta('u-peer', {
+      remark: '老张',
+      tags: [],
+      remarkAvatar: avatar,
+    });
+    expect(ok).toBe(true);
+    expect(api.updateImContactMeta).toHaveBeenLastCalledWith({
+      userId: 'u-peer',
+      remark: '老张',
+      remarkAvatar: avatar,
+      tags: [],
+    });
+    expect(state.contactOf('u-peer')?.remarkAvatar).toBe(avatar);
+
+    // 只改备注名（未传 remarkAvatar）时保留已有备注头像，不被 PUT 全量替换误清。
+    expect(await state.saveMeta('u-peer', { remark: '新名', tags: [] })).toBe(true);
+    expect(api.updateImContactMeta).toHaveBeenLastCalledWith({
+      userId: 'u-peer',
+      remark: '新名',
+      remarkAvatar: avatar,
+      tags: [],
+    });
+
+    // 非法格式 / 非规范 base64：不发光请求，直接报错。
+    const updateMeta = vi.mocked(api.updateImContactMeta!);
+    const calls = updateMeta.mock.calls.length;
+    expect(
+      await state.saveMeta('u-peer', {
+        remark: 'x',
+        tags: [],
+        remarkAvatar: 'data:image/png;base64,not-base64!',
+      }),
+    ).toBe(false);
+    expect(updateMeta.mock.calls.length).toBe(calls);
+    expect(state.lastError).toBeTruthy();
+    expect(state.isPending('u-peer')).toBe(false);
+  });
+
+  it('saveRemarkAvatar：用已保存的备注名与标签拼齐 PUT，可传 null 清除', async () => {
+    const avatar = 'data:image/png;base64,YQ==';
+    const api = makeApi();
+    const state = new ConnectContactsState(makeDeps(api));
+    await state.load();
+    expect(await state.saveMeta('u-peer', { remark: '老张', tags: ['同事'] })).toBe(true);
+
+    expect(await state.saveRemarkAvatar('u-peer', avatar)).toBe(true);
+    expect(api.updateImContactMeta).toHaveBeenLastCalledWith({
+      userId: 'u-peer',
+      remark: '老张',
+      remarkAvatar: avatar,
+      tags: ['同事'],
+    });
+    expect(state.contactOf('u-peer')?.remarkAvatar).toBe(avatar);
+
+    expect(await state.saveRemarkAvatar('u-peer', null)).toBe(true);
+    expect(api.updateImContactMeta).toHaveBeenLastCalledWith({
+      userId: 'u-peer',
+      remark: '老张',
+      remarkAvatar: null,
+      tags: ['同事'],
+    });
+    expect(state.contactOf('u-peer')?.remarkAvatar).toBeNull();
+    // 不在通讯录 → false。
+    expect(await state.saveRemarkAvatar('u-missing', avatar)).toBe(false);
+  });
+
+  it('备注头像：isSelf 条目即使服务端带了 remarkAvatar 也被忽略', async () => {
+    const avatar = 'data:image/png;base64,YQ==';
+    const api = makeApi({
+      listImContacts: vi.fn(async () => ({
+        items: [
+          contact({ userId: 'u-me', isSelf: true, remarkAvatar: avatar, updatedAt: null }),
+          contact({ userId: 'u-peer', remarkAvatar: avatar }),
+        ],
+        pendingRequestCount: 0,
+      })),
+    });
+    const state = new ConnectContactsState(makeDeps(api));
+    await state.load();
+    expect(state.contactOf('u-me')?.remarkAvatar).toBeNull();
+    expect(state.contactOf('u-peer')?.remarkAvatar).toBe(avatar);
   });
 
   it('删除联系人：成功后从列表移除（含自己之外的条目）；失败保留并给错误', async () => {
@@ -424,6 +525,7 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
             userId: 'u-raw',
             avatarUrl: null,
             remark: '老张',
+            remarkAvatar: null,
             tags: [' 同事 ', '同事', '', 42 as unknown as string, '设计'],
             blocked: false,
             isSelf: false,

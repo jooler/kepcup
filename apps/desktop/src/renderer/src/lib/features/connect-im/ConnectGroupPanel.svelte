@@ -196,7 +196,7 @@
           >
             <div class="flex items-center gap-2">
               <span
-                class="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-medium text-muted-foreground"
+                class="flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-[11px] font-medium text-background"
                 aria-hidden="true"
               >
                 {memberName(member).slice(0, 1).toUpperCase()}

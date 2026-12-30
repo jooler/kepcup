@@ -29,6 +29,7 @@ function contact(overrides: Partial<ImContact> = {}): ImContact {
     displayName: '用户',
     avatarUrl: null,
     remark: '',
+    remarkAvatar: null,
     tags: [],
     blocked: false,
     isSelf: false,

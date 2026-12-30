@@ -7,8 +7,14 @@
  * 与 `sidebar-sections.svelte.ts`。
  */
 import type { SidebarConnectItemKind } from '@kepcup/shared';
-import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
+import type {
+  ConversationRecord,
+  ImContact,
+  MemberRecord,
+  MessageRecord,
+} from '@kepcup/chat-store';
 import { conversationTitle, messageSummary } from '../connect-im/connect-im-format';
+import { contactAvatarUrl } from '../contacts/contact-edit';
 import {
   UNASSIGNED_SECTION_ID,
   conversationActivityOf,
@@ -174,6 +180,7 @@ export function buildConnectSidebarViews(
   selfDisplayName: string | null = null,
   selfAvatarUrl: string | null = null,
   viewingConversationId: string | null = null,
+  contacts: readonly ImContact[] = [],
 ): ConnectSidebarView[] {
   const normalized = normalizeSidebarSections(state);
   const stored = new Map(
@@ -213,7 +220,12 @@ export function buildConnectSidebarViews(
       const peer =
         memberList.find((member) => member.userId !== selfUserId && member.status === 'active') ??
         memberList.find((member) => member.userId !== selfUserId);
-      avatarUrl = peer?.avatarUrl ?? null;
+      // 对端：备注头像（仅当前用户可见）优先，其次公开头像（联系人或会话成员快照）。
+      const contact =
+        peer === undefined
+          ? undefined
+          : contacts.find((item) => item.userId === peer.userId && !item.isSelf);
+      avatarUrl = contactAvatarUrl(contact, peer?.avatarUrl ?? null);
     }
     views.push({
       id: conversation.conversationId,

@@ -9,6 +9,7 @@
   import MessageTextBubble from '../chats/MessageTextBubble.svelte';
   import { composerTextToMarkdown } from '../chats/user-markdown';
   import { connectContacts } from '../contacts/connect-contacts.svelte';
+  import { contactAvatarUrl } from '../contacts/contact-edit';
   import { connectIm } from './connect-im.svelte';
   import ConnectAttachment from './ConnectAttachment.svelte';
   import ConnectVoiceMessage from './ConnectVoiceMessage.svelte';
@@ -70,15 +71,14 @@
   );
   const avatarName = $derived(
     own
-      ? (connectIm.account?.displayName ||
-        selfMember?.displayName ||
-        t('connectIm.selfLabel'))
+      ? connectIm.account?.displayName || selfMember?.displayName || t('connectIm.selfLabel')
       : senderName,
   );
   const avatarUrl = $derived(
     own
       ? (connectIm.account?.avatarUrl ?? selfMember?.avatarUrl ?? null)
-      : (peerContact?.avatarUrl ?? senderMember?.avatarUrl ?? null),
+      : // 对方：备注头像（仅当前用户可见）优先，其次公开头像 / 会话成员快照（统一回落口径）。
+        contactAvatarUrl(peerContact, senderMember?.avatarUrl ?? null),
   );
   /** 元数据行（已移除时间）：发送中 / 失败重试 / 已读 / 撤回都只属于己方消息。 */
   const hasMeta = $derived(

@@ -26,6 +26,7 @@
   } from '$lib/features/team/self-profile';
   import { avatarImages } from '$lib/avatars/avatar-images.svelte';
   import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
+  import type { AvatarPayload } from '$lib/avatars/upload-image';
   import ConnectAccountPanel from '$lib/features/settings/ConnectAccountPanel.svelte';
   import { getConnectAccountApi } from '$lib/features/connect-account/platform-connect-account';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
@@ -315,7 +316,7 @@
     cropFile = file;
   }
 
-  async function onCropConfirm(payload: { mime: 'image/png'; bytesBase64: string }): Promise<void> {
+  async function onCropConfirm(payload: AvatarPayload): Promise<void> {
     avatarBusy = true;
     try {
       if (teamSelf !== null) {

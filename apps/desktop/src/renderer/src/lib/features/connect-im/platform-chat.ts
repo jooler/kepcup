@@ -85,6 +85,7 @@ export interface PlatformChatApi {
   updateImContactMeta?(input: {
     userId: string;
     remark?: string;
+    remarkAvatar?: string | null;
     tags?: string[];
   }): Promise<ImContact>;
   clearImContactMeta?(input: { userId: string }): Promise<{ ok: true }>;

@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { SidebarConnectItem } from '@kepcup/shared';
-import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
+import type {
+  ConversationRecord,
+  ImContact,
+  MemberRecord,
+  MessageRecord,
+} from '@kepcup/chat-store';
 import {
   CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS,
   CONNECT_UNREAD_BADGE_CAP,
@@ -118,22 +123,12 @@ describe('Connect 左栏视图', () => {
   };
 
   test('未读红点纯函数：正在查看的会话清零、负数收敛、>99 显示 99+', () => {
-    expect(
-      connectUnreadCountFor({ conversationId: 'c1', unreadCount: 3 }, null),
-    ).toBe(3);
-    expect(
-      connectUnreadCountFor({ conversationId: 'c1', unreadCount: 3 }, 'c2'),
-    ).toBe(3);
+    expect(connectUnreadCountFor({ conversationId: 'c1', unreadCount: 3 }, null)).toBe(3);
+    expect(connectUnreadCountFor({ conversationId: 'c1', unreadCount: 3 }, 'c2')).toBe(3);
     // 当前正在查看的会话不计未读。
-    expect(
-      connectUnreadCountFor({ conversationId: 'c1', unreadCount: 3 }, 'c1'),
-    ).toBe(0);
-    expect(
-      connectUnreadCountFor({ conversationId: 'c1', unreadCount: -5 }, null),
-    ).toBe(0);
-    expect(
-      connectUnreadCountFor({ conversationId: 'c1', unreadCount: Number.NaN }, null),
-    ).toBe(0);
+    expect(connectUnreadCountFor({ conversationId: 'c1', unreadCount: 3 }, 'c1')).toBe(0);
+    expect(connectUnreadCountFor({ conversationId: 'c1', unreadCount: -5 }, null)).toBe(0);
+    expect(connectUnreadCountFor({ conversationId: 'c1', unreadCount: Number.NaN }, null)).toBe(0);
     expect(connectUnreadBadgeText(0)).toBeNull();
     expect(connectUnreadBadgeText(-2)).toBeNull();
     expect(connectUnreadBadgeText(1)).toBe('1');
@@ -279,6 +274,69 @@ describe('Connect 左栏视图', () => {
     expect(views.find((v) => v.conversationId === 'c_me')?.avatarUrl).toBe(
       'https://example.com/me-member.png',
     );
+  });
+
+  test('头像回填：单聊对端有备注头像时优先用备注头像，无则回落公开头像；自我会话忽略备注头像', () => {
+    const remarkAvatar = 'data:image/png;base64,YQ==';
+    const state = stateWithConnect([]);
+    const convos = [convo('c_dm', { type: 'direct' }), convo('c_me', { type: 'self' })];
+    const memberMap = {
+      c_dm: [
+        member('c_dm', 'u_me'),
+        { ...member('c_dm', 'u_peer'), avatarUrl: 'https://example.com/peer.png' },
+      ],
+      c_me: [{ ...member('c_me', 'u_me'), avatarUrl: 'https://example.com/me.png' }],
+    };
+    const baseContact = {
+      displayName: '张三',
+      avatarUrl: 'https://example.com/peer.png',
+      remark: '',
+      remarkAvatar: null as string | null,
+      tags: [],
+      blocked: false,
+      isSelf: false,
+      updatedAt: null,
+    };
+    const contacts: ImContact[] = [
+      { ...baseContact, userId: 'u_peer', remark: '老张', remarkAvatar },
+      {
+        ...baseContact,
+        userId: 'u_me',
+        displayName: '我',
+        avatarUrl: null,
+        remarkAvatar,
+        isSelf: true,
+      },
+    ];
+    const views = buildConnectSidebarViews(
+      state,
+      convos,
+      {},
+      memberMap,
+      'u_me',
+      '我',
+      null,
+      null,
+      contacts,
+    );
+    expect(views.find((v) => v.conversationId === 'c_dm')?.avatarUrl).toBe(remarkAvatar);
+    // 自我会话：即使联系人条目里带了 remarkAvatar，也只用自己公开头像 / 成员快照。
+    expect(views.find((v) => v.conversationId === 'c_me')?.avatarUrl).toBe(
+      'https://example.com/me.png',
+    );
+    // 没有备注头像时回落对端公开头像。
+    const withoutRemark = buildConnectSidebarViews(
+      state,
+      [convos[0]!],
+      {},
+      memberMap,
+      'u_me',
+      null,
+      null,
+      null,
+      [{ ...contacts[0]!, remarkAvatar: null }],
+    );
+    expect(withoutRemark[0]?.avatarUrl).toBe('https://example.com/peer.png');
   });
 
   test('自我会话头像回退：成员表无头像时取账号头像，都没有时为 null（左栏用 icon 占位）', () => {

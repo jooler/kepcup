@@ -13,6 +13,7 @@
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
+  import type { AvatarPayload } from '$lib/avatars/upload-image';
   import {
     getConnectAccountApi,
     parseConnectAccountError,
@@ -305,7 +306,7 @@
     cropFile = file;
   }
 
-  async function onCropConfirm(payload: { mime: 'image/png'; bytesBase64: string }): Promise<void> {
+  async function onCropConfirm(payload: AvatarPayload): Promise<void> {
     if (api === null) return;
     avatarUploading = true;
     try {

@@ -6,9 +6,12 @@
   import { Button } from '$lib/components/ui/button';
   import { shell } from '$lib/stores/shell.svelte';
   import ConnectAccountPanel from '$lib/features/settings/ConnectAccountPanel.svelte';
+  import AvatarEditButton from '$lib/avatars/AvatarEditButton.svelte';
   import MemberAvatar from '../team/MemberAvatar.svelte';
   import { connectContacts } from '../contacts/connect-contacts.svelte';
   import {
+    CONTACT_REMARK_AVATAR_MAX_BYTES,
+    contactAvatarUrl,
     contactDisplayName,
     formatContactTagsInput,
     parseContactRemarkInput,
@@ -19,15 +22,16 @@
 
   /**
    * Connect 真人对话右栏内容（与数字员工对话的 MemberContactPanel 对应）：
-   * - 1:1 会话：对端基础资料（头像 / 备注名优先的显示名 / 原显示名 / 标签 /
-   *   拉黑标记）+ 当前用户私有的备注名与标签编辑（走 Connect 通讯录 API
-   *   `PUT /api/v1/im/contacts/{userId}/meta`，仅自己可见，`connectContacts.saveMeta`）；
+   * - 1:1 会话：对端基础资料（备注头像优先的头像 / 备注名优先的显示名 / 原显示名 /
+   *   标签 / 拉黑标记）+ 当前用户私有的备注名、备注头像与标签编辑（走 Connect 通讯录
+   *   API `PUT /api/v1/im/contacts/{userId}/meta`，仅自己可见，`connectContacts.saveMeta`
+   *   / `saveRemarkAvatar`）；点圆形头像即选图 → 裁切弹框 → 确认后立即保存备注头像
+   *   （压到 128 KiB 以内），不影响对方公开头像；
    * - 自我会话：复用「设置 → 个人资料 → KepCup Connect」的 ConnectAccountPanel，展示并编辑
    *   自己在 KepCup Connect 上的账号资料（头像 / 昵称 / 简介，走 connectAccount 接口，
    *   保存后 connectIm.applyAccountProfile 同步左栏 / 头部药丸与成员快照）。
-   *
-   * Connect 服务端联系人 meta 目前只有 remark / tags（无自定义联系人头像字段），
-   * 头像展示对端公开头像，不做本地私有覆盖（契约缺口见设计 71 §11.34）。
+   * 备注头像（remarkAvatar）是仅当前用户可见的私有别名头像，优先于对方公开头像展示，
+   * 清除后回落公开头像（契约见设计 71 §11.34）。
    */
   let {
     conversation,
@@ -65,7 +69,7 @@
       ? contactDisplayName(contact)
       : (peer?.displayName ?? '').trim() || (peerId ?? '').slice(0, 8),
   );
-  const avatar = $derived(contact?.avatarUrl ?? peer?.avatarUrl ?? null);
+  const avatar = $derived(contactAvatarUrl(contact, peer?.avatarUrl ?? null));
   const remark = $derived((contact?.remark ?? '').trim());
   const realName = $derived(
     remark.length > 0 && (contact?.displayName ?? '').trim().length > 0
@@ -95,11 +99,15 @@
   let tagsDraft = $state('');
   let tagsBaselineDraft = $state('');
   let tagsBaseline: string[] = [];
-  /** 草稿基线键（联系人 + 服务端 updatedAt）：切换联系人或保存成功（updatedAt 变化）时重置。 */
+  /**
+   * 草稿基线键（联系人 + 服务端备注名 / 标签）：切换联系人、保存成功或服务端同步到
+   * 新备注 / 标签时重置；只上传备注头像（updatedAt 变化，备注 / 标签未变）不重置，
+   * 不抹掉正在输入的草稿。
+   */
   let draftKey = '';
 
   $effect(() => {
-    const key = `${peerId ?? ''}::${contact?.updatedAt ?? ''}`;
+    const key = `${peerId ?? ''}::${contact?.remark ?? ''}::${(contact?.tags ?? []).join('\u0000')}`;
     if (key === draftKey) return;
     draftKey = key;
     remarkDraft = contact && !contact.isSelf ? (contact.remark ?? '') : '';
@@ -132,6 +140,7 @@
     const ok = await connectContacts.saveMeta(id, {
       remark: remarkParsed.remark,
       tags: tagsParsed.tags,
+      remarkAvatar: contact?.remarkAvatar ?? null,
     });
     if (!ok) {
       toast.error(connectContacts.lastError ?? t('contacts.errSaveMetaFailed'));
@@ -145,6 +154,32 @@
       tagsBaseline = [...(updated.tags ?? [])];
     }
     toast.success(t('contacts.saved'));
+  }
+
+  /** 裁切确认后立即上传备注头像（只改当前用户可见的备注头像，不动对方公开资料）。 */
+  async function saveRemarkAvatar(dataUrl: string): Promise<boolean> {
+    const id = peerId;
+    if (id === null || saving) return false;
+    if (!connectContacts.canAct(id)) return false;
+    const ok = await connectContacts.saveRemarkAvatar(id, dataUrl);
+    if (!ok) {
+      toast.error(connectContacts.lastError ?? t('contacts.errSaveMetaFailed'));
+      return false;
+    }
+    toast.success(t('contacts.remarkAvatarSaved'));
+    return true;
+  }
+
+  async function removeRemarkAvatar(): Promise<void> {
+    const id = peerId;
+    if (id === null || saving) return;
+    if (!connectContacts.canAct(id)) return;
+    const ok = await connectContacts.saveRemarkAvatar(id, null);
+    if (!ok) {
+      toast.error(connectContacts.lastError ?? t('contacts.errSaveMetaFailed'));
+      return;
+    }
+    toast.success(t('contacts.remarkAvatarRemoved'));
   }
 </script>
 
@@ -166,12 +201,29 @@
   {:else}
     <div class="min-h-0 flex-1 overflow-y-auto">
       <div class="flex flex-col items-center gap-1 px-4 pt-1 pb-4 text-center">
-        <MemberAvatar
-          name={displayName}
-          {avatar}
-          class="size-24 text-3xl"
-          testId="connect-contact-avatar"
-        />
+        {#if contact !== null}
+          <AvatarEditButton
+            src={avatar}
+            name={displayName}
+            class="size-24"
+            textClass="text-3xl"
+            busy={saving}
+            maxBytes={CONTACT_REMARK_AVATAR_MAX_BYTES}
+            onsaved={(payload) => saveRemarkAvatar(payload.dataUrl)}
+            testId="connect-contact-avatar"
+            pickTestId="connect-contact-avatar-pick"
+            inputTestId="connect-contact-avatar-input"
+            ariaLabel={t('contacts.remarkAvatarChange')}
+            title={t('contacts.remarkAvatarChange')}
+          />
+        {:else}
+          <MemberAvatar
+            name={displayName}
+            {avatar}
+            class="size-24 text-3xl"
+            testId="connect-contact-avatar"
+          />
+        {/if}
         <p
           class="mt-2 max-w-full truncate text-xl font-semibold"
           data-testid="connect-contact-name"
@@ -249,7 +301,27 @@
         </p>
       {:else if contact !== null}
         <section class="border-t px-3 py-2" data-testid="connect-contact-remarks">
-          <p class="px-1 pb-1 text-xs text-muted-foreground">{t('memberProfile.remarks')}</p>
+          <div class="flex items-start justify-between gap-2 px-1 pb-1">
+            <p class="text-xs text-muted-foreground">{t('memberProfile.remarks')}</p>
+            <span
+              class="text-right text-[11px] text-muted-foreground"
+              data-testid="connect-contact-remark-avatar-hint"
+              >{t('contacts.remarkAvatarHint')}</span
+            >
+          </div>
+          {#if contact.remarkAvatar !== null}
+            <div class="flex justify-end px-1 pb-1">
+              <button
+                type="button"
+                class="cursor-pointer text-xs text-destructive hover:text-destructive/80 hover:underline disabled:cursor-wait disabled:opacity-60"
+                disabled={saving}
+                onclick={() => void removeRemarkAvatar()}
+                data-testid="connect-contact-remark-avatar-remove"
+              >
+                {t('contacts.remarkAvatarRemove')}
+              </button>
+            </div>
+          {/if}
           <div class="space-y-2 px-1 py-1">
             <label class="block space-y-1">
               <span class="text-xs text-muted-foreground">{t('contacts.remarkLabel')}</span>
