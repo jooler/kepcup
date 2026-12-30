@@ -21,6 +21,10 @@ const addDialog = read('ConnectAddMembersDialog.svelte');
 const escapeLayers = read('connect-im-escape.ts');
 // 输入区复用数字员工对话的 Composer（connect 模式）：相关接线在 Composer.svelte 里。
 const composerSource = readFileSync(new URL('../chats/Composer.svelte', import.meta.url), 'utf8');
+const composerEmojiPickerSource = readFileSync(
+  new URL('../chats/ComposerEmojiPicker.svelte', import.meta.url),
+  'utf8',
+);
 
 describe('Connect IM UI（静态守卫）', () => {
   it('全部经 platform.chat.* 访问仓储，不直连 SQLite / Connect API', () => {
@@ -59,8 +63,10 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(chatWindow).toContain('Composer');
     expect(chatWindow).toContain('startVoiceRecording');
     expect(chatWindow).toContain('connectIm.sendVoice');
-    expect(chatWindow).toContain('BASIC_EMOJIS');
-    expect(chatWindow).toContain('composer?.insertText(emoji)');
+    // emoji 选择统一收进公用 Composer 的「+」下拉菜单（不再由 ConnectChatWindow 自建面板）。
+    expect(chatWindow).not.toContain('BASIC_EMOJIS');
+    expect(chatWindow).not.toContain('connect-im-emoji-button');
+    expect(composerSource).toContain('composer-emoji-row');
     expect(composerSource).toContain('media.transcribeSpeech');
     expect(attachment).toContain('ensureVariantPreview');
     expect(attachment).toContain('resolveAttachmentUrl');
@@ -103,7 +109,10 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(composerSource).toContain(
       'shouldRestoreConnectDraft(sendConversationId, connect?.conversationId ?? null)',
     );
-    expect(composerSource).toContain('disabled={readOnly || !hasContent || connectSendBusy}');
+    expect(composerSource).toContain(
+      '(connectMode ? connectSendBusy : injectMode ? injectSending : false)',
+    );
+    expect(composerSource).toContain('disabled={composerButtons.send.disabled}');
   });
 
   it('Connect 两路录音互斥（M4 + 异步启动窗口）：发语音状态传给 Composer 禁 Mic，语音输入占用禁用发语音', () => {
@@ -273,9 +282,6 @@ describe('Connect IM UI（静态守卫）', () => {
       'connect-im-return-latest',
       'connect-im-composer',
       'connect-im-empty-chat',
-      'connect-im-emoji-button',
-      'connect-im-emoji-panel',
-      'connect-im-emoji-item',
       'connect-im-voice-send-button',
       'connect-im-recording-bar',
       'connect-im-recording-cancel',
@@ -288,10 +294,15 @@ describe('Connect IM UI（静态守卫）', () => {
     for (const id of [
       'composer-attach',
       'composer-file-input',
+      'composer-plus-menu',
+      'composer-pick-file',
+      'composer-emoji-row',
+      'composer-emoji-more',
+      'composer-emoji-picker',
       'connect-im-voice-input-button',
       'connect-im-send',
     ]) {
-      expect(composerSource, id).toContain(`data-testid="${id}"`);
+      expect(composerSource + composerEmojiPickerSource, id).toContain(`data-testid="${id}"`);
     }
     expect(composerSource).toContain("'data-testid': 'composer-input'");
     for (const suffix of [

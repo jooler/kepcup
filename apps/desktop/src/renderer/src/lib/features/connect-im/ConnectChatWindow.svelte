@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ImUserSummary, MessageRecord } from '@kepcup/chat-store';
-  import { AudioLines, Loader2, Plus, Settings2, Smile, WifiOff } from '@lucide/svelte';
+  import { AudioLines, Loader2, Plus, Settings2, WifiOff } from '@lucide/svelte';
   import { onDestroy } from 'svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
@@ -14,7 +14,7 @@
   import { conversationTitle, defaultGroupTitle, isOwnMessage } from './connect-im-format';
   import { connectChatBottomKey } from './connect-im-scroll';
   import { addMembersExcludeIds, addMembersModeFor } from './connect-im-users';
-  import { BASIC_EMOJIS, MAX_VOICE_BYTES } from './connect-im-media';
+  import { MAX_VOICE_BYTES } from './connect-im-media';
   import {
     MAX_RECORDING_MS,
     MIN_RECORDING_MS,
@@ -117,10 +117,8 @@
   });
 
   let listEl = $state<HTMLElement | null>(null);
-  let composer = $state<Composer | null>(null);
   let lastScrollKey = '';
 
-  let emojiOpen = $state(false);
   let groupPanelOpen = $state(false);
   let addMembersOpen = $state(false);
 
@@ -200,7 +198,6 @@
     if (id !== lastConversationId) {
       lastConversationId = id;
       groupPanelOpen = false;
-      emojiOpen = false;
       addMembersOpen = false;
       if (recording) cancelRecording();
     }
@@ -380,10 +377,6 @@
     }
   }
 
-  function insertEmoji(emoji: string): void {
-    composer?.insertText(emoji);
-  }
-
   onDestroy(() => {
     recordingSession += 1;
     const active = activeRecording;
@@ -553,26 +546,6 @@
     {/if}
 
     <footer class="relative shrink-0 px-4 pt-2 pb-3" data-testid="connect-im-composer">
-      {#if emojiOpen}
-        <div
-          class="absolute bottom-full left-4 z-30 mb-2 grid w-64 grid-cols-6 gap-1 rounded-lg border bg-popover p-2 shadow-lg"
-          role="dialog"
-          aria-label={t('connectIm.emojiPanel')}
-          data-testid="connect-im-emoji-panel"
-        >
-          {#each BASIC_EMOJIS as emoji (emoji)}
-            <button
-              type="button"
-              class="flex size-8 cursor-pointer items-center justify-center rounded text-lg hover:bg-muted"
-              onclick={() => insertEmoji(emoji)}
-              data-testid="connect-im-emoji-item"
-            >
-              {emoji}
-            </button>
-          {/each}
-        </div>
-      {/if}
-
       {#if recording}
         <div
           class="mb-2 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs"
@@ -610,26 +583,13 @@
       {/if}
 
       <Composer
-        bind:this={composer}
+        scene="connect"
         connect={composerAdapter}
         connectHostVoiceBusy={recording || voiceStarting || recordingBusy}
         onConnectVoiceInputBusyChange={setVoiceInputBusy}
         placeholderText={t('connectIm.messagePlaceholder')}
       >
         {#snippet leadingTools()}
-          <Button
-            variant="ghost"
-            size="icon"
-            class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground"
-            disabled={recording || voiceStarting}
-            onclick={() => (emojiOpen = !emojiOpen)}
-            aria-label={t('connectIm.emoji')}
-            title={t('connectIm.emoji')}
-            aria-expanded={emojiOpen}
-            data-testid="connect-im-emoji-button"
-          >
-            <Smile class="size-4" aria-hidden="true" />
-          </Button>
           <Button
             variant="ghost"
             size="icon"

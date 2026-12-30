@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MessageRecord } from '@kepcup/chat-store';
 import {
-  BASIC_EMOJIS,
   MAX_VIDEO_BYTES,
   MAX_VOICE_BYTES,
   base64ToUint8Array,
@@ -168,10 +167,8 @@ describe('connect-im 媒体与输入辅助', () => {
     expect(formatVoiceDuration(null)).toBe('0″');
   });
 
-  it('variantKey 与基础 emoji 列表稳定', () => {
+  it('variantKey 稳定', () => {
     expect(variantKey('att-1', 'thumb')).toBe('att-1:thumb');
-    expect(BASIC_EMOJIS.length).toBeGreaterThan(10);
-    expect(new Set(BASIC_EMOJIS).size).toBe(BASIC_EMOJIS.length);
   });
 
   it('resolveConnectVideoStage：拿到 URL 即播放器，过期 / 错误 / 加载分阶段', () => {

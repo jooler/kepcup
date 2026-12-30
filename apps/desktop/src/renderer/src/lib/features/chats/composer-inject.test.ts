@@ -108,11 +108,17 @@ describe('任务直注模式（Composer 复用，D115）', () => {
     expect(source).toContain('const draftsKey = injectMode');
     expect(source).toContain('if (injectMode || connectMode) return;\n    sharedDraft.start();');
     // 右侧按钮位的落地：空输入 + 无 ASR 时仍渲染发送键，但必须 disabled；
-    // 有内容时也渲染发送键（与对话里一致）。
-    expect(source).toContain("{#if hasContent || rightAction === 'send'}");
-    expect(source).toContain('disabled={readOnly || !hasContent || injectSending}');
-    // D115 附件直注：+ 键注入模式不再整体禁用；会话上下文缺失才禁用并说明。
-    expect(source).toContain('disabled={readOnly || (injectMode ? !canInjectAttach : false)}');
+    // 有内容时也渲染发送键（与对话里一致）。按钮状态经公用场景配置合成。
+    expect(source).toContain(
+      "{#if composerButtons.send.visible && (hasContent || rightAction === 'send')}",
+    );
+    expect(source).toContain(
+      '(connectMode ? connectSendBusy : injectMode ? injectSending : false)',
+    );
+    expect(source).toContain('disabled={composerButtons.send.disabled}');
+    // D115 附件直注：+ 键注入模式不再整体禁用；会话上下文缺失才禁用并说明（经场景配置）。
+    expect(source).toContain('!canAttachFiles || (injectMode && !canInjectAttach)');
+    expect(source).toContain('disabled={readOnly || composerButtons.attach.disabled}');
     expect(source).toContain("t('task.run.injectAttachUnsupported')");
     // D115 附件直注预检：执行模型不支持视觉且未配看图模型 → 宿主弹配置卡。
     expect(source).toContain('executorAcceptsImages');

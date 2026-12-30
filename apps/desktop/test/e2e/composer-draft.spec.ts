@@ -94,6 +94,7 @@ const PNG_BYTES = Buffer.from(
 
 async function attachImage(page: Page, imagePath: string): Promise<void> {
   await page.locator('[data-testid="composer-attach"]').click();
+  await page.locator('[data-testid="composer-pick-file"]').click();
   await page.locator('[data-testid="composer-file-input"]').setInputFiles(imagePath);
   await expect(page.locator('[data-testid="pending-attachment-ready"]')).toBeVisible();
 }
@@ -165,9 +166,8 @@ test.describe('输入框草稿按会话缓存', () => {
       // 直接杀进程，pagehide 里的异步 put 来不及提交。
       await page.waitForTimeout(600);
       await page.evaluate(async () => {
-        const flush = (
-          window as unknown as { __kepcupFlushComposerDrafts?: () => Promise<void> }
-        ).__kepcupFlushComposerDrafts;
+        const flush = (window as unknown as { __kepcupFlushComposerDrafts?: () => Promise<void> })
+          .__kepcupFlushComposerDrafts;
         if (flush) await flush();
       });
       await session.app.close();
@@ -223,7 +223,9 @@ test.describe('输入框草稿按会话缓存', () => {
       await expect(page.locator('[data-testid="mention-popup"] button').first()).toBeVisible();
       await composer.press('Enter');
       // 胶囊是头像 + 名称（不显示 `@`）。头像首字母会进 textContent，名称看 label。
-      await expect(page.locator('[data-testid="composer-mention"] .mention-chip-label')).toHaveText('提及甲');
+      await expect(page.locator('[data-testid="composer-mention"] .mention-chip-label')).toHaveText(
+        '提及甲',
+      );
       await composer.pressSequentially(' 记得这件事');
 
       // 切到甲的会话再切回：@ 提及仍是 mention 节点（高亮显示、退格整段
@@ -231,7 +233,9 @@ test.describe('输入框草稿按会话缓存', () => {
       await openConversation(page, '提及甲');
       await expect(composer).toHaveText('');
       await openConversation(page, '提及乙');
-      await expect(page.locator('[data-testid="composer-mention"] .mention-chip-label')).toHaveText('提及甲');
+      await expect(page.locator('[data-testid="composer-mention"] .mention-chip-label')).toHaveText(
+        '提及甲',
+      );
       await expect(composer).toContainText('记得这件事');
 
       // 发送后消息条目里 @XXX 正确显示（气泡内提及高亮 + markdown 原文给 AI）。
@@ -316,7 +320,9 @@ test.describe('输入框草稿按会话缓存', () => {
 
       const composer = page.locator('[data-testid="composer-input"]');
       await composer.click();
-      await composer.pressSequentially('阅读 https://www.producthunt.com/mcp/install?ref=homepage 这个');
+      await composer.pressSequentially(
+        '阅读 https://www.producthunt.com/mcp/install?ref=homepage 这个',
+      );
       await composer.press('Meta+Enter');
 
       const bubble = page.locator('[data-testid="user-bubble"]').first();

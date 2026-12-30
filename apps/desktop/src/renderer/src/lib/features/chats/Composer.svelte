@@ -2,11 +2,13 @@
   import {
     ArrowUp,
     AudioLines,
+    ChevronRight,
     Loader2,
     Mic,
     Paperclip,
     Plus,
     Reply,
+    Smile,
     Speech,
     X,
   } from '@lucide/svelte';
@@ -153,6 +155,23 @@
     shouldRestoreConnectDraft,
     type ConnectComposerAdapter,
   } from './composer-connect';
+  import ComposerEmojiPicker from './ComposerEmojiPicker.svelte';
+  import { QUICK_EMOJIS } from './emoji-data';
+  import {
+    resolveComposerButtons,
+    resolveComposerScene,
+    type ComposerButtonsOverride,
+    type ComposerScene,
+  } from './composer-config';
+  import {
+    CLOSED_PLUS_MENU,
+    closePlusMenu,
+    escapePlusMenu,
+    pickFileFromPlusMenu,
+    toggleEmojiPicker,
+    togglePlusMenu,
+    type PlusMenuState,
+  } from './composer-plus-menu';
 
   /** D119：本输入框实例的在线状态来源标识（多输入框共存时只有当前实例生效）。 */
   const presenceSource = Symbol('composer-presence');
@@ -184,6 +203,8 @@
     leadingTools,
     connectHostVoiceBusy = false,
     onConnectVoiceInputBusyChange,
+    scene = undefined,
+    buttons = undefined,
   }: {
     readOnly?: boolean;
     centered?: boolean;
@@ -225,6 +246,13 @@
     connectHostVoiceBusy?: boolean;
     /** Connect 语音输入（录音 / 转写）占用变化：宿主据此禁用发语音按钮。 */
     onConnectVoiceInputBusyChange?: (busy: boolean) => void;
+    /**
+     * 公用输入组件的场景（按场景默认决定哪些按钮出现）；缺省按
+     * inject / connect / 会话类型与来源自动推导（resolveComposerScene）。
+     */
+    scene?: ComposerScene;
+    /** 按场景覆盖按钮可见 / 禁用 / 提示（见 composer-config.ts 的合成规则）。 */
+    buttons?: ComposerButtonsOverride;
   } = $props();
 
   /** 任务直注模式：所有需要和对话会话隔离的分支都看它。 */
@@ -2821,6 +2849,140 @@
     return settingsStore.providers.some((candidate) => candidate.id === ref.slice(0, slash));
   });
 
+  // --- 公用输入组件：场景配置与「+」下拉菜单 / emoji 选择 ---------------------
+  // 场景预设 + 运行时硬状态 + 调用方 overrides 合成按钮可见 / 禁用 / 提示；控制栏
+  // 按钮（附件 / 表情 / 语音输入 / 语音对话 / 发送）都走这一份配置，各场景只
+  // 传差异项，不复制输入框实现。
+  const resolvedScene = $derived(
+    scene ??
+      resolveComposerScene({
+        injectMode,
+        connectMode,
+        conversationType:
+          connectMode || injectMode ? null : (chatSession.view?.conversation.type ?? null),
+        source: connectMode || injectMode ? null : chatSession.source,
+      }),
+  );
+  /** Connect 语音输入的宿主互斥 / 在途禁用（接入运行时状态，override 不能解除）。 */
+  const connectVoiceInputBlocked = $derived(
+    connectMode &&
+      connectVoiceInputDisabled({
+        readOnly: false,
+        voiceBusy,
+        hostVoiceBusy: connectHostVoiceBusy,
+        starting: voiceStarting,
+      }),
+  );
+  const composerButtons = $derived.by(() => {
+    const attachDisabled = !canAttachFiles || (injectMode && !canInjectAttach);
+    const attachHint = !canAttachFiles
+      ? t('settings.desktopOnly')
+      : injectMode && !canInjectAttach
+        ? t('task.run.injectAttachUnsupported')
+        : null;
+    return resolveComposerButtons(
+      resolvedScene,
+      {
+        attach: { disabled: attachDisabled, hint: attachHint },
+        emoji: { disabled: false },
+        voiceInput: { visible: voiceKeyVisible, disabled: connectVoiceInputBlocked },
+        voiceChat: { visible: voiceModeEntryVisible, disabled: voiceModeEntryDisabled },
+        send: {
+          disabled:
+            readOnly ||
+            !hasContent ||
+            (connectMode ? connectSendBusy : injectMode ? injectSending : false),
+        },
+      },
+      buttons ?? {},
+    );
+  });
+  const plusTriggerDisabled = $derived(
+    (!composerButtons.attach.visible || composerButtons.attach.disabled) &&
+      (!composerButtons.emoji.visible || composerButtons.emoji.disabled),
+  );
+  const showPlusButton = $derived(composerButtons.attach.visible || composerButtons.emoji.visible);
+
+  let plusMenu = $state<PlusMenuState>(CLOSED_PLUS_MENU);
+  let plusPopoverEl = $state<HTMLDivElement | null>(null);
+  let plusTriggerEl = $state<HTMLButtonElement | null>(null);
+  let pickFileBtnEl = $state<HTMLButtonElement | null>(null);
+  let emojiMoreBtnEl = $state<HTMLButtonElement | null>(null);
+
+  /** 点「+」：开 / 关下拉菜单；打开后把焦点放到第一项可用入口（键盘可达）。 */
+  function togglePlusMenuOpen(): void {
+    plusMenu = togglePlusMenu(plusMenu);
+    if (!plusMenu.menuOpen) return;
+    void tick().then(() => {
+      if (!plusMenu.menuOpen) return;
+      if (composerButtons.attach.visible && !composerButtons.attach.disabled) {
+        pickFileBtnEl?.focus();
+      } else if (composerButtons.emoji.visible && !composerButtons.emoji.disabled) {
+        emojiMoreBtnEl?.focus();
+      }
+    });
+  }
+
+  /** 菜单第一项：关闭菜单并走原有本地文件选择流程（含任务直注预检 / Connect 附件）。 */
+  function selectLocalFile(): void {
+    plusMenu = pickFileFromPlusMenu();
+    pickFiles();
+  }
+
+  /** 「+」菜单 / 完整选择器点击 emoji：插入到输入框光标位置（不关闭菜单）。 */
+  function insertEmoji(emoji: string): void {
+    insertText(emoji);
+  }
+
+  // Esc 分层（走全局仲裁器）：先关 emoji 下级容器，再关菜单；都关完才轮到上层。
+  $effect(() => {
+    if (!plusMenu.menuOpen) return;
+    return registerEscapeLayer({
+      priority: ESCAPE_PRIORITY.popover,
+      onEscape: () => {
+        const result = escapePlusMenu(plusMenu);
+        plusMenu = result.state;
+        if (result.focus === 'emoji-more') {
+          emojiMoreBtnEl?.focus();
+        } else if (result.focus === 'trigger') {
+          plusTriggerEl?.focus();
+        }
+      },
+    });
+  });
+
+  // 点击 / 点按菜单与触发键之外的任意位置收起（含 emoji 下级容器）。
+  $effect(() => {
+    if (!plusMenu.menuOpen) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (plusPopoverEl?.contains(target) || plusTriggerEl?.contains(target)) return;
+      plusMenu = closePlusMenu();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  });
+
+  // 进入只读 / 语音模式时收起菜单。
+  $effect(() => {
+    if ((readOnly || voiceModeOwned) && plusMenu.menuOpen) plusMenu = CLOSED_PLUS_MENU;
+  });
+
+  // 切换会话（Bot / Connect / 任务直注）时收起菜单，避免浮层挂在别的会话上。
+  let plusMenuConversationKey = '';
+  $effect(() => {
+    const key = connectMode
+      ? `connect:${connect?.conversationId ?? ''}`
+      : injectMode
+        ? `inject:${injectTaskId ?? ''}`
+        : `chat:${chatSession.source}:${chatSession.view?.conversation.id ?? ''}`;
+    if (plusMenuConversationKey !== '' && plusMenuConversationKey !== key && plusMenu.menuOpen) {
+      plusMenu = CLOSED_PLUS_MENU;
+    }
+    plusMenuConversationKey = key;
+  });
+
   /** 注入坞点 +：预检（纯函数在 composer-inject.ts）决定弹文件框还是配置卡。 */
   function pickFiles(): void {
     // Connect IM：附件直接走 connectIm.sendAttachment（发出即一条消息），不走对话附件上传管道。
@@ -3108,34 +3270,35 @@
               </div>
             {/if}
             {#snippet attachButton()}
-              <!-- 任务直注（D115 附件直注）：+ 键与对话同一入口——附件随注入直发
-                 （图片进视觉通道）。预检（执行模型无视觉且未配看图模型）不过时
-                 不弹文件框，交宿主弹「看图模型」配置卡；会话上下文缺失才禁用。 -->
-              <Button
-                variant="ghost"
-                size="icon"
-                class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground {canAttachFiles &&
-                (injectMode ? canInjectAttach : true)
-                  ? ''
-                  : 'opacity-50'}"
-                onclick={pickFiles}
-                disabled={readOnly || (injectMode ? !canInjectAttach : false)}
-                aria-disabled={readOnly || (injectMode ? !canInjectAttach : false)
-                  ? undefined
-                  : !canAttachFiles}
-                title={!canAttachFiles
-                  ? t('settings.desktopOnly')
-                  : injectMode && !canInjectAttach
-                    ? t('task.run.injectAttachUnsupported')
-                    : t('composer.attach')}
-                aria-label={t('composer.attach')}
-                data-testid="composer-attach"
-              >
-                <Plus class="size-4" />
-              </Button>
+              <!-- 「+」入口：点击打开下拉菜单（选择本地文件 / emoji），不再直接弹
+                 文件框。任务直注的文件预检、Connect 的附件直发仍走原 pickFiles；
+                 按钮可见 / 禁用 / 提示由场景配置合成（composer-config.ts）。 -->
+              {#if showPlusButton}
+                <Button
+                  bind:ref={plusTriggerEl}
+                  variant="ghost"
+                  size="icon"
+                  class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground {plusTriggerDisabled
+                    ? 'opacity-50'
+                    : ''}"
+                  onclick={togglePlusMenuOpen}
+                  disabled={readOnly || plusTriggerDisabled}
+                  aria-haspopup="menu"
+                  aria-expanded={plusMenu.menuOpen}
+                  title={plusTriggerDisabled
+                    ? (composerButtons.attach.hint ??
+                      composerButtons.emoji.hint ??
+                      t('composer.plusMenu'))
+                    : t('composer.plusMenu')}
+                  aria-label={t('composer.plusMenu')}
+                  data-testid="composer-attach"
+                >
+                  <Plus class="size-4" />
+                </Button>
+              {/if}
             {/snippet}
             {#snippet voiceModeEntry()}
-              {#if voiceModeEntryVisible}
+              {#if composerButtons.voiceChat.visible}
                 <!-- 语音对话入口（53 号 D106）：发送键左侧；录音中禁用，点击预检
                    asr + tts（缺哪个置哪张能力卡，不进入）。 -->
                 <Button
@@ -3143,8 +3306,8 @@
                   size="icon"
                   class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground"
                   onclick={enterVoiceMode}
-                  disabled={voiceModeEntryDisabled}
-                  title={t('voiceMode.entry')}
+                  disabled={composerButtons.voiceChat.disabled}
+                  title={composerButtons.voiceChat.hint ?? t('voiceMode.entry')}
                   aria-label={t('voiceMode.entry')}
                   data-testid="composer-voice-mode-entry"
                 >
@@ -3165,7 +3328,8 @@
                 style:background={botAccentPaint?.background}
                 style:color={botAccentPaint?.color}
                 onclick={onSendClick}
-                disabled={readOnly || !hasContent || injectSending}
+                disabled={composerButtons.send.disabled}
+                title={composerButtons.send.hint ?? undefined}
                 data-testid="composer-send"
                 aria-label={t('composer.send')}
               >
@@ -3202,64 +3366,63 @@
                 <div class="flex items-center gap-1">
                   {#if connectMode}
                     <!-- Connect IM：右侧 = 语音输入（点击式录音，录音中原位变胶囊）+ 发送。 -->
-                    {#if recording !== null || voiceBusy}
+                    {#if composerButtons.voiceInput.visible}
+                      {#if recording !== null || voiceBusy}
+                        <button
+                          type="button"
+                          class="flex h-8 shrink-0 {voiceBusy
+                            ? 'cursor-default'
+                            : 'cursor-pointer'} items-center gap-2 rounded-full bg-foreground/10 pr-3 pl-2.5"
+                          onclick={() => void finishRecording(true)}
+                          disabled={voiceBusy}
+                          aria-label={t('composer.recordingStop')}
+                          data-testid="connect-im-voice-recording"
+                        >
+                          {#if voiceBusy}
+                            <Loader2
+                              class="size-3.5 animate-spin text-foreground"
+                              aria-hidden="true"
+                            />
+                          {:else}
+                            <span class="size-2.5 rounded-[3px] bg-foreground" aria-hidden="true"
+                            ></span>
+                          {/if}
+                          <span class="text-xs text-foreground tabular-nums">
+                            {formatRecordingDuration(recordingElapsed)}
+                          </span>
+                        </button>
+                      {:else}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground"
+                          onclick={() => void startRecording()}
+                          disabled={composerButtons.voiceInput.disabled}
+                          aria-label={t('composer.voiceStart')}
+                          title={composerButtons.voiceInput.hint ?? t('composer.voiceStart')}
+                          data-testid="connect-im-voice-input-button"
+                        >
+                          <Mic class="size-4" aria-hidden="true" />
+                        </Button>
+                      {/if}
+                    {/if}
+                    {#if composerButtons.send.visible}
                       <button
                         type="button"
-                        class="flex h-8 shrink-0 {voiceBusy
-                          ? 'cursor-default'
-                          : 'cursor-pointer'} items-center gap-2 rounded-full bg-foreground/10 pr-3 pl-2.5"
-                        onclick={() => void finishRecording(true)}
-                        disabled={voiceBusy}
-                        aria-label={t('composer.recordingStop')}
-                        data-testid="connect-im-voice-recording"
+                        class={cn(buttonVariants({ size: 'icon' }), 'shrink-0 rounded-full')}
+                        onclick={onSendClick}
+                        disabled={composerButtons.send.disabled}
+                        data-testid="connect-im-send"
+                        aria-label={t('connectIm.send')}
+                        title={composerButtons.send.hint ?? t('connectIm.send')}
                       >
-                        {#if voiceBusy}
-                          <Loader2
-                            class="size-3.5 animate-spin text-foreground"
-                            aria-hidden="true"
-                          />
+                        {#if connectSendBusy}
+                          <Loader2 class="size-4 animate-spin" aria-hidden="true" />
                         {:else}
-                          <span class="size-2.5 rounded-[3px] bg-foreground" aria-hidden="true"
-                          ></span>
+                          <ArrowUp class="size-4" />
                         {/if}
-                        <span class="text-xs text-foreground tabular-nums">
-                          {formatRecordingDuration(recordingElapsed)}
-                        </span>
                       </button>
-                    {:else}
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground"
-                        onclick={() => void startRecording()}
-                        disabled={connectVoiceInputDisabled({
-                          readOnly,
-                          voiceBusy,
-                          hostVoiceBusy: connectHostVoiceBusy,
-                          starting: voiceStarting,
-                        })}
-                        aria-label={t('composer.voiceStart')}
-                        title={t('composer.voiceStart')}
-                        data-testid="connect-im-voice-input-button"
-                      >
-                        <Mic class="size-4" aria-hidden="true" />
-                      </Button>
                     {/if}
-                    <button
-                      type="button"
-                      class={cn(buttonVariants({ size: 'icon' }), 'shrink-0 rounded-full')}
-                      onclick={onSendClick}
-                      disabled={readOnly || !hasContent || connectSendBusy}
-                      data-testid="connect-im-send"
-                      aria-label={t('connectIm.send')}
-                      title={t('connectIm.send')}
-                    >
-                      {#if connectSendBusy}
-                        <Loader2 class="size-4 animate-spin" aria-hidden="true" />
-                      {:else}
-                        <ArrowUp class="size-4" />
-                      {/if}
-                    </button>
                   {:else}
                     <!-- 语音对话入口：蓝色发送键（空输入时是同色的语音键）左侧。 -->
                     {@render voiceModeEntry()}
@@ -3297,7 +3460,7 @@
                           {/each}
                         </span>
                       </button>
-                    {:else if rightAction === 'voice'}
+                    {:else if rightAction === 'voice' && composerButtons.voiceInput.visible}
                       <!-- 语音键：点击开始录音（录音中原位变胶囊）；有内容时
                        此位让给发送键。语音对话模式的入口在右侧发送键左边（Speech 键）。 -->
                       <button
@@ -3308,20 +3471,92 @@
                         style:background={botAccentPaint?.background}
                         style:color={botAccentPaint?.color}
                         onclick={() => void startRecording()}
-                        disabled={readOnly}
+                        disabled={composerButtons.voiceInput.disabled}
                         aria-label={t('composer.voiceStart')}
+                        title={composerButtons.voiceInput.hint ?? t('composer.voiceStart')}
                         data-testid="composer-voice-start"
                       >
                         <AudioLines class="size-4" />
                       </button>
                     {/if}
-                    {#if hasContent || rightAction === 'send'}
+                    {#if composerButtons.send.visible && (hasContent || rightAction === 'send')}
                       {@render sendButton()}
                     {/if}
                   {/if}
                 </div>
               </div>
             </div>
+            {#if plusMenu.menuOpen}
+              <div
+                class="absolute bottom-full left-1 z-40 mb-2 flex max-w-[calc(100vw-1rem)] flex-wrap-reverse items-end gap-2"
+                bind:this={plusPopoverEl}
+                data-testid="composer-plus-popover"
+              >
+                <div
+                  class="w-72 max-w-[calc(100vw-2rem)] rounded-xl border bg-popover p-1 shadow-lg"
+                  role="menu"
+                  aria-label={t('composer.plusMenu')}
+                  data-testid="composer-plus-menu"
+                >
+                  {#if composerButtons.attach.visible}
+                    <button
+                      bind:this={pickFileBtnEl}
+                      type="button"
+                      role="menuitem"
+                      class="flex w-full cursor-pointer items-center gap-2 rounded-md py-1.5 pr-2 pl-2.5 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                      onclick={selectLocalFile}
+                      disabled={readOnly || composerButtons.attach.disabled}
+                      title={composerButtons.attach.hint ?? undefined}
+                      data-testid="composer-pick-file"
+                    >
+                      <Paperclip class="size-4 shrink-0" aria-hidden="true" />
+                      <span class="truncate">{t('composer.pickLocalFile')}</span>
+                    </button>
+                  {/if}
+                  {#if composerButtons.emoji.visible}
+                    <div
+                      class="flex items-center gap-1 rounded-md px-1.5 py-1"
+                      role="group"
+                      aria-label={t('composer.emojiInsert')}
+                      data-testid="composer-emoji-row"
+                    >
+                      <Smile class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <div class="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
+                        {#each QUICK_EMOJIS as quick (quick)}
+                          <button
+                            type="button"
+                            class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded text-base hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                            onpointerdown={(event) => event.preventDefault()}
+                            onclick={() => insertEmoji(quick)}
+                            disabled={composerButtons.emoji.disabled}
+                            data-testid="composer-emoji-quick-item"
+                          >
+                            {quick}
+                          </button>
+                        {/each}
+                      </div>
+                      <button
+                        bind:this={emojiMoreBtnEl}
+                        type="button"
+                        class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                        onclick={() => (plusMenu = toggleEmojiPicker(plusMenu))}
+                        disabled={composerButtons.emoji.disabled}
+                        aria-label={t('composer.moreEmojis')}
+                        title={composerButtons.emoji.hint ?? t('composer.moreEmojis')}
+                        aria-haspopup="dialog"
+                        aria-expanded={plusMenu.emojiPickerOpen}
+                        data-testid="composer-emoji-more"
+                      >
+                        <ChevronRight class="size-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  {/if}
+                </div>
+                {#if plusMenu.emojiPickerOpen && composerButtons.emoji.visible}
+                  <ComposerEmojiPicker onpick={insertEmoji} />
+                {/if}
+              </div>
+            {/if}
           </div>
         {/if}
       </div>
