@@ -1,4 +1,6 @@
 import { newId, type Message } from '@kepcup/shared';
+import { toast } from 'svelte-sonner';
+import { t, listSeparator } from '$lib/i18n';
 import { connections, type SourceId } from '$lib/rpc/connections.svelte';
 import {
   ATTACHMENT_ALREADY_SENT_CODE,
@@ -6,6 +8,7 @@ import {
   ATTACHMENT_UPLOAD_FAILED_CODE,
   MAX_PRECEDING_PENDING_MESSAGES,
   PENDING_PRECEDING_LIMIT_CODE,
+  hasSendableContent,
   pendingToDisplayMessage,
   type PendingSend,
   type PendingSendAttachment,
@@ -195,11 +198,14 @@ export class PendingSendsStore {
       inspectAttachments: input.inspectAttachments ?? null,
       onDirectFallback: input.onDirectFallback ?? null,
     });
+    // 摘空（正文与附件皆空）的失败条目无可发送内容：不随新消息携带、不占 20 条
+    // 名额、保持 failed 与原错误码（否则整批会被服务端以 INVALID_INPUT 拒绝）。
     const earlierFailed = this.#items.filter(
       (item) =>
         item.source === input.source &&
         item.conversationId === input.conversationId &&
-        item.state === 'failed',
+        item.state === 'failed' &&
+        hasSendableContent(item),
     );
     const flushableFailed = earlierFailed.slice(-MAX_PRECEDING_PENDING_MESSAGES);
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 行内临时集合。
@@ -233,7 +239,7 @@ export class PendingSendsStore {
   retry(localId: string): boolean {
     const entry = this.get(localId);
     if (entry === null || entry.state !== 'failed') return false;
-    if (entry.text.trim().length === 0 && entry.attachments.length === 0) return false;
+    if (!hasSendableContent(entry)) return false;
     this.#items = this.#items.map((item) =>
       item.localId === localId ? { ...item, state: 'sending' as const, errorCode: null } : item,
     );
@@ -330,6 +336,9 @@ export class PendingSendsStore {
           const missing = new Set(issue.missing);
           // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 行内临时集合。
           const sent = new Set(issue.sent);
+          // 被摘除的附件按原因汇总提示（Toast 与行内失败原因并存）。
+          const removedMissing: string[] = [];
+          const removedSent: string[] = [];
           for (const id of batchIds) {
             const current = this.get(id);
             if (current === null) continue;
@@ -367,9 +376,30 @@ export class PendingSendsStore {
             const hasSent = removed.some(
               (attachment) => attachment.attachmentId !== null && sent.has(attachment.attachmentId),
             );
+            for (const attachment of removed) {
+              if (attachment.attachmentId !== null && sent.has(attachment.attachmentId)) {
+                removedSent.push(attachment.fileName);
+              } else {
+                removedMissing.push(attachment.fileName);
+              }
+            }
             this.#markFailed(
               current.localId,
               hasSent ? ATTACHMENT_ALREADY_SENT_CODE : ATTACHMENT_MISSING_CODE,
+            );
+          }
+          if (removedSent.length > 0) {
+            toast.info(
+              t('chats.pending.attachmentRemovedSent', {
+                names: removedSent.join(listSeparator()),
+              }),
+            );
+          }
+          if (removedMissing.length > 0) {
+            toast.info(
+              t('chats.pending.attachmentRemovedMissing', {
+                names: removedMissing.join(listSeparator()),
+              }),
             );
           }
           return;
@@ -429,7 +459,8 @@ export class PendingSendsStore {
         (item) => item.source === source && item.conversationId === conversationId,
       );
       const mainIndex = all.findIndex((item) => item.localId === localId);
-      const earlierAll = mainIndex > 0 ? all.slice(0, mainIndex) : [];
+      // 空条目（失效附件被摘空且无正文）不进 preceding，保持 failed 与原错误码。
+      const earlierAll = mainIndex > 0 ? all.slice(0, mainIndex).filter(hasSendableContent) : [];
       const earlier = earlierAll.slice(-MAX_PRECEDING_PENDING_MESSAGES);
       // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 行内临时集合。
       const overflowIds = new Set(

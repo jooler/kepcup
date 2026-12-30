@@ -39,6 +39,14 @@ vi.mock('$lib/rpc/connections.svelte', () => ({
   },
 }));
 
+const toasts = vi.hoisted(() => [] as Array<{ kind: string; message: string }>);
+vi.mock('svelte-sonner', () => ({
+  toast: {
+    error: (message: string) => toasts.push({ kind: 'error', message }),
+    info: (message: string) => toasts.push({ kind: 'info', message }),
+  },
+}));
+
 const { pendingSends } = await import('./pending-sends.svelte');
 
 let convSeq = 0;
@@ -83,6 +91,7 @@ beforeEach(() => {
   rpc.calls = [];
   rpc.handlers = new Map();
   rpc.identity = { id: 'client_local', name: '设备', connectionId: 'conn-1' };
+  toasts.length = 0;
 });
 
 describe('pendingSends 乐观发送队列', () => {
@@ -649,8 +658,73 @@ describe('pendingSends 乐观发送队列', () => {
     expect(pendingSends.get(localId)?.errorCode).toBe(ATTACHMENT_ALREADY_SENT_CODE);
     expect(pendingSends.get(localId)?.attachments).toEqual([]);
     expect(pendingSends.retry(localId)).toBe(false);
+    // 摘除失效附件时给出可见提示（文件名 + 可能已发出的原因）。
+    expect(toasts.some((toast) => toast.message.includes('sent.docx'))).toBe(true);
     expect(pendingSends.withdraw(localId)?.pending.localId).toBe(localId);
     expect(pendingSends.get(localId)).toBeNull();
+  });
+
+  it('纯附件消息摘空后：后续新消息不携带该空条目，新消息成功且空条目保留原失败原因', async () => {
+    const conversationId = nextConversationId();
+    rpc.handlers.set('messages.send', () => {
+      throw Object.assign(new Error('invalid'), { code: 'INVALID_INPUT' });
+    });
+    const emptyId = pendingSends.enqueue({
+      source: 'local',
+      conversationId,
+      text: '',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [
+        {
+          upload: {
+            key: 'up_gone',
+            fileName: 'gone.png',
+            mime: 'image/png',
+            size: 1,
+            attachmentId: 'att_gone',
+            uploadState: 'ready',
+            previewUrl: null,
+            ownsPreviewUrl: false,
+          },
+          wait: Promise.resolve('att_gone'),
+          file: new File(['x'], 'gone.png', { type: 'image/png' }),
+        },
+      ],
+      restore: restoreStub(),
+      inspectAttachments: async (ids) => ({ missing: [], sent: [...ids] }),
+    });
+    await vi.waitFor(() => expect(pendingSends.get(emptyId)?.state).toBe('failed'));
+    expect(pendingSends.get(emptyId)?.errorCode).toBe(ATTACHMENT_ALREADY_SENT_CODE);
+    expect(pendingSends.get(emptyId)?.attachments).toEqual([]);
+
+    rpc.handlers.set('messages.send', (input) => ({
+      message: messageOf({ id: (input as { messageId: string }).messageId, conversationId }),
+    }));
+    const nextId = pendingSends.enqueue({
+      source: 'local',
+      conversationId,
+      text: '新消息',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [],
+      restore: restoreStub(),
+    });
+    // 空条目不被切回 sending（无可发送内容，不会让整批被 INVALID_INPUT 拒绝）。
+    expect(pendingSends.get(emptyId)?.state).toBe('failed');
+    await vi.waitFor(() => expect(pendingSends.get(nextId)).toBeNull());
+    const sends = rpc.calls.filter((call) => call.method === 'messages.send');
+    expect(sends).toHaveLength(2);
+    const second = sends[1]?.input as {
+      precedingMessages?: Array<{ text: string; attachmentIds?: string[] }>;
+    };
+    expect(second.precedingMessages).toBeUndefined();
+    // 空条目保持 failed 与原失败原因，留给用户撤回。
+    const stillEmpty = pendingSends.get(emptyId)!;
+    expect(stillEmpty.state).toBe('failed');
+    expect(stillEmpty.errorCode).toBe(ATTACHMENT_ALREADY_SENT_CODE);
   });
 
   it('INVALID_INPUT 但附件都有效或判因失败：保持通用 INVALID_INPUT、附件保留', async () => {

@@ -48,6 +48,10 @@ export const enUS = {
   'chats.pendingWithdrawConfirmBody':
     'The composer already has content. Withdrawing this failed message will overwrite it.',
   'chats.pendingWithdrawConfirmAction': 'Overwrite and withdraw',
+  'chats.pending.attachmentRemovedMissing':
+    'Expired attachments were removed from the pending message: {names} (unsent attachments are cleaned up after 7 days). Withdraw to add them again, or retry after re-adding.',
+  'chats.pending.attachmentRemovedSent':
+    'Attachments were likely sent with an earlier message and were removed from the pending message: {names} (the last send may have succeeded without confirmation). Check the conversation first, then retry or withdraw this message.',
   // T5: avatar-sent bubble badge (62.06, reserved for T10; render-only now).
   'chats.avatarOriginBadge': 'Avatar · {name}',
   'chats.resizeHandleDrag': 'Drag to resize',

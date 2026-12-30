@@ -706,7 +706,11 @@ export class ComposerDraftsState {
     const entry = this.#runtime[conversationId];
     if (entry === undefined || entry.uploads.length === 0) return [];
     const taken = entry.uploads.map((upload) => ({ ...upload }));
-    for (const upload of taken) this.#handedOffUploads.add(upload.key);
+    // 只登记仍在途的上传：已就绪 / 已失败的任务已经结束，finally 的清理已跑过，
+    // 再 add 这些 key 会永远留在集合里（长会话里持续增长）。
+    for (const upload of taken) {
+      if (upload.state === 'uploading') this.#handedOffUploads.add(upload.key);
+    }
     entry.uploads = [];
     this.#schedulePersist();
     return taken.map((upload) => {

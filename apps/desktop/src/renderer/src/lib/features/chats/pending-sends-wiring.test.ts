@@ -52,6 +52,13 @@ describe('乐观发送渲染层接线', () => {
     expect(source).toContain('previewUrls={pending?.previewUrls ?? {}}');
   });
 
+  it('composerDrafts.takeUploadsForSend：只对在途上传登记移交标记（已就绪上传的 key 不留存）', () => {
+    const source = read('composer-drafts.svelte.ts');
+    expect(source).toContain(
+      "if (upload.state === 'uploading') this.#handedOffUploads.add(upload.key);",
+    );
+  });
+
   it('MessageAttachments：待发附件命中本地预览时不走 attachments.get', () => {
     const source = read('MessageAttachments.svelte');
     expect(source).toContain('previewUrls?: Record<string, string>');

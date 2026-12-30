@@ -124,6 +124,13 @@ export function pendingToDisplayMessage(pending: PendingSend): DisplayMessage {
   };
 }
 
+/** 待发消息是否还有可发送内容：摘掉失效附件后可能正文与附件皆空，这类条目
+ * 不可重试，也不能再作为 `precedingMessages` 随新消息提交（服务端会以
+ * INVALID_INPUT 拒绝整批）。 */
+export function hasSendableContent(pending: Pick<PendingSend, 'text' | 'attachments'>): boolean {
+  return pending.text.trim().length > 0 || pending.attachments.length > 0;
+}
+
 /** 待发失败的错误码：附件上传失败（重试时尝试重传，失败则留在失败态）。 */
 export const ATTACHMENT_UPLOAD_FAILED_CODE = 'ATTACHMENT_UPLOAD_FAILED';
 
