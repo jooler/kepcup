@@ -367,17 +367,17 @@ describe('Bot 独立主体：list_my_runs / get_run 跨对话', () => {
     );
     const list = tools.get('list_my_runs')!;
     const all = (await list.execute({ all: true }, {})) as { ok: boolean; content: string };
-    // owner=null 本地配对会话对参与 Bot 保留主体 fail-closed 放行（如项目组发起的
-    // 纯 message_bot）；当前对话（rig.aConv）照旧可见。
+    // owner=null 且无委派来源的本地配对会话在团队部署下不再对任意主体放行
+    // （新配对创建时记录发起主体，旧行按来源会话判定）；当前对话照旧可见。
     expect(all.content).toContain('run_a_acc');
-    expect(all.content).toContain('run_pair_task');
+    expect(all.content).not.toContain('run_pair_task');
 
     const cross = (await list.execute({ conversation_id: rig.pair.id }, {})) as {
       ok: boolean;
-      content: string;
+      errorCode?: string;
     };
-    expect(cross.ok).toBe(true);
-    expect(cross.content).toContain('run_pair_task');
+    expect(cross.ok).toBe(false);
+    expect(cross.errorCode).toBe('NOT_FOUND');
   });
 
   it('get_run 允许读自己的跨对话执行记录', async () => {

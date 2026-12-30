@@ -1305,6 +1305,7 @@ export async function buildResponseTools(input: {
     runs: deps.runs,
     principalId: deps.principalId ?? null,
     principalScoped: deps.principalScoped === true,
+    ...(deps.conversations !== undefined ? { conversations: deps.conversations } : {}),
   });
 
   const requestAccess: ToolDefinition<{

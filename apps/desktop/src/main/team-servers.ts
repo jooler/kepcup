@@ -11,6 +11,7 @@ import {
   LOCAL_BOTS_FIELD_MAX_CHARS,
   LOCAL_BOTS_REPORT_MAX_BOTS,
   TEAM_REMOTE_ERROR_MAX_CHARS,
+  truncateWithEllipsis,
   botsListOutputSchema,
   okOutputSchema,
   platformTeamServersAddInputSchema,
@@ -605,7 +606,7 @@ export class TeamServers {
           : {}),
         ...(payload.resultExcerpt !== undefined ? { resultExcerpt: payload.resultExcerpt } : {}),
         ...(payload.errorText !== undefined
-          ? { errorText: payload.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
+          ? { errorText: truncateWithEllipsis(payload.errorText, REPORT_ERROR_MAX_CHARS) }
           : {}),
       },
       sourceMemberId,
@@ -1418,7 +1419,7 @@ export class TeamServers {
               status: hit.status,
               ...(hit.resultExcerpt !== undefined ? { resultExcerpt: hit.resultExcerpt } : {}),
               ...(hit.errorText !== undefined
-                ? { errorText: hit.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
+                ? { errorText: truncateWithEllipsis(hit.errorText, REPORT_ERROR_MAX_CHARS) }
                 : {}),
             });
           }
@@ -1494,7 +1495,7 @@ export class TeamServers {
       ...(event.remoteRecordId !== undefined ? { remoteRecordId: event.remoteRecordId } : {}),
       ...(event.resultExcerpt !== undefined ? { resultExcerpt: event.resultExcerpt } : {}),
       ...(event.errorText !== undefined
-        ? { errorText: event.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
+        ? { errorText: truncateWithEllipsis(event.errorText, REPORT_ERROR_MAX_CHARS) }
         : {}),
     });
     if (!input.success) {
@@ -1663,7 +1664,7 @@ export class TeamServers {
         {
           requestId: request.requestId,
           status: 'failed',
-          errorText: message.slice(0, REPORT_ERROR_MAX_CHARS),
+          errorText: truncateWithEllipsis(message, REPORT_ERROR_MAX_CHARS),
         },
         activeMemberId,
       );
@@ -1690,7 +1691,7 @@ export class TeamServers {
         localDelegationId: delegationId,
         ...(status === 'completed' && resultExcerpt !== undefined ? { resultExcerpt } : {}),
         ...(errorText !== undefined
-          ? { errorText: errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
+          ? { errorText: truncateWithEllipsis(errorText, REPORT_ERROR_MAX_CHARS) }
           : {}),
       },
       activeMemberId,
@@ -1707,7 +1708,7 @@ export class TeamServers {
     if (this.#deps.callPlatform === undefined) return;
     const trimmedReason =
       reason !== undefined && reason.length > 0
-        ? reason.slice(0, REPORT_ERROR_MAX_CHARS)
+        ? truncateWithEllipsis(reason, REPORT_ERROR_MAX_CHARS)
         : undefined;
     const input = teamDelegationInboundCancelInputSchema.safeParse({
       serverHash,

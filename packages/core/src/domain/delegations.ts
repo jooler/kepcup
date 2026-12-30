@@ -1,6 +1,7 @@
 import {
   AppError,
   newId,
+  truncateWithEllipsis,
   type Delegation,
   type DelegationIntent,
   type DelegationRemoteDirection,
@@ -139,7 +140,7 @@ export interface DelegationFollowup {
   conversationId: string;
   event: string;
   text: string;
-  status: 'pending' | 'delivered' | 'failed';
+  status: 'pending' | 'delivering' | 'delivered' | 'failed';
   attempts: number;
   nextAttemptAt: number;
   lastError: string | null;
@@ -154,7 +155,7 @@ interface DelegationFollowupRow {
   conversation_id: string;
   event: string;
   text: string;
-  status: 'pending' | 'delivered' | 'failed';
+  status: 'pending' | 'delivering' | 'delivered' | 'failed';
   attempts: number;
   next_attempt_at: number;
   last_error: string | null;
@@ -633,25 +634,56 @@ export class DelegationsService {
     return row === undefined ? null : rowToDelegationFollowup(row);
   }
 
-  /** 所有仍待投递的 follow-up（启动恢复重放）。 */
+  /** 所有仍待投递的 follow-up（含处理中的 delivering；查询 / 测试用）。 */
   async listPendingFollowups(db: Database = this.db): Promise<DelegationFollowup[]> {
     const rows = (await db
       .prepare(
-        "select * from delegation_followups where status = 'pending' order by created_at, id",
+        "select * from delegation_followups where status in ('pending', 'delivering') order by created_at, id",
       )
       .all()) as DelegationFollowupRow[];
     return rows.map(rowToDelegationFollowup);
   }
 
+  /** 启动恢复可重放的到点 pending 行（遵守 next_attempt_at 退避）。 */
+  async listDueFollowups(now: number, db: Database = this.db): Promise<DelegationFollowup[]> {
+    const rows = (await db
+      .prepare(
+        "select * from delegation_followups where status = 'pending' and next_attempt_at <= ? order by created_at, id",
+      )
+      .all(now)) as DelegationFollowupRow[];
+    return rows.map(rowToDelegationFollowup);
+  }
+
+  /** 启动恢复：上次进程崩溃遗留的 delivering 行退回 pending 后重放。 */
+  async resetDeliveringFollowups(db: Database = this.db): Promise<void> {
+    await db
+      .prepare("update delegation_followups set status = 'pending' where status = 'delivering'")
+      .run();
+  }
+
+  /**
+   * 原子认领一条 pending 行（`pending` → `delivering`）：并发调用只有一个成功，
+   * 失败返回 null 由调用方直接跳过，避免重复投递同一通知。
+   */
+  async claimFollowup(id: string, db: Database = this.db): Promise<DelegationFollowup | null> {
+    const result = await db
+      .prepare(
+        "update delegation_followups set status = 'delivering' where id = ? and status = 'pending'",
+      )
+      .run(id);
+    if (result.changes === 0) return null;
+    return await this.getFollowup(id, db);
+  }
+
   async markFollowupDelivered(id: string, db: Database = this.db): Promise<void> {
     await db
       .prepare(
-        "update delegation_followups set status = 'delivered', delivered_at = ?, last_error = null where id = ? and status = 'pending'",
+        "update delegation_followups set status = 'delivered', delivered_at = ?, last_error = null where id = ? and status in ('pending', 'delivering')",
       )
       .run(this.clock.now(), id);
   }
 
-  /** 记一次投递失败并推进退避时间；状态保持 pending（启动恢复仍会重放）。 */
+  /** 记一次投递失败并推进退避时间；状态回到 pending（启动恢复仍会重放）。 */
   async recordFollowupFailure(
     id: string,
     input: { error: string; nextAttemptAt: number },
@@ -659,8 +691,8 @@ export class DelegationsService {
   ): Promise<void> {
     await db
       .prepare(
-        "update delegation_followups set attempts = attempts + 1, last_error = ?, next_attempt_at = ? where id = ? and status = 'pending'",
+        "update delegation_followups set status = 'pending', attempts = attempts + 1, last_error = ?, next_attempt_at = ? where id = ? and status in ('pending', 'delivering')",
       )
-      .run(input.error.slice(0, 2000), input.nextAttemptAt, id);
+      .run(truncateWithEllipsis(input.error, 2000), input.nextAttemptAt, id);
   }
 }

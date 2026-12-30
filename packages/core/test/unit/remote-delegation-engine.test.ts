@@ -34,7 +34,10 @@ import type {
   RemoteMessageResult,
   RemoteTargetResolution,
 } from '../../src/principal/types.js';
-import { approvalAudienceOf } from '../../src/permissions/approval-audience.js';
+import {
+  approvalAudienceOf,
+  approvalAudienceProjectionOf,
+} from '../../src/permissions/approval-audience.js';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'remote-delegation-engine-'));
 afterAll(() => {
@@ -730,7 +733,7 @@ describe('跨实例委派：inbound（团队 Bot → 本机 Bot）', () => {
     expect(rig.outcomeCalls.some((call) => call.status === 'cancelled')).toBe(true);
   });
 
-  it('approvalAudienceOf 对入站行保留远端 fromConversationId（发起方可见）且停止上溯', async () => {
+  it('入站远程委派不给本地可见受众加远端 fromConversationId；只放独立 remoteAudience', async () => {
     const rig = await makeRig();
     const result = await rig.host.submitInboundRemote({
       serverHash: 'srv_a',
@@ -743,24 +746,34 @@ describe('跨实例委派：inbound（团队 Bot → 本机 Bot）', () => {
       intent: 'request',
     });
     const row = (await rig.delegations.get(result.delegationId))!;
-    const audience = await approvalAudienceOf(
-      {
-        runs: {
-          get: async (id: string) =>
-            id === row.runId
-              ? { conversationId: row.exchangeConversationId, originRunId: null }
-              : null,
-        },
-        delegations: rig.delegations,
-        conversations: rig.conversations,
+    const deps = {
+      runs: {
+        get: async (id: string) =>
+          id === row.runId
+            ? { conversationId: row.exchangeConversationId, originRunId: null }
+            : null,
       },
-      { runId: row.runId, conversationId: row.toConversationId },
-    );
+      delegations: rig.delegations,
+      conversations: rig.conversations,
+    };
+    const audience = await approvalAudienceOf(deps, {
+      runId: row.runId,
+      conversationId: row.toConversationId,
+    });
     expect(audience).toContain(row.toConversationId);
     expect(audience).toContain(row.exchangeConversationId);
-    // 远端发起方会话 id 保留在可见受众里：同一审批投影同步到对面实例后，
-    // 发起方在自己与用户的对话 / 委派详情里也能看到并处理（非本地 id 不会命中本地其他会话）。
-    expect(audience).toContain('conv_remote_side');
+    // 对端提供的 fromConversationId 是远端会话 id，不可信：不能进本地可见受众，
+    // 否则对端可借它让审批出现在任意本地会话（listVisibleIn 只做字符串匹配）。
+    expect(audience).not.toContain('conv_remote_side');
+    const projection = await approvalAudienceProjectionOf(deps, {
+      runId: row.runId,
+      conversationId: row.toConversationId,
+    });
+    expect(projection.conversationIds).not.toContain('conv_remote_side');
+    expect(projection.remoteAudience).toEqual({
+      serverHash: 'srv_a',
+      conversationId: 'conv_remote_side',
+    });
   });
 });
 

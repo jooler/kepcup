@@ -98,11 +98,12 @@ describe('DelegationDetailView 顶部（D157 收尾：去掉旧的委托状态�
     expect(view).toContain('<ApprovalDock conversationId={exchangeConversationId} />');
   });
 
-  it('正向跨实例委派（无本地交换会话）也挂 ApprovalDock 到发起会话 id', () => {
-    expect(view).toContain('remoteOutboundFromConversationId');
-    expect(view).toContain(
-      "delegation?.remoteDirection === 'outbound' && (delegation?.fromConversationId ?? '').length > 0",
-    );
-    expect(view).toContain('<ApprovalDock conversationId={remoteOutboundFromConversationId} />');
+  it('正向跨实例委派（无本地交换会话）不挂空的本地 ApprovalDock', () => {
+    // 跨实例审批投影的事件通道尚未实现：本地 permissions store 里没有对端审批，
+    // 挂载只会永远为空，因此远端委派不挂 ApprovalDock（本地委派保持上面的挂载）。
+    expect(view).not.toContain('remoteOutboundFromConversationId');
+    const docks = view.match(/<ApprovalDock /g) ?? [];
+    expect(docks).toHaveLength(1);
+    expect(view).toContain('<ApprovalDock conversationId={exchangeConversationId} />');
   });
 });

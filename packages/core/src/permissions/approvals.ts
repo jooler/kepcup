@@ -1554,7 +1554,11 @@ export class ApprovalsService {
   /** W4 receipts + v2.3 可见会话投影（读取时计算，不落库）。 */
   async #project(approvals: Approval[]): Promise<Approval[]> {
     const withEffects = await this.#withEffects(approvals);
-    if (this.#conversationAudienceResolver === null) return withEffects;
+    const resolver = this.#conversationAudienceResolver;
+    if (resolver === null) return withEffects;
+    // 同一批读取里多个审批共享同一 run / 会话时复用同一次投影（参与者 Bot 名
+    // 等查询不按审批条数重复调用）；单个失败只记日志并保留原审批。
+    const projectionCache = new Map<string, ReturnType<typeof resolver>>();
     // 投影是读路径；逐个 await（与原来同步 map 的调用顺序一致），单个失败只
     // 记日志并保留原审批。
     return await Promise.all(
@@ -1562,10 +1566,16 @@ export class ApprovalsService {
         let visible: string[];
         let sourceConversation: ApprovalSourceConversation | undefined;
         try {
-          const projection = await this.#conversationAudienceResolver!({
-            runId: approval.runId,
-            conversationId: approval.conversationId,
-          });
+          const key = `${approval.runId ?? ''}\u0000${approval.conversationId ?? ''}`;
+          let pending = projectionCache.get(key);
+          if (pending === undefined) {
+            pending = resolver({
+              runId: approval.runId,
+              conversationId: approval.conversationId,
+            });
+            projectionCache.set(key, pending);
+          }
+          const projection = await pending;
           const ids = Array.isArray(projection) ? projection : projection.conversationIds;
           sourceConversation = Array.isArray(projection)
             ? undefined

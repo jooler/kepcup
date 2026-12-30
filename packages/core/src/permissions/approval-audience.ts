@@ -81,10 +81,21 @@ export interface ApprovalAudienceDeps {
   bots?: AudienceBots;
 }
 
+/**
+ * 入站远程委派的远端发起方位置（远端实例的会话 id 由对端提供，不可落入本地
+ * `conversationIds`，否则对端可借它让审批出现在任意本地会话）：仅保留给跨实例
+ * 路由 / 展示，不参与本地 `listVisibleIn`。
+ */
+export interface RemoteApprovalAudience {
+  serverHash: string | null;
+  conversationId: string;
+}
+
 /** Audience projection: visible conversation ids + the Bot↔Bot source, if any. */
 export interface ApprovalAudienceProjection {
   conversationIds: string[];
   sourceConversation?: ApprovalSourceConversation;
+  remoteAudience?: RemoteApprovalAudience;
 }
 
 /** Depth guard for nested delegations (delegation depth is capped at 3). */
@@ -110,6 +121,7 @@ export async function approvalAudienceProjectionOf(
   input: { runId: string | null; conversationId: string | null },
 ): Promise<ApprovalAudienceProjection> {
   const ids = new Set<string>();
+  let remoteAudience: RemoteApprovalAudience | undefined;
   if (input.conversationId !== null) ids.add(input.conversationId);
   const runConversation =
     input.runId !== null ? ((await deps.runs.get(input.runId))?.conversationId ?? null) : null;
@@ -217,13 +229,18 @@ export async function approvalAudienceProjectionOf(
     if (delegation === null) break;
     noteSourceFromDelegation(delegation);
     if (delegation.remoteDirection === 'inbound') {
-      // 反向入站委派：fromConversationId 是远端（发起方实例）的会话 id，不属于本地
-      // 会话，不沿它继续上溯；但作为可见受众 id 保留，让同一份审批投影（审批事件
-      // 随团队/跨实例通道同步到对面）在**发起方**的对话里也能看到并处理该审批
-      // （2026-12-30 跨实例审批同步最小方案：非本地 id 不会命中本地其他会话）。
+      // 反向入站委派：fromConversationId 是远端（发起方实例）的会话 id，由对端
+      // 提供且不可信，绝不并入本地 visibleConversationIds（本地 listVisibleIn
+      // 只做字符串匹配，对端可借此让审批出现在任意本地会话）；改放独立字段
+      // remoteAudience，仅用于跨实例路由 / 展示。也不沿远端 id 继续上溯。
       if (delegation.toConversationId !== null) ids.add(delegation.toConversationId);
       if (delegation.exchangeConversationId !== null) ids.add(delegation.exchangeConversationId);
-      if (delegation.fromConversationId.length > 0) ids.add(delegation.fromConversationId);
+      if (delegation.fromConversationId.length > 0) {
+        remoteAudience = {
+          serverHash: delegation.remoteServerId ?? null,
+          conversationId: delegation.fromConversationId,
+        };
+      }
       await notePairCandidate(delegation.toConversationId);
       await notePairCandidate(delegation.exchangeConversationId);
       break;
@@ -270,6 +287,7 @@ export async function approvalAudienceProjectionOf(
   return {
     conversationIds: [...ids],
     ...(sourceConversation !== undefined ? { sourceConversation } : {}),
+    ...(remoteAudience !== undefined ? { remoteAudience } : {}),
   };
 }
 

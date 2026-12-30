@@ -731,7 +731,7 @@ CREATE TRIGGER messages_touch_updated_at
           type: 'text',
           notNull: true,
           default: { kind: 'literal', value: 'pending' },
-          check: "status IN ('pending', 'delivered', 'failed')",
+          check: "status IN ('pending', 'delivering', 'delivered', 'failed')",
         },
         { name: 'attempts', type: 'int', notNull: true, default: { kind: 'literal', value: 0 } },
         { name: 'next_attempt_at', type: 'timestampMs', notNull: true },

@@ -244,6 +244,47 @@ describe('get_run_steps 跨 Bot 只读（参与会话内的对方任务）', () 
     }
   });
 
+  it('任务工具面（buildResponseTools）完整装配后可读参与会话内对方 task', async () => {
+    const peerTask = runOf('run_peer_task', 'bot_y', 'conv_pair');
+    const peerSteps = [
+      step(0, 'tool_call', { toolName: 'read', args: {} }),
+      step(1, 'progress', { text: '对方的任务步骤' }),
+    ];
+    const conversations = conversationsFor({ conv_pair: [BOT, 'bot_y'] });
+    const tools = await buildResponseTools({
+      identity: task,
+      deps: {
+        messages: {} as never,
+        attachments: {} as never,
+        runs: {
+          get: async (id: string) => (id === peerTask.id ? peerTask : null),
+          stepsFor: async (id: string) => (id === peerTask.id ? peerSteps : []),
+          listByBotInConversation: async () => [],
+          principalOf: async () => null,
+        } as never,
+        conversations: conversations as never,
+        secrets: { redact: (text: string) => text } as never,
+        renderOptions: {},
+        gateway: {} as never,
+        workspacePath: '/ws',
+        workdirPath: null,
+        workdirs: {} as never,
+        network: { mode: 'none', allowDomains: [] },
+        fsState: new FileReadState(),
+        onBotMessage: () => {},
+        environment: {} as never,
+      } as never,
+    });
+    const tool = tools.find((candidate) => candidate.name === 'get_run_steps')!;
+    expect(tool).toBeDefined();
+    const result = (await tool.execute({ run_id: peerTask.id }, ctxFor(task))) as {
+      ok: boolean;
+      content: string;
+    };
+    expect(result.ok).toBe(true);
+    expect(result.content).toContain('对方的任务步骤');
+  });
+
   it('团队 principalScoped：无主体 fail-closed；有主体时按会话可访问性过滤', async () => {
     const conversations = conversationsFor({ conv_pair: [BOT, 'bot_y'] }, { conv_pair: ['m1'] });
     const noPrincipal = toolFor(task, runs, steps, {

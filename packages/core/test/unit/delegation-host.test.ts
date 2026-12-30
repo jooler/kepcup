@@ -75,6 +75,7 @@ async function makeRig() {
     conversationId: string;
     messages: Message[];
     extraAttributes: Record<string, string | number>;
+    reason?: 'delegation' | 'bot_chat';
   }> = [];
   const injected: Array<{ taskId: string; text: string; note?: string }> = [];
   const notified: Array<{
@@ -105,6 +106,7 @@ async function makeRig() {
     error: (fields: unknown, message: string) => logs.push({ level: 'error', fields, message }),
     debug: (fields: unknown, message: string) => logs.push({ level: 'debug', fields, message }),
   };
+  const runPrincipals = new Map<string, string | null>();
   const runs = {
     get: (id: string) => tasks.find((task) => task.id === id) ?? turnRuns.get(id) ?? null,
     listTasks: (filter: { conversationId?: string; botId?: string } = {}) =>
@@ -113,6 +115,7 @@ async function makeRig() {
           (filter.conversationId === undefined || task.conversationId === filter.conversationId) &&
           (filter.botId === undefined || task.botId === filter.botId),
       ),
+    principalOf: async (runId: string) => runPrincipals.get(runId) ?? null,
   } as unknown as RunsService;
   const hostDeps = {
     delegations,
@@ -133,6 +136,7 @@ async function makeRig() {
         conversationId: input.conversationId,
         messages: input.messages,
         extraAttributes: input.extraAttributes,
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
       });
       lastDeliveredConversationId = input.conversationId;
       runCounter += 1;
@@ -296,10 +300,45 @@ async function makeRig() {
     setRelayBlocked: (value: boolean) => {
       relayBlocked = value;
     },
+    setRunPrincipal: (runId: string, principalId: string | null) => {
+      runPrincipals.set(runId, principalId);
+    },
   };
 }
 
 describe('DelegationHost (D71 v2)', () => {
+  it('团队部署：从项目组发起 message_bot 时配对会话记录发起者主体（owner），不再留空', async () => {
+    const rig = await makeRig();
+    const projectId = 'conv_proj_owner_pair';
+    insertProjectConversation(rig.db, {
+      id: projectId,
+      title: '团队项目',
+      leadBotId: rig.a.id,
+      memberBotIds: [rig.a.id, rig.b.id],
+    });
+    rig.setRunPrincipal('run_proj_m1', 'm1');
+    const result = await rig.host.messageBot(rig.identity('run_proj_m1', rig.a.id, projectId), {
+      botId: rig.b.id,
+      message: '项目里的自由对话',
+    });
+    expect(result).toMatchObject({ ok: true });
+    const m1Pair = await rig.conversations.findPair(rig.a.id, rig.b.id, 'm1');
+    expect(m1Pair).not.toBeNull();
+    expect(m1Pair!.ownerPrincipalId).toBe('m1');
+    expect(m1Pair!.pairKey).toContain('owner:m1|');
+    // 同一对 Bot 的另一主体从同一项目组发起：落到各自的 owner 配对会话，不串历史。
+    rig.setRunPrincipal('run_proj_m2', 'm2');
+    const second = await rig.host.messageBot(rig.identity('run_proj_m2', rig.a.id, projectId), {
+      botId: rig.b.id,
+      message: '另一成员的自由对话',
+    });
+    expect(second).toMatchObject({ ok: true });
+    const m2Pair = await rig.conversations.findPair(rig.a.id, rig.b.id, 'm2');
+    expect(m2Pair).not.toBeNull();
+    expect(m2Pair!.id).not.toBe(m1Pair!.id);
+    expect(m2Pair!.ownerPrincipalId).toBe('m2');
+  });
+
   it('投递：A 的任务消息（bot 消息，origin=delegation）落交换会话，B 私聊落接收药丸，委派转 working 记 run_id', async () => {
     const rig = await makeRig();
     const result = await rig.host.delegate(rig.identity('run_a1'), {
@@ -2470,6 +2509,58 @@ describe('D157 回传：message_bot 回复自动回到 origin 对话唤醒发起
     expect(rig.notified).toHaveLength(1);
   });
 
+  it('origin 回传事件被拒（deliverEvent 返回 false）时回落到配对会话 bot_chat 唤醒', async () => {
+    const rig = await makeRig();
+    const { pair, bRun } = await seedAsk(rig);
+    const original = rig.hostDeps.deliverEvent;
+    rig.hostDeps.deliverEvent = async () => false;
+    try {
+      const replied = await rig.host.messageBot(rig.identity(bRun.id, rig.b.id, pair.id), {
+        botId: rig.a.id,
+        message: '回退到配对会话的回复',
+      });
+      expect(replied.ok).toBe(true);
+    } finally {
+      rig.hostDeps.deliverEvent = original;
+    }
+    expect(rig.notified).toHaveLength(0);
+    // 初始 A→B 一条 + 回落 B→A 一条。
+    expect(rig.delivered).toHaveLength(2);
+    expect(rig.delivered[1]).toMatchObject({
+      botId: rig.a.id,
+      conversationId: pair.id,
+      reason: 'bot_chat',
+    });
+    expect(rig.delivered[1]!.extraAttributes.bot_chat).toBe('true');
+  });
+
+  it('普通最终回复回传事件被拒同样回落配对会话唤醒，不静默丢失', async () => {
+    const rig = await makeRig();
+    const { pair, bRun } = await seedAsk(rig);
+    await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: '需要回退的最终回复',
+      runId: bRun.id,
+    });
+    const original = rig.hostDeps.deliverEvent;
+    rig.hostDeps.deliverEvent = async () => false;
+    try {
+      await rig.host.onRunSettled(bRun);
+    } finally {
+      rig.hostDeps.deliverEvent = original;
+    }
+    expect(rig.notified).toHaveLength(0);
+    expect(rig.delivered).toHaveLength(2);
+    expect(rig.delivered[1]).toMatchObject({
+      botId: rig.a.id,
+      conversationId: pair.id,
+      reason: 'bot_chat',
+    });
+  });
+
   it('自动回传超限触发熔断：暂停阻断后续往返，但这一条回复仍送达/唤醒一次（不静默丢弃）', async () => {
     const rig = await makeRig();
     const { pair, bRun } = await seedAsk(rig);
@@ -3598,6 +3689,23 @@ describe('委派结果 follow-up outbox', () => {
     expect(job).toBeDefined();
     expect(JSON.parse(job!.payload_json)).toEqual({ followupId: pending[0]!.id });
 
+    // 重复结算同一 run：终态转换幂等，不会再次入队 / 再排 job。
+    await rig.host.onRunSettled({
+      id: row.runId!,
+      loopType: 'turn',
+      status: 'failed',
+      error: '模型不可用',
+      botId: rig.b.id,
+      conversationId: row.exchangeConversationId,
+    } as unknown as Run);
+    expect(await rig.delegations.listPendingFollowups()).toHaveLength(1);
+    const jobs = rig.db
+      .prepare(
+        "select count(*) as n from jobs where type = 'delegation_followup' and status = 'pending'",
+      )
+      .get() as { n: number };
+    expect(jobs.n).toBe(1);
+
     // 到点重试（orchestrator 的 job 处理器调 deliverFollowupById）：投递成功 → delivered。
     await rig.host.deliverFollowupById(pending[0]!.id);
     expect(await rig.delegations.listPendingFollowups()).toHaveLength(0);
@@ -3645,5 +3753,110 @@ describe('委派结果 follow-up outbox', () => {
     } finally {
       rig.hostDeps.deliverEvent = original;
     }
+  });
+
+  it('投递抛异常按失败保留 pending：attempts/退避/错误省略标记，job.runAfter 与 next_attempt_at 一致', async () => {
+    const rig = await makeRig();
+    const row = await rig.delegations.enqueueFollowup({
+      delegationId: 'dlg_throw',
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: DELEGATION_FOLLOWUP_EVENT,
+      text: '抛异常的通知',
+    });
+    const original = rig.hostDeps.deliverEvent;
+    rig.hostDeps.deliverEvent = async () => {
+      throw new Error('E'.repeat(2500));
+    };
+    try {
+      await rig.host.deliverFollowupById(row.id);
+    } finally {
+      rig.hostDeps.deliverEvent = original;
+    }
+    const pending = (await rig.delegations.listPendingFollowups()).find(
+      (item) => item.id === row.id,
+    )!;
+    expect(pending.status).toBe('pending');
+    expect(pending.attempts).toBe(1);
+    // 首次失败退避 15s。
+    expect(pending.nextAttemptAt - pending.createdAt).toBeGreaterThanOrEqual(14_000);
+    expect(pending.nextAttemptAt - pending.createdAt).toBeLessThanOrEqual(16_000);
+    // 超长错误按 2000 字截断并保留省略标记。
+    expect(pending.lastError).toHaveLength(2000);
+    expect(pending.lastError!.endsWith('…')).toBe(true);
+    const job = rig.db
+      .prepare(
+        "select payload_json, run_after from jobs where type = 'delegation_followup' and status = 'pending' and payload_json like ?",
+      )
+      .get(`%${row.id}%`) as { payload_json: string; run_after: number } | undefined;
+    expect(job).toBeDefined();
+    expect(JSON.parse(job!.payload_json)).toEqual({ followupId: row.id });
+    expect(job!.run_after).toBe(pending.nextAttemptAt);
+  });
+
+  it('并发投递单条 outbox 行只投递一次（原子认领）', async () => {
+    const rig = await makeRig();
+    const row = await rig.delegations.enqueueFollowup({
+      delegationId: 'dlg_claim',
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: DELEGATION_FOLLOWUP_EVENT,
+      text: '并发认领的通知',
+    });
+    const original = rig.hostDeps.deliverEvent;
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    rig.hostDeps.deliverEvent = async () => {
+      calls += 1;
+      await gate;
+      return true;
+    };
+    try {
+      const first = rig.host.deliverFollowupById(row.id);
+      while (calls === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+      const second = rig.host.deliverFollowupById(row.id);
+      release();
+      await Promise.all([first, second]);
+    } finally {
+      rig.hostDeps.deliverEvent = original;
+    }
+    expect(calls).toBe(1);
+    expect(await rig.delegations.listPendingFollowups()).toHaveLength(0);
+    expect(rig.notified).toHaveLength(0);
+  });
+
+  it('启动重放遵守 next_attempt_at（未到期不立即重试）并释放遗留 delivering 认领', async () => {
+    const rig = await makeRig();
+    const future = await rig.delegations.enqueueFollowup({
+      delegationId: 'dlg_future',
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: DELEGATION_FOLLOWUP_EVENT,
+      text: '还在退避期的通知',
+    });
+    rig.db
+      .prepare('update delegation_followups set next_attempt_at = ? where id = ?')
+      .run(Date.now() + 60_000, future.id);
+    const stuck = await rig.delegations.enqueueFollowup({
+      delegationId: 'dlg_stuck',
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: DELEGATION_FOLLOWUP_EVENT,
+      text: '上次崩溃遗留 delivering 的通知',
+    });
+    rig.db
+      .prepare("update delegation_followups set status = 'delivering' where id = ?")
+      .run(stuck.id);
+
+    await rig.host.replayPendingFollowups();
+
+    expect(rig.notified.map((entry) => entry.text)).toContain('上次崩溃遗留 delivering 的通知');
+    expect(rig.notified.map((entry) => entry.text)).not.toContain('还在退避期的通知');
+    const remaining = await rig.delegations.listPendingFollowups();
+    expect(remaining.map((item) => item.id)).toEqual([future.id]);
+    expect(remaining[0]!.status).toBe('pending');
   });
 });

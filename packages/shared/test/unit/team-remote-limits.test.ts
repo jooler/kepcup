@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   TEAM_REMOTE_ERROR_MAX_CHARS,
+  truncateWithEllipsis,
   teamDelegationUpdateInputSchema,
   teamDirectoryMessageBotInputSchema,
   teamDirectoryStatusOutputSchema,
@@ -61,6 +62,16 @@ describe('跨实例 Bot 通讯载荷上限', () => {
         errorText: over,
       }).success,
     ).toBe(false);
+  });
+
+  it('truncateWithEllipsis 超上限时带省略标记且不超上限', () => {
+    expect(truncateWithEllipsis('abc', 3)).toBe('abc');
+    expect(truncateWithEllipsis('abcd', 3)).toBe('ab…');
+    expect(truncateWithEllipsis('abcd', 1)).toBe('…');
+    const long = '错'.repeat(TEAM_REMOTE_ERROR_MAX_CHARS + 100);
+    const truncated = truncateWithEllipsis(long, TEAM_REMOTE_ERROR_MAX_CHARS);
+    expect(truncated).toHaveLength(TEAM_REMOTE_ERROR_MAX_CHARS);
+    expect(truncated.endsWith('…')).toBe(true);
   });
 
   it('跨实例自由对话 / 最终回复载荷放宽：20000 字通过，超 100k 拒绝', () => {

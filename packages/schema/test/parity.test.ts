@@ -299,7 +299,7 @@ describe('schema:parity code path over the real core baseline', () => {
       workDir,
     });
     expect(report.problems).toEqual([]);
-    expect(report.baseline).toEqual({ tables: 91, indexes: 98, triggers: 1, fts: 2 });
+    expect(report.baseline).toEqual({ tables: 92, indexes: 100, triggers: 1, fts: 2 });
     expect(report.model).toEqual(report.baseline);
   });
 

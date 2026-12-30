@@ -6,6 +6,7 @@ import {
   DELEGATION_MAX_DEPTH,
   DELEGATION_TASK_MAX_CHARS,
   REMOTE_MESSAGE_MAX_CHARS,
+  truncateWithEllipsis,
   type Bot,
   type Conversation,
   type Delegation,
@@ -216,7 +217,10 @@ export const BOT_CHAT_RESET_GAP_MS = 60 * 60_000;
 const PAIR_CHAT_ORIGIN_PAGE_SIZE = 200;
 const PAIR_CHAT_ORIGIN_MAX_PAGES = 10;
 
-/** 委派 follow-up outbox：自动重试上限（到限后保留 pending，等下次启动恢复重放）。 */
+/**
+ * 委派 follow-up outbox：总尝试上限 12 次（含首次投递；到限后保留 pending，
+ * 等下次启动恢复重放）。
+ */
 const FOLLOWUP_MAX_AUTO_ATTEMPTS = 12;
 
 /** 委派 follow-up outbox：退避时长（从 15s 翻倍到 30 分钟上限）。 */
@@ -721,9 +725,16 @@ export class DelegationHost implements DelegationToolFacade {
       }`,
     ].join('，');
     const text = `来自 ${fromName} 的回复（${where}）：\n${untrustedBlock(input.body)}`;
-    await this.#deps.deliverEvent(input.toBotId, origin.conversationId, BOT_REPLY_EVENT, text, {
-      internal: true,
-    });
+    const delivered = await this.#deps.deliverEvent(
+      input.toBotId,
+      origin.conversationId,
+      BOT_REPLY_EVENT,
+      text,
+      { internal: true },
+    );
+    // 投递被拒（会话只读 / Bot 非 active / 非成员）时返回 false，让调用方走
+    // 既有的配对会话 fallback 唤醒，而不是误以为已送达而静默丢消息。
+    if (delivered === false) return false;
     this.#deps.logger.info(
       {
         fromBotId: input.fromBotId,
@@ -736,14 +747,21 @@ export class DelegationHost implements DelegationToolFacade {
     return true;
   }
 
+  /** run 的归属主体（runs.principalOf；精简桩 / 旧行缺失时返回 null）。 */
+  async #principalForRun(runId: string | null): Promise<string | null> {
+    if (runId === null) return null;
+    const principalOf = this.#deps.runs.principalOf;
+    if (typeof principalOf !== 'function') return null;
+    try {
+      return (await principalOf.call(this.#deps.runs, runId)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   /** 本次运行的归属主体：优先 run.principal_id，回退到源会话的 owner。 */
   async #principalFor(identity: RunIdentity): Promise<string | null> {
-    // 精简单测的 runs 桩可能不带 principalOf（生产 RunsService 恒有）：回退源会话 owner。
-    const principalOf = this.#deps.runs.principalOf;
-    const principalId =
-      typeof principalOf === 'function'
-        ? await principalOf.call(this.#deps.runs, identity.runId)
-        : null;
+    const principalId = await this.#principalForRun(identity.runId);
     if (principalId !== null) return principalId;
     if (identity.conversationId === null) return null;
     const conversation = await this.#deps.conversations.get(identity.conversationId);
@@ -973,11 +991,12 @@ export class DelegationHost implements DelegationToolFacade {
     });
     // D157：一对 Bot（同一 owner 下）共用一个持久配对会话——A 的任务消息与
     // B 的回复都在这里，跨多次委托保留上下文；B 的执行产物（任务 / 审批卡）
-    // 经归属映射落在发起方 A 的用户私聊。
+    // 经归属映射落在发起方 A 的用户私聊。团队部署下从项目组发起时源会话
+    // owner 为空，配对会话记录发起者主体（run 主体）以便跨主体隔离。
     const exchange = await this.#openPairConversation(
       fromBotId,
       toBotId,
-      conversation.ownerPrincipalId ?? null,
+      await this.#principalFor(identity),
     );
     // 先投递再对用户说话：同步投递失败时不发 ack、不写「已委托」卡，避免确认与失败错位。
     await this.#deps.delegations.patch(created.id, { exchangeConversationId: exchange.id });
@@ -1524,7 +1543,9 @@ export class DelegationHost implements DelegationToolFacade {
     if (conversation === null || conversation.readOnly) {
       return { ok: false, message: '当前对话不可用，无法发送消息' };
     }
-    const owner = conversation.ownerPrincipalId ?? null;
+    // 团队部署下从项目组等 owner 为空的会话发起时，用本次运行的归属主体；
+    // 单用户（无主体）仍为 null，行为不变。
+    const owner = await this.#principalFor(identity);
     const pairKey = pairConversationKey(fromBotId, toBotId, owner);
     const now = this.#deps.clock.now();
     const gate = await this.#reserveBotChatHop(pairKey, fromBotId, now, { enforce: true });
@@ -1831,8 +1852,8 @@ export class DelegationHost implements DelegationToolFacade {
     });
     this.#deps.publish('message.created', { conversationId: pair.id, message });
     // D157 follow-up：目标 Bot 若之前从用户对话里用 message_bot 发过消息，这条入站回复
-    // 同样带回那个对话唤醒它（跨实例仅 message_bot 回复能这样回传；对方普通最终回复
-    // 不经远端协议回传）。
+    // 同样带回那个对话唤醒它（跨实例的 message_bot 回复与普通最终回复都经远端
+    // 协议回传；见 #forwardRemoteFinalReply）。
     const replyOrigin = await this.#pairChatOrigin(pair.id, targetBotId);
     const wokenAtOrigin =
       replyOrigin !== null &&
@@ -2483,11 +2504,17 @@ export class DelegationHost implements DelegationToolFacade {
       // id 可能与本机同 id Bot 撞，不能共用本地配对会话。
       const remoteScope = inboundRemote ? `inbound:${delegation.remoteServerId ?? ''}` : null;
       // 隐藏配对会话保持 owner=null：绝不能用成员主体做 owner（否则 accessibleBy
-      // 的 bot_direct 分支会按 owner 放行成员读取隐藏会话）。
+      // 的 bot_direct 分支会按 owner 放行成员读取隐藏会话）。本地配对优先取源
+      // 会话 owner；源会话 owner 为空（团队部署项目组）时取发起者运行主体，
+      // 不再把 owner=null 的配对会话对任意主体放开。
+      let pairOwner: string | null = inboundRemote ? null : sourceOwner;
+      if (!inboundRemote && pairOwner === null) {
+        pairOwner = await this.#principalForRun(delegation.fromRunId);
+      }
       const exchange = await this.#openPairConversation(
         delegation.fromBotId,
         delegation.toBotId,
-        inboundRemote ? null : sourceOwner,
+        pairOwner,
         remoteScope,
       );
       exchangeId = exchange.id;
@@ -3908,6 +3935,11 @@ export class DelegationHost implements DelegationToolFacade {
    */
   async #deliverFollowup(row: DelegationFollowup): Promise<void> {
     if (row.status !== 'pending') return;
+    // 原子认领：结算、重试 job、启动重放并发时只有一个调用能拿到行，
+    // 其余直接跳过（避免同一条结果通知重复唤醒发起方）。
+    const claimed = await this.#deps.delegations.claimFollowup(row.id);
+    if (claimed === null) return;
+    row = claimed;
     let delivered = false;
     let failure: string | null = null;
     try {
@@ -3942,7 +3974,7 @@ export class DelegationHost implements DelegationToolFacade {
     const now = this.#deps.clock.now();
     const nextAttemptAt = now + followupBackoffMs(attempts);
     await this.#deps.delegations.recordFollowupFailure(row.id, {
-      error: failure ?? 'delivery failed',
+      error: truncateWithEllipsis(failure ?? 'delivery failed', 2000),
       nextAttemptAt,
     });
     this.#deps.logger.warn(
@@ -3984,9 +4016,14 @@ export class DelegationHost implements DelegationToolFacade {
     await this.#deliverFollowup(row);
   }
 
-  /** 启动恢复：重放全部仍 pending 的 follow-up outbox 行。 */
+  /**
+   * 启动恢复：先释放上次进程崩溃遗留的 delivering 认领，再重放已到 due 时间的
+   * pending 行（遵守 next_attempt_at 退避，不把还在退避期的行立即重试）。
+   */
   async replayPendingFollowups(): Promise<void> {
-    for (const row of await this.#deps.delegations.listPendingFollowups()) {
+    await this.#deps.delegations.resetDeliveringFollowups();
+    const now = this.#deps.clock.now();
+    for (const row of await this.#deps.delegations.listDueFollowups(now)) {
       await this.#deliverFollowup(row);
     }
   }
