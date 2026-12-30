@@ -21,8 +21,14 @@ export interface TaskCardModel {
   tone: 'normal' | 'error';
   /** Why a submitted task waits ('' = no reason known yet); null once it runs. */
   queueReason: string | null;
-  /** Latest progress line while the task runs. */
+  /** Latest progress line while the task runs (card body, clipped to 120 by core). */
   progress: string | null;
+  /**
+   * Full progress text for the hover tooltip (core keeps up to
+   * INTERIM_TEXT_MAX_CHARS in `lastProgressFull`; falls back to `progress`
+   * for older cores / legacy rows / live tool progress).
+   */
+  progressFull: string | null;
   /**
    * D148 对齐：只有任务**真的在跑**（running）时进度行才流光——与对话轮状态行
    * 同一套「文字仍在变化」的暗示。取消 / 失败 / 中断保留的最后一行是静止说明，
@@ -121,10 +127,18 @@ export function taskCardModel(
   const progress =
     persisted ??
     (task.state === 'running' && liveProgress.length > 0 ? liveProgress : null);
+  const fullPersisted = (task.lastProgressFull ?? '').trim();
+  const progressFull =
+    progress === null
+      ? null
+      : persisted !== null && fullPersisted.length > 0
+        ? fullPersisted
+        : progress;
   return {
     tone: task.state === 'failed' || task.state === 'interrupted' ? 'error' : 'normal',
     queueReason: task.state === 'submitted' ? (task.queueReason ?? '') : null,
     progress,
+    progressFull,
     progressShimmer: task.state === 'running' && progress !== null,
     cancelReason,
     errorLine,

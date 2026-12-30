@@ -118,6 +118,29 @@ describe('taskCardModel', () => {
     ).toBe('我先看看文件');
   });
 
+  it('exposes the full progress text for the tooltip and falls back to the clipped line', () => {
+    const clipped = `${'字'.repeat(120)}…`;
+    const full = `${'字'.repeat(120)}以及后面被截断的完整内容`;
+    // 新版 core：lastProgress 仍是 120 字截断行，lastProgressFull 是完整文本。
+    const withFull = taskCardModel(view({ lastProgress: clipped, lastProgressFull: full }));
+    expect(withFull.progress).toBe(clipped);
+    expect(withFull.progressFull).toBe(full);
+    // 旧 core / 旧行 / 空字符串：回退到卡片正文同文本。
+    expect(taskCardModel(view({ lastProgress: '正在跑测试' })).progressFull).toBe('正在跑测试');
+    expect(
+      taskCardModel(view({ lastProgress: clipped, lastProgressFull: '   ' })).progressFull,
+    ).toBe(clipped);
+    // 只有 live 工具自报时，tooltip 与正文一致。
+    const live = taskCardModel(view({ lastProgress: null }), { progress: '正在执行命令 echo x' });
+    expect(live.progressFull).toBe('正在执行命令 echo x');
+    // 没有进度行（完成 / 排队）时没有 tooltip 文本。
+    expect(
+      taskCardModel(view({ state: 'completed', status: 'completed', lastProgress: '不应再显示' }))
+        .progressFull,
+    ).toBeNull();
+    expect(taskCardModel(view({ state: 'submitted', status: 'queued' })).progressFull).toBeNull();
+  });
+
   it('only a running task shimmers its progress line', () => {
     expect(taskCardModel(view({ lastProgress: '正在跑测试' })).progressShimmer).toBe(true);
     // 没有进度行 / 还没真正开跑：没有可流光的文字。

@@ -4865,6 +4865,13 @@ export const taskViewSchema = z.object({
    * completes successfully; kept on cancel / fail / interrupt.
    */
   lastProgress: z.string().nullable(),
+  /**
+   * Full task status text (up to `INTERIM_TEXT_MAX_CHARS`) for the card's
+   * hover tooltip; `lastProgress` keeps the 120-char `NARRATION_MAX_CHARS`
+   * clipped line. Optional: older cores do not send it (fall back to
+   * `lastProgress`).
+   */
+  lastProgressFull: z.string().nullable().optional(),
   changes: taskChangesSchema.nullable(),
   /** Structured setup a failed task needs (D58 §7.5: complete it, then retry). */
   setup: setupRequirementSchema.nullable(),

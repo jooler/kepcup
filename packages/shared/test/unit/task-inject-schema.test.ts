@@ -105,4 +105,41 @@ describe('steerAttachmentSchema / 任务视图注入条目', () => {
       'custom:mock/mock-main',
     );
   });
+
+  it('taskViewSchema：lastProgressFull 可选可空（旧 core 不带，新 core 带完整进度供 tooltip）', () => {
+    const base = {
+      taskId: 'run_t',
+      botId: 'bot_a',
+      conversationId: 'conv',
+      userConversationId: 'conv',
+      title: '任务',
+      state: 'running',
+      status: 'running',
+      background: false,
+      writes: false,
+      writeDomains: null,
+      claims: [],
+      cwdKind: 'workspace',
+      queueReason: null,
+      awaitingInput: false,
+      questionMessageId: null,
+      createdAt: 1,
+      startedAt: null,
+      endedAt: null,
+      error: null,
+      cancelReason: null,
+      injects: [],
+      lastProgress: `${'字'.repeat(120)}…`,
+      changes: null,
+      setup: null,
+      continuesTaskId: null,
+      continuedByTaskId: null,
+    };
+    expect(taskViewSchema.parse(base).lastProgressFull).toBeUndefined();
+    expect(taskViewSchema.parse({ ...base, lastProgressFull: null }).lastProgressFull).toBeNull();
+    expect(
+      taskViewSchema.parse({ ...base, lastProgressFull: `${'字'.repeat(120)}完整结尾` })
+        .lastProgressFull,
+    ).toBe(`${'字'.repeat(120)}完整结尾`);
+  });
 });

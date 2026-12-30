@@ -333,14 +333,17 @@ export const SSH_SFTP_TRANSFER_DIR = '.ssh-transfers';
 // --- Status overlay (D148, todo/bot-speech-model.md §10) -----------------------
 
 /**
- * Task status events (`run.progress.text`) are clipped here before
- * `recordStatus` stores the line at {@link NARRATION_MAX_CHARS}. Turn
- * narration does not use this cap — it is not a chat message.
+ * Upper bound for the full task status text kept on the run for the task
+ * card's hover tooltip (`TaskView.lastProgressFull`). The card body and the
+ * status line still show the {@link NARRATION_MAX_CHARS} clipped line.
  */
 export const INTERIM_TEXT_MAX_CHARS = 2_000;
 /**
- * Single status line (turn narration and task `last_progress`). Longer text
- * is cut and gains 「…」. Matches the task card's existing 120-character line.
+ * Single status line (turn narration, `run.progress.text` and task card /
+ * status line `TaskView.lastProgress`). Longer text is cut and gains 「…」.
+ * Matches the task card's existing 120-character line. Task rows additionally
+ * keep the full text (up to {@link INTERIM_TEXT_MAX_CHARS}) for the card
+ * tooltip; readers clip it back to this limit.
  */
 export const NARRATION_MAX_CHARS = 120;
 

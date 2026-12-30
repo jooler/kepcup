@@ -17,6 +17,7 @@
   import { permissions } from '$lib/stores/permissions.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { Button } from '$lib/components/ui/button';
+  import * as Tooltip from '$lib/components/ui/tooltip/index.js';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { isBackgroundTask, taskCardModel } from './task-view';
   import TaskEffectsReview from './TaskEffectsReview.svelte';
@@ -36,6 +37,8 @@
    * 点击卡面（按钮以外）或卡底入口打开任务详情页（docs/design/42-task-run-view.md）：
    * 已完成的任务入口写「任务已完成，点击查看执行报告」——执行报告只在详情页看，
    * 对话里不再转发原文（design 30 §6.1 2026-11 修订）。键盘入口是同一个按钮。
+   * 进度行在卡片上仍是两行截断（model.progress）；悬停或键盘聚焦时用 tooltip
+   * 展示完整进度文本（model.progressFull，限宽并允许换行）。
    */
   let { taskId }: { taskId: string } = $props();
   const session = getChatSession();
@@ -202,16 +205,32 @@
     {/if}
     {#if model.progress !== null}
       <!-- D148 对齐：正文就是对话轮那条状态（已去 Markdown / 脱敏 / 截断），不再加
-           「最近：」前缀；仍在跑时套同一套流光，取消 / 失败后保留的行静止。 -->
-      <p
-        class="mt-1.5 line-clamp-2 text-xs {model.progressShimmer
-          ? 'text-shimmer'
-          : 'text-muted-foreground'}"
-        data-testid="task-progress"
-        data-shimmer={model.progressShimmer ? 'true' : undefined}
-      >
-        {model.progress}
-      </p>
+           「最近：」前缀；仍在跑时套同一套流光，取消 / 失败后保留的行静止。
+           卡片上是 120 字截断的两行（line-clamp-2）；完整文本（core 保留至
+           INTERIM_TEXT_MAX_CHARS）在悬停 / 聚焦时用 tooltip 展示，限宽、可换行。
+           trigger 用 child 渲染成同样的 p（不用 button），点击仍走卡面打开详情。 -->
+      <Tooltip.Root>
+        <Tooltip.Trigger>
+          {#snippet child({ props })}
+            <p
+              {...props}
+              class="mt-1.5 line-clamp-2 text-xs {model.progressShimmer
+                ? 'text-shimmer'
+                : 'text-muted-foreground'}"
+              data-testid="task-progress"
+              data-shimmer={model.progressShimmer ? 'true' : undefined}
+            >
+              {model.progress}
+            </p>
+          {/snippet}
+        </Tooltip.Trigger>
+        <Tooltip.Content
+          side="bottom"
+          class="max-h-64 max-w-md overflow-y-auto text-left leading-relaxed break-words whitespace-normal"
+        >
+          {model.progressFull ?? model.progress}
+        </Tooltip.Content>
+      </Tooltip.Root>
     {/if}
 
     {#each task.injects as inject (inject.messageId)}

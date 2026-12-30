@@ -6,6 +6,7 @@ import {
   BOT_SETUP_PATH_QUESTION_EVENT,
   CONVERSATION_QUESTION_EVENT,
   COMPACTION_SAFETY_RATIO,
+  INTERIM_TEXT_MAX_CHARS,
   NARRATION_MAX_CHARS,
   MUST_REPLY_REASONS,
   PRESENT_CARD_TYPE,
@@ -9011,8 +9012,11 @@ export class Orchestrator {
    * - 任务轮：仍走 `recordStatus`（任务卡）+ `run.progress.text`。
    * - D153 后台 run：整轮静默（后台轮连 `last_progress` 都不写；后台任务只写
    *   `recordStatus`，不推 `run.progress`）。
-   * 两轮的正文口径一致（`formatNarrationText`：去 Markdown 记号、折叠空白、脱敏、
+   * 两轮的正文口径一致（`formatNarrationText`：去 Markdown 记号、折叠空白、脱敏，
    * 截到 `NARRATION_MAX_CHARS`）——卡片上不再露出反引号 / `**`。
+   * 任务轮例外：`recordStatus` 还拿到一份截到 `INTERIM_TEXT_MAX_CHARS` 的完整文本，
+   * 存在 `runs.last_progress` 里供任务卡 tooltip 展示；卡片行 / `run.progress.text`
+   * 仍是 120 字截断口径。
    * 开场白先出，消息结束用全文覆盖；出错 / 中止 / 最终回复不刷新。
    */
   async #deliverInterimTexts(
@@ -9029,14 +9033,18 @@ export class Orchestrator {
     background = false,
   ): Promise<() => void> {
     const texts = createInterimTexts();
-    const format = (raw: string): string =>
-      formatNarrationText(raw, (value) => this.#deps.secrets.redact(value), NARRATION_MAX_CHARS);
+    const redact = (value: string): string => this.#deps.secrets.redact(value);
+    const format = (raw: string): string => formatNarrationText(raw, redact, NARRATION_MAX_CHARS);
+    // 任务状态另存一份完整文本（同上口径、上限 INTERIM_TEXT_MAX_CHARS），
+    // 供任务卡悬停 tooltip；卡片行本身仍只展示 120 字截断口径。
+    const formatFull = (raw: string): string =>
+      formatNarrationText(raw, redact, INTERIM_TEXT_MAX_CHARS);
     const deliverStatus = async (raw: string): Promise<void> => {
       const text = format(raw);
       if (text.length === 0) return;
       // A background task's status stays visible on its detail page (D153-10,
       // transparency), but it never reaches the conversation's status line.
-      await this.#taskHost.recordStatus(taskId!, text);
+      await this.#taskHost.recordStatus(taskId!, text, formatFull(raw));
       if (background) return;
       this.#deps.publish('run.progress', {
         runId,

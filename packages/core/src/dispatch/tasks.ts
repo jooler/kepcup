@@ -21,6 +21,7 @@ import {
   TASK_PEER_WAIT_RESULT_MAX_CHARS,
   TASK_PEER_WAIT_TTL_MAX_MS,
   TASK_PEER_WAIT_TTL_MS,
+  INTERIM_TEXT_MAX_CHARS,
   NARRATION_MAX_CHARS,
   TASK_QUESTION_TTL_MS,
   TASK_REDELIVER_AFTER_MS,
@@ -2576,13 +2577,20 @@ export class TaskHost implements TaskToolFacade {
    * Single mutable task status notification (user UI overlay): overwrites
    * `runs.last_progress`, pushes `task.updated`. Does not append chat bubbles.
    * Cleared on successful settle; kept on cancel / fail / interrupt.
+   *
+   * `runs.last_progress` stores the full formatted line (up to
+   * `INTERIM_TEXT_MAX_CHARS`); `TaskView.lastProgress` clips it to
+   * `NARRATION_MAX_CHARS` for the card / status line and
+   * `TaskView.lastProgressFull` carries the full text for the card tooltip.
+   * `fullText` defaults to `text` (callers that already clipped keep working).
    */
-  async recordStatus(taskId: string, text: string): Promise<void> {
+  async recordStatus(taskId: string, text: string, fullText = text): Promise<void> {
     const task = await this.#deps.runs.get(taskId);
     if (task === null || task.loopType !== 'task' || isTerminalStatus(task.status)) return;
-    const trimmed = text.trim().replace(/\s+/g, ' ');
+    const source = fullText.trim().length > 0 ? fullText : text;
+    const trimmed = source.trim().replace(/\s+/g, ' ');
     if (trimmed.length === 0) return;
-    const line = clip(trimmed, NARRATION_MAX_CHARS);
+    const line = clip(trimmed, INTERIM_TEXT_MAX_CHARS);
     if ((task.lastProgress ?? null) === line) {
       this.publishUpdate(taskId);
       return;
@@ -2712,6 +2720,11 @@ export class TaskHost implements TaskToolFacade {
       cancelReason,
       injects,
       lastProgress: summary.lastProgress,
+      // 任务行上的 last_progress 保留完整文本（≤ INTERIM_TEXT_MAX_CHARS）；
+      // lastProgress 仍是 120 字截断的可见行，完整文本仅供任务卡悬停 tooltip。
+      // 成功结算后 lastProgress 为 null，完整文本也随之不暴露。
+      lastProgressFull:
+        summary.lastProgress === null ? null : (task.lastProgress ?? summary.lastProgress),
       changes: task.taskWrites === true && terminal ? (cwd?.changes ?? null) : null,
       setup: task.setup ?? null,
       continuesTaskId,
@@ -4930,8 +4943,15 @@ export class TaskHost implements TaskToolFacade {
     // Reading a task's summary is also how it gets observed as queued (③).
     if (queueReason !== null) this.#noteQueueReason(task, queueReason);
     // Successful delivery clears the status overlay; incomplete keeps the last line.
+    // The run row may hold the full status text (recordStatus stores up to
+    // INTERIM_TEXT_MAX_CHARS for the card tooltip); the summary / status line
+    // contract stays the clipped NARRATION_MAX_CHARS line.
     let lastProgress: string | null =
-      task.status === 'completed' ? null : (task.lastProgress ?? null);
+      task.status === 'completed'
+        ? null
+        : task.lastProgress === null || task.lastProgress === undefined
+          ? null
+          : clip(task.lastProgress, NARRATION_MAX_CHARS);
     // Legacy fallback: stacked interim chat bubbles (pre single-status).
     if (lastProgress === null && task.status !== 'completed') {
       for (let i = task.outputMessageIds.length - 1; i >= 0 && lastProgress === null; i -= 1) {
