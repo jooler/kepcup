@@ -101,6 +101,12 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   { kind: 'action', id: 'bots.delete', reason: '删除员工：破坏性动作，沿用原入口与二次确认' },
   {
     kind: 'anchor',
+    id: 'profile-connect',
+    reason:
+      '设置「个人资料」里的 KepCup Connect 入口分组：Connect 登录 / 账号中心导航，不是可由对话读写的设置项（Connect 账号状态属远程账号与本机会话，在个人资料页管理）',
+  },
+  {
+    kind: 'anchor',
     id: 'team-server-connection',
     reason:
       'T5/T7「团队服务器」连接卡（62.08 §3 桌面融合视图）：桌面专属入口（platform.teamServers），服务器清单与凭据存主进程 team-servers.json（safeStorage），不入设置目录（62.03 §5——开源设置目录不扩展）',

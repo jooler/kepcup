@@ -169,29 +169,32 @@ describe('Bot plugin install flow', () => {
     expect(toolResults).toContain('只有官方认证的插件可以由员工提议安装。');
   }, 120_000);
 
-  it('official key list empty (injected) → the search returns nothing and the request is refused', async () => {
+  it('official signing keys are not required (Connect direct index) → search and install request work', async () => {
     const env = await start({ noKeys: true });
     const { core, llm } = env.stack;
+    await core.rpc.call('plugins.marketplace.refresh', undefined);
     const bot = await makeBot(core, '小插');
     const conv = await openDirect(core, bot.id);
 
     llm.script('mock-main', [
-      step().inTurn().replyToolCall('plugin_search', { query: 'anything' }),
+      step().inTurn().replyToolCall('plugin_search', { query: 'does' }),
       step().inTurn().replyToolCall('plugin_request_install', {
         plugin_id: 'io.github.market/verified',
         reason: '需要它',
       }),
-      step().inTurn().replyText('插件市场没开。'),
     ]);
     await sendBatch(core, conv.id, ['找插件']);
-    const done = await waitForRun(core, conv.id, 'completed', { timeoutMs: 60_000 });
-    expect(done.setup).toBeNull();
+    const done = await waitForRun(core, conv.id, 'failed', { timeoutMs: 60_000 });
+    expect(done.setup).toMatchObject({
+      kind: 'confirm-plugin-install',
+      pluginId: 'io.github.market/verified',
+    });
     const text = env.stack.llm
       .requests()
       .flatMap((request) => request.body.messages ?? [])
       .map((message) => JSON.stringify(message))
       .join('\n');
-    expect(text).toContain('官方市场里没有匹配的插件。');
-    expect(text).toContain('插件市场未启用，或当前不是官方市场。');
+    expect(text).toContain('Plugin verified');
+    expect(text).not.toContain('插件市场未启用');
   }, 120_000);
 });

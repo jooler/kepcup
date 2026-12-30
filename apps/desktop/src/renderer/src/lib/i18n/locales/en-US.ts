@@ -3090,6 +3090,7 @@ export const enUS = {
   'plugins.market.detail.showLess': 'Show less',
   'plugins.market.detail.manage': 'View in Installed',
   'plugins.market.detail.notFound': 'This plugin is no longer in the marketplace index.',
+  'plugins.market.detail.noDescription': 'This plugin does not provide a description.',
   'plugins.market.encryptedBadge': 'Encrypted',
   'plugins.market.detail.unlockInstall': 'Enter password to unlock',
   'plugins.market.detail.encrypted':
@@ -3174,7 +3175,6 @@ export const enUS = {
   'plugins.mine.mediaReason.notImage': 'unsupported image format (PNG/JPEG/WebP/GIF)',
   'plugins.mine.mediaReason.uploadFailed': 'upload failed',
   'plugins.mine.mediaReason.downloadFailed': 'download failed',
-  'plugins.market.detail.noDescription': 'This plugin does not provide a description.',
   'plugins.update.available': 'Update available: v{version}',
   'plugins.update.button': 'Update',
   'plugins.update.check': 'Check for updates',
