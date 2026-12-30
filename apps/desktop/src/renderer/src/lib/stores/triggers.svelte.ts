@@ -1,65 +1,79 @@
 import type { TriggerEntry } from '@kepcup/shared';
-import { core } from '$lib/rpc/client.svelte';
+import { callSource, onSourceEvent } from '$lib/rpc/source-call';
+import type { SourceId } from '$lib/rpc/connections.svelte';
 
 /**
  * 条件触发器（D146）的渲染端缓存：对话里的触发器卡按 triggerId 读行，
  * `triggers.changed { conversationId, triggerId }` 推送后重新取一行（事件只
  * 带 id，不带整行），暂停 / 恢复 / 删除 / 触发都走这条路径重绘。
  * 状态都在 core（main.db triggers）；这里只是展示缓存（同 watches）。
+ *
+ * 多来源（62.08）：状态按来源分区（`'local'` 保持旧键 id 不变，团队来源键
+ * `${source}::${id}`）；调用与事件订阅走 `callSource` / `onSourceEvent`。
  */
+function triggerKey(source: SourceId, id: string): string {
+  return source === 'local' ? id : `${source}::${id}`;
+}
+
 class TriggersState {
   byId = $state<Record<string, TriggerEntry>>({});
   /** Triggers whose row is gone (cancelled / bot / conversation deleted). */
   removed = $state<Record<string, true>>({});
-  #started = false;
-  #loading = new Set<string>();
+  readonly #started = new Set<SourceId>();
+  readonly #loading = new Set<string>();
 
-  start(): void {
-    if (this.#started) return;
-    this.#started = true;
-    core.onEvent('triggers.changed', (payload) => {
+  start(source: SourceId = 'local'): void {
+    if (this.#started.has(source)) return;
+    this.#started.add(source);
+    onSourceEvent(source, 'triggers.changed', (payload) => {
       const { triggerId } = payload as { triggerId?: unknown };
       if (typeof triggerId !== 'string' || triggerId.length === 0) return;
-      void this.ensure(triggerId, true);
+      void this.ensure(triggerId, true, source);
     });
   }
 
   /** Loads a trigger once (cards mount lazily while scrolling history); `force` refetches. */
-  async ensure(id: string, force = false): Promise<void> {
-    this.start();
+  async ensure(id: string, force = false, source: SourceId = 'local'): Promise<void> {
+    this.start(source);
     if (id.length === 0) return;
-    if (!force && this.byId[id] !== undefined) return;
-    if (this.#loading.has(id)) return;
-    this.#loading.add(id);
+    const key = triggerKey(source, id);
+    if (!force && this.byId[key] !== undefined) return;
+    if (this.#loading.has(key)) return;
+    this.#loading.add(key);
     try {
-      const result = (await core.call('triggers.get', { id })) as {
-        trigger: TriggerEntry | null;
-      };
+      const result = await callSource<{ trigger: TriggerEntry | null }>(source, 'triggers.get', {
+        id,
+      });
       if (result.trigger !== null) {
-        if (this.removed[id] !== undefined) {
+        if (this.removed[key] !== undefined) {
           const removed = { ...this.removed };
-          delete removed[id];
+          delete removed[key];
           this.removed = removed;
         }
-        this.byId = { ...this.byId, [id]: result.trigger };
+        this.byId = { ...this.byId, [key]: result.trigger };
       } else {
-        this.removed = { ...this.removed, [id]: true };
+        this.removed = { ...this.removed, [key]: true };
       }
     } catch {
       // Card falls back to its placeholder.
     } finally {
-      this.#loading.delete(id);
+      this.#loading.delete(key);
     }
   }
 
-  async act(id: string, action: 'pause' | 'resume' | 'cancel'): Promise<TriggerEntry | null> {
-    const result = (await core.call(`triggers.${action}`, { id })) as {
-      trigger?: TriggerEntry;
-    };
+  async act(
+    id: string,
+    action: 'pause' | 'resume' | 'cancel',
+    source: SourceId = 'local',
+  ): Promise<TriggerEntry | null> {
+    const result = await callSource<{ trigger?: TriggerEntry }>(source, `triggers.${action}`, {
+      id,
+    });
     const trigger = result.trigger ?? null;
     if (trigger !== null) {
-      this.byId = { ...this.byId, [id]: trigger };
-      if (trigger.status === 'cancelled') this.removed = { ...this.removed, [id]: true };
+      const key = triggerKey(source, id);
+      this.byId = { ...this.byId, [key]: trigger };
+      if (trigger.status === 'cancelled') this.removed = { ...this.removed, [key]: true };
     }
     return trigger;
   }

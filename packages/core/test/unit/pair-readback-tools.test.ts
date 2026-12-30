@@ -132,6 +132,30 @@ describe('D157: get_messages_around cross-conversation readback', () => {
     expect(privateAnchor.errorCode).toBe('NOT_FOUND');
   });
 
+  it('reads a long (>2000 chars) shared reply in full — no excerpt cap on readback', async () => {
+    const rig = await setup();
+    const long = `长回复：${'内容。'.repeat(1500)}`;
+    expect(long.length).toBeGreaterThan(2000);
+    await rig.messages.append({
+      conversationId: rig.pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: long,
+    });
+    const identity: RunIdentity = {
+      runId: 'run_long',
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      loopType: 'turn',
+    };
+    const tool = await getMessagesAroundTool(identity, rig);
+    const res = await tool.execute({ conversation_id: rig.pair.id, n: 10 }, {} as never);
+    expect(res.ok).toBe(true);
+    expect(res.content).toContain(long);
+    expect(res.content).not.toContain('[输出已截断]');
+  });
+
   it('rejects non-members; 本 Bot 参与的用户私聊 / 项目组等任意对话可跨读', async () => {
     const rig = await setup();
     const outsiderIdentity: RunIdentity = {

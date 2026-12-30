@@ -3699,7 +3699,7 @@ export const delegationSchema = z.object({
   toMessageId: z.string().nullable(),
   /** B's response run (set at delivery). */
   runId: z.string().nullable(),
-  /** B's final reply, truncated to DELEGATION_RESULT_MAX_CHARS. */
+  /** B's final reply / task results, stored in full (no truncation). */
   resultExcerpt: z.string().nullable(),
   /** B's final reply message (legacy "查看原文" link target; lives in the exchange conversation since v2). */
   resultMessageId: z.string().nullable(),

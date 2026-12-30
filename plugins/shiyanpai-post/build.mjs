@@ -35,6 +35,11 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
+// esbuild 的模块注释相对 absWorkingDir：在 KepCup 仓库里固定用仓库根，
+// 在不在仓库里时退回插件目录，保证从任意 cwd 构建产物字节一致。
+const absRoot = existsSync(path.join(repoRoot, 'apps', 'desktop', 'package.json'))
+  ? repoRoot
+  : here;
 const buildDir = path.join(os.tmpdir(), 'kepcup-shiyanpai-post-build');
 const stagingDir = path.join(buildDir, 'package');
 const output = path.join(here, 'mcp', 'shiyanpai-post.mcpb');
@@ -201,6 +206,7 @@ const markedEntry =
 
 const serverFile = path.join(buildDir, 'server.mjs');
 await esbuild.build({
+  absWorkingDir: absRoot,
   entryPoints: [path.join(here, 'src', 'main.mjs')],
   outfile: serverFile,
   bundle: true,

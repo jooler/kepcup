@@ -57,8 +57,10 @@ pnpm build --team-server --target linux-arm64
 - 只认 `<dataDir>/instance.json` / `license.lic` / `license-state.json`（0600）+ `.license.lock` 互斥；
   ECDSA P-256 + SHA-256（DER）、RFC 8785 JCS canonical payload、`lastHash = sha256(compact token)`。
 - `POST /api/license`（JSON ≤64 KiB、按 IP 限流默认 10/min 可配）接收门户推送/安装 token；`GET /healthz`
-  公开返回 `licensed/serverTime` 等诊断字段；未授权时所有远程 API（含管理台/环回 API/setup 向导与 `/rpc`）
-  fail-closed 拒绝（503），已有成员 WS 30s 内以 `4403 license_unavailable` 关闭；恢复后立即可用。
+  公开返回 `licensed/serverTime` 等诊断字段；未授权时拒绝业务客户端（`/api/auth/*` 与 `/rpc` 返回 503
+  `LICENSE_UNAVAILABLE`，已有成员 WS 30s 内以 `4403 license_unavailable` 关闭），但**不阻断管理面**：管理台
+  （`/console`、`/api/console/*` 登录与全部管理能力）、安装向导（`/api/setup/*`）、环回管理 API 与
+  `POST /api/console/license/install` 均可用；恢复后立即可用。
 - 席位上限：活跃成员数不得超 license `seats`（管理员/Bot/禁用成员不占），管理台/环回/CLI 共用同一
   `AdminActions` 检查，并以 SQLite `BEGIN IMMEDIATE` / PostgreSQL 事务内 advisory lock 原子串行化
   计数+写入（并发/多进程不超限）；超限 409 `SEAT_LIMIT_REACHED` 并写 `license.seat-limit` 审计。
@@ -66,10 +68,11 @@ pnpm build --team-server --target linux-arm64
   JSON `{ok:false,error}`），release 仅删除自己的锁，死 PID/损坏锁原子 rename tombstone 回收，活锁不抢。
 - CLI：`license status|install|verify|instance-id [--json]`；`install` 原子落盘（运行中服务热加载无需重启，
   失败非零退出不写盘）；`verify` 只验签不写盘；`instance-id` 生成/打印部署 ID。
-- 管理台新增「授权」页（`console/src/pages/LicensePage.tsx`）展示状态/企业/席位/到期/宽限/serial/部署 ID/
-  来源/警告；授权仍有效时提供手动上传兜底，过期/吊销后仅提示 CLI 或门户推送。
+- 管理台新增「授权」页（`console/src/pages/LicensePage.tsx`）展示状态/企业/席位/到期/宽限/serial/机器码（部署 ID，可复制）/
+  来源/警告；已登录管理员始终可上传/粘贴 license 完成安装（`POST /api/console/license/install`，校验通过后热生效无需重启），
+  CLI `license install` 保留兜底。
 - 公钥内置在 `server/src/license/keys.ts` 的 `PRODUCTION_LICENSE_KEYS`（当前为 Vault Transit 签名密钥
-  `kepcup-license` 对应的 `kid=lic-2026-01`，闸门 fail-closed 生效：未安装有效 license 的部署远程 API 返回 503，
+  `kepcup-license` 对应的 `kid=lic-2026-01`，闸门 fail-closed 生效：未安装有效 license 的部署业务客户端 API 返回 503，
   `/healthz` 的 `licenseEnforced=true`；测试 fixture 密钥仅存在于 `server/test/` 并显式注入）。轮换：先升级团队端支持新
   kid → 启用新 kid 签发并保留旧 kid 验签（单签名，不支持双签）→ 旧 token 退役后移除/revoked 旧 key。
 - 共享 golden vectors 镜像在 `server/test/fixtures/license-vectors.json`（21 用例，digest

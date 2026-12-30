@@ -17,18 +17,22 @@ function read(relative: string): string {
  *   开关回填 / 旧 core 识别 / 失败后是否重试 / 重试按钮可见性 / toast）与
  *   `bot-group.svelte.test.ts`（BotGroupLoader 的切换清空、布局重拉、失败重试、
  *   staleCore）。
+ * - 分组负责人接线抽成共享 `BotGroupLeaderController`（RightPanel 与通讯录
+ *   BotContactDetail 共用，避免两处漂移）；这里同时守卫两处都走共享 controller。
  * - 不能声称这里验证了 DOM 渲染结果或真实的用户交互。
  *
  * 守卫要点：
  * - BotMenu：重试按钮可见性走 `shouldShowGroupLeaderRetry`，点击调用重试；旧 core 缺
  *   RPC（需要重启应用）的提示不显示重试按钮；开关由 busy 防重入。
- * - RightPanel：`sidebar.botGroup` 读取交给 BotGroupLoader（切换 Bot 清空旧值、布局变化
+ * - BotGroupLeaderController：读取交给 BotGroupLoader（切换 Bot 清空旧值、布局变化
  *   重拉、旧 core 走 staleCore 提示）；负责人切换失败时只在仍停在原 Bot 且布局引用未变
  *   才显式重试，避免与 store reload 触发的 effect 重拉造成两次 RPC。
  */
 describe('分组负责人右栏接线', () => {
   const botMenu = read('./BotMenu.svelte');
   const rightPanel = read('./RightPanel.svelte');
+  const controller = read('./bot-group-leader.svelte.ts');
+  const botDetail = read('../contacts/BotContactDetail.svelte');
 
   it('BotMenu 读取失败且需要重试时渲染重试按钮并调用 onRetryGroupLeader', () => {
     const start = botMenu.indexOf('data-testid="bot-group-leader-retry"');
@@ -54,43 +58,59 @@ describe('分组负责人右栏接线', () => {
     expect(botMenu).toContain('await onSetGroupLeader?.(checked);');
   });
 
-  it('RightPanel 用 BotGroupLoader 拉取并 watch 左栏布局，旧 core 透传 staleCore', () => {
-    expect(rightPanel).toContain("import { BotGroupLoader } from './bot-group.svelte'");
-    expect(rightPanel).toContain('const botGroupLoader = new BotGroupLoader();');
-    expect(rightPanel).toContain(
-      'botGroupLoader.sync(bot?.id ?? null, teamConversation, sidebarSections.state);',
+  it('共享 BotGroupLeaderController 用 BotGroupLoader 拉取并 watch 左栏布局，旧 core 透传 staleCore', () => {
+    expect(controller).toContain("import { BotGroupLoader } from './bot-group.svelte'");
+    expect(controller).toContain('readonly loader = new BotGroupLoader();');
+    expect(controller).toContain(
+      'this.loader.sync(this.#input.botId(), this.#input.teamConversation(), sidebarSections.state);',
     );
-    expect(rightPanel).toContain('groupLoaded={botGroupLoaded}');
-    expect(rightPanel).toContain('groupFailed={botGroupReadFailed}');
-    expect(rightPanel).toContain('groupStaleCore={botGroupStaleCore}');
-    expect(rightPanel).toContain('onRetryGroupLeader={retryBotGroup}');
-    // staleCore 仅在读取失败且旧 core 错误时成立。
-    expect(rightPanel).toContain(
-      'const botGroupStaleCore = $derived(botGroupReadFailed && botGroupLoader.staleCore);',
+    expect(controller).toContain(
+      'readonly staleCore = $derived(this.readFailed && this.loader.staleCore);',
     );
-    // 不再直接调用 sidebar.botGroup（读取逻辑已收进 loader）。
-    expect(rightPanel).not.toContain("core.call('sidebar.botGroup'");
+    expect(controller).not.toContain("core.call('sidebar.botGroup'");
   });
 
-  it('切换 Bot 时归属/负责人以 loader 的 ownerBotId 判定，不沿用上一个 Bot 的分组', () => {
-    expect(rightPanel).toContain('botGroupLoader.ownerBotId === bot.id');
-    expect(rightPanel).toContain('botGroupLoader.failed');
-    expect(rightPanel).toContain('botGroupLoader.group');
+  it('RightPanel 与 BotContactDetail 都使用共享 controller（不再各自 new BotGroupLoader）', () => {
+    for (const source of [rightPanel, botDetail]) {
+      expect(source).toContain('BotGroupLeaderController');
+      expect(source).not.toContain('new BotGroupLoader');
+      expect(source).not.toContain("core.call('sidebar.botGroup'");
+    }
+    expect(rightPanel).toContain('const botGroupLeader = new BotGroupLeaderController({');
+    expect(rightPanel).toContain('botGroupLeader.sync();');
+    expect(rightPanel).toContain('groupLoaded={botGroupLeader.loaded}');
+    expect(rightPanel).toContain('groupFailed={botGroupLeader.readFailed}');
+    expect(rightPanel).toContain('groupStaleCore={botGroupLeader.staleCore}');
+    expect(rightPanel).toContain('onRetryGroupLeader={() => botGroupLeader.retry()}');
+    expect(rightPanel).toContain(
+      'onSetGroupLeader={(enabled) => botGroupLeader.setLeader(enabled)}',
+    );
+    expect(botDetail).toContain('const botGroupLeader = new BotGroupLeaderController({');
+    expect(botDetail).toContain('botGroupLeader.sync();');
+    expect(botDetail).toContain(
+      'onSetGroupLeader={(enabled) => botGroupLeader.setLeader(enabled)}',
+    );
+  });
+
+  it('controller 中切换 Bot 时归属/负责人以 loader 的 ownerBotId 判定，不沿用上一个 Bot 的分组', () => {
+    expect(controller).toContain('this.loader.ownerBotId === id');
+    expect(controller).toContain('this.loader.failed');
+    expect(controller).toContain('this.loader.group');
     // 成功后用返回 layout 即时回填 loader.group。
-    expect(rightPanel).toContain('botGroupLoader.group = next;');
+    expect(controller).toContain('this.loader.group = next;');
   });
 
   it('负责人切换失败只在仍停在原 Bot 且 store reload 未替换 layout 时显式重试（避免重复 RPC）', () => {
-    const catchStart = rightPanel.indexOf('function setGroupLeader');
-    const catchSlice = rightPanel.slice(catchStart, rightPanel.indexOf('\n  }\n', catchStart));
-    expect(rightPanel).toContain('const layoutBeforeCall = sidebarSections.state;');
+    const catchStart = controller.indexOf('async setLeader(enabled: boolean)');
+    const catchSlice = controller.slice(catchStart, controller.indexOf('\n  }\n', catchStart));
+    expect(controller).toContain('const layoutBeforeCall = sidebarSections.state;');
     expect(catchSlice).toContain('shouldRetryBotGroupAfterFailure({');
-    expect(catchSlice).toContain('currentBotId: currentBot.id,');
-    expect(catchSlice).toContain('activeBotId: bot?.id ?? null,');
+    expect(catchSlice).toContain('currentBotId,');
+    expect(catchSlice).toContain('activeBotId: this.#input.botId(),');
     expect(catchSlice).toContain('layoutBefore: layoutBeforeCall,');
     expect(catchSlice).toContain('layoutAfter: sidebarSections.state,');
-    // 失败分支不是无条件 retryBotGroup()。
-    const retryCount = catchSlice.split('retryBotGroup()').length - 1;
+    // 失败分支不是无条件 retry()。
+    const retryCount = catchSlice.split('this.retry()').length - 1;
     expect(retryCount).toBe(1);
   });
 });

@@ -73,6 +73,8 @@ function createFetch(handler: (call: CallRecord) => Response | Promise<Response>
       } catch {
         body = init.body;
       }
+    } else if (init?.body instanceof FormData) {
+      body = init.body;
     }
     const call: CallRecord = {
       url,
@@ -91,6 +93,39 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
     status,
     headers: { 'content-type': 'application/json', ...headers },
   });
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+async function waitFor(check: () => Promise<boolean> | boolean, timeoutMs = 1000): Promise<void> {
+  const start = Date.now();
+  while (!(await check())) {
+    if (Date.now() - start > timeoutMs) throw new Error('waitFor timeout');
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+function jwtWithSub(sub: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      iss: 'kepcup-connect',
+      aud: 'kepcup',
+      sub,
+      sid: '11111111-1111-4111-8111-111111111111',
+      sv: 1,
+      iat: 1,
+      exp: 9_999_999_999,
+      jti: 'jti-1',
+    }),
+  ).toString('base64url');
+  return `${header}.${payload}.sig`;
 }
 
 const DEVICE: ConnectDeviceInfo = {
@@ -196,6 +231,7 @@ describe('connect-account main process', () => {
     safeStorage?: FakeSafeStorage;
     deviceInfo?: ConnectDeviceInfo;
     requestTimeoutMs?: number;
+    removeFile?: (target: string) => Promise<void>;
   }): ConnectAccount {
     const deps: ConnectAccountDeps = {
       statePath: () => statePath,
@@ -208,7 +244,7 @@ describe('connect-account main process', () => {
         }
       },
       writeFile: writeConnectAccountState,
-      removeFile: removeConnectAccountState,
+      removeFile: options.removeFile ?? removeConnectAccountState,
       safeStorage: options.safeStorage ?? createSafeStorage(),
       fetch: options.fetch,
       deviceInfo: () => options.deviceInfo ?? defaultDevice,
@@ -228,9 +264,9 @@ describe('connect-account main process', () => {
   }
 
   describe('base URL 与纯函数', () => {
-    it('默认 http://localhost:8080，去掉尾部斜杠，仅允许 http/https', () => {
-      expect(normalizeConnectApiUrl(undefined)).toBe('http://localhost:8080');
-      expect(normalizeConnectApiUrl('   ')).toBe('http://localhost:8080');
+    it('默认 https://connect.yihu.team，去掉尾部斜杠，仅允许 http/https', () => {
+      expect(normalizeConnectApiUrl(undefined)).toBe('https://connect.yihu.team');
+      expect(normalizeConnectApiUrl('   ')).toBe('https://connect.yihu.team');
       expect(normalizeConnectApiUrl('http://127.0.0.1:8080/')).toBe('http://127.0.0.1:8080');
       expect(normalizeConnectApiUrl('https://connect.example.com/base///')).toBe(
         'https://connect.example.com/base',
@@ -280,7 +316,7 @@ describe('connect-account main process', () => {
       const result: ConnectSmsSendResult = await account.sendCode({ phone: '+8613800000000' });
       expect(result).toEqual({ requestId: 'req-1', expiresInSec: 300, resendAfterSec: 45 });
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/auth/sms/send');
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/auth/sms/send');
       expect(calls[0]?.method).toBe('POST');
       expect(calls[0]?.headers['content-type']).toBe('application/json');
       expect(calls[0]?.body).toEqual({
@@ -367,12 +403,13 @@ describe('connect-account main process', () => {
           userId: 'user-1',
           displayName: 'Connector',
           avatarUrl: null,
+          bio: null,
           phoneMasked: '+86 138****0000',
         },
         isNewUser: true,
       });
       expect(calls).toHaveLength(2);
-      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/auth/sms/verify');
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/auth/sms/verify');
       expect(calls[0]?.body).toEqual({
         phone: '+8613800000000',
         code: '123456',
@@ -419,6 +456,7 @@ describe('connect-account main process', () => {
           userId: 'user-fallback',
           displayName: 'Fallback Name',
           avatarUrl: null,
+          bio: null,
           phoneMasked: '+86 139****5678',
         },
         isNewUser: false,
@@ -474,11 +512,12 @@ describe('connect-account main process', () => {
           userId: 'user-1',
           displayName: 'Connector',
           avatarUrl: null,
+          bio: null,
           phoneMasked: '+86 138****0000',
         },
       });
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/me');
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/me');
       expect(calls[0]?.method).toBe('GET');
       expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
     });
@@ -520,13 +559,14 @@ describe('connect-account main process', () => {
           userId: 'user-1',
           displayName: 'Connector',
           avatarUrl: null,
+          bio: null,
           phoneMasked: '+86 138****0000',
         },
       });
       expect(calls.map((call) => call.url)).toEqual([
-        'http://localhost:8080/api/v1/me',
-        'http://localhost:8080/api/v1/auth/refresh',
-        'http://localhost:8080/api/v1/me',
+        'https://connect.yihu.team/api/v1/me',
+        'https://connect.yihu.team/api/v1/auth/refresh',
+        'https://connect.yihu.team/api/v1/me',
       ]);
       expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
       expect(calls[1]?.method).toBe('POST');
@@ -588,7 +628,7 @@ describe('connect-account main process', () => {
       const error = await account.status().catch((e: unknown) => e);
       const payload = parseErrorPayload(error);
       expect(payload.code).toBe('NETWORK_ERROR');
-      expect(String(payload.message)).toContain('http://localhost:8080');
+      expect(String(payload.message)).toContain('https://connect.yihu.team');
       expect(existsSync(statePath)).toBe(true);
 
       const timeoutFetch = (async () => {
@@ -600,6 +640,89 @@ describe('connect-account main process', () => {
       const timeoutPayload = parseErrorPayload(await account2.status().catch((e: unknown) => e));
       expect(timeoutPayload.code).toBe('NETWORK_TIMEOUT');
       expect(String(timeoutPayload.message)).toContain('15 秒');
+    });
+  });
+
+  describe('mainProcessRealtimeToken', () => {
+    it('携带 deviceId 申请 realtime token，返回 token / wsUrl / channels', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+      const { fetch, calls } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/realtime/token')) {
+          return jsonResponse({
+            token: 'rt-token-secret',
+            wsUrl: 'ws://localhost:8000/connection/websocket',
+            expiresAt: '2026-12-29T01:00:00.000Z',
+            channels: ['user:user-1'],
+          });
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const result = await account.mainProcessRealtimeToken();
+      expect(result).toEqual({
+        token: 'rt-token-secret',
+        wsUrl: 'ws://localhost:8000/connection/websocket',
+        expiresAt: '2026-12-29T01:00:00.000Z',
+        channels: ['user:user-1'],
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/realtime/token');
+      expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
+      expect(calls[0]?.body).toEqual({ clientType: 'desktop', deviceId: 'device-1' });
+    });
+
+    it('401 时刷新一次令牌并重试；未登录返回 null', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+      let attempts = 0;
+      const { fetch } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/realtime/token')) {
+          attempts += 1;
+          if (attempts === 1) return errorResponse(401, 'UNAUTHORIZED', 'expired');
+          return jsonResponse({
+            token: 'rt-new',
+            wsUrl: 'ws://localhost:8000/connection/websocket',
+            expiresAt: '2026-12-29T01:00:00.000Z',
+            channels: ['user:user-1'],
+          });
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          return jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 }));
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const result = await account.mainProcessRealtimeToken();
+      expect(result?.token).toBe('rt-new');
+      expect(attempts).toBe(2);
+
+      const tempDir = mkdtempSync(path.join(tmpdir(), 'kepcup-connect-rt-empty-'));
+      try {
+        const anon = new ConnectAccount({
+          statePath: () => path.join(tempDir, 'state.json'),
+          readFile: async () => null,
+          writeFile: writeConnectAccountState,
+          removeFile: removeConnectAccountState,
+          safeStorage: storage,
+          fetch,
+          deviceInfo: () => DEVICE,
+          env: DEFAULT_ENV,
+        });
+        expect(await anon.mainProcessRealtimeToken()).toBeNull();
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 
@@ -618,7 +741,7 @@ describe('connect-account main process', () => {
       const account = makeAccount({ fetch, safeStorage: storage });
       expect(await account.logout()).toEqual({ ok: true });
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/auth/logout');
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/auth/logout');
       expect(calls[0]?.method).toBe('POST');
       expect(calls[0]?.body).toEqual({ refreshToken: REFRESH_1 });
       expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
@@ -649,6 +772,1069 @@ describe('connect-account main process', () => {
         expect(existsSync(statePath)).toBe(false);
         expect(collectTokenLeaks(logs, [ACCESS_1, REFRESH_1])).toEqual([]);
       }
+    });
+  });
+
+  describe('审查修复：refresh 单飞 / 可重试保留会话 / 冷启动单飞', () => {
+    it('并发 401 只提交一次 refresh token（避免服务端重放检测吊销整个会话家族）', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      let refreshCalls = 0;
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          return call.headers.authorization === `Bearer ${ACCESS_2}`
+            ? jsonResponse(meResponse())
+            : errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          refreshCalls += 1;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 }));
+        }
+        if (call.url.endsWith('/api/v1/realtime/token')) {
+          return call.headers.authorization === `Bearer ${ACCESS_2}`
+            ? jsonResponse({
+                token: 'rt-new',
+                wsUrl: 'ws://localhost:8000/connection/websocket',
+                expiresAt: '2026-12-29T01:00:00.000Z',
+                channels: ['user:user-1'],
+              })
+            : errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const [status, realtime, refreshed] = await Promise.all([
+        account.status(),
+        account.mainProcessRealtimeToken(),
+        account.mainProcessRefreshAccessToken(),
+      ]);
+      expect(status.authenticated).toBe(true);
+      expect(realtime?.token).toBe('rt-new');
+      expect(refreshed).toBe(true);
+      expect(refreshCalls).toBe(1);
+    });
+
+    it('refresh 返回 429 / 5xx 时保留本地会话与落盘文件（不清登），下次重试成功', async () => {
+      for (const [httpStatus, errorCode] of [
+        [408, 'REQUEST_TIMEOUT'],
+        [425, 'TOO_EARLY'],
+        [500, 'INTERNAL'],
+        [503, 'SERVICE_UNAVAILABLE'],
+        [429, 'RATE_LIMITED'],
+      ] as const) {
+        const storage = createSafeStorage();
+        const seed = createFetch((call) => {
+          if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+          if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+          return new Response(null, { status: 404 });
+        });
+        await seedSession(seed.fetch, storage);
+        let failRefresh = true;
+        const { fetch } = createFetch((call) => {
+          if (call.url.endsWith('/api/v1/me')) {
+            return !failRefresh && call.headers.authorization === `Bearer ${ACCESS_2}`
+              ? jsonResponse(meResponse())
+              : errorResponse(401, 'UNAUTHORIZED', 'expired');
+          }
+          if (call.url.endsWith('/api/v1/auth/refresh')) {
+            if (failRefresh) {
+              return errorResponse(
+                httpStatus,
+                errorCode,
+                'temporarily unavailable',
+                httpStatus === 429 ? { headers: { 'retry-after': '5' } } : {},
+              );
+            }
+            return jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 }));
+          }
+          return new Response(null, { status: 404 });
+        });
+        const account = makeAccount({ fetch, safeStorage: storage });
+        const error = await account.status().catch((e: unknown) => e);
+        expect(parseErrorPayload(error).code).toBe(errorCode);
+        expect(existsSync(statePath)).toBe(true);
+        failRefresh = false;
+        expect((await account.status()).authenticated).toBe(true);
+      }
+    });
+
+    it('并发 refresh 的 staleAccessToken 复用分支：已换代的 access token 不再重复提交 refresh', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      let refreshCalls = 0;
+      const realtimeStarted = deferred<void>();
+      const releaseRealtime401 = deferred<void>();
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          return call.headers.authorization === `Bearer ${ACCESS_2}`
+            ? jsonResponse(meResponse())
+            : errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          refreshCalls += 1;
+          return jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 }));
+        }
+        if (call.url.endsWith('/api/v1/realtime/token')) {
+          if (call.headers.authorization === `Bearer ${ACCESS_1}`) {
+            realtimeStarted.resolve();
+            await releaseRealtime401.promise;
+            return errorResponse(401, 'UNAUTHORIZED', 'expired');
+          }
+          return jsonResponse({
+            token: 'rt-new',
+            wsUrl: 'ws://localhost:8000/connection/websocket',
+            expiresAt: '2026-12-29T01:00:00.000Z',
+            channels: ['user:user-1'],
+          });
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      // realtime 先拿旧 ACCESS_1 发请求并挂起 401；status 先完成 refresh 换代到 ACCESS_2，
+      // 再释放 realtime 的 401：它持有 stale access token，不得再发一次 refresh。
+      const realtimePromise = account.mainProcessRealtimeToken();
+      await realtimeStarted.promise;
+      expect((await account.status()).authenticated).toBe(true);
+      releaseRealtime401.resolve();
+      const realtime = await realtimePromise;
+      expect(realtime?.token).toBe('rt-new');
+      expect(refreshCalls).toBe(1);
+    });
+
+    it('refresh 在途时登录新账号：旧 refresh 结果被丢弃，不覆盖新会话', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const refreshStarted = deferred<void>();
+      const refreshGate = deferred<Response>();
+      const newUserMe = meResponse({
+        user: {
+          id: 'user-new',
+          displayName: 'NewUser',
+          avatarUrl: null,
+          bio: null,
+          status: 'active',
+          locale: 'zh-CN',
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+        },
+      });
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          if (call.headers.authorization === `Bearer ${ACCESS_1}`)
+            return errorResponse(401, 'UNAUTHORIZED', 'expired');
+          if (call.headers.authorization === `Bearer access-token-three-secret`)
+            return jsonResponse(newUserMe);
+          return errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          refreshStarted.resolve();
+          return refreshGate.promise;
+        }
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) {
+          return jsonResponse(
+            tokenPair({
+              accessToken: 'access-token-three-secret',
+              refreshToken: 'refresh-token-three-secret',
+              user: {
+                ...(tokenPair().user as Record<string, unknown>),
+                id: 'user-new',
+                displayName: 'NewUser',
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const statusPromise = account.status();
+      await refreshStarted.promise;
+      const login = await account.login({ phone: '+8613800000000', code: '123456' });
+      expect(login.user.userId).toBe('user-new');
+      // 旧 refresh 在登录完成后才返回：不得覆盖新会话。
+      refreshGate.resolve(
+        jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 })),
+      );
+      const status = await statusPromise;
+      expect(status.authenticated).toBe(true);
+      if (status.authenticated) expect(status.user.userId).toBe('user-new');
+      expect(await account.mainProcessAccessToken()).toBe('access-token-three-secret');
+      const rawFile = readFileSync(statePath, 'utf8');
+      const parsed = JSON.parse(rawFile) as { accessTokenVault: string };
+      expect(storage.decryptString(Buffer.from(parsed.accessTokenVault, 'base64'))).toBe(
+        'access-token-three-secret',
+      );
+    });
+
+    it('refresh 在途时登出：旧 refresh 结果被丢弃，不会复活会话', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const refreshStarted = deferred<void>();
+      const refreshGate = deferred<Response>();
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          return errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          refreshStarted.resolve();
+          return refreshGate.promise;
+        }
+        if (call.url.endsWith('/api/v1/auth/logout')) {
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const statusPromise = account.status();
+      await refreshStarted.promise;
+      await account.logout();
+      expect(existsSync(statePath)).toBe(false);
+      refreshGate.resolve(
+        jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 })),
+      );
+      expect(await statusPromise).toEqual({ authenticated: false, user: null });
+      expect(existsSync(statePath)).toBe(false);
+      expect(await account.mainProcessAccessToken()).toBeNull();
+    });
+
+    it('refresh 在途时登录新账号且旧 refresh 返回 401：不清掉新会话', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const refreshStarted = deferred<void>();
+      const refreshGate = deferred<Response>();
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          if (call.headers.authorization === `Bearer ${ACCESS_1}`)
+            return errorResponse(401, 'UNAUTHORIZED', 'expired');
+          if (call.headers.authorization === `Bearer access-token-three-secret`)
+            return jsonResponse(
+              meResponse({
+                user: {
+                  id: 'user-new',
+                  displayName: 'NewUser',
+                  avatarUrl: null,
+                  bio: null,
+                  status: 'active',
+                  locale: 'zh-CN',
+                  createdAt: '2026-01-01T00:00:00Z',
+                  updatedAt: '2026-01-01T00:00:00Z',
+                },
+              }),
+            );
+          return errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          refreshStarted.resolve();
+          return refreshGate.promise;
+        }
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) {
+          return jsonResponse(
+            tokenPair({
+              accessToken: 'access-token-three-secret',
+              refreshToken: 'refresh-token-three-secret',
+              user: {
+                ...(tokenPair().user as Record<string, unknown>),
+                id: 'user-new',
+                displayName: 'NewUser',
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const statusPromise = account.status();
+      await refreshStarted.promise;
+      await account.login({ phone: '+8613800000000', code: '123456' });
+      refreshGate.resolve(errorResponse(401, 'UNAUTHORIZED', 'refresh invalid'));
+      const status = await statusPromise;
+      expect(status.authenticated).toBe(true);
+      if (status.authenticated) expect(status.user.userId).toBe('user-new');
+      expect(await account.mainProcessAccessToken()).toBe('access-token-three-secret');
+    });
+
+    it('冷启动并发调用共用一次读盘（不因竞态误报未登录）', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+      let reads = 0;
+      const { fetch } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      const account = new ConnectAccount({
+        statePath: () => statePath,
+        readFile: async (target) => {
+          reads += 1;
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return readFile(target, 'utf8');
+        },
+        writeFile: writeConnectAccountState,
+        removeFile: removeConnectAccountState,
+        safeStorage: storage,
+        fetch,
+        deviceInfo: () => defaultDevice,
+        env: DEFAULT_ENV,
+      });
+      const [token, userId, status] = await Promise.all([
+        account.mainProcessAccessToken(),
+        account.mainProcessCurrentUserId(),
+        account.status(),
+      ]);
+      expect(token).toBe(ACCESS_1);
+      expect(userId).toBe('user-1');
+      expect(status.authenticated).toBe(true);
+      expect(reads).toBe(1);
+    });
+  });
+
+  describe('Round 3 审查修复：会话切换竞态 / 删除守卫 / realtime 令牌 / 旧会话回填', () => {
+    const ACCESS_B = 'access-token-b-secret';
+    const REFRESH_B = 'refresh-token-b-secret';
+    const USER_B_ME = meResponse({
+      user: {
+        id: 'user-b',
+        displayName: 'BUser',
+        avatarUrl: null,
+        bio: null,
+        status: 'active',
+        locale: 'zh-CN',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    });
+
+    async function seedAccountA(storage: FakeSafeStorage, fetchFn?: typeof fetch): Promise<void> {
+      if (fetchFn !== undefined) {
+        await seedSession(fetchFn, storage);
+        return;
+      }
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+    }
+
+    function loginBResponse(): Response {
+      return jsonResponse(
+        tokenPair({
+          accessToken: ACCESS_B,
+          refreshToken: REFRESH_B,
+          user: {
+            ...(tokenPair().user as Record<string, unknown>),
+            id: 'user-b',
+            displayName: 'BUser',
+          },
+        }),
+      );
+    }
+
+    it('P2-1 /me 成功响应在途时 login(B)：丢弃旧账号结果，不污染新会话 userId', async () => {
+      const storage = createSafeStorage();
+      await seedAccountA(storage);
+
+      const meAStarted = deferred<void>();
+      const meAGate = deferred<Response>();
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          if (call.headers.authorization === `Bearer ${ACCESS_1}`) {
+            meAStarted.resolve();
+            return meAGate.promise;
+          }
+          if (call.headers.authorization === `Bearer ${ACCESS_B}`) return jsonResponse(USER_B_ME);
+          return errorResponse(401, 'UNAUTHORIZED', 'unexpected token');
+        }
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return loginBResponse();
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const statusPromise = account.status();
+      await meAStarted.promise;
+      const login = await account.login({ phone: '+8613800000000', code: '123456' });
+      expect(login.user.userId).toBe('user-b');
+      // 释放旧账号 A 的 /me 成功响应：必须按当前会话 B 重新求值，而不是写回 A 的 userId。
+      meAGate.resolve(jsonResponse(meResponse()));
+      const status = await statusPromise;
+      expect(status.authenticated).toBe(true);
+      if (status.authenticated) expect(status.user.userId).toBe('user-b');
+      expect(await account.mainProcessCurrentUserId()).toBe('user-b');
+      const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as { userId?: string };
+      expect(parsed.userId).toBe('user-b');
+      expect(await account.mainProcessAccessToken()).toBe(ACCESS_B);
+    });
+
+    it('P2-1 /me 成功响应在途时 logout：登出后不返回 authenticated', async () => {
+      const storage = createSafeStorage();
+      await seedAccountA(storage);
+
+      const meStarted = deferred<void>();
+      const meGate = deferred<Response>();
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          meStarted.resolve();
+          return meGate.promise;
+        }
+        if (call.url.endsWith('/api/v1/auth/logout')) return new Response(null, { status: 204 });
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const statusPromise = account.status();
+      await meStarted.promise;
+      await account.logout();
+      expect(existsSync(statePath)).toBe(false);
+      meGate.resolve(jsonResponse(meResponse()));
+      expect(await statusPromise).toEqual({ authenticated: false, user: null });
+      expect(existsSync(statePath)).toBe(false);
+      expect(await account.mainProcessCurrentUserId()).toBeNull();
+    });
+
+    it('P2-1 refresh 后 /me 成功分支在途时 login(B)：不把旧账号 userId 写入新会话', async () => {
+      const storage = createSafeStorage();
+      await seedAccountA(storage);
+
+      const meAfterRefreshStarted = deferred<void>();
+      const meAfterRefreshGate = deferred<Response>();
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          if (call.headers.authorization === `Bearer ${ACCESS_1}`) {
+            return errorResponse(401, 'UNAUTHORIZED', 'expired');
+          }
+          if (call.headers.authorization === `Bearer ${ACCESS_2}`) {
+            meAfterRefreshStarted.resolve();
+            return meAfterRefreshGate.promise;
+          }
+          if (call.headers.authorization === `Bearer ${ACCESS_B}`) return jsonResponse(USER_B_ME);
+          return errorResponse(401, 'UNAUTHORIZED', 'unexpected token');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          return jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 }));
+        }
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return loginBResponse();
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const statusPromise = account.status();
+      await meAfterRefreshStarted.promise;
+      await account.login({ phone: '+8613800000000', code: '123456' });
+      meAfterRefreshGate.resolve(jsonResponse(meResponse()));
+      const status = await statusPromise;
+      expect(status.authenticated).toBe(true);
+      if (status.authenticated) expect(status.user.userId).toBe('user-b');
+      expect(await account.mainProcessCurrentUserId()).toBe('user-b');
+      expect(await account.mainProcessAccessToken()).toBe(ACCESS_B);
+      const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as { userId?: string };
+      expect(parsed.userId).toBe('user-b');
+    });
+
+    it('P3-1 logout 删文件在途时完成 login(B)：B 的会话文件保留', async () => {
+      const storage = createSafeStorage();
+      await seedAccountA(storage);
+      const removeStarted = deferred<void>();
+      const removeGate = deferred<void>();
+      let removeCalls = 0;
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/auth/logout')) return new Response(null, { status: 204 });
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return loginBResponse();
+        if (
+          call.url.endsWith('/api/v1/me') &&
+          call.headers.authorization === `Bearer ${ACCESS_B}`
+        ) {
+          return jsonResponse(USER_B_ME);
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({
+        fetch,
+        safeStorage: storage,
+        removeFile: async (target) => {
+          removeCalls += 1;
+          removeStarted.resolve();
+          await removeGate.promise;
+          await removeConnectAccountState(target);
+        },
+      });
+      const logoutPromise = account.logout();
+      await removeStarted.promise;
+      const loginPromise = account.login({ phone: '+8613800000000', code: '123456' });
+      // 等登录完成会话替换（其写盘排在被阻塞的删除之后）。
+      await waitFor(async () => (await account.mainProcessAccessToken()) === ACCESS_B);
+      removeGate.resolve();
+      await Promise.all([logoutPromise, loginPromise]);
+      expect(removeCalls).toBe(1);
+      expect(existsSync(statePath)).toBe(true);
+      const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as {
+        userId?: string;
+        accessTokenVault: string;
+      };
+      expect(parsed.userId).toBe('user-b');
+      expect(storage.decryptString(Buffer.from(parsed.accessTokenVault, 'base64'))).toBe(ACCESS_B);
+      expect(await account.mainProcessCurrentUserId()).toBe('user-b');
+    });
+
+    it('P3-1 刷新失效清会话删文件在途时完成 login(B)：按新会话返回状态且 B 文件保留', async () => {
+      const storage = createSafeStorage();
+      await seedAccountA(storage);
+      const removeStarted = deferred<void>();
+      const removeGate = deferred<void>();
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          if (call.headers.authorization === `Bearer ${ACCESS_1}`) {
+            return errorResponse(401, 'UNAUTHORIZED', 'expired');
+          }
+          if (call.headers.authorization === `Bearer ${ACCESS_B}`) return jsonResponse(USER_B_ME);
+          return errorResponse(401, 'UNAUTHORIZED', 'unexpected token');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          return errorResponse(401, 'UNAUTHORIZED', 'refresh invalid');
+        }
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return loginBResponse();
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({
+        fetch,
+        safeStorage: storage,
+        removeFile: async (target) => {
+          removeStarted.resolve();
+          await removeGate.promise;
+          await removeConnectAccountState(target);
+        },
+      });
+      const statusPromise = account.status();
+      await removeStarted.promise;
+      const loginPromise = account.login({ phone: '+8613800000000', code: '123456' });
+      await waitFor(async () => (await account.mainProcessAccessToken()) === ACCESS_B);
+      removeGate.resolve();
+      await loginPromise;
+      const status = await statusPromise;
+      expect(status.authenticated).toBe(true);
+      if (status.authenticated) expect(status.user.userId).toBe('user-b');
+      expect(existsSync(statePath)).toBe(true);
+      const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as { userId?: string };
+      expect(parsed.userId).toBe('user-b');
+    });
+
+    it('P3-2 realtime 令牌在途时 login(B)：不返回旧账号令牌，按新会话重取', async () => {
+      const storage = createSafeStorage();
+      await seedAccountA(storage);
+      const rtStarted = deferred<void>();
+      const rtGate = deferred<Response>();
+      const realtimeTokens: string[] = [];
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/realtime/token')) {
+          realtimeTokens.push(call.headers.authorization ?? '');
+          if (call.headers.authorization === `Bearer ${ACCESS_1}`) {
+            rtStarted.resolve();
+            return rtGate.promise;
+          }
+          if (call.headers.authorization === `Bearer ${ACCESS_B}`) {
+            return jsonResponse({
+              token: 'rt-b',
+              wsUrl: 'ws://localhost:8000/connection/websocket',
+              expiresAt: '2026-12-29T01:00:00.000Z',
+              channels: ['user:user-b'],
+            });
+          }
+          return errorResponse(401, 'UNAUTHORIZED', 'unexpected token');
+        }
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return loginBResponse();
+        if (
+          call.url.endsWith('/api/v1/me') &&
+          call.headers.authorization === `Bearer ${ACCESS_B}`
+        ) {
+          return jsonResponse(USER_B_ME);
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const rtPromise = account.mainProcessRealtimeToken();
+      await rtStarted.promise;
+      await account.login({ phone: '+8613800000000', code: '123456' });
+      rtGate.resolve(
+        jsonResponse({
+          token: 'rt-old',
+          wsUrl: 'ws://localhost:8000/connection/websocket',
+          expiresAt: '2026-12-29T01:00:00.000Z',
+          channels: ['user:user-1'],
+        }),
+      );
+      const rt = await rtPromise;
+      expect(rt?.token).toBe('rt-b');
+      expect(realtimeTokens).toEqual([`Bearer ${ACCESS_1}`, `Bearer ${ACCESS_B}`]);
+    });
+
+    it('P3-2 realtime 令牌在途时 logout：返回 null 不泄漏旧账号令牌', async () => {
+      const storage = createSafeStorage();
+      await seedAccountA(storage);
+      const rtStarted = deferred<void>();
+      const rtGate = deferred<Response>();
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/realtime/token')) {
+          rtStarted.resolve();
+          return rtGate.promise;
+        }
+        if (call.url.endsWith('/api/v1/auth/logout')) return new Response(null, { status: 204 });
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const rtPromise = account.mainProcessRealtimeToken();
+      await rtStarted.promise;
+      await account.logout();
+      rtGate.resolve(
+        jsonResponse({
+          token: 'rt-old',
+          wsUrl: 'ws://localhost:8000/connection/websocket',
+          expiresAt: '2026-12-29T01:00:00.000Z',
+          channels: ['user:user-1'],
+        }),
+      );
+      expect(await rtPromise).toBeNull();
+      expect(existsSync(statePath)).toBe(false);
+    });
+
+    it('P3-3 旧会话文件缺 userId：从 access token 的 sub 离线回填并持久化', async () => {
+      const storage = createSafeStorage();
+      const sub = '22222222-2222-4222-8222-222222222222';
+      const legacyJwt = jwtWithSub(sub);
+      await writeConnectAccountState(
+        statePath,
+        JSON.stringify({
+          version: 1,
+          accessTokenVault: storage.encryptString(legacyJwt).toString('base64'),
+          refreshTokenVault: storage.encryptString('refresh-legacy-secret').toString('base64'),
+        }),
+      );
+      const offlineFetch = (async () => {
+        throw new TypeError('offline');
+      }) as typeof fetch;
+      const account = makeAccount({ fetch: offlineFetch, safeStorage: storage });
+      expect(await account.mainProcessCurrentUserId()).toBe(sub);
+      const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as { userId?: string };
+      expect(parsed.userId).toBe(sub);
+      expect(collectTokenLeaks(parsed, [legacyJwt, 'refresh-legacy-secret'])).toEqual([]);
+
+      // 非 JWT / 无 sub 的旧会话文件：fail-closed（保持 null，不猜测账号）。
+      await writeConnectAccountState(
+        statePath,
+        JSON.stringify({
+          version: 1,
+          accessTokenVault: storage.encryptString(ACCESS_1).toString('base64'),
+          refreshTokenVault: storage.encryptString(REFRESH_1).toString('base64'),
+        }),
+      );
+      const account2 = makeAccount({ fetch: offlineFetch, safeStorage: storage });
+      expect(await account2.mainProcessCurrentUserId()).toBeNull();
+    });
+
+    it('Round 4 P3-4 旧会话回填：JWT 但 sub 非 UUID / payload 损坏时 fail-closed（保持 null）', async () => {
+      const storage = createSafeStorage();
+      const offlineFetch = (async () => {
+        throw new TypeError('offline');
+      }) as typeof fetch;
+      const cases: Record<string, string> = {
+        'sub 非 UUID': jwtWithSub('user-1'),
+        'payload 损坏': `${jwtWithSub('22222222-2222-4222-8222-222222222222').split('.')[0]}.${Buffer.from('{not-json', 'utf8').toString('base64url')}.sig`,
+      };
+      for (const [name, token] of Object.entries(cases)) {
+        await writeConnectAccountState(
+          statePath,
+          JSON.stringify({
+            version: 1,
+            accessTokenVault: storage.encryptString(token).toString('base64'),
+            refreshTokenVault: storage.encryptString('refresh-legacy-secret').toString('base64'),
+          }),
+        );
+        const account = makeAccount({ fetch: offlineFetch, safeStorage: storage });
+        expect(await account.mainProcessCurrentUserId(), name).toBeNull();
+        // 不写脏 userId、不回填持久化。
+        const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as { userId?: string };
+        expect(parsed.userId, name).toBeUndefined();
+      }
+    });
+
+    it('Round 4 P3-1 login() /me 在途时 login(B)：不返回旧账号展示数据，按当前会话返回', async () => {
+      const storage = createSafeStorage();
+      const meAStarted = deferred<void>();
+      const meAGate = deferred<Response>();
+      let verifyCalls = 0;
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) {
+          verifyCalls += 1;
+          return verifyCalls === 1 ? jsonResponse(tokenPair()) : loginBResponse();
+        }
+        if (call.url.endsWith('/api/v1/me')) {
+          if (call.headers.authorization === `Bearer ${ACCESS_1}`) {
+            meAStarted.resolve();
+            return meAGate.promise;
+          }
+          if (call.headers.authorization === `Bearer ${ACCESS_B}`) return jsonResponse(USER_B_ME);
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const loginA = account.login({ phone: '+8613800000000', code: '123456' });
+      await meAStarted.promise;
+      await account.login({ phone: '+8613800000000', code: '123456' });
+      // 释放旧账号 A 的 /me 成功响应（user-1）：不得把 A 当成本次登录的展示结果。
+      meAGate.resolve(jsonResponse(meResponse()));
+      const result = await loginA;
+      expect(result.user.userId).toBe('user-b');
+      expect(await account.mainProcessAccessToken()).toBe(ACCESS_B);
+      expect(await account.mainProcessCurrentUserId()).toBe('user-b');
+    });
+
+    it('Round 4 P3-1 login() /me 在途时 logout：拒绝且不返回旧账号数据，保持未登录', async () => {
+      const storage = createSafeStorage();
+      const meStarted = deferred<void>();
+      const meGate = deferred<Response>();
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) {
+          meStarted.resolve();
+          return meGate.promise;
+        }
+        if (call.url.endsWith('/api/v1/auth/logout')) return new Response(null, { status: 204 });
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const loginPromise = account.login({ phone: '+8613800000000', code: '123456' });
+      await meStarted.promise;
+      await account.logout();
+      meGate.resolve(jsonResponse(meResponse()));
+      const error = await loginPromise.catch((e: unknown) => e);
+      expect(parseErrorPayload(error).code).toBe('LOGIN_SESSION_CHANGED');
+      expect(existsSync(statePath)).toBe(false);
+      expect(await account.mainProcessAccessToken()).toBeNull();
+    });
+
+    it('Round 4 P3-2 realtime 刷新分支：二次 ensureDeviceContext 在途时 login(B) 则按新会话重取', async () => {
+      const storage = createSafeStorage();
+      await seedAccountA(storage);
+      const sessionsCalls: string[] = [];
+      const realtimeTokens: string[] = [];
+      const sessionsStarted = deferred<void>();
+      const sessionsGate = deferred<Response>();
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/realtime/token')) {
+          realtimeTokens.push(call.headers.authorization ?? '');
+          if (call.headers.authorization === `Bearer ${ACCESS_1}`) {
+            return errorResponse(401, 'UNAUTHORIZED', 'expired');
+          }
+          if (call.headers.authorization === `Bearer ${ACCESS_B}`) {
+            return jsonResponse({
+              token: 'rt-b',
+              wsUrl: 'ws://localhost:8000/connection/websocket',
+              expiresAt: '2026-12-29T01:00:00.000Z',
+              channels: ['user:user-b'],
+            });
+          }
+          return errorResponse(401, 'UNAUTHORIZED', 'unexpected token');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          const body = tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 });
+          delete body.deviceId;
+          delete body.sessionId;
+          return jsonResponse(body);
+        }
+        if (call.url.endsWith('/api/v1/me/sessions')) {
+          sessionsCalls.push(call.headers.authorization ?? '');
+          if (call.headers.authorization === `Bearer ${ACCESS_2}`) {
+            sessionsStarted.resolve();
+            return sessionsGate.promise;
+          }
+          if (call.headers.authorization === `Bearer ${ACCESS_B}`) {
+            return jsonResponse({
+              sessions: [{ id: 'session-b', deviceId: 'device-b', current: true }],
+            });
+          }
+          return errorResponse(401, 'UNAUTHORIZED', 'unexpected token');
+        }
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) {
+          // B 登录响应同样缺 deviceId / sessionId：必须在切号后为新会话重跑设备上下文补全。
+          const body = tokenPair({
+            accessToken: ACCESS_B,
+            refreshToken: REFRESH_B,
+            user: {
+              ...(tokenPair().user as Record<string, unknown>),
+              id: 'user-b',
+              displayName: 'BUser',
+            },
+          });
+          delete body.deviceId;
+          delete body.sessionId;
+          return jsonResponse(body);
+        }
+        if (
+          call.url.endsWith('/api/v1/me') &&
+          call.headers.authorization === `Bearer ${ACCESS_B}`
+        ) {
+          return jsonResponse(USER_B_ME);
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const rtPromise = account.mainProcessRealtimeToken();
+      await sessionsStarted.promise;
+      await account.login({ phone: '+8613800000000', code: '123456' });
+      sessionsGate.resolve(jsonResponse({ sessions: [] }));
+      const rt = await rtPromise;
+      expect(rt?.token).toBe('rt-b');
+      // 切号后丢弃旧刷新会话的设备补全结果，下一轮先为 B 补全设备上下文再签发令牌。
+      expect(sessionsCalls).toEqual([`Bearer ${ACCESS_2}`, `Bearer ${ACCESS_B}`]);
+      expect(realtimeTokens).toEqual([`Bearer ${ACCESS_1}`, `Bearer ${ACCESS_B}`]);
+    });
+  });
+
+  describe('个人资料编辑与头像上传', () => {
+    it('getProfile 未登录返回 null；登录后返回含 bio / avatarUrl 的资料', async () => {
+      const { fetch, calls } = createFetch(() => new Response(null, { status: 500 }));
+      const account = makeAccount({ fetch });
+      expect(await account.getProfile()).toBeNull();
+      expect(calls).toHaveLength(0);
+
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) {
+          return jsonResponse(
+            meResponse({
+              user: {
+                ...(meResponse().user as Record<string, unknown>),
+                bio: 'hello bio',
+                avatarUrl: 'https://connect.yihu.team/api/v1/avatars/user-1?v=1',
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+      const { fetch: meFetch } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          return jsonResponse(
+            meResponse({
+              user: {
+                ...(meResponse().user as Record<string, unknown>),
+                bio: 'hello bio',
+                avatarUrl: 'https://connect.yihu.team/api/v1/avatars/user-1?v=1',
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account2 = makeAccount({ fetch: meFetch, safeStorage: storage });
+      expect(await account2.getProfile()).toEqual({
+        userId: 'user-1',
+        displayName: 'Connector',
+        avatarUrl: 'https://connect.yihu.team/api/v1/avatars/user-1?v=1',
+        bio: 'hello bio',
+        phoneMasked: '+86 138****0000',
+      });
+    });
+
+    it('updateProfile 发送 PATCH /me（trim、空 bio 清空），校验长度与空字段', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const { fetch, calls } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me') && call.method === 'PATCH') {
+          const body = call.body as Record<string, unknown>;
+          return jsonResponse(
+            meResponse({
+              user: {
+                ...(meResponse().user as Record<string, unknown>),
+                displayName: typeof body.displayName === 'string' ? body.displayName : 'Connector',
+                bio: typeof body.bio === 'string' && body.bio !== '' ? body.bio : null,
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const updated = await account.updateProfile({
+        displayName: '  新昵称  ',
+        bio: '  新简介  ',
+      });
+      expect(updated.displayName).toBe('新昵称');
+      expect(updated.bio).toBe('新简介');
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/me');
+      expect(calls[0]?.method).toBe('PATCH');
+      expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
+      expect(calls[0]?.body).toEqual({ displayName: '新昵称', bio: '新简介' });
+
+      const cleared = await account.updateProfile({ bio: '' });
+      expect(cleared.bio).toBeNull();
+      expect(calls[1]?.body).toEqual({ bio: '' });
+
+      for (const bad of [
+        { displayName: '   ' },
+        { displayName: 'a'.repeat(61) },
+        { bio: 'b'.repeat(501) },
+        {},
+        { displayName: 123 },
+      ]) {
+        const error = await account.updateProfile(bad).catch((e: unknown) => e);
+        expect(parseErrorPayload(error).code).toBe('INVALID_INPUT');
+      }
+      expect(calls).toHaveLength(2);
+    });
+
+    it('updateProfile 401 时刷新令牌重试；刷新失效清会话并抛 UNAUTHORIZED', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const { fetch, calls } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me') && call.method === 'PATCH') {
+          if (call.headers.authorization === `Bearer ${ACCESS_2}`) {
+            return jsonResponse(
+              meResponse({
+                user: {
+                  ...(meResponse().user as Record<string, unknown>),
+                  displayName: 'Retried',
+                },
+              }),
+            );
+          }
+          return errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          return jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 }));
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const updated = await account.updateProfile({ displayName: 'Retried' });
+      expect(updated.displayName).toBe('Retried');
+      expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+        'PATCH https://connect.yihu.team/api/v1/me',
+        'POST https://connect.yihu.team/api/v1/auth/refresh',
+        'PATCH https://connect.yihu.team/api/v1/me',
+      ]);
+      expect(calls[2]?.headers.authorization).toBe(`Bearer ${ACCESS_2}`);
+
+      // 刷新也失效：清理本地会话并抛 UNAUTHORIZED。
+      const { fetch: deadFetch } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me') && call.method === 'PATCH') {
+          return errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          return errorResponse(401, 'UNAUTHORIZED', 'refresh invalid');
+        }
+        return new Response(null, { status: 404 });
+      });
+      const dead = makeAccount({ fetch: deadFetch, safeStorage: storage });
+      const error = await dead.updateProfile({ displayName: 'Nope' }).catch((e: unknown) => e);
+      expect(parseErrorPayload(error).code).toBe('UNAUTHORIZED');
+      expect(existsSync(statePath)).toBe(false);
+    });
+
+    it('uploadAvatar 以 multipart 上传图片并返回新头像 URL；校验类型与大小', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const newAvatarUrl = 'https://connect.yihu.team/api/v1/avatars/user-1?v=1767000000000';
+      const { fetch, calls } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me/avatar')) {
+          return jsonResponse(
+            meResponse({
+              user: {
+                ...(meResponse().user as Record<string, unknown>),
+                avatarUrl: newAvatarUrl,
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const updated = await account.uploadAvatar({
+        mime: 'image/png',
+        bytesBase64: Buffer.from(pngBytes).toString('base64'),
+      });
+      expect(updated.avatarUrl).toBe(newAvatarUrl);
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/me/avatar');
+      expect(calls[0]?.method).toBe('POST');
+      expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
+      expect(calls[0]?.headers.accept).toBe('application/json');
+      const form = calls[0]?.body as FormData;
+      expect(form).toBeInstanceOf(FormData);
+      const file = form.get('file');
+      expect(file).toBeInstanceOf(Blob);
+      expect((file as File).type).toBe('image/png');
+      expect((file as File).name).toBe('avatar.png');
+      expect(new Uint8Array(await (file as Blob).arrayBuffer())).toEqual(pngBytes);
+
+      const noCalls = createFetch(() => new Response(null, { status: 500 }));
+      const checkAccount = makeAccount({ fetch: noCalls.fetch, safeStorage: storage });
+      for (const [bad, expectedCode] of [
+        [{ mime: 'image/gif', bytesBase64: 'AAAA' }, 'INVALID_INPUT'],
+        [{ mime: 'image/png', bytesBase64: '' }, 'INVALID_INPUT'],
+        [{ mime: 'image/png', bytesBase64: 'x'.repeat(5 * 1024 * 1024) }, 'AVATAR_TOO_LARGE'],
+      ] as const) {
+        const error = await checkAccount.uploadAvatar(bad).catch((e: unknown) => e);
+        expect(parseErrorPayload(error).code).toBe(expectedCode);
+      }
+      const tooLarge = await checkAccount
+        .uploadAvatar({
+          mime: 'image/png',
+          bytesBase64: Buffer.alloc(2 * 1024 * 1024 + 1).toString('base64'),
+        })
+        .catch((e: unknown) => e);
+      expect(parseErrorPayload(tooLarge).code).toBe('AVATAR_TOO_LARGE');
+      expect(noCalls.calls).toHaveLength(0);
     });
   });
 });

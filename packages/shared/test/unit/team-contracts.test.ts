@@ -37,7 +37,7 @@ const APP_METHOD_NAMES_ARE_LITERAL: AppMethodName extends RpcMethodName
   : never = true;
 void APP_METHOD_NAMES_ARE_LITERAL;
 
-const METHOD_COUNT = 47; // README 固定契约清单逐项枚举（P0×5 + P1×6 + 好友层×7+拉黑×2 + P2×5）+ T7 名册读口 roster + 成员自助资料 updateSelf（2026-11 web 个人资料）+ 成员侧 Bot 面×8（B 方案 member-bots B1）+ 模板导入 templateImport（2026-11「+」菜单重构）+ 目录卡作答 answerSetupPath（2026-11 工作路径重构）+ 成员资料 profile / 备注列表 annotations / 私有备注 annotate（2026-11 dm 右栏）+ 跨实例委派×6（正向 3 + 反向 3）；名字不得再改动。
+const METHOD_COUNT = 55; // README 固定契约清单逐项枚举（P0×5 + P1×6 + 好友层×7+拉黑×2 + P2×5）+ T7 名册读口 roster + 成员自助资料 updateSelf（2026-11 web 个人资料）+ 成员侧 Bot 面×8（B 方案 member-bots B1）+ 模板导入 templateImport（2026-11「+」菜单重构）+ 目录卡作答 answerSetupPath（2026-11 工作路径重构）+ 成员资料 profile / 备注列表 annotations / 私有备注 annotate（2026-11 dm 右栏）+ 跨实例委派×6（正向 3 + 反向 3）+ 成员侧 Bot 分组 / 负责人×8（2026-12）；名字不得再改动。
 const EXPECTED_METHODS = [
   'team.bootstrap',
   'team.members.list',
@@ -89,6 +89,15 @@ const EXPECTED_METHODS = [
   'team.bots.localDelegations.report',
   // 跨实例自由对话（双向 message_bot）：本地 Bot → 团队 Bot 的成员 RPC。
   'team.bots.remoteMessage',
+  // 成员侧 Bot 分组 + 分组负责人（2026-12）。
+  'team.bots.groups.list',
+  'team.bots.groups.create',
+  'team.bots.groups.rename',
+  'team.bots.groups.delete',
+  'team.bots.groups.move',
+  'team.bots.groups.assign',
+  'team.bots.groups.setLeader',
+  'team.bots.groupOf',
 ];
 
 const MBR = 'mbr_01ARZ3NDEKTSV4RRFFQ69G5FAV';
@@ -359,6 +368,7 @@ describe('team event registry', () => {
       'team.remoteDelegation',
       'team.localDelegation',
       'team.localMessage',
+      'team.bots.groupsChanged',
     ]);
     const core = new Set<string>(Object.keys(rpcEventSchemas));
     for (const name of TEAM_EVENT_NAMES) expect(core.has(name), name).toBe(false);
@@ -746,6 +756,23 @@ describe('member bots plane (B 方案 B1)', () => {
       true,
     );
     expect(models.output.safeParse({ models: [{ id: 'gpt-4o' }] }).success).toBe(false);
+    // 2026-12 additive：任务执行引擎选项 + 服务端默认引擎（'' = 内置）；缺省仍合法。
+    expect(
+      models.output.safeParse({
+        models: [{ id: 'gpt-4o', label: 'GPT-4o' }],
+        taskEngines: [
+          { id: 'claude', name: 'Claude Code', status: 'ready', defaultModel: 'sonnet' },
+          { id: 'codex', name: 'Codex', status: 'needs_auth' },
+        ],
+        defaultTaskEngine: '',
+      }).success,
+    ).toBe(true);
+    expect(
+      models.output.safeParse({
+        models: [],
+        taskEngines: [{ id: 'claude', name: 'Claude Code', status: 'ready', apiKey: 'leak' }],
+      }).success,
+    ).toBe(false);
   });
 
   it('templateImport io: template obeys botTemplateSchema, mode closed enum, output carries skill results', () => {
@@ -801,6 +828,77 @@ describe('member bots plane (B 方案 B1)', () => {
       }).success,
     ).toBe(true);
     expect(io.output.safeParse({ bot: botView }).success).toBe(false);
+  });
+
+  it('bot groups io: list/create/rename/delete/move/assign/setLeader/groupOf strict shapes', () => {
+    const group = { id: 'bgr_1', name: '研发', position: 1024 };
+    const layout = {
+      groups: [{ ...group, leaderBotId: 'bot_1' }],
+      assignments: { bot_1: 'bgr_1' },
+      leaders: { bgr_1: 'bot_1' },
+    };
+    expect(teamRpcMethodSchemas['team.bots.groups.list'].input.parse({})).toEqual({});
+    expect(teamRpcMethodSchemas['team.bots.groups.list'].output.parse({ layout })).toEqual({
+      layout,
+    });
+    expect(
+      teamRpcMethodSchemas['team.bots.groups.create'].input.parse({ name: '  研发  ' }),
+    ).toEqual({ name: '研发' });
+    expect(
+      teamRpcMethodSchemas['team.bots.groups.create'].input.safeParse({ name: '   ' }).success,
+    ).toBe(false);
+    expect(
+      teamRpcMethodSchemas['team.bots.groups.create'].input.safeParse({
+        name: '组'.repeat(41),
+      }).success,
+    ).toBe(false);
+    expect(
+      teamRpcMethodSchemas['team.bots.groups.create'].input.safeParse({ name: 'x', extra: 1 })
+        .success,
+    ).toBe(false);
+    expect(teamRpcMethodSchemas['team.bots.groups.rename'].output.parse({ group })).toEqual({
+      group,
+    });
+    expect(teamRpcMethodSchemas['team.bots.groups.delete'].output.parse({ ok: true })).toEqual({
+      ok: true,
+    });
+    expect(
+      teamRpcMethodSchemas['team.bots.groups.move'].input.safeParse({
+        groupId: 'bgr_1',
+        beforeId: null,
+      }).success,
+    ).toBe(true);
+    expect(
+      teamRpcMethodSchemas['team.bots.groups.assign'].input.safeParse({
+        botId: 'bot_1',
+        groupId: null,
+      }).success,
+    ).toBe(true);
+    expect(teamRpcMethodSchemas['team.bots.groups.assign'].output.parse({ layout })).toEqual({
+      layout,
+    });
+    expect(
+      teamRpcMethodSchemas['team.bots.groups.setLeader'].output.safeParse({
+        layout,
+        replaced: true,
+        replacedBotId: 'bot_2',
+      }).success,
+    ).toBe(true);
+    expect(
+      teamRpcMethodSchemas['team.bots.groupOf'].output.parse({
+        groupId: 'bgr_1',
+        groupName: '研发',
+      }),
+    ).toEqual({ groupId: 'bgr_1', groupName: '研发' });
+    expect(teamRpcMethodSchemas['team.bots.groupOf'].output.parse(null)).toBeNull();
+    // 私有 Bot id 不能塞进事件载荷（只允许可选 groupId）。
+    expect(teamEventSchemas['team.bots.groupsChanged'].parse({})).toEqual({});
+    expect(teamEventSchemas['team.bots.groupsChanged'].parse({ groupId: 'bgr_1' })).toEqual({
+      groupId: 'bgr_1',
+    });
+    expect(teamEventSchemas['team.bots.groupsChanged'].safeParse({ botId: 'bot_1' }).success).toBe(
+      false,
+    );
   });
 
   it('bootstrap botCapabilities: additive optional block, absent on legacy payloads', () => {

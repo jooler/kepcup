@@ -72,14 +72,19 @@ export const BOT_CONFIG_DETAIL_GROUPS: readonly BotConfigDetailGroup[] = [
   },
 ];
 
-/** 按开关收敛分组里实际可见的行（inkcop 依设置启用；移除员工依权限 / 管家）。 */
+/**
+ * 按开关收敛分组里实际可见的行（inkcop 依设置启用；移除员工依权限 / 管家）。
+ * 团队来源（`teamMode`）：没有本机浏览器资料能力（服务端 settings 投影剥掉
+ * browserProfiles、成员面无此能力），隐藏「浏览器资料」行。
+ */
 export function visibleBotConfigDetailRows(
   group: BotConfigDetailGroup,
-  flags: { inkcopEnabled: boolean; deletable: boolean },
+  flags: { inkcopEnabled: boolean; deletable: boolean; teamMode?: boolean },
 ): BotConfigDetailRow[] {
   return group.rows.filter((row) => {
     if (row === 'inkcop') return flags.inkcopEnabled;
     if (row === 'remove') return flags.deletable;
+    if (row === 'browser') return flags.teamMode !== true;
     return true;
   });
 }

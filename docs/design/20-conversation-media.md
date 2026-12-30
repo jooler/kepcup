@@ -4,7 +4,7 @@
 
 ## 决策
 
-- **D61 附件与媒体**：用户附件走既有 `attachments` 通道（上传即落盘会话附件目录，草稿阶段预挂、flush 转正）；`drafts.add` 增 `attachmentIds`，发送前可移除（`attachments.detach`，仅限草稿阶段）；消息附件在渲染层按 mime 内联渲染——图片缩略图（懒加载 blob URL + 渲染层缓存）、视频/音频点击加载后内联播放、其余保持文件 chip；点击媒体打开灯箱（滚轮缩放、拖拽平移、双击适配、前后切换、下载）；新增 `generate_speech` / `generate_video` 工具（产物同 `generate_image`：执行型插件条目默认落 `plugin-data/{ns}/{name}/artifacts/`（DEV-131），数据型条目 / 全局槽位落 workspace `.generated/`；`output_dir` 可显式指定 workspace / 工作目录内的目录。落盘后由工具立即作为消息附件随消息发出——确定性投递，不依赖模型调 `send_message`；视频为提交+轮询的异步任务，工具内轮询并经 progress 汇报）；触发批中的图片附件在模型支持图像输入时以 image part 进入首条 user 消息（≤4 张、单张 ≤5MB），不支持时保持文本行并提示改用 `get_attachment`；上下文附件行补充 mime（见 20）。
+- **D61 附件与媒体**：用户附件走既有 `attachments` 通道（上传即落盘会话附件目录，草稿阶段预挂、flush 转正）；`drafts.add` 增 `attachmentIds`，发送前可移除（`attachments.detach`，仅限草稿阶段）；消息附件在渲染层按 mime 内联渲染——图片缩略图（懒加载 blob URL + 渲染层缓存）、视频挂载即加载并默认展示 ArtPlayer 播放器（暂停态、点击播放；不放右上角放大按钮）、音频点击加载后内联播放、其余保持文件 chip；点击图片 / 音频放大按钮打开灯箱（滚轮缩放、拖拽平移、双击适配、前后切换、下载）；新增 `generate_speech` / `generate_video` 工具（产物同 `generate_image`：执行型插件条目默认落 `plugin-data/{ns}/{name}/artifacts/`（DEV-131），数据型条目 / 全局槽位落 workspace `.generated/`；`output_dir` 可显式指定 workspace / 工作目录内的目录。落盘后由工具立即作为消息附件随消息发出——确定性投递，不依赖模型调 `send_message`；视频为提交+轮询的异步任务，工具内轮询并经 progress 汇报）；触发批中的图片附件在模型支持图像输入时以 image part 进入首条 user 消息（≤4 张、单张 ≤5MB），不支持时保持文本行并提示改用 `get_attachment`；上下文附件行补充 mime（见 20）。
 - **D94 系统分享（macOS Share Extension）**：分享进来的文件同样落既有 `attachments` 通道（`conversations/{id}/attachments/`），不新增附件表字段；与普通上传不同的是，**这类消息的上下文附件行追加 workspace 副本 path**（`path="…"`，按查看 Bot 物化到 `<workspace>/.attachments/`，见 [44-macos-share-extension.md](44-macos-share-extension.md) §5.7）。普通上传附件 P0 保持原格式（只有 id / 文件名 / mime / 大小）。
 
 ## 1 现状与缺口
@@ -35,8 +35,8 @@ Composer（按钮/粘贴/拖拽）
 - **渲染层字节获取**：`attachments.get` → base64 → Blob → objectURL；模块级 LRU 缓存（按附件 id，容量上限防内存膨胀），消息流复用同一缓存。
 - **按 kind 分支**（`MessageAttachments` 内）：
   - `image/*`：缩略图（max-h 约 40 视高、圆角随连排规则），`<img>` onerror 回退文件 chip（HEIC 等不可解码格式自然降级）；
-  - `video/*`：占位卡（时长/大小）→ 点击后加载字节内联 `<video controls>`；
-  - `audio/*`：同上，`<audio controls>`；
+  - `video/*`：挂载即自动加载字节（`attachments.get` → 共享缓存）并默认直接展示 ArtPlayer 播放器（`ArtVideoPlayer`，默认暂停态显示首帧 / 控件，点击即播放；不再先显示「文件名 · 大小」占位卡等用户再点一次）；容器宽度 = min(原始宽度, 消息容器宽度)、高度按原始宽高比等比计算（`art-video-size.ts`）；控制条保留播放/暂停、进度、时间、音量与直达倍速按钮（默认 1x 判定按实际速率值比较而非格式化文本；默认 1x 档按钮只显示速表图标（内联 SVG，`currentColor` 跟随控制条前景色，渲染尺寸 24px）、不显示 `1x` 文字，非 1x 显示当前倍速文字，按钮内容宽度固定 34px 避免切换抖动，`aria-label` / `title` 始终包含当前倍速；支持键盘聚焦并用 Enter / Space 开合；点击直接弹出常用档位 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2 列表（条目始终是文字倍速，`1x` 仍显示为 `1x`）并高亮当前档位，打开时聚焦当前档位、方向键 / Home / End 在档位间移动、Enter / Space 选中，点选即生效并关闭；选中档位、Esc、指针移出播放器或再次点击按钮关闭时焦点回到按钮，点外部、Tab 或销毁关闭时不抢焦点（Tab 不拦截默认导航，待浏览器完成焦点移动后再收起菜单），Esc 只关弹层不退出窗口全屏；不启用 ArtPlayer 自带设置面板与倍速二级菜单，默认 1x），全屏只保留 ArtPlayer 自带的窗口全屏（`fullscreenWeb`，fixed 铺满窗口，Esc 退出并接入全局 Esc 层级；控制条窗口全屏按钮两态图标均为自定义内联 SVG，`fill=currentColor` 跟随控制条前景色：未全屏的进入态为向外展开的对角箭头，渲染尺寸 15.3px（速表按 1024 viewBox 内容占比取 24px；全屏进入态初版 18px 后按用户目测反馈再缩小为 0.85 倍即 15.3px）；全屏后的退出态为向内收缩的四角箭头，按内容占比（约 82.9%）反推取 18.1px，使两态视觉尺寸一致、切换不跳动），移除画中画与浏览器原生全屏（同时关闭双击触发原生全屏）；右上角不放放大按钮；字节解析失败回退文件 chip；
+  - `audio/*`：占位卡（文件名/大小）→ 点击后加载字节内联 `AudioPlayer`，可再点放大按钮进灯箱；
   - 其余：文件 chip 不变（点击下载）。
 - **灯箱**：全局单例组件挂 `ChatView`（渲染时 portal 到 body 末尾并自带 `app-no-drag`——app-region 矩形沿 DOM 顺序收集、z-index 不参与，原地渲染会被 ChatView 顶部 h-16 drag 条与右栏头部 drag 矩形盖住，顶栏按钮点不动，见 app.css），输入为「当前消息的媒体附件列表 + 起始下标」；Dialog 容器 + 自绘缩放（滚轮以光标为中心、指针拖拽平移、双击 1x↔适配、Esc 关闭、←/→ 前后切换）、工具条（缩放比例、下载、关闭）。下载用 blob URL + `<a download>`，不需要主进程参与。
 - 用户上传与模型生成的媒体走同一渲染路径，不区分来源。

@@ -40,13 +40,20 @@
    *
    * 插件声明了 `config.fields` 时，展开区直接复用扩展中心的插件级配置组件
    * （`ExtensionPluginConfig`，全局生效——这里只借它的表单）。
+   *
+   * 团队来源（`readOnly`）：仍展示已启用的插件与连接授权供查看，但开关 / 连接勾选
+   * 全部禁用，全局插件配置（`ExtensionPluginConfig`）不渲染、去市场的入口隐藏；
+   * 读取错误（`plugins.loadError`）与只读提示并存显示，不被覆盖。
    */
   let {
     conversationId,
     conversation,
+    readOnly = false,
   }: {
     conversationId: string;
     conversation: Conversation;
+    /** 团队来源：项目插件授权写入走本机 core，disable 不让点击报错。 */
+    readOnly?: boolean;
   } = $props();
 
   $effect(() => {
@@ -70,6 +77,7 @@
   let saving = $state(false);
 
   async function togglePlugin(pluginId: string, on: boolean): Promise<void> {
+    if (readOnly) return;
     const next = togglePluginId(selected, pluginId, on);
     selected = next;
     saving = true;
@@ -90,6 +98,7 @@
   }
 
   function openStore(): void {
+    if (readOnly) return;
     shell.openExtensionCenter('market');
   }
 
@@ -255,6 +264,7 @@
     refId: string,
     on: boolean,
   ): Promise<void> {
+    if (readOnly) return;
     const current = selectedRefIdsOf(pluginId, kind);
     const next = on ? [...new Set([...current, refId])] : current.filter((id) => id !== refId);
     const before = connections;
@@ -288,6 +298,11 @@
   <p class="text-xs text-muted-foreground" data-testid="project-plugins-hint">
     {t('projectSettings.plugins.hint')}
   </p>
+  {#if readOnly}
+    <p class="text-xs text-muted-foreground" data-testid="project-plugins-readonly-hint">
+      {t('projectSettings.teamReadOnlyHint')}
+    </p>
+  {/if}
   {#if plugins.loadError !== null}
     <p class="text-xs text-destructive" data-testid="project-plugins-error">
       {t('plugins.loadFailed', { reason: plugins.loadError })}
@@ -297,15 +312,17 @@
       <p class="text-xs text-muted-foreground" data-testid="project-plugins-empty">
         {t('projectSettings.plugins.empty')}
       </p>
-      <Button
-        size="sm"
-        variant="ghost"
-        class="h-7 px-2 text-xs"
-        onclick={openStore}
-        data-testid="project-plugins-open-store"
-      >
-        {t('botPanel.plugins.openStore')}
-      </Button>
+      {#if !readOnly}
+        <Button
+          size="sm"
+          variant="ghost"
+          class="h-7 px-2 text-xs"
+          onclick={openStore}
+          data-testid="project-plugins-open-store"
+        >
+          {t('botPanel.plugins.openStore')}
+        </Button>
+      {/if}
     </div>
   {:else}
     <div class="space-y-1.5" data-testid="project-plugins">
@@ -323,7 +340,7 @@
           <div class="flex items-center gap-2 px-2.5 py-2 text-sm">
             <Checkbox
               checked={enabled}
-              disabled={saving}
+              disabled={saving || readOnly}
               onCheckedChange={(checked) => void togglePlugin(plugin.id, checked === true)}
               data-testid={`project-plugins-toggle-${plugin.id}`}
             />
@@ -376,7 +393,7 @@
                 </p>
               {/if}
 
-              {#if hasConfig}
+              {#if hasConfig && !readOnly}
                 <div data-testid={`project-plugins-config-${plugin.id}`}>
                   <p class="mb-1 text-xs font-medium">
                     {t('projectSettings.plugins.configHeading')}
@@ -408,7 +425,7 @@
                             <li class="flex items-center gap-2">
                               <Checkbox
                                 checked={isConnectionSelected(plugin.id, group.kind, option.id)}
-                                disabled={!enabled || busy}
+                                disabled={!enabled || busy || readOnly}
                                 onCheckedChange={(checked) =>
                                   void toggleConnection(
                                     plugin.id,
@@ -436,15 +453,17 @@
                   <p class="min-w-0 flex-1 text-xs text-muted-foreground">
                     {t('projectSettings.plugins.noConnections')}
                   </p>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    class="h-7 px-2 text-xs"
-                    onclick={openStore}
-                    data-testid={`project-plugins-open-extension-${plugin.id}`}
-                  >
-                    {t('projectSettings.plugins.openExtension')}
-                  </Button>
+                  {#if !readOnly}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      class="h-7 px-2 text-xs"
+                      onclick={openStore}
+                      data-testid={`project-plugins-open-extension-${plugin.id}`}
+                    >
+                      {t('projectSettings.plugins.openExtension')}
+                    </Button>
+                  {/if}
                 </div>
               {/if}
             </div>

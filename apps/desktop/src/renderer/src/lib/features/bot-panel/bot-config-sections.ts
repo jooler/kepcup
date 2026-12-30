@@ -29,6 +29,8 @@ export const BOT_CONFIG_SECTION_LABEL_KEYS: Record<BotConfigSection, MessageKey>
  */
 export const BOT_CONFIG_ANCHOR_SECTIONS: Record<string, BotConfigSection> = {
   'bot-identity': 'persona',
+  // 通讯录「数字员工详情」点「职责」行用：右栏下钻到职责表单（锚点在 BotProfileForm 同一区块）。
+  'bot-role': 'role',
   'bot-model': 'model',
   'bot-agent': 'model',
   // D145 M2：codemode 开关渲染在「模型与智能体」详情里（任务引擎下拉之后）。

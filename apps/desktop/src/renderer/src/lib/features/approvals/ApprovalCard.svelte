@@ -62,6 +62,7 @@
   } from './mcp-approval';
   import {
     approvalEffectLine,
+    compactReceipt,
     decisionBinding,
     priorEffectFlag,
     priorEffectOf,
@@ -517,6 +518,8 @@
   // 执行中）；去重门的「上次同样的操作结果未知」提示在待决卡片顶部。
   const effectLine = $derived(approvalEffectLine(approval));
   const effectReceipt = $derived(receiptText(approval.effect?.receipt));
+  // 折叠记录行只显示截断回执（完整文本保留在 title / aria-label），避免撑爆整行。
+  const effectReceiptShort = $derived(compactReceipt(effectReceipt));
   const priorEffect = $derived(priorEffectOf(approval));
   const priorFlag = $derived(priorEffectFlag(approval));
   const priorReceipt = $derived(receiptText(priorEffect?.receipt));
@@ -699,34 +702,50 @@
 {:else if variant === 'folded' || !pending}
   <!-- 处理后折叠为一行记录（docs/design/12-ui-layout.md 焦点三） -->
   <div
-    class="mx-auto flex w-full max-w-3xl items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
+    class="mx-auto flex w-full max-w-3xl items-center gap-2 overflow-hidden px-3 py-1 text-xs text-muted-foreground"
     data-testid={`approval-record-${approval.id}`}
     data-approval-status={approval.status}
   >
     {#if approval.status === 'approved'}
       <ShieldCheck class="size-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
       {#if approval.autoApproved}
-        <span>{title} · {t('approvals.foldedAutoApproved')}</span>
+        <span class="min-w-0 truncate whitespace-nowrap"
+          >{title} · {t('approvals.foldedAutoApproved')}</span
+        >
       {:else if approval.kind === 'mcp_tool' && approval.decision?.duration !== undefined && approval.decision.duration !== 'once'}
-        <span>{title} · {t(foldedApprovedKey(approval.decision.duration))}</span>
+        <span class="min-w-0 truncate whitespace-nowrap"
+          >{title} · {t(foldedApprovedKey(approval.decision.duration))}</span
+        >
       {:else if choosesDuration && approval.decision?.duration === 'conversation'}
-        <span>{title} · {t('approvals.foldedApprovedConversation')}</span>
+        <span class="min-w-0 truncate whitespace-nowrap"
+          >{title} · {t('approvals.foldedApprovedConversation')}</span
+        >
       {:else if choosesDuration && approval.decision?.duration === 'task'}
-        <span>{title} · {t('approvals.foldedApprovedTask')}</span>
+        <span class="min-w-0 truncate whitespace-nowrap"
+          >{title} · {t('approvals.foldedApprovedTask')}</span
+        >
       {:else if choosesDuration && approval.decision?.duration === 'bot'}
-        <span>{title} · {t('approvals.foldedApprovedBot')}</span>
+        <span class="min-w-0 truncate whitespace-nowrap"
+          >{title} · {t('approvals.foldedApprovedBot')}</span
+        >
       {:else if choosesDuration && approval.decision?.duration === 'command'}
-        <span>{title} · {t('approvals.foldedApprovedCommand')}</span>
+        <span class="min-w-0 truncate whitespace-nowrap"
+          >{title} · {t('approvals.foldedApprovedCommand')}</span
+        >
       {:else}
-        <span>{title} · {t('approvals.foldedApprovedOnce')}</span>
+        <span class="min-w-0 truncate whitespace-nowrap"
+          >{title} · {t('approvals.foldedApprovedOnce')}</span
+        >
       {/if}
     {:else if approval.status === 'denied'}
       <ShieldX class="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
-      <span>{title} · {t('approvals.foldedDenied')}</span>
+      <span class="min-w-0 truncate whitespace-nowrap">{title} · {t('approvals.foldedDenied')}</span
+      >
     {:else if approval.status === 'failed'}
       <!-- BR-P08-004: 批准后的落位动作失败，卡片终态如实呈现 -->
       <AlertTriangle class="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
-      <span data-testid="approval-failed-reason">
+      <!-- 失败原因可能很长：单行显示，放不下时截断而不是换行撑变形 -->
+      <span class="min-w-0 truncate whitespace-nowrap" data-testid="approval-failed-reason">
         {title} · {t('approvals.foldedFailed')}
         {#if approval.decision?.error}{t('common.parenthesized', {
             text: approval.decision.error,
@@ -734,24 +753,26 @@
       </span>
     {:else}
       <Clock class="size-3.5 shrink-0" aria-hidden="true" />
-      <span>{title} · {t('approvals.foldedCancelled')}</span>
+      <span class="min-w-0 truncate whitespace-nowrap"
+        >{title} · {t('approvals.foldedCancelled')}</span
+      >
     {/if}
     {#if access !== null}
       <Badge variant="outline" class="shrink-0 text-[10px]"
         >{t(access === 'write' ? 'approvals.accessWrite' : 'approvals.accessRead')}</Badge
       >
       {#if accessPaths.length <= 1 && path.length > 0}
-        <code class="min-w-0 flex-1 truncate"
+        <code class="min-w-0 shrink grow basis-24 truncate"
           ><FilePathButton path={accessPaths.length === 1 ? accessPaths[0]!.path : path} /></code
         >
       {:else}
-        <code class="min-w-0 flex-1 truncate">{path}</code>
+        <code class="min-w-0 shrink grow basis-24 truncate">{path}</code>
       {/if}
     {:else}
       {#if mcpTool?.risk !== undefined}
         <McpRiskBadge risk={mcpTool.risk} />
       {/if}
-      <code class="min-w-0 flex-1 truncate">
+      <code class="min-w-0 shrink grow basis-24 truncate">
         {approval.kind === 'egress'
           ? `${egress !== null ? t(`approvals.egress.channel.${egress.channel}` as MessageKey) : ''} · ${egress?.target ?? ''}`
           : approval.kind === 'git_remote'
@@ -805,7 +826,7 @@
     {/if}
     {#if effectLine !== null}
       <span
-        class={`shrink-0 ${
+        class={`shrink-0 whitespace-nowrap ${
           effectLine === 'completed'
             ? 'text-emerald-700 dark:text-emerald-400'
             : effectLine === 'uncertain'
@@ -817,14 +838,16 @@
         data-testid="approval-effect-status"
         data-effect-status={effectLine}
         title={effectReceipt ?? undefined}
-        >{t(`approvals.effect.${effectLine}`)}{#if effectReceipt !== null}<span
+        >{t(`approvals.effect.${effectLine}`)}{#if effectReceiptShort !== null}<span
             class="ml-1 text-muted-foreground"
-            data-testid="approval-effect-receipt">{effectReceipt}</span
+            data-testid="approval-effect-receipt"
+            aria-hidden="true">{effectReceiptShort}</span
+          ><span class="sr-only" data-testid="approval-effect-receipt-full">{effectReceipt}</span
           >{/if}</span
       >
     {/if}
     {#if decidedBy !== null}
-      <span class="ml-auto shrink-0" data-testid="approval-decided-by"
+      <span class="ml-auto min-w-0 truncate whitespace-nowrap" data-testid="approval-decided-by"
         >{t('collab.approvalDecidedBy', { name: decidedBy.name })}</span
       >
     {/if}
@@ -886,7 +909,7 @@
           : 'approval-prior-completed'}
       >
         <AlertTriangle class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-        <span
+        <span class="min-w-0 break-all"
           >{priorFlag === 'uncertain'
             ? t('approvals.priorUncertain')
             : t('approvals.priorCompleted', {

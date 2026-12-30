@@ -46,6 +46,8 @@ describe('sidebar RPC', () => {
       'sidebar.import',
       'sidebar.setBotLeader',
       'sidebar.botGroup',
+      'sidebar.connect.sync',
+      'sidebar.connect.assign',
     ]) {
       expect(methods[name]).toBeDefined();
     }
@@ -103,6 +105,42 @@ describe('sidebar RPC', () => {
     expect(removed.layout.sections).toEqual([]);
     expect(removed.layout.assignments).toEqual({});
     expect(removed.layout.collapsed).toEqual({});
+  });
+
+  it('Connect 会话映射：sync 入库、assign 移动分组、返回完整投影', async () => {
+    const synced = await call<{ layout: SidebarLayout }>('sidebar.connect.sync', {
+      items: [
+        {
+          conversationId: 'c_im_1',
+          itemKind: 'official',
+          title: '官方通知',
+          lastPreview: '你好',
+          unreadCount: 3,
+          lastActiveAt: 1_700_000_000_000,
+        },
+      ],
+    });
+    expect(synced.layout.connectItems).toEqual([
+      {
+        conversationId: 'c_im_1',
+        sectionId: 'unassigned',
+        itemKind: 'official',
+        title: '官方通知',
+        lastPreview: '你好',
+        unreadCount: 3,
+        lastActiveAt: 1_700_000_000_000,
+      },
+    ]);
+    const created = await call<{ layout: SidebarLayout; sectionId: string }>(
+      'sidebar.sections.create',
+      { id: 'ssc_im', name: '真人' },
+    );
+    const assigned = await call<{ layout: SidebarLayout }>('sidebar.connect.assign', {
+      conversationId: 'c_im_1',
+      sectionId: created.sectionId,
+    });
+    expect(assigned.layout.connectItems[0]?.sectionId).toBe('ssc_im');
+    expect((await layout()).connectItems[0]?.sectionId).toBe('ssc_im');
   });
 
   it('未知分组 / 会话 → INVALID_INPUT / NOT_FOUND', async () => {

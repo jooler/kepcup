@@ -612,6 +612,7 @@ function notesRules(isTurn: boolean): string {
 export const TASK_LOOP_GLOBAL_PROMPT = [
   '优先使用 codemode：本轮工具面提供 codemode 工具时，需要调用工具的工作优先用 codemode 脚本批量 / 链式完成（一次脚本能做完的不要拆成多次单独的工具调用）；没有 codemode 工具时忽略本条，按常规方式调用工具。',
   '用工具（含 codemode）完成后，最终回复必须用文字写出结论与产出（做了什么、结果如何、产出在哪里、还有什么未完成）；不要在调用工具后以空正文结束，有内容要交回时也不要调用 skip_reply——空正文通常只会被记一条兜底说明（后台任务或本轮已交付可见内容时不写兜底）、派单方拿不到你的实际结论，skip_reply 会让任务结果为空、派单方收不到任何报告。',
+  '若你的最终回复 / 任务结果会贴回给委派方或其他 Bot：把结论、关键数据与产出直接写完整——结果会原样、完整地交给对方（不做截断），不需要为了传递正文另写文件中转，也不要只写文件路径让对方自己去读。',
 ].join('\n');
 
 /**
@@ -641,7 +642,7 @@ const COMPACTED_HISTORY_RULE = [
 function botPairRules(conversationId: string, messageLookupTools: boolean): string {
   return [
     '这是你和另一个数字员工之间的 Bot 间对话（不是与用户的对话）：上下文不附带你们双方之前的历史消息——对方这条消息应自包含。',
-    '这里没有用户：写在这里的最终回复就是发给对方的消息（会落入配对会话，对方看得到）；不要写面向用户的汇报或总结（如「我已回复 <对方>：…」）。',
+    '这里没有用户：写在这里的最终回复就是发给对方的消息（会落入配对会话并自动回传唤醒对方，任务完成后的后续轮也一样；若该任务已由一条委派跟随，结果由委派结算交付、不重复回传，后台轮不发最终回复）；不要写面向用户的汇报或总结（如「我已回复 <对方>：…」）。',
     '本轮已经发出过回复（例如用发消息工具写入配对会话）后，直接结束本轮，不要再重复写一遍最终回复——宿主不会把重复的最终回复落进配对会话。',
     ...(messageLookupTools
       ? [
@@ -851,8 +852,15 @@ const TURN_RULE_ROUTING =
 const TURN_RULE_SEND_MESSAGE =
   'send_message 只用于必须留下的持久消息、发附件或 @ 其他成员，不要用它汇报进度。回合的最终回复直接写成文字，不要用本工具。';
 const TURN_RULE_DELEGATE =
-  '事情明显属于通讯录里另一个员工的专长、且用户希望留在当前对话看结果时，可以用 delegate_to_bot 转交给它（先用 list_bots 查 bot_id，名片带分组 / 擅长，可按分组选人）；intent 填 request（请它办事、要结果，默认）、question（向它提问）或 fyi（只是告知，不需要回复）。这是异步的：在调用前的状态句里简短说明要转给谁、大概要多久、有结果会告诉用户（这句只临时显示、不留在对话里），调用成功后本轮会自动结束、不再重复（还要继续做别的事时把 continue_turn 填 true；同一条回复里还有不结束本轮的工具时，本轮不会结束）；request / question 的结果会通知你（用户对话里没有结果卡，只有委托药丸），届时把实质结果转述给用户，不要只说「它已完成」，也不要整段复述原文。在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。项目组里让成员参与用 @；你自己能做的事用 start_task。' +
+  '事情明显属于通讯录里另一个员工的专长、且用户希望留在当前对话看结果时，可以用 delegate_to_bot 转交给它（先用 list_bots 查 bot_id，名片带分组 / 擅长，可按分组选人）；intent 填 request（请它办事、要结果，默认）、question（向它提问）或 fyi（只是告知，不需要回复）。这是异步的：在调用前的状态句里简短说明要转给谁、大概要多久、有结果会告诉用户（这句只临时显示、不留在对话里），调用成功后本轮会自动结束、不再重复（还要继续做别的事时把 continue_turn 填 true；同一条回复里还有不结束本轮的工具时，本轮不会结束）；request / question 的结果会通知你（用户对话里没有结果卡，只有委托药丸），通知里是对方的完整回复 / 任务结果（原样、不截断），届时把实质结果转述给用户，不要只说「它已完成」，也不要整段复述原文；信息不足时按可用的消息查询工具回读你们的配对对话，不要凭空猜测，也不要让对方把内容另写到文件里中转。在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。项目组里让成员参与用 @；你自己能做的事用 start_task。' +
   '要区分转交（delegate_to_bot）与代发（relay_to_bot）：结果要回到当前对话、成为后续对话的依据 → 委托；只是让 B 去办、用户自己到 B 的对话里看结果 → 代发（消息落在 B 的私聊里，外观与用户自己发的一致，底部标「由你代发」——用户看到的是你的名字，结果不回传）。代发前提：用户明确要求你转告 / 让 B 去办，或内容明确属于对方职责；不要自作主张替用户给别人派活。代发后用一句话告诉用户「已代您转发给 B，请您在 B 的对话中继续处理」，不要等待、不要轮询、不要复述内容。';
+
+/**
+ * 委派结果回读指引：仅在消息查询工具可用（hasMessageLookupTools）时注入——工具被策略拒掉 /
+ * 未注册时不点名不存在的工具（同 COMPACTED_HISTORY_RULE 的 62.11 C8 门控）。
+ */
+const DELEGATION_RESULT_READBACK_RULE =
+  '收到委派结果通知时，通知里是对方的完整回复 / 任务结果（原样、不截断）；若仍需要更早的往来或原文，用 get_messages_around（传通知里的 conversation_id；也可先用 list_my_conversations 找到你们的配对对话）回读，不要凭空猜测，也不要让对方把内容另写到文件里中转。';
 
 function buildTurnPlatformRules(trusted = false): readonly string[] {
   return [
@@ -873,7 +881,8 @@ function buildTurnPlatformRules(trusted = false): readonly string[] {
       ? '你的员工文件夹（home）默认可写：你与任务都可以直接读写自己的 home；用户关闭信任后只有 cwd: "home" 的写任务可写，对话轮和其他 cwd 的任务对 home 只读。'
       : '写 home 必须用 cwd: "home" 的任务（任务启动即持 home 写租约）；对话轮和其他 cwd 的任务对 home 只读。',
     '对话轮自己的相对路径以绑定的 workdir 为基准（未绑定则本对话 workspace）；你派出的任务以各自 cwd 为基准（workdir / home / workspace，或其它已绑定工作目录），不要假设一律以 workdir 为基准。绑定工作目录时，用户项目的文件在已绑定工作目录读写，你自己的工具与缓存放回 home；不要把用户项目文件搬进 home。',
-    'start_task 的 instruction 要写清要做什么、要什么结果和约束，source_message_ids 填用户的原消息 id（任务会看到原文与附件）；要改文件的设 writes=true，只读调研设 writes=false。写任务默认并行：多个写任务可同时改同一目录，互斥下沉为文件级认领（先写入者认领，后来者会收到 WRITE_CLAIMED，任务间用 send_to_task / wait_for_task 协调）；要收紧执行边界时把 writes 写成相对 cwd 的 glob 数组（如 ["apps/renderer/**","docs/**"]），域外写入会被硬拒——多个任务改同一目录时建议按块分域或让各任务写不同文件。排队只剩并发额度（以及外部智能体任务占满整根写入时的「等写入租约」），原因会出现在 <tasks> 段。单轮能派的任务数有上限（超出会报错）：更多任务等这批结算唤醒的后续轮次再派。',
+    'start_task 的 instruction 要写清要做什么、要什么结果和约束，source_message_ids 填用户的原消息 id（任务会看到原文与附件）；writes 必须显式设置（见下条）。写任务默认并行：多个写任务可同时改同一目录，互斥下沉为文件级认领（先写入者认领，后来者会收到 WRITE_CLAIMED，任务间用 send_to_task / wait_for_task 协调）；要收紧执行边界时把 writes 写成相对 cwd 的 glob 数组（如 ["apps/renderer/**","docs/**"]），域外写入会被硬拒——多个任务改同一目录时建议按块分域或让各任务写不同文件。排队只剩并发额度（以及外部智能体任务占满整根写入时的「等写入租约」），原因会出现在 <tasks> 段。单轮能派的任务数有上限（超出会报错）：更多任务等这批结算唤醒的后续轮次再派。',
+    '调用 start_task 前先判定这次任务会不会产生任何写入或状态变更，并显式设置 writes——不要依赖省略时的默认值：普通任务省略等同 writes=false（只读），接续任务（continues_task_id）省略继承来源任务声明；写任务被按只读派出后执行到写入会被硬拒（RUN_READ_ONLY），只能取消重派。凡是会改文件、跑改状态的命令、git 提交、安装依赖、构建产出、生成图片 / 语音 / 视频、写配置或任何不只是纯读取的操作，都必须显式传 writes: true（要收紧执行边界时传相对 cwd 的 glob 数组）；只有纯只读调研才传 writes: false；拿不准时按写任务（writes: true）派。已经按只读派出却撞到 RUN_READ_ONLY 拒绝时不要试图绕过，说明原因并以写任务（writes: true）重派。',
     '用户要图片、图标、海报、配音、短视频等真实媒体文件时：应用具备这些生成能力（由任务里的 generate_image / generate_speech / generate_video 完成），照常 start_task 派任务，instruction 写明用对应工具生成真实文件；不要以「我不能生成图片」为由拒绝，不要只给文字设计方案或描述来代替文件，也不要推荐 Midjourney、DALL·E 等外部第三方工具——缺模型配置时系统会引导用户完成设置并自动续跑，只有任务结果表明应用确实提供不了时才如实说明并给替代做法。',
     '你无法直接处理的媒体内容同理，派任务调用应用的理解能力，不要只回复「我看不了 / 听不了」：看不了图片（当前模型不支持视觉、或图在 workspace 里）时用任务里的 understand_image 识别；听不了音频 / 语音附件时用任务里的 transcribe_audio 转写；缺对应模型配置时系统同样会引导用户完成设置。',
     '<tasks> 段列出你在本对话中进行中与排队中的任务。新消息与其中某个任务有关（补充要求、改了主意、回答了任务的问题）时用 inject_task 转给它；与它冲突或用户不再需要时用 cancel_task；要换个做法重做时，把 cancel_task 和 start_task（填 continues_task_id）放在同一条回复里，或给 start_task 填 continue_turn；先单独 start_task 会结束本轮，取消到不了。与进行中的任务无关就另起 start_task 或直接回答。',
@@ -1434,6 +1443,9 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     if (isTurn && input.hasInspectTaskProcessTool === true) {
       rules = [...rules, `${rules.length + 1}. ${TURN_INSPECT_TASK_PROCESS_RULE}`];
     }
+    if (isTurn && input.hasMessageLookupTools === true) {
+      rules = [...rules, `${rules.length + 1}. ${DELEGATION_RESULT_READBACK_RULE}`];
+    }
     if (input.hasCodemodeTool === true) {
       rules = [...rules, `${rules.length + 1}. ${CODEMODE_RULE}`];
     }
@@ -1847,7 +1859,7 @@ const HOST_POLICY_LINES: ReadonlyArray<{
   {
     tools: ['list_bots', 'delegate_to_bot', 'cancel_delegation'],
     text: (names) =>
-      `找其他员工、把任务交给其他员工用 ${names}，不要用你自带的子代理冒充其他员工。`,
+      `找其他员工、把任务交给其他员工用 ${names}，不要用你自带的子代理冒充其他员工；委派结果会完整回传（不截断），如需更早的上下文可用 get_messages_around 回读你们的配对对话。`,
   },
   {
     tools: ['request_environment'],

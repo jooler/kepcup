@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { Approval } from '@kepcup/shared';
 import {
   approvalEffectLine,
+  compactReceipt,
   decisionBinding,
+  EFFECT_RECEIPT_MAX_CHARS,
   effectStatusLine,
   mergeApprovalUpdate,
   priorEffectFlag,
@@ -59,6 +61,21 @@ describe('approval receipts (W4)', () => {
     );
     expect(receiptText({})).toBeNull();
     expect(receiptText(undefined)).toBeNull();
+  });
+
+  it('compactReceipt keeps at most 7 characters before the ellipsis', () => {
+    expect(EFFECT_RECEIPT_MAX_CHARS).toBe(7);
+    const long =
+      'https://help.aliyun.com/oss/how-to-ensure-an-object-is-previewed-when-you-access-the-object';
+    expect(compactReceipt(long)).toBe('https:/…');
+    // Exactly 7 characters renders as-is (no ellipsis); shorter too.
+    expect(compactReceipt('1234567')).toBe('1234567');
+    expect(compactReceipt('123456')).toBe('123456');
+    expect(compactReceipt('')).toBe('');
+    expect(compactReceipt(null)).toBeNull();
+    // Counts code points, so an emoji (surrogate pair) is never split in half.
+    expect(compactReceipt('😀😀😀😀😀😀😀😀')).toBe('😀😀😀😀😀😀😀…');
+    expect(Array.from(compactReceipt('😀😀😀😀😀😀😀😀')!).slice(0, -1)).toHaveLength(7);
   });
 
   it('reads the uncertain-duplicate flag from the payload', () => {

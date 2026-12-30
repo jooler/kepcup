@@ -415,6 +415,257 @@ describe('ConnectClient', () => {
     expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer admin-token');
   });
 
+  it('searches IM users with query params and bearer auth', async () => {
+    const payload = {
+      items: [
+        {
+          userId: '00000000-0000-0000-0000-000000000002',
+          displayName: '张三',
+          avatarUrl: null,
+          phoneMasked: '+86 138****1234',
+        },
+      ],
+      nextCursor: 'next-1',
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(payload));
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    const res = await client.searchImUsers({ q: '张 三', limit: 10, cursor: 'cur/1' });
+    expect(res).toEqual(payload);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe(
+      'https://api.example.test/api/v1/im/users/search?q=%E5%BC%A0+%E4%B8%89&limit=10&cursor=cur%2F1',
+    );
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
+  });
+
+  it('searches IM message content via GET /im/messages/search with encoded query and bearer auth', async () => {
+    const payload = {
+      items: [
+        {
+          conversationId: '00000000-0000-0000-0000-000000000010',
+          conversationType: 'group',
+          conversationTitle: '测试群',
+          messageId: '00000000-0000-0000-0000-000000000099',
+          seq: 42,
+          snippet: '…你好，世界…',
+          senderUserId: '00000000-0000-0000-0000-000000000002',
+          senderDisplayName: '张三',
+          createdAt: '2026-12-29T00:00:00.000Z',
+        },
+      ],
+      nextCursor: 'next/1',
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(payload));
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    const res = await client.searchImMessages({ q: '+86 你好', limit: 10, cursor: 'cur/1' });
+    expect(res).toEqual(payload);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe(
+      'https://api.example.test/api/v1/im/messages/search?q=%2B86+%E4%BD%A0%E5%A5%BD&limit=10&cursor=cur%2F1',
+    );
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
+  });
+
+  it('gets an IM user profile with encoded path segment and bearer auth', async () => {
+    const card = {
+      userId: '00000000-0000-0000-0000-000000000003',
+      displayName: '李四',
+      avatarUrl: 'https://cdn.example.test/a.png',
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(card));
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    const res = await client.getImUserProfile('a/b c');
+    expect(res).toEqual(card);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/api/v1/im/users/a%2Fb%20c');
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
+  });
+
+  it('lists IM contacts with bearer auth', async () => {
+    const payload = {
+      items: [
+        {
+          userId: '00000000-0000-0000-0000-000000000001',
+          displayName: '我自己',
+          avatarUrl: null,
+          remark: '',
+          tags: [],
+          blocked: false,
+          isSelf: true,
+          updatedAt: null,
+        },
+      ],
+      pendingRequestCount: 0,
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(payload));
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    const res = await client.listImContacts();
+    expect(res).toEqual(payload);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/api/v1/im/contacts');
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
+  });
+
+  it('updates / clears contact meta, deletes and blocks contacts with encoded userId', async () => {
+    const contact = {
+      userId: 'a/b',
+      displayName: '张三',
+      avatarUrl: null,
+      remark: '老张',
+      tags: ['同事'],
+      blocked: true,
+      isSelf: false,
+      updatedAt: '2026-12-29T00:00:00Z',
+    };
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      if (init?.method === 'DELETE') {
+        // 解除拉黑（DELETE .../block）返回 200 联系人条目；其余 DELETE 返回 204。
+        if (String(input).endsWith('/block')) return jsonResponse({ ...contact, blocked: false });
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse(contact);
+    });
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    await client.updateImContactMeta('a/b', { remark: '老张', tags: ['同事'] });
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'https://api.example.test/api/v1/im/contacts/a%2Fb/meta',
+    );
+    expect(fetchMock.mock.calls[0]![1]?.method).toBe('PUT');
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]?.body as string)).toEqual({
+      remark: '老张',
+      tags: ['同事'],
+    });
+
+    await client.clearImContactMeta('a/b');
+    expect(fetchMock.mock.calls[1]![0]).toBe(
+      'https://api.example.test/api/v1/im/contacts/a%2Fb/meta',
+    );
+    expect(fetchMock.mock.calls[1]![1]?.method).toBe('DELETE');
+
+    await client.deleteImContact('a/b');
+    expect(fetchMock.mock.calls[2]![0]).toBe('https://api.example.test/api/v1/im/contacts/a%2Fb');
+    expect(fetchMock.mock.calls[2]![1]?.method).toBe('DELETE');
+
+    const blocked = await client.blockImContact('a/b');
+    expect(blocked.blocked).toBe(true);
+    expect(fetchMock.mock.calls[3]![0]).toBe(
+      'https://api.example.test/api/v1/im/contacts/a%2Fb/block',
+    );
+    expect(fetchMock.mock.calls[3]![1]?.method).toBe('POST');
+
+    const unblocked = await client.unblockImContact('a/b');
+    expect(unblocked.blocked).toBe(false);
+    expect(fetchMock.mock.calls[4]![0]).toBe(
+      'https://api.example.test/api/v1/im/contacts/a%2Fb/block',
+    );
+    expect(fetchMock.mock.calls[4]![1]?.method).toBe('DELETE');
+  });
+
+  it('gets or creates the self conversation via POST /im/conversations/self', async () => {
+    const conversation = { id: 'c-self', type: 'self' };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(conversation, 201));
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    await client.getOrCreateSelfConversation();
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/api/v1/im/conversations/self');
+    expect(init?.method).toBe('POST');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
+  });
+
+  it('lists / creates / accepts / rejects IM friend requests with bearer auth and encoded requestId', async () => {
+    const request = {
+      id: 'fr/1',
+      requester: {
+        userId: '00000000-0000-0000-0000-000000000002',
+        displayName: '张三',
+        avatarUrl: null,
+      },
+      addressee: {
+        userId: '00000000-0000-0000-0000-000000000001',
+        displayName: '我自己',
+        avatarUrl: null,
+      },
+      message: '你好',
+      status: 'pending' as const,
+      createdAt: '2026-12-29T00:00:00Z',
+      updatedAt: '2026-12-29T00:00:00Z',
+      respondedAt: null,
+    };
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/friend-requests') && init?.method === 'GET') {
+        return jsonResponse({ received: [request], sent: [], pendingCount: 1 });
+      }
+      if (url.endsWith('/accept')) return jsonResponse({ ...request, status: 'accepted' });
+      if (url.endsWith('/reject')) return jsonResponse({ ...request, status: 'rejected' });
+      return jsonResponse(request, 201);
+    });
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+
+    const list = await client.listImFriendRequests();
+    expect(list.pendingCount).toBe(1);
+    expect(fetchMock.mock.calls[0]![0]).toBe('https://api.example.test/api/v1/im/friend-requests');
+    expect(fetchMock.mock.calls[0]![1]?.method).toBe('GET');
+    expect((fetchMock.mock.calls[0]![1]?.headers as Record<string, string>).Authorization).toBe(
+      'Bearer user-token',
+    );
+
+    const created = await client.createImFriendRequest({ targetUserId: 'u-peer', message: '你好' });
+    expect(created).toEqual(request);
+    expect(fetchMock.mock.calls[1]![0]).toBe('https://api.example.test/api/v1/im/friend-requests');
+    expect(fetchMock.mock.calls[1]![1]?.method).toBe('POST');
+    expect(JSON.parse(fetchMock.mock.calls[1]![1]?.body as string)).toEqual({
+      targetUserId: 'u-peer',
+      message: '你好',
+    });
+
+    const accepted = await client.acceptImFriendRequest('fr/1');
+    expect(accepted.status).toBe('accepted');
+    expect(fetchMock.mock.calls[2]![0]).toBe(
+      'https://api.example.test/api/v1/im/friend-requests/fr%2F1/accept',
+    );
+    expect(fetchMock.mock.calls[2]![1]?.method).toBe('POST');
+
+    const rejected = await client.rejectImFriendRequest('fr/1');
+    expect(rejected.status).toBe('rejected');
+    expect(fetchMock.mock.calls[3]![0]).toBe(
+      'https://api.example.test/api/v1/im/friend-requests/fr%2F1/reject',
+    );
+    expect(fetchMock.mock.calls[3]![1]?.method).toBe('POST');
+  });
+
   it('logs in via /admin/session without auth', async () => {
     const session = {
       token: 'admin-token',

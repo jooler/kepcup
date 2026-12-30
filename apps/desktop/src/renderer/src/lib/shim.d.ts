@@ -140,6 +140,7 @@ declare global {
                   userId: string;
                   displayName: string;
                   avatarUrl: string | null;
+                  bio: string | null;
                   phoneMasked: string | null;
                 };
               }
@@ -153,11 +154,33 @@ declare global {
               userId: string;
               displayName: string;
               avatarUrl: string | null;
+              bio: string | null;
               phoneMasked: string | null;
             };
             isNewUser: boolean;
           }>;
           logout(): Promise<{ ok: true }>;
+          getProfile(): Promise<{
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+            bio: string | null;
+            phoneMasked: string | null;
+          } | null>;
+          updateProfile(input: { displayName?: string; bio?: string }): Promise<{
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+            bio: string | null;
+            phoneMasked: string | null;
+          }>;
+          uploadAvatar(input: { mime: string; bytesBase64: string }): Promise<{
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+            bio: string | null;
+            phoneMasked: string | null;
+          }>;
         };
         /**
          * T8 客户端本地缓存（platform.teamCache.*，README 固定契约）：分区整库加密的
@@ -211,6 +234,165 @@ declare global {
             memberId: string;
           }): Promise<{ cacheBytes: number | null; attachmentLimitBytes: number }>;
           setAttachmentLimit(input: { limitBytes: number }): Promise<{ ok: true }>;
+        };
+        /**
+         * 阶段 2 步骤 6 IM 本地聊天仓储（platform.chat.*，主进程 @kepcup/chat-store）：
+         * 每账号加密 SQLite + 附件目录。错误约定同 teamCache（reject Error.message 是 JSON 载荷）。
+         * 可选字段——web 垫片不提供；聊天 UI 在步骤 7 接入。
+         */
+        chat?: {
+          open(input: { accountId: string }): Promise<{ accountId: string }>;
+          logout(): Promise<{ ok: true }>;
+          clearLocalData(input?: { accountId?: string }): Promise<{ ok: true }>;
+          getConversations(): Promise<{ conversations: unknown[] }>;
+          getConversation(input: {
+            conversationId: string;
+          }): Promise<{ conversation: unknown; members: unknown[] }>;
+          refreshConversation(input: {
+            conversationId: string;
+          }): Promise<{ conversation: unknown; members: unknown[] }>;
+          updateSelfProfile?(input: {
+            displayName?: string;
+            avatarUrl?: string | null;
+          }): Promise<{ updated: number }>;
+          pruneMessages?(input: {
+            conversationId: string;
+            maxSeq: number;
+          }): Promise<{ removedMessages: number; removedAttachments: number }>;
+          createConversation(input: {
+            type: 'direct' | 'group';
+            targetUserId?: string;
+            title?: string;
+            memberUserIds?: string[];
+          }): Promise<{ created: boolean; conversation: unknown }>;
+          getOrCreateSelfConversation?(): Promise<{ conversation: unknown }>;
+          searchImUsers(input: {
+            q: string;
+            limit?: number;
+            cursor?: string;
+          }): Promise<{ items: unknown[]; nextCursor: string | null }>;
+          searchImMessages?(input: {
+            q: string;
+            limit?: number;
+            cursor?: string;
+          }): Promise<{ items: unknown[]; nextCursor: string | null }>;
+          getImUserProfile(input: { userId: string }): Promise<{ user: unknown }>;
+          listImContacts?(): Promise<{ items: unknown[]; pendingRequestCount?: number }>;
+          updateImContactMeta?(input: {
+            userId: string;
+            remark?: string;
+            tags?: string[];
+          }): Promise<unknown>;
+          clearImContactMeta?(input: { userId: string }): Promise<{ ok: true }>;
+          deleteImContact?(input: { userId: string }): Promise<{ ok: true }>;
+          blockImContact?(input: { userId: string }): Promise<unknown>;
+          unblockImContact?(input: { userId: string }): Promise<unknown>;
+          listImFriendRequests?(): Promise<{
+            received: unknown[];
+            sent: unknown[];
+            pendingCount: number;
+          }>;
+          createImFriendRequest?(input: {
+            targetUserId: string;
+            message?: string;
+          }): Promise<unknown>;
+          acceptImFriendRequest?(input: { requestId: string }): Promise<unknown>;
+          rejectImFriendRequest?(input: { requestId: string }): Promise<unknown>;
+          updateConversation(input: {
+            conversationId: string;
+            title?: string;
+            avatarUrl?: string;
+            announcement?: string;
+          }): Promise<{ conversation: unknown; members: unknown[] }>;
+          addConversationMembers(input: {
+            conversationId: string;
+            userIds: string[];
+          }): Promise<{ conversation: unknown; members: unknown[] }>;
+          removeConversationMember(input: {
+            conversationId: string;
+            userId: string;
+          }): Promise<{ conversation: unknown | null; members: unknown[] }>;
+          updateConversationMemberRole(input: {
+            conversationId: string;
+            userId: string;
+            role: 'owner' | 'admin' | 'member';
+          }): Promise<{ conversation: unknown; members: unknown[] }>;
+          leaveConversation(input: { conversationId: string }): Promise<{ ok: true }>;
+          getAttachment(input: { attachmentId: string }): Promise<{ attachment: unknown }>;
+          readAttachment(input: {
+            attachmentId: string;
+            variant?: 'thumb' | 'preview' | 'original';
+            maxBytes?: number;
+          }): Promise<unknown>;
+          getMessages(input: {
+            conversationId: string;
+            limit?: number;
+            beforeSeq?: number;
+            afterSeq?: number;
+          }): Promise<{ items: unknown[]; hasMore: boolean }>;
+          getMessagesAround?(input: {
+            conversationId: string;
+            seq: number;
+            limit?: number;
+          }): Promise<{ items: unknown[]; hasMore: boolean }>;
+          sendText(input: {
+            conversationId: string;
+            text: string;
+            replyToId?: string;
+          }): Promise<{ message: unknown }>;
+          sendAttachment(input: {
+            conversationId: string;
+            fileName: string;
+            messageType: 'image' | 'video' | 'voice' | 'file';
+            caption?: string;
+            durationMs?: number;
+            replyToId?: string;
+            bytesBase64?: string;
+          }): Promise<{ message: unknown; attachment: unknown }>;
+          retryMessage(input: { localId: string }): Promise<{ ok: boolean }>;
+          flushOutbox(): Promise<{ sent: number; failed: number; retried: number }>;
+          sync(): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }>;
+          loadOlderMessages(input: {
+            conversationId: string;
+            beforeSeq?: number;
+            limit?: number;
+          }): Promise<{ items: unknown[]; hasMore: boolean }>;
+          syncConversation(input: { conversationId: string }): Promise<{ fetched: number }>;
+          downloadAttachment(input: {
+            attachmentId: string;
+            variant?: 'thumb' | 'preview' | 'original';
+          }): Promise<unknown>;
+          getAttachmentLocalPath(input: {
+            attachmentId: string;
+            variant?: 'thumb' | 'preview' | 'original';
+          }): Promise<unknown>;
+          getAttachmentUrl(input: {
+            attachmentId: string;
+            variant?: 'thumb' | 'preview' | 'original';
+          }): Promise<unknown>;
+          markRead(input: {
+            conversationId: string;
+            seq: number;
+          }): Promise<{ lastReadSeq: number }>;
+          queuePendingAction(input: {
+            actionType: 'read' | 'recall' | 'report';
+            conversationId?: string;
+            payload?: Record<string, unknown>;
+          }): Promise<{ id: string }>;
+          flushPendingActions(): Promise<{ done: number; retried: number; dropped: number }>;
+          clearConversation(input: {
+            conversationId: string;
+          }): Promise<{ removedMessages: number; removedAttachments: number }>;
+          setAttachmentLimit(input: {
+            limitBytes: number;
+          }): Promise<{ evicted: string[]; freedBytes: number }>;
+          usage(): Promise<unknown>;
+          realtimeStart(): Promise<{ ok: true }>;
+          realtimeStop(): Promise<{ ok: true }>;
+          onSyncHint(callback: (hint: { cursor: number | null }) => void): () => void;
+          onRealtimeStatus(
+            callback: (payload: { status: string; detail: string | null }) => void,
+          ): () => void;
         };
       };
       /** Syncs nativeTheme.themeSource (macOS vibrancy material follows the app theme). */

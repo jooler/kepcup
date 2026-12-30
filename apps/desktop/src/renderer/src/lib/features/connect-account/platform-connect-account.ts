@@ -12,6 +12,8 @@ export interface ConnectAccountUser {
   userId: string;
   displayName: string;
   avatarUrl: string | null;
+  /** 个人简介；未设置为 null，空串视为已清空。 */
+  bio: string | null;
   /** 服务端返回的脱敏手机号（如 `+86 138****0000`）；没有手机号身份时为 null。 */
   phoneMasked: string | null;
 }
@@ -36,6 +38,9 @@ export interface ConnectAccountApi {
   sendCode(input: { phone: string }): Promise<ConnectSmsSendResult>;
   login(input: { phone: string; code: string; requestId?: string }): Promise<ConnectLoginResult>;
   logout(): Promise<{ ok: true }>;
+  getProfile(): Promise<ConnectAccountUser | null>;
+  updateProfile(input: { displayName?: string; bio?: string }): Promise<ConnectAccountUser>;
+  uploadAvatar(input: { mime: string; bytesBase64: string }): Promise<ConnectAccountUser>;
 }
 
 export interface ConnectAccountErrorInfo {
@@ -53,7 +58,15 @@ export function getConnectAccountApi(): ConnectAccountApi | null {
   const api = platform?.connectAccount;
   if (api === null || api === undefined || typeof api !== 'object') return null;
   const candidate = api as Record<string, unknown>;
-  const required = ['status', 'sendCode', 'login', 'logout'];
+  const required = [
+    'status',
+    'sendCode',
+    'login',
+    'logout',
+    'getProfile',
+    'updateProfile',
+    'uploadAvatar',
+  ];
   return required.every((name) => typeof candidate[name] === 'function')
     ? (candidate as unknown as ConnectAccountApi)
     : null;

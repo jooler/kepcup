@@ -114,12 +114,12 @@ import {
   type HumanPrincipalLabel,
 } from '../agent/context/system-prompt.js';
 import {
-  buildConversationContext,
   buildConversationDelta,
   buildTriggerSegment,
   type ConversationTailMode,
   type RenderMessageOptions,
 } from '../agent/context/conversation.js';
+import { buildConversationContextWithDelegationDedupe } from './delegation-context.js';
 import { shouldCompact } from '../agent/context/compaction-rules.js';
 import type { ContinuationPlan } from '../agent/context/continuation.js';
 import { buildPeerTasksSegment, buildTasksSegment } from '../agent/context/tasks-segment.js';
@@ -3995,6 +3995,8 @@ export class Orchestrator {
     );
     // 委派卡的上下文行读委派行（异步）：按 cardType + delegationId 预取，渲染时查表。
     const delegationLines = new Map<string, string>();
+    const delegationRequests: Array<{ cardType: string; delegationId: string }> = [];
+    const requestedKeys = new Set<string>();
     for (const message of messages) {
       if (message.senderType !== 'system' || message.kind !== 'card') continue;
       const content = message.content;
@@ -4008,12 +4010,13 @@ export class Orchestrator {
       }
       const delegationId = String(content.delegationId ?? '');
       const key = `${content.cardType}:${delegationId}`;
-      if (!delegationLines.has(key)) {
-        delegationLines.set(
-          key,
-          await this.#delegationHost.renderContextLine(content.cardType, delegationId),
-        );
-      }
+      if (requestedKeys.has(key)) continue;
+      requestedKeys.add(key);
+      delegationRequests.push({ cardType: content.cardType, delegationId });
+    }
+    if (delegationRequests.length > 0) {
+      const rendered = await this.#delegationHost.renderContextLines(delegationRequests);
+      for (const [key, line] of rendered) delegationLines.set(key, line);
     }
     return {
       selfBotId: null,
@@ -6016,7 +6019,7 @@ export class Orchestrator {
       }
       const contextSegment = botPairConversation
         ? ''
-        : buildConversationContext({
+        : buildConversationContextWithDelegationDedupe({
             summary,
             summaryRange,
             messageLookupTools,

@@ -17,7 +17,8 @@
   } from '@kepcup/shared';
   import { t, type MessageKey } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
-  import { core } from '$lib/rpc/client.svelte';
+  import { callSource } from '$lib/rpc/source-call';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import {
     ACCENT_COLORS,
@@ -37,9 +38,15 @@
     bot,
     open = $bindable(),
     updateProfile,
+    source = 'local',
+    canEdit = true,
   }: {
     bot: Bot;
     open?: boolean;
+    /** 数据来源（'local' 或 team:<hash>）：bots.avatar.* / bots.accent.color 走该来源连接。 */
+    source?: SourceId;
+    /** 团队来源非所有者 / 清单未加载时为 false：不展示编辑入口，写入调用被拦下。 */
+    canEdit?: boolean;
     /**
      * Profile 保存口覆盖（右栏成员面编辑传 persistProfile：所有者 Bot 走
      * team.bots.update——core bots.update 在服务器上是 bot-edit 拒绝面）；缺省
@@ -104,6 +111,7 @@
   }
 
   async function applyAvatar(avatarValue: string): Promise<void> {
+    if (!canEdit) return;
     try {
       // profile 来自响应式 store，嵌套对象仍是代理——RPC 走 structured clone，
       // 必须先 snapshot 成纯数据，否则 postMessage 直接抛错。base = 这份写入前的
@@ -130,10 +138,11 @@
   /** 遮罩单独一条 RPC（不是 Profile 字段）：core 发布 bot.updated，头像即时换形状。 */ async function applyMask(
     next: BotAvatarMask,
   ): Promise<void> {
+    if (!canEdit) return;
     if (next === mask || maskPending !== null) return;
     maskPending = next;
     try {
-      await core.call('bots.avatar.mask', { id: bot.id, mask: next });
+      await callSource(source, 'bots.avatar.mask', { id: bot.id, mask: next });
     } catch (error) {
       toast.error(
         t('rightPanel.avatarSaveFailed', {
@@ -150,11 +159,12 @@
    * 步进连点：pending 期间按乐观值继续加减，全部落到最新的目标值。
    */
   async function applyPadding(next: number): Promise<void> {
+    if (!canEdit) return;
     const clamped = Math.min(Math.max(Math.round(next), 0), MAX_BOT_AVATAR_PADDING);
     if (clamped === padding) return;
     paddingPending = clamped;
     try {
-      await core.call('bots.avatar.padding', { id: bot.id, padding: clamped });
+      await callSource(source, 'bots.avatar.padding', { id: bot.id, padding: clamped });
     } catch (error) {
       toast.error(
         t('rightPanel.avatarSaveFailed', {
@@ -171,10 +181,11 @@
    * 改遮罩 / 内边距都不会写它。core 会同步改写预置串的颜色段（旧客户端也跟着变）。
    */
   async function applyAccentColor(color: BotAccentColor): Promise<void> {
+    if (!canEdit) return;
     if (color === accent.id || accentPending !== null) return;
     accentPending = color;
     try {
-      await core.call('bots.accent.color', { id: bot.id, color });
+      await callSource(source, 'bots.accent.color', { id: bot.id, color });
     } catch (error) {
       toast.error(
         t('rightPanel.avatarSaveFailed', {
@@ -201,9 +212,10 @@
   }
 
   async function onCropConfirm(payload: { mime: 'image/png'; bytesBase64: string }): Promise<void> {
+    if (!canEdit) return;
     uploading = true;
     try {
-      await core.call('bots.avatar.upload', {
+      await callSource(source, 'bots.avatar.upload', {
         id: bot.id,
         mime: payload.mime,
         bytesBase64: payload.bytesBase64,
@@ -224,7 +236,7 @@
 
 <svelte:window onpointerdown={closeOnPointerdown} />
 
-{#if open}
+{#if open && canEdit}
   <div
     bind:this={node}
     class="absolute top-full left-1/2 z-30 mt-2 w-76 -translate-x-1/2 rounded-2xl border bg-popover text-sm shadow-xl"

@@ -1,16 +1,18 @@
 <script lang="ts">
   /**
    * 个人资料 → KepCup Connect：手机验证码登录（已有账号直接登录；首次使用的手机号
-   * 由 Connect 后端自动创建账号后登录）。仅桌面端点渲染（父组件按 ENDPOINT_KIND
-   * 与 platform.connectAccount 可用性决定是否显示入口）。
+   * 由 Connect 后端自动创建账号后登录），登录后可修改头像、昵称与简介。
+   * 仅桌面端点渲染（父组件按 ENDPOINT_KIND 与 platform.connectAccount 可用性决定是否显示入口）。
    *
    * 所有网络请求与令牌都由主进程代持（CSP 不放宽 connect-src），这里只经
-   * `platform.connectAccount.*` 拿到安全的展示信息。
+   * `platform.connectAccount.*` 拿到安全的展示信息；头像上传前复用桌面端头像裁切组件。
    */
   import { onDestroy, onMount } from 'svelte';
   import { toast } from 'svelte-sonner';
+  import { LoaderCircle, Pencil, User } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
+  import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
   import {
     getConnectAccountApi,
     parseConnectAccountError,
@@ -18,6 +20,10 @@
     type ConnectAccountUser,
   } from '$lib/features/connect-account/platform-connect-account';
   import { isValidE164Phone, normalizePhoneInput } from '$lib/features/connect-account/phone';
+  import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
+
+  const MAX_DISPLAY_NAME_LENGTH = 60;
+  const MAX_BIO_LENGTH = 500;
 
   const api = getConnectAccountApi();
 
@@ -37,9 +43,57 @@
   let resendRemaining = $state(0);
   let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
+  // 资料编辑（登录后展示）
+  let displayNameDraft = $state('');
+  let bioDraft = $state('');
+  let profileError = $state<string | null>(null);
+  let savingProfile = $state(false);
+  let cropFile = $state<File | null>(null);
+  let avatarInput: HTMLInputElement | null = $state(null);
+  let avatarUploading = $state(false);
+  let failedAvatarUrl = $state<string | null>(null);
+
   const account = $derived(
     status !== null && status.authenticated ? (status.user as ConnectAccountUser) : null,
   );
+
+  const hasAvatar = $derived(
+    account !== null &&
+      account.avatarUrl !== null &&
+      account.avatarUrl !== '' &&
+      failedAvatarUrl !== account.avatarUrl,
+  );
+
+  const profileDirty = $derived(
+    account !== null &&
+      (displayNameDraft.trim() !== account.displayName || bioDraft.trim() !== (account.bio ?? '')),
+  );
+
+  /** 仅在账号身份或服务端已保存资料变化时回填草稿，避免上传头像冲掉未保存的昵称 / 简介草稿。 */
+  const accountProfileKey = $derived(
+    account === null
+      ? null
+      : `${account.userId}\u0000${account.displayName}\u0000${account.bio ?? ''}`,
+  );
+  let syncedProfileKey: string | null = null;
+  $effect(() => {
+    const key = accountProfileKey;
+    if (key === syncedProfileKey) return;
+    syncedProfileKey = key;
+    if (key === null) {
+      displayNameDraft = '';
+      bioDraft = '';
+      profileError = null;
+      cropFile = null;
+      return;
+    }
+    const current = account;
+    if (current !== null) {
+      displayNameDraft = current.displayName;
+      bioDraft = current.bio ?? '';
+      profileError = null;
+    }
+  });
 
   onDestroy(stopCountdown);
 
@@ -83,6 +137,12 @@
           : t('settings.profileConnectErrorRateLimited');
       case 'SMS_RATE_LIMITED':
         return t('settings.profileConnectErrorRateLimited');
+      case 'AVATAR_TOO_LARGE':
+        return t('settings.profileConnectErrorAvatarTooLarge');
+      case 'AVATAR_TYPE_NOT_ALLOWED':
+        return t('settings.profileConnectErrorAvatarType');
+      case 'UNAUTHORIZED':
+        return t('settings.profileConnectErrorUnauthorized');
       default:
         return info.message !== '' ? info.message : t('common.actionFailed');
     }
@@ -98,6 +158,7 @@
     }
     try {
       status = await api.status();
+      if (status.authenticated) connectIm.applyAccountProfile(status.user);
     } catch (error) {
       loadError = errorMessage(error);
       status = null;
@@ -158,6 +219,8 @@
       code = '';
       stopCountdown();
       resendRemaining = 0;
+      // 登录后让常驻的 Connect 状态（左栏混排 / 聊天页）切到新账号。
+      void connectIm.restart();
       toast.success(
         result.isNewUser
           ? t('settings.profileConnectNewUser')
@@ -176,6 +239,7 @@
     try {
       await api.logout();
       status = { authenticated: false, user: null };
+      void connectIm.restart();
       phone = '';
       code = '';
       requestId = null;
@@ -188,6 +252,72 @@
       toast.error(errorMessage(error));
     } finally {
       loggingOut = false;
+    }
+  }
+
+  function validateProfile(): { displayName: string; bio: string } | null {
+    const displayName = displayNameDraft.trim();
+    const nameLength = Array.from(displayName).length;
+    if (nameLength < 1 || nameLength > MAX_DISPLAY_NAME_LENGTH) {
+      profileError = t('settings.profileConnectDisplayNameInvalid');
+      return null;
+    }
+    const bio = bioDraft.trim();
+    if (Array.from(bio).length > MAX_BIO_LENGTH) {
+      profileError = t('settings.profileConnectBioTooLong');
+      return null;
+    }
+    profileError = null;
+    return { displayName, bio };
+  }
+
+  async function saveProfile(): Promise<void> {
+    if (api === null || account === null || savingProfile) return;
+    const values = validateProfile();
+    if (values === null) return;
+    savingProfile = true;
+    try {
+      const user = await api.updateProfile(values);
+      status = { authenticated: true, user };
+      connectIm.applyAccountProfile(user);
+      toast.success(t('settings.profileConnectProfileSaved'));
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      savingProfile = false;
+    }
+  }
+
+  function pickAvatar(): void {
+    if (avatarUploading) return;
+    avatarInput?.click();
+  }
+
+  function onPickAvatar(event: Event): void {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|svg)$/i.test(file.name)) {
+      toast.error(t('settings.profileConnectErrorAvatarType'));
+      return;
+    }
+    cropFile = file;
+  }
+
+  async function onCropConfirm(payload: { mime: 'image/png'; bytesBase64: string }): Promise<void> {
+    if (api === null) return;
+    avatarUploading = true;
+    try {
+      const user = await api.uploadAvatar(payload);
+      status = { authenticated: true, user };
+      connectIm.applyAccountProfile(user);
+      cropFile = null;
+      toast.success(t('settings.profileConnectAvatarUpdated'));
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      avatarUploading = false;
     }
   }
 </script>
@@ -210,13 +340,124 @@
       </Button>
     </div>
   {:else if account !== null}
-    <div class="space-y-3 rounded-md border p-3" data-testid="profile-connect-account">
-      <p class="text-xs text-muted-foreground">{t('settings.profileConnectAccountTitle')}</p>
+    <div class="space-y-4 rounded-md border p-3" data-testid="profile-connect-account">
+      <div class="flex items-center gap-3">
+        <div class="group relative size-16 shrink-0" data-testid="profile-connect-avatar">
+          <div
+            class="flex size-full items-center justify-center overflow-hidden rounded-full border bg-muted text-muted-foreground"
+          >
+            {#if hasAvatar && account !== null && account.avatarUrl !== null}
+              <img
+                src={account.avatarUrl}
+                alt={account.displayName}
+                class="size-full object-cover"
+                draggable="false"
+                onerror={() => {
+                  if (account !== null) failedAvatarUrl = account.avatarUrl;
+                }}
+                data-testid="profile-connect-avatar-image"
+              />
+            {:else}
+              <User
+                class="size-8 shrink-0"
+                aria-hidden="true"
+                data-testid="profile-connect-avatar-placeholder"
+              />
+            {/if}
+          </div>
+          <!-- 悬停 / 键盘聚焦 / 无 hover 的触屏环境显示编辑入口；点击选择本地图片走既有裁切 + 上传。 -->
+          <button
+            type="button"
+            class="absolute inset-0 flex cursor-pointer items-center justify-center rounded-full bg-black/50 text-white transition-opacity focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-wait {avatarUploading
+              ? 'opacity-100'
+              : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'}"
+            disabled={avatarUploading}
+            onclick={pickAvatar}
+            aria-label={avatarUploading
+              ? t('settings.profileConnectAvatarUploading')
+              : t('settings.profileConnectAvatarChange')}
+            title={avatarUploading
+              ? t('settings.profileConnectAvatarUploading')
+              : t('settings.profileConnectAvatarChange')}
+            data-testid="profile-connect-avatar-pick"
+          >
+            {#if avatarUploading}
+              <LoaderCircle class="size-5 animate-spin" aria-hidden="true" />
+            {:else}
+              <Pencil class="size-5" aria-hidden="true" />
+            {/if}
+          </button>
+        </div>
+        <input
+          bind:this={avatarInput}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg"
+          class="hidden"
+          onchange={onPickAvatar}
+          data-testid="profile-connect-avatar-input"
+        />
+      </div>
+
+      <form
+        class="space-y-3"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void saveProfile();
+        }}
+        data-testid="profile-connect-profile-form"
+      >
+        <div class="space-y-1.5">
+          <label class="text-xs font-medium" for="profile-connect-display-name">
+            {t('settings.profileConnectDisplayNameLabel')}
+          </label>
+          <input
+            id="profile-connect-display-name"
+            class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring"
+            type="text"
+            maxlength={MAX_DISPLAY_NAME_LENGTH}
+            autocomplete="nickname"
+            spellcheck="false"
+            bind:value={displayNameDraft}
+            oninput={() => {
+              if (profileError !== null) profileError = null;
+            }}
+            data-testid="profile-connect-display-name"
+          />
+        </div>
+        <div class="space-y-1.5">
+          <label class="text-xs font-medium" for="profile-connect-bio">
+            {t('settings.profileConnectBioLabel')}
+          </label>
+          <textarea
+            id="profile-connect-bio"
+            class="min-h-18 w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:border-ring"
+            rows="3"
+            maxlength={MAX_BIO_LENGTH}
+            placeholder={t('settings.profileConnectBioPlaceholder')}
+            bind:value={bioDraft}
+            oninput={() => {
+              if (profileError !== null) profileError = null;
+            }}
+            data-testid="profile-connect-bio"></textarea>
+        </div>
+        {#if profileError !== null}
+          <p class="text-xs text-destructive" data-testid="profile-connect-profile-error">
+            {profileError}
+          </p>
+        {/if}
+        <Button
+          type="submit"
+          size="sm"
+          disabled={savingProfile || !profileDirty}
+          data-testid="profile-connect-profile-save"
+        >
+          {savingProfile
+            ? t('settings.profileConnectProfileSaving')
+            : t('settings.profileConnectProfileSave')}
+        </Button>
+      </form>
+
       <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-sm">
-        <span class="text-muted-foreground">{t('settings.profileConnectDisplayName')}</span>
-        <span class="min-w-0 break-words" data-testid="profile-connect-display-name">
-          {account.displayName}
-        </span>
         {#if account.phoneMasked !== null}
           <span class="text-muted-foreground">{t('settings.profileConnectPhone')}</span>
           <span class="min-w-0 break-words" data-testid="profile-connect-phone-masked">
@@ -327,3 +568,14 @@
     </form>
   {/if}
 </div>
+
+{#if cropFile !== null}
+  <AvatarCropper
+    file={cropFile}
+    busy={avatarUploading}
+    onconfirm={onCropConfirm}
+    oncancel={() => {
+      if (!avatarUploading) cropFile = null;
+    }}
+  />
+{/if}

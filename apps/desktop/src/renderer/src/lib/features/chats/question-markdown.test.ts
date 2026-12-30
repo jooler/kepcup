@@ -74,10 +74,13 @@ describe('提问卡正文 markdown 渲染', () => {
     expect(code).toContain('lazyMarkdown.start()');
   });
 
-  it('Markdown 的 invertTheme 反转 shiki 主题对，plainLinks 关掉链接安全确认并输出纯文本链接', () => {
+  it('Markdown 把 invertTheme / surface 交给 resolveMarkdownShikiTheme 选择 shiki 主题对，plainLinks 关掉链接安全确认并输出纯文本链接', () => {
     const markdown = source('./Markdown.svelte');
-    expect(markdown).toContain("['github-dark', 'github-light']");
-    expect(markdown).toContain('shikiTheme={invertTheme ? INVERTED_THEME : undefined}');
+    expect(markdown).toContain("import { resolveMarkdownShikiTheme } from './code-block-theme'");
+    expect(markdown).toContain(
+      'const shikiTheme = $derived(resolveMarkdownShikiTheme({ invertTheme, surface }));',
+    );
+    expect(markdown).toMatch(/\n\s*\{shikiTheme\}\n/);
     expect(markdown).toContain('linkSafety: { enabled: false }');
     expect(markdown).toContain('components: { a: PlainLink }');
 

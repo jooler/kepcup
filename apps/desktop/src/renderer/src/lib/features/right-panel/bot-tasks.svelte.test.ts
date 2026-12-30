@@ -1,3 +1,4 @@
+import { flushSync } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TASKS_LIST_BY_BOT_PAGE_SIZE, type TaskView } from '@kepcup/shared';
 
@@ -8,12 +9,45 @@ import { TASKS_LIST_BY_BOT_PAGE_SIZE, type TaskView } from '@kepcup/shared';
  * 与 BotTasksPanel 共用这一份状态。
  */
 
-const { calls, pages, handlers } = vi.hoisted(() => ({
+const { calls, pages, handlers, teamCalls, teamHandlers, teamPages } = vi.hoisted(() => ({
   calls: [] as Array<{ method: string; payload: Record<string, unknown> }>,
   /** 每次 `tasks.listByBot` 消费一项：响应对象或返回响应的函数（可返回 Promise）。 */
   pages: [] as Array<unknown>,
   handlers: {} as Record<string, (payload: unknown) => void>,
+  teamCalls: [] as Array<{ source: string; method: string; payload: Record<string, unknown> }>,
+  teamHandlers: {} as Record<string, (payload: unknown) => void>,
+  teamPages: [] as Array<unknown>,
 }));
+
+vi.mock('$lib/rpc/connections.svelte', () => {
+  // 与真实连接一致：get() 读取 servers（$state）并在必要时写 #teamsRevision。
+  const servers = $state<Array<{ serverHash: string }>>([]);
+  return {
+    __servers: servers,
+    connections: {
+      get: (source: string) => {
+        // 读取 servers，令调用方 effect 若未隔离该读取就会订阅到 servers 变化。
+        void servers.length;
+        return {
+          call: async (method: string, payload: Record<string, unknown> = {}) => {
+            teamCalls.push({ source, method, payload });
+            if (method !== 'tasks.listByBot') return {};
+            const next = teamPages.shift();
+            if (next === undefined) throw new Error(`unexpected ${method}`);
+            if (next instanceof Error) throw next;
+            return typeof next === 'function' ? (next as () => unknown)() : next;
+          },
+          callTeam: async () => ({}),
+          onEvent: (event: string, handler: (payload: unknown) => void) => {
+            teamHandlers[`${source}:${event}`] = handler;
+            return () => undefined;
+          },
+          onConnected: () => () => undefined,
+        };
+      },
+    },
+  };
+});
 
 vi.mock('$lib/rpc/client.svelte', () => ({
   core: {
@@ -34,6 +68,10 @@ vi.mock('$lib/rpc/client.svelte', () => ({
 }));
 
 const { botTasks } = await import('./bot-tasks.svelte');
+const { __servers: connectionServers } =
+  (await import('$lib/rpc/connections.svelte')) as unknown as {
+    __servers: Array<{ serverHash: string }>;
+  };
 
 const CURSOR_2 = { createdAt: 2, taskId: 'task_2' };
 
@@ -86,19 +124,22 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve };
 }
 
+function slice() {
+  return botTasks.sliceOf('local');
+}
+
 function ids(): string[] {
-  return botTasks.items.map((entry) => entry.taskId);
+  return slice().items.map((entry) => entry.taskId);
 }
 
 describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
   beforeEach(() => {
     calls.length = 0;
     pages.length = 0;
-    botTasks.botId = null;
-    botTasks.items = [];
-    botTasks.loading = false;
-    botTasks.loadingMore = false;
-    botTasks.hasMore = false;
+    teamCalls.length = 0;
+    teamPages.length = 0;
+    botTasks.reset('local');
+    botTasks.reset('team:h1');
   });
 
   it('first page：共享页大小、无游标，落地 hasMore / nextCursor', async () => {
@@ -118,8 +159,8 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
       },
     ]);
     expect(ids()).toEqual(['task_3', 'task_2']);
-    expect(botTasks.hasMore).toBe(true);
-    expect(botTasks.loading).toBe(false);
+    expect(slice().hasMore).toBe(true);
+    expect(slice().loading).toBe(false);
   });
 
   it('loadMore：带游标追加下一页，同 taskId 不重复、已更新的行不被旧快照覆盖', async () => {
@@ -149,9 +190,9 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
       cursor: CURSOR_2,
     });
     expect(ids()).toEqual(['task_3', 'task_2', 'task_1']);
-    expect(botTasks.items[1]!.state).toBe('completed');
-    expect(botTasks.hasMore).toBe(false);
-    expect(botTasks.loadingMore).toBe(false);
+    expect(slice().items[1]!.state).toBe('completed');
+    expect(slice().hasMore).toBe(false);
+    expect(slice().loadingMore).toBe(false);
 
     // 没有更多：再触底不发请求。
     await botTasks.loadMore();
@@ -199,10 +240,10 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
     );
     await appending;
 
-    expect(botTasks.botId).toBe('bot_2');
+    expect(slice().botId).toBe('bot_2');
     expect(ids()).toEqual(['task_x']);
-    expect(botTasks.hasMore).toBe(false);
-    expect(botTasks.loadingMore).toBe(false);
+    expect(slice().hasMore).toBe(false);
+    expect(slice().loadingMore).toBe(false);
   });
 
   it('刷新回到第一页：深页丢弃，拉取期间推送的新任务保留', async () => {
@@ -234,7 +275,7 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
 
     // task_1 属于旧深页：刷新后回到第一页即不再显示（继续滚动会重新拉取并去重）。
     expect(ids()).toEqual(['task_4', 'task_3', 'task_2']);
-    expect(botTasks.hasMore).toBe(true);
+    expect(slice().hasMore).toBe(true);
   });
 
   it('刷新与在途 loadMore 交错：旧追加作废，loadingMore 不会卡住', async () => {
@@ -244,7 +285,7 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
     const stale = deferred<unknown>();
     pages.push(() => stale.promise);
     const appending = botTasks.loadMore();
-    expect(botTasks.loadingMore).toBe(true);
+    expect(slice().loadingMore).toBe(true);
 
     pages.push(page([taskView('task_2', { createdAt: 2 })], true, CURSOR_2));
     await botTasks.load('bot_1');
@@ -252,8 +293,8 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
     stale.resolve(page([taskView('task_1', { createdAt: 1 })], false, null));
     await appending;
 
-    expect(botTasks.loadingMore).toBe(false);
-    expect(botTasks.loadMoreFailed).toBe(false);
+    expect(slice().loadingMore).toBe(false);
+    expect(slice().loadMoreFailed).toBe(false);
     expect(ids()).toEqual(['task_2']);
   });
 
@@ -266,7 +307,7 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
     await reloading;
 
     expect(ids()).toEqual(['task_new']);
-    expect(botTasks.hasMore).toBe(false);
+    expect(slice().hasMore).toBe(false);
   });
 
   it('刷新失败：保留旧的 hasMore / 游标，后续滚动仍能翻页', async () => {
@@ -275,7 +316,7 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
 
     pages.push(new Error('offline'));
     await botTasks.load('bot_1');
-    expect(botTasks.hasMore).toBe(true);
+    expect(slice().hasMore).toBe(true);
 
     pages.push(page([taskView('task_1', { createdAt: 1 })], false, null));
     await botTasks.loadMore();
@@ -293,12 +334,12 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
 
     pages.push(new Error('offline'));
     await botTasks.loadMore();
-    expect(botTasks.loadMoreFailed).toBe(true);
-    expect(botTasks.loadingMore).toBe(false);
+    expect(slice().loadMoreFailed).toBe(true);
+    expect(slice().loadingMore).toBe(false);
     expect(ids()).toEqual(['task_2']);
 
     botTasks.clearLoadMoreFailure();
-    expect(botTasks.loadMoreFailed).toBe(false);
+    expect(slice().loadMoreFailed).toBe(false);
 
     pages.push(page([taskView('task_1', { createdAt: 1 })], false, null));
     await botTasks.loadMore();
@@ -314,12 +355,39 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
     pages.push(page([], true, { createdAt: 1, taskId: 'task_1' }));
     await botTasks.loadMore();
     expect(ids()).toEqual(['task_2']);
-    expect(botTasks.hasMore).toBe(true);
+    expect(slice().hasMore).toBe(true);
 
     pages.push(page([taskView('task_0', { createdAt: 0 })], false, null));
     await botTasks.loadMore();
     expect(ids()).toEqual(['task_2', 'task_0']);
-    expect(botTasks.hasMore).toBe(false);
+    expect(slice().hasMore).toBe(false);
+  });
+
+  it('团队来源：按 source 分区路由（调用与 task.updated 都走该来源连接，不污染本机）', async () => {
+    pages.push(page([taskView('task_l', { createdAt: 1 })], false, null));
+    await botTasks.load('bot_1');
+    expect(ids()).toEqual(['task_l']);
+
+    teamPages.push(page([taskView('task_t', { botId: 'bot_1', createdAt: 5 })], false, null));
+    await botTasks.load('bot_1', 'team:h1');
+    expect(teamCalls).toEqual([
+      {
+        source: 'team:h1',
+        method: 'tasks.listByBot',
+        payload: { botId: 'bot_1', limit: TASKS_LIST_BY_BOT_PAGE_SIZE },
+      },
+    ]);
+    // 同一个 botId 在团队来源有自己的切片，本机切片不被覆盖。
+    expect(botTasks.sliceOf('team:h1').items.map((entry) => entry.taskId)).toEqual(['task_t']);
+    expect(ids()).toEqual(['task_l']);
+
+    // 团队来源的 task.updated 只投到团队切片。
+    teamHandlers['team:h1:task.updated']?.({ task: taskView('task_t2', { createdAt: 6 }) });
+    expect(botTasks.sliceOf('team:h1').items.map((entry) => entry.taskId)).toEqual([
+      'task_t2',
+      'task_t',
+    ]);
+    expect(ids()).toEqual(['task_l']);
   });
 
   it('task.updated：当前 Bot 的已有行原位替换、新行按 createdAt 归位，其它 Bot 忽略', async () => {
@@ -334,7 +402,7 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
 
     handlers['task.updated']?.({ task: taskView('task_1', { state: 'completed', createdAt: 1 }) });
     expect(ids()).toEqual(['task_3', 'task_1']);
-    expect(botTasks.items[1]!.state).toBe('completed');
+    expect(slice().items[1]!.state).toBe('completed');
 
     // 排队较久的任务开跑（createdAt 在中间）：按时间归位，不伪装成最新。
     handlers['task.updated']?.({ task: taskView('task_2', { createdAt: 2 }) });
@@ -342,5 +410,99 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
 
     handlers['task.updated']?.({ task: taskView('task_other', { botId: 'bot_9', createdAt: 9 }) });
     expect(ids()).toEqual(['task_3', 'task_2', 'task_1']);
+  });
+});
+
+describe('botTasks 在 $effect 内直接调用：store 级 untrack 防止读写 slices 成环', () => {
+  async function settle(ms = 80): Promise<void> {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      flushSync();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
+  beforeEach(() => {
+    calls.length = 0;
+    pages.length = 0;
+    teamCalls.length = 0;
+    teamPages.length = 0;
+    botTasks.reset('local');
+    botTasks.reset('team:h1');
+  });
+
+  it('load：effect 内直接调用只发一次请求，effect 不因 slices 读写重跑', async () => {
+    pages.push(page([taskView('task_2', { createdAt: 2 })], false, null));
+    let runs = 0;
+    let stop: (() => void) | undefined;
+    try {
+      stop = $effect.root(() => {
+        $effect(() => {
+          runs += 1;
+          void botTasks.load('bot_1', 'local');
+        });
+      });
+      await settle();
+    } finally {
+      stop?.();
+    }
+    expect(calls).toHaveLength(1);
+    expect(runs).toBe(1);
+    expect(ids()).toEqual(['task_2']);
+    expect(slice().loading).toBe(false);
+  });
+
+  it('loadMore：effect 内直接调用追加一页，effect 不因 slices 读写重跑', async () => {
+    pages.push(page([taskView('task_2', { createdAt: 2 })], true, CURSOR_2));
+    await botTasks.load('bot_1');
+
+    pages.push(page([taskView('task_1', { createdAt: 1 })], false, null));
+    let runs = 0;
+    let stop: (() => void) | undefined;
+    try {
+      stop = $effect.root(() => {
+        $effect(() => {
+          runs += 1;
+          void botTasks.loadMore('local');
+        });
+      });
+      await settle();
+    } finally {
+      stop?.();
+    }
+    expect(calls).toHaveLength(2);
+    expect(runs).toBe(1);
+    expect(ids()).toEqual(['task_2', 'task_1']);
+  });
+
+  it('load：团队来源首次加载不把 connections.servers 注册为 effect 依赖', async () => {
+    // 用全新来源（start() 还未订阅过），确保 start → onSourceEvent → connections.get 真的执行。
+    teamPages.push(page([taskView('task_t', { botId: 'bot_1', createdAt: 1 })], false, null));
+    const before = connectionServers.length;
+    let runs = 0;
+    let stop: (() => void) | undefined;
+    try {
+      stop = $effect.root(() => {
+        $effect(() => {
+          runs += 1;
+          void botTasks.load('bot_1', 'team:h2');
+        });
+      });
+      await settle();
+      expect(runs).toBe(1);
+      expect(teamCalls).toHaveLength(1);
+      expect(botTasks.sliceOf('team:h2').items.map((entry) => entry.taskId)).toEqual(['task_t']);
+
+      // 服务器清单变化不应让调用方 effect 重跑（P3-1 回归：start 必须在 untrack 内）。
+      connectionServers.push({ serverHash: 'h2' });
+      flushSync();
+      await settle();
+      expect(runs).toBe(1);
+      expect(teamCalls).toHaveLength(1);
+    } finally {
+      connectionServers.splice(before);
+      stop?.();
+      botTasks.reset('team:h2');
+    }
   });
 });

@@ -1,6 +1,6 @@
 ---
 name: shiyanpai-post
-description: 实研派投稿技能：当用户要求把文章、图文或视频帖子投稿或发布到实研派（实研派 App，app.shiypai.com）时使用。通过随技能附带的单文件 Node CLI 完成短信验证码登录、读取投稿上下文与可用标签、上传本地封面、图片或视频并提交投稿。凭证只由 CLI 自行保存与读取，Agent 不得接触；提交前必须展示内容并取得用户明确确认。
+description: 实研派投稿技能：当用户要求把文章、图文或视频帖子投稿或发布到实研派（实研派 App，app.shiypai.com），或查询已投稿件的审核状态、驳回原因时使用。通过随技能附带的单文件 Node CLI 完成短信验证码登录、读取投稿上下文与可用标签、上传本地封面、图片或视频并提交投稿、查询我的投稿审核结果。凭证只由 CLI 自行保存与读取，Agent 不得接触；提交前必须展示内容并取得用户明确确认。
 ---
 
 # 实研派投稿（shiyanpai-post）
@@ -13,7 +13,7 @@ description: 实研派投稿技能：当用户要求把文章、图文或视频�
 node <skill-dir>/scripts/shiyanpai-post.mjs <命令> [选项]
 ```
 
-成功时标准输出是一份 JSON；失败时标准错误输出 `错误（CODE）：说明`，退出码非 0。
+多数命令成功时标准输出是一份 JSON（`submissions` 默认输出便于阅读的文本，加 `--json` 输出 JSON）；失败时标准错误输出 `错误（CODE）：说明`，退出码非 0。
 
 ---
 
@@ -42,7 +42,7 @@ node <skill-dir>/scripts/shiyanpai-post.mjs <命令> [选项]
    - 市集帖的需求卡片（如有）。
 2. 只有用户明确同意（例如「确认提交」「可以发」）后，才在命令里加 `--confirm`。用户修改了任何内容，就重新展示并重新确认。
 3. **`submit` 不带 `--confirm` 会被 CLI 直接拒绝（`CONFIRM_REQUIRED`），不会发出任何网络请求。** 不要通过其他方式绕过这个门槛；收到 `CONFIRM_REQUIRED` 时回到第 1 步向用户确认。
-4. 投稿提交后进入平台「敏感词 + 人工审核」，审核通过前不会在 App 展示；响应里的 `postId` 可能为 `null`，审核状态请用户到实研派 App「我的发布」查看。不要说「已经发布成功」。
+4. 投稿提交后进入平台「敏感词 + 人工审核」，审核通过前不会在 App 展示。提交响应的 `postId` 用于后续查询：用 `submissions --post-id <postId>` 查询审核状态（无需用户去 App 查看）。审核结果不等于发布成功，不要说「已经发布成功」。
 
 ---
 
@@ -52,8 +52,11 @@ node <skill-dir>/scripts/shiyanpai-post.mjs <命令> [选项]
 2. **读取上下文与标签**：运行 `context` 查看投稿参数说明、账号信息与标签；需要时运行 `tags [--site 首页|市集]` 获取当前站点可用标签。标签只能用 `tags` 返回的条目（优先用 id）。
 3. **整理投稿内容**：按用户要求与 `references/submission-fields.md` 准备各字段。正文较长时写到临时文件再用 `--content-file <路径>`，或通过 stdin（`--content-file -`）传入。
 4. **展示并确认**：按「投稿确认硬规则」把完整投稿摘要给用户看，等待明确确认。
-5. **提交**：用户确认后运行 `submit ... --confirm`，把返回的 JSON（站点、类型、标题、标签、封面、`postId` 是否为 null、message）简要汇报给用户。
-6. 如果用户只要求准备内容、不想提交，或还没确认：不要运行带 `--confirm` 的 `submit`。
+5. **提交**：用户确认后运行 `submit ... --confirm`，把返回的 JSON（站点、类型、标题、标签、封面、`postId`、message）简要汇报给用户，并告诉用户可用 `submissions --post-id <postId>` 查询审核结果。
+6. **查询审核结果（投稿后）**：用户问「审核过了吗 / 为什么被驳回 / 我的投稿状态」时，运行 `submissions --post-id <postId>`（已知 ID）或 `submissions`（列最近投稿，可按 `--status` 筛选）查询；把状态与驳回原因汇报给用户。
+   - 审核时序：提交后会先做同步 AI 审核，但人工审核可能改判（通过 / 拒绝）；审核结果**没有推送或通知**，只能按需查询或由用户要求轮询。
+   - 通常有三档状态（审核中 / 已发布 / 发布失败；出现未识别文案时为 `unknown`）与驳回原因，**没有人工审核意见、审核人、审核时间或 AI 审核明细**。`failed` / `auditResult=3` 不是终态：AI 拒稿后后台人工仍可能复核改判为通过（改判后 `rejectReason` 清空并发布），可稍后重新查询。
+7. 如果用户只要求准备内容、不想提交，或还没确认：不要运行带 `--confirm` 的 `submit`。
 
 ---
 
@@ -68,7 +71,28 @@ node <skill-dir>/scripts/shiyanpai-post.mjs <命令> [选项]
 | `logout` | 删除本机保存的凭据 |
 | `context` | 返回登录状态、参数说明 `parameters` 与 `tags`（首页 / 市集两组） |
 | `tags [--site 首页\|市集]` | 拉取标签；不传 `--site` 返回两组 |
+| `submissions [选项]` | 查询我的投稿审核状态、驳回原因与能否重投（只读；默认文本，`--json` 输出 JSON） |
 | `submit <选项> --confirm` | 提交投稿；必须带 `--confirm` |
+
+### submissions 选项
+
+| 选项 | 说明 |
+|---|---|
+| `--status <reviewing\|published\|failed>` | 按审核状态筛选（`reviewing` 审核中 / `published` 已发布 / `failed` 发布失败；不传或 `all` 为全部） |
+| `--type <图文\|视频>` | 按帖子类型筛选 |
+| `--site <首页\|市集>` | 按发布站点筛选 |
+| `--post-id <正整数>` | 按帖子 ID 查找（接口无 id 过滤，CLI 本地跨页匹配，每页 50 条、最多 20 页 = 最近 1000 条，超出仍未命中返回 `truncated: true` 并提示已截断；未命中会明确提示） |
+| `--page <正整数>` | 页码，默认 1 |
+| `--page-size <1-50>` | 每页条数，默认 10，上限 50 |
+| `--json` | 输出 JSON（供程序解析）；不加时输出便于阅读的文本 |
+
+### 查询审核结果示例
+
+```sh
+node <skill-dir>/scripts/shiyanpai-post.mjs submissions --post-id 4321
+node <skill-dir>/scripts/shiyanpai-post.mjs submissions --status failed --json
+node <skill-dir>/scripts/shiyanpai-post.mjs submissions --type 图文 --site 首页 --page 2 --page-size 20
+```
 
 ### submit 选项
 
@@ -137,6 +161,7 @@ node <skill-dir>/scripts/shiyanpai-post.mjs submit --confirm \
 | `LOGIN_FAILED` | 请用户核对短信验证码，或重新发送验证码；不要把验证码写入日志 |
 | `SMS_RATE_LIMIT` | 验证码发送过于频繁，请用户等待约 1 分钟后重试 |
 | `UNKNOWN_TAG` | 运行 `tags` 获取当前站点可用标签后重新选择 |
+| `INVALID_ARGS` | 参数值非法（如 `--status` / `--type` / `--site` / `--page-size` 超出允许范围）；按提示修正后重试 |
 | `MISSING_COVER` / `MISSING_CONTENT` / `MISSING_TITLE` 等参数错误 | 按错误提示补全字段后重新展示给用户确认 |
 | `NETWORK` / `HTTP` / `TIMEOUT` | 告诉用户实研派接口暂时不可用，不要自动反复重试投稿 |
 

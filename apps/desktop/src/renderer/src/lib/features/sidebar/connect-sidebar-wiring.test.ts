@@ -1,0 +1,106 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { enUS } from '../../i18n/locales/en-US';
+import { zhCN } from '../../i18n/locales/zh-CN';
+
+const read = (rel: string): string => readFileSync(new URL(rel, import.meta.url), 'utf8');
+const sidebar = read('./AppSidebar.svelte');
+const connectView = read('../connect-im/ConnectImView.svelte');
+const accountPanel = read('../settings/ConnectAccountPanel.svelte');
+const connectState = read('../connect-im/connect-im.svelte.ts');
+
+describe('左栏 Connect 混排与标记（静态守卫）', () => {
+  it('左栏无 Connect 入口项，有 Connect 混排会话行、类型标记与右键移动到分组', () => {
+    expect(sidebar).not.toContain('connect-im-nav');
+    expect(sidebar).toContain('connectRow');
+    expect(sidebar).toContain('data-testid={`connect-row-${view.conversationId}`}');
+    expect(sidebar).toContain('data-testid="connect-kind-badge"');
+    expect(sidebar).toContain('data-connect-kind={view.itemKind}');
+    expect(sidebar).toContain('openConnectContextMenu');
+    expect(sidebar).toContain('data-testid="connect-context-move-to"');
+    expect(sidebar).toContain('sidebarSections.assignConnect');
+    expect(sidebar).toContain('sidebarSections.createAndAssignConnect');
+    expect(sidebar).toContain('layoutMixedSidebarSections');
+    expect(sidebar).toContain('sidebarSections.syncConnect');
+    expect(sidebar).toContain('shell.openConnectIm(conversationId)');
+    // Connect 右键菜单：Esc 层登记、首项聚焦与方向键、与本地行一致的 data-item-kind。
+    expect(sidebar).toContain('hasOpenSidebarMenu');
+    expect(sidebar).toContain('bind:this={connectMenuEl}');
+    expect(sidebar).toContain('onkeydown={onMenuKeydown}');
+    expect(sidebar).toContain('data-item-kind={localConversationItemKind(conversation)}');
+    // 同步上报走防抖调度（活跃会话频繁变化合并为最新一份载荷）。
+    expect(sidebar).toContain('createConnectSidebarSyncScheduler');
+    expect(sidebar).toContain('connectSyncScheduler.schedule');
+    // 不再使用旧的本地会话分组函数（Connect 会话也走混排）
+    expect(sidebar).not.toContain('conversationsInGroup');
+  });
+
+  it('Connect 状态跨页面常驻：聊天页不再销毁，点击左栏条目一次性选中会话；登录/退出后重建', () => {
+    expect(connectView).not.toContain('connectIm.dispose()');
+    expect(connectView).toContain('takeConnectImConversation');
+    expect(accountPanel).toContain('connectIm.restart()');
+    expect(connectState).toContain('async restart(): Promise<void>');
+    expect(connectState).toContain('#generation');
+    expect(connectState).not.toContain('dispose(): void');
+  });
+
+  it('真人会话在桌面端始终进左栏（不再受开发环境开关限制）；自我会话条目显示自己的用户名与头像、不显示类型徽标', () => {
+    expect(sidebar).not.toContain('connectEntryVisible');
+    expect(sidebar).toContain("const connectImVisible = $derived(ENDPOINT_KIND === 'desktop');");
+    expect(sidebar).toContain('connectIm.account?.displayName ?? null');
+    expect(sidebar).toContain('connectIm.account?.avatarUrl ?? null');
+    expect(sidebar).toContain('data-connect-self');
+    // 展开态：自我会话与其它条目一样走 connectAvatar（有头像显示头像，无头像 icon 占位），
+    // 仅类型徽标仍对自我会话隐藏。
+    const connectRow = sidebar.slice(
+      sidebar.indexOf('{#snippet connectRow'),
+      sidebar.indexOf('{#snippet conversationRow'),
+    );
+    const avatarIndex = connectRow.indexOf('{@render connectAvatar(view)}');
+    const badgeGuardIndex = connectRow.indexOf('{#if !selfEntry}');
+    expect(avatarIndex).toBeGreaterThan(-1);
+    // 类型徽标的 !selfEntry 门只在头像之后（头像渲染不被 selfEntry 包裹）。
+    expect(badgeGuardIndex).toBeGreaterThan(avatarIndex);
+    expect(connectRow).toContain('{@render connectKindBadge(view.itemKind)}');
+    // 折叠 / 图标态：自我会话同样走 connectAvatar，不再显示用户名首字。
+    expect(sidebar).not.toContain('Array.from(view.title.trim())[0]');
+    expect(sidebar).toContain("{#if view.conversationType !== 'self'}");
+  });
+
+  it('左栏选中态互斥：Connect 条目与普通条目 / 工作台 / 设置共用同一份 sidebar-selection 判定', () => {
+    // 回归：真人条目高亮来自 imOpen + connectIm.selectedConversationId，普通条目高亮来自
+    // chat.activeId；各自拼条件会在点真人条目时两个同时高亮。所有选中态必须从统一判定派生。
+    expect(sidebar).toContain('resolveSidebarSelection');
+    expect(sidebar).toContain('conversationRowActiveId(sidebarSelection)');
+    expect(sidebar).toContain('isWorkbenchNavActive(sidebarSelection)');
+    expect(sidebar).toContain('isConnectRowActive(sidebarSelection, view.conversationId)');
+    expect(sidebar).not.toContain('shell.imOpen && connectIm.selectedConversationId');
+    expect(sidebar).not.toContain('shell.workbenchShown ? null : chat.activeId');
+    // 团队会话行与 Bot 配对行同样受 Connect / 设置页占用主区约束。
+    const team = readFileSync(
+      new URL('../team/TeamConversationsGroup.svelte', import.meta.url),
+      'utf8',
+    );
+    expect(team).toContain('resolveSidebarSelection');
+    expect(team).not.toContain('if (shell.workbenchShown || chat.activeId === null) return null;');
+    const botPairs = readFileSync(
+      new URL('../bot-pairs/BotPairsSection.svelte', import.meta.url),
+      'utf8',
+    );
+    expect(botPairs).toContain('shell.workbenchShown || shell.imOpen || shell.settingsOpen');
+    expect(botPairs).not.toContain(
+      'const activeId = $derived(shell.workbenchShown ? null : botPairs.openConversationId);',
+    );
+  });
+
+  it('类型标记文案中英文齐全', () => {
+    for (const key of [
+      'sidebar.connectKindHuman',
+      'sidebar.connectKindBot',
+      'sidebar.connectKindOfficial',
+    ] as const) {
+      expect(zhCN, key).toHaveProperty(key);
+      expect(enUS, key).toHaveProperty(key);
+    }
+  });
+});

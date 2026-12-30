@@ -1,6 +1,6 @@
 # 71 KepCup Connect（注册用户与官方服务的运维控制台 + 服务后台）
 
-> 状态：**阶段 1 · 步骤 A–D 已实施（2026-12-27/28，分支 v0.6.32）**；阶段 1 收尾按 2026-12-28 定位纠偏调整（见 §10）——控制台去 C 端化、只给运维使用；阶段 2 官方 IM 服务 + 客户端聊天与本地缓存 + 运营管理面待实施（详细方案见 §11）。
+> 状态：**阶段 1 · 步骤 A–D 已实施（2026-12-27/28，分支 v0.6.32）**；阶段 1 收尾按 2026-12-28 定位纠偏调整（见 §10）——控制台去 C 端化、只给运维使用；阶段 2 官方 IM 服务 + 客户端聊天与本地缓存 + 运营管理面已实施（阶段 2 步骤 1–8 全部完成，2026-12-29；详细方案与实施记录见 §11）；原规划的阶段 3（多真人 + 多端 Bot 协作）已于 2026-12-29 取消，不再实施。
 >
 > 命名决定（2026-12-27）：服务正式名为 **connect（连接服务）**——连接真人、连接其它实例、连接官方服务；
 > 2026-12-28 已整体改名（目录 `apps/connect`、Go module `github.com/jooler/kepcup-connect`、公开契约
@@ -36,7 +36,7 @@
 | **1 · 账号中心与运维控制台** | 用户侧后端 API：6 种登录（短信验证码、微信扫码、GitHub、Microsoft、Google、Apple）、设备 / 会话、refresh 轮换、管理员与风控；运维侧 Web Console：管理员账号密码登录、注册用户管理（列表 / 详情 / 状态 / 备注 / 吊销会话）、审计日志查看、管理员账号管理。步骤 A 仓骨架与契约 / 步骤 B 短信登录主链路 / 步骤 C 第三方登录 / 步骤 D 管理员与风控 + Centrifugo connect token / 收尾：控制台去 C 端化 + 管理端登录 / 管理员 / 审计 API（见 §10） |
 | **2 · 官方 IM 服务 + 客户端聊天 + 运营管理面** | 服务端即时通讯能力供 KepCup 客户端使用：单聊、群聊（成员 / 角色 / 公告 / 系统消息）、文本 / 图片 / 文件消息、附件上传与预签名 URL 直连 OSS 下载、PG 持久化 + 每账号单调游标、Centrifugo 实时提示、多端同步、离线推送（APNs）、审核与举报；KepCup 客户端（宿主仓）实现聊天界面与本地缓存（SQLite 存消息文本与元数据，图片 / 文件落盘保存路径、不进数据库）；控制台做 IM 运营页（会话 / 消息查询、附件查看、禁言 / 封禁、举报与内容审核、官方账号、服务开关与配额），不做 C 端聊天界面（详细方案见 §11） |
 
-后续阶段不再预设：遇到具体需求时再单独出方案立项。
+后续阶段不再预设：遇到具体需求时再单独出方案立项。原规划的阶段 3（多真人 + 多端 Bot 协作）已于 2026-12-29 取消，不再实施。
 
 ## 3. 阶段 1 技术方案
 
@@ -565,6 +565,7 @@
 
 阶段 2 待办（累计记入 §8.8）：① 管理端独立签名密钥或独立 `kid`；② connect token 订阅声明字段（`channels` / 新版 `subs`）与真实
 Centrifugo 版本联调确认；③ 把 `device_id` 用于设备级吊销与订阅校验；④ `admin_sessions` / `audit_log` 清理策略按需补。
+（以上 4 项均已由阶段 2 步骤 8 落地，见 §11.12 步骤 8 实施记录。）
 
 ## 9. 阶段 1 · Web Console（运维控制台，2026-12-28）
 
@@ -668,6 +669,7 @@ Connect 是**管理 KepCup 注册用户与官方服务的运维控制台 + 服�
   投递 / 多端同步 / 离线推送 / 审核举报；KepCup 客户端（宿主仓）实现聊天界面与本地缓存（SQLite 存消息文本与元数据、
   附件落盘）；控制台只做 IM 运营页（会话 / 消息查询、附件查看、禁言 / 封禁、举报与内容审核、官方账号、服务开关与配额），
   不做 C 端聊天界面；详细方案见 §11。
+- **阶段 3 已取消**：原规划的阶段 3（多真人 + 多端 Bot 协作）已于 2026-12-29 取消，不再实施（与 §2 一致）。
 - **后续阶段按具体需求再立项**：本轮起不再预设其它阶段；遇到具体需求时再单独出方案（数据模型、契约与实施拆分）。
 
 ---
@@ -739,7 +741,9 @@ Connect 是**管理 KepCup 注册用户与官方服务的运维控制台 + 服�
 
 ---
 
-## 11. 阶段 2 设计：官方 IM 服务 + 客户端聊天与本地缓存 + 运营管理面（待实施）
+## 11. 阶段 2 设计：官方 IM 服务 + 客户端聊天与本地缓存 + 运营管理面（已实施）
+
+> 实施状态（2026-12-29）：步骤 1（服务端 IM 核心 + 用户侧 IM API）、步骤 2（附件存储与上传下载）、步骤 3（审核 / 举报 / 官方账号 / 运营 admin API）、步骤 4（实时投递 + 多端同步 + 离线推送）、步骤 5（Web Console 运营页）、步骤 6（客户端加密 SQLite 缓存与同步层）、步骤 7（客户端聊天 UI 与本地联调）、步骤 8（阶段 1 遗留硬化 + 真实 Centrifugo 联调 + 迁移 `0013_ops_hardening`）均已完成——阶段 2 步骤 1–8 全部完成（步骤 8 见下方实施记录）。
 
 > 目标：在阶段 1 用户账号管理的基础上，提供类似微信的即时通讯能力——单聊 + 群聊、文本 / 图片 / 文件消息；聊天数据权威保存在服务端，KepCup 客户端本地缓存消息并保存文件（SQLite 管理消息文本与元数据，图片 / 文件存本地路径、不进数据库）；Web Console 提供只给运维人员使用的 IM 运营管理面。
 > 交付范围：① 服务端（`apps/connect`）IM 全套 API 与存储（含附件、实时提示、推送、审核举报、运营 API）；② KepCup 客户端（宿主仓 `apps/desktop` / `apps/mobile` + 共享包）聊天界面与本地存储 / 同步层——本文档只定服务端契约与客户端本地存储 / 同步约定，聊天 UI 交互细则另出设计；③ Web Console 运营页。
@@ -749,7 +753,7 @@ Connect 是**管理 KepCup 注册用户与官方服务的运维控制台 + 服�
 
 **服务端交付（`apps/connect`）**
 
-- 用户侧 IM API `/api/v1/im/*`（Bearer 用户令牌，纳入 `authMiddleware` 强制鉴权路径）：单聊（direct）、群聊（group，含建群 / 邀请与移除成员 / 退群 / 群主与管理员角色 / 群主转让 / 改群名头像公告 / 系统消息）、文本 / 图片 / 文件消息、附件上传与鉴权换取预签名下载 URL、撤回、已读位、多端同步、举报、设备推送令牌。
+- 用户侧 IM API `/api/v1/im/*`（Bearer 用户令牌，纳入 `authMiddleware` 强制鉴权路径；群头像公开读取端点 `GET .../avatar` 除外）：单聊（direct）、群聊（group，含建群 / 邀请与移除成员 / 退群 / 群主与管理员角色 / 群主转让 / 改群名头像公告 / 群头像上传与公开读取 / 系统消息）、文本 / 图片 / 文件消息、附件上传与鉴权换取预签名下载 URL、撤回、已读位、多端同步、举报、设备推送令牌。
 - 管理侧 IM API `/api/v1/admin/im/*`（管理端令牌，纳入 `adminMiddleware` 的鉴权 / 限流 / 审计 IP·UA）：会话与消息查询 / 下架、附件元数据查看与鉴权换取预签名下载 URL、举报审核、审核记录、禁言 / 封禁、官方账号、服务开关与配额。
 - 实时：复用 `internal/realtime`（HS256 connect token）与 Centrifugo 作为**同步提示**投递通道；权威状态（消息正文、会话、成员、游标）永远在 PostgreSQL，附件二进制在阿里云 OSS（`local` 仅本地 dev / 测试），**绝不入 PostgreSQL**。
 - 复用阶段 1：`users` / `devices`（已有 `push_token` / `push_token_updated_at` 列与活跃设备唯一索引 `devices_push_token_key`）/ `audit_log` / `admin_users` / `admin_sessions`、access token 的 `did` claim（发送设备）、可信代理解析后的 IP 与审计 actor 体系。
@@ -790,7 +794,7 @@ Connect 是**管理 KepCup 注册用户与官方服务的运维控制台 + 服�
 - 建群：`POST /im/conversations {type:group, title, memberUserIds}`，创建者为 `owner`，初始成员（含创建者）≤ 成员上限（默认 200）；写入一条 `system` 消息（`payload.event=group_created`）；受日建群配额与 `im.group_create_enabled` 约束。
 - 成员：`POST .../members` 邀请（owner / admin；受成员上限与目标账号状态 / 封禁校验，成功写 `member_joined` system 消息并初始化入群者 `last_read_seq = 当前 last_seq`）；`DELETE .../members/{userId}` 移除（owner / admin，不能移除 owner；成功写 `member_removed` system 消息并给被移除者扇出 `conversation.member_changed`）；`DELETE /conversations/{id}` 退群（owner 退群时自动把 owner 转给最早加入的 active 成员并写 `owner_transferred` + `member_left` system 消息；无其它成员则会话 `dissolved` 并写 `conversation_dissolved`）。
 - 角色：`owner` / `admin` / `member`；群主可任命 / 撤销管理员、转让群主（`PUT .../members/{userId}/role {role}`，转让 owner 同事务将原 owner 降为 member）；owner / admin 才能改群名 / 头像 / 公告、拉人、移除成员；管理员不能撤消群主、不能操作其它管理员（仅 owner 可）。角色变更写 `role_changed` system 消息。
-- 群信息：`PATCH /conversations/{id}` 可改 `title`（1–64）/ `avatarUrl` / `announcement`（≤500，可置空），每次修改写对应 system 消息（`group_renamed` / `group_avatar_updated` / `group_announcement_updated`）。
+- 群信息：`PATCH /conversations/{id}` 可改 `title`（1–64）/ `avatarUrl` / `announcement`（≤500，可置空），每次修改写对应 system 消息（`group_renamed` / `group_avatar_updated` / `group_announcement_updated`）。群头像上传：`POST /api/v1/im/conversations/{conversationId}/avatar`（multipart 字段 `file`，按内容嗅探仅 PNG / JPEG，宽高 ≤2048，单文件上限沿用附件图片 `KEPCUP_CONNECT_ATTACHMENT_MAX_IMAGE_BYTES` 默认 10MiB），仅 group owner / admin；对象存独立前缀 `im/avatars/{conversationId}/avatar`（确定性 key 覆盖旧对象），`avatar_url` 写公开地址 `GET /api/v1/im/conversations/{conversationId}/avatar?v=<版本>`，写 `group_avatar_updated` system 消息并扇出 `conversation.updated`；公开 `GET` 无需 Bearer；会话解散后由 `jobs purges` 删除头像对象并置空 `avatar_url`。
 - 系统消息：`message_type=system`、`sender_type=system`，`body` 为空，`payload` 存结构化字段（事件类型与必要参数），与业务变更同事务分配会话 `seq`、写入 `im_messages`、扇出 `im_user_events`（事件 type `message.created`）；默认不写离线推送 job（避免入口 / 退群类噪声，客户端前台拉取即可）；不可撤回、不参与文本审核。
 
 **迁移 `0009_im_attachments`**（步骤 2）
@@ -840,13 +844,13 @@ type PresignOptions struct {
 
 > `PresignOptions` 映射到 OSS `GetObject` 的 `response-content-disposition` / `response-content-type` 覆写参数（图片 `inline`，其它文件强制 `attachment`，并带 `filename*=UTF-8''...`）。
 
-- `oss`（正式 / 生产实现）：阿里云 OSS，Go 官方 SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`；配置 `KEPCUP_CONNECT_ATTACHMENT_OSS_ENDPOINT` / `_BUCKET` / `_REGION` / `_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` / `_PREFIX`（凭据只经部署环境注入，不入库不入仓）；`store=oss` 时缺项构造期 fail-closed；Bucket 必须私有读写（不开放公共读、不配置公开访问），`Check` 校验桶可访问；对象 key 为 `im/<yyyy>/<MM>/<attachmentId>`（不含扩展名，配置 `_PREFIX` 时加前缀，展示名仅存元数据）。
+- `oss`（正式 / 生产实现）：阿里云 OSS，Go 官方 SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`；配置 `KEPCUP_CONNECT_ATTACHMENT_OSS_ENDPOINT` / `_BUCKET` / `_REGION` / `_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` / `_PREFIX` / `_PUBLIC_DOMAIN`（凭据只经部署环境注入，不入库不入仓；`_PUBLIC_DOMAIN` 可空，为预签名下载 URL 使用的 OSS 自定义公网域名，规范化为 `scheme://host`，仅 `store=oss` 生效，生产仅允许 `https://`，未配置沿用桶默认域名）；`store=oss` 时缺项构造期 fail-closed；Bucket 必须私有读写（不开放公共读、不配置公开访问），`Check` 校验桶可访问；对象 key 为 `im/<yyyy>/<MM>/<attachmentId>`（不含扩展名，配置 `_PREFIX` 时加前缀，展示名仅存元数据）。
 - `local`（仅本地 dev 与自动化测试）：根目录 `KEPCUP_CONNECT_ATTACHMENT_LOCAL_DIR`（默认 `./data/attachments`）；对象 key 同上；写入先落同目录临时文件 `.tmp-<uuid>` → fsync → rename 原子落地，文件 0600、目录 0700；启动校验根目录可写（`Check` 失败则 fail-closed）；`local` 不提供预签名 URL（`PresignGet` 返回 `ErrPresignUnsupported`，下载端点据此返回 503 `ATTACHMENT_STORE_UNAVAILABLE`），下载链路的自动化测试用 `local` 存储验证上传 / 清理 + mock presigner / OSS 适配器单测覆盖签名参数。
 
 **配置项**（`KEPCUP_CONNECT_ATTACHMENT_*`，`internal/config` 校验为正数 / 合法时长）：
 
 - `ATTACHMENT_STORE=oss|local`（默认 `oss`；生产与本地 dev 均用 `oss`，`local` 仅自动化测试 / 无桶调试）；`ATTACHMENT_LOCAL_DIR`（默认 `./data/attachments`，仅 `local`）。
-- OSS：`KEPCUP_CONNECT_ATTACHMENT_OSS_ENDPOINT` / `_BUCKET` / `_REGION` / `_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` / `_PREFIX`（可空）；`ATTACHMENT_STORE=oss` 时缺任一必填项构造期 fail-closed；Bucket 必须私有读写。
+- OSS：`KEPCUP_CONNECT_ATTACHMENT_OSS_ENDPOINT` / `_BUCKET` / `_REGION` / `_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` / `_PREFIX`（可空）/ `_PUBLIC_DOMAIN`（可空，预签名下载 URL 使用的 OSS 自定义公网域名，接受裸域名或 `http(s)://` 域名并规范化为 `scheme://host`，拒绝 path/query/userinfo，生产仅允许 https）；`ATTACHMENT_STORE=oss` 时缺任一必填项构造期 fail-closed；Bucket 必须私有读写。
 - `KEPCUP_CONNECT_ATTACHMENT_DOWNLOAD_URL_TTL`（默认 300s，校验 30s–3600s）。
 - `ATTACHMENT_MAX_IMAGE_BYTES`（默认 10 MiB = 10485760）、`ATTACHMENT_MAX_FILE_BYTES`（默认 50 MiB = 52428800）。
 - `ATTACHMENT_ALLOWED_IMAGE_MIME`（默认 `image/jpeg,image/png,image/webp,image/gif`）；`ATTACHMENT_ALLOWED_FILE_EXTENSIONS`（默认 `pdf,doc,docx,xls,xlsx,ppt,pptx,txt,md,csv,zip,rar,7z,mp3,mp4,mov`，不区分大小写；可执行 / 脚本 / 网页类不在白名单内）。
@@ -866,6 +870,7 @@ type PresignOptions struct {
 - 鉴权：附件存在且 `status ∈ uploaded/bound`（`deleted` 与不存在均 404 `ATTACHMENT_NOT_FOUND`，避免泄露存在性）；请求者是该会话 `conversation_members.status='active'` 成员，或为上传者本人（可预览自己刚上传未发送的附件）；否则 403 `NOT_CONVERSATION_MEMBER`。被移出群聊后不可再换取历史附件 URL（与微信一致），但已落盘到本地的附件不受影响。
 - 预签名参数：TTL 默认 300s（`KEPCUP_CONNECT_ATTACHMENT_DOWNLOAD_URL_TTL`，可配 30s–3600s）；签名带 `response-content-disposition`（图片 `inline; filename*=UTF-8''...`，其它文件强制 `attachment`，防 HTML / 脚本在浏览器执行）与 `response-content-type`（图片为校验后的 mime，其它文件 `application/octet-stream`）；`expiresAt = 签发时间 + TTL`（ISO 8601）。
 - 客户端拿到 URL 后**直连 OSS 下载**（支持 `Range` 续传，下载完成后校验 `sizeBytes` 与 `sha256`）；URL 过期（OSS 403）时重新调用本接口换取新 URL 续传。connect 不代理下载二进制流量。
+- **桌面端例外（只针对媒体播放 / 原图查看）**：预签名 URL 不交给渲染层，改由主进程 `kepcup-chat:` 协议代理换取并转发取流（§11.15），服务端「鉴权换签名 + 预签名直连 OSS」语义不变。
 - 安全边界：非成员 / 已撤回 / 已下架 / 已删除仍由本接口签发前返回 403/404；OSS Bucket 私有读写、对象不公开，已签发 URL 的泄露窗口 = TTL；撤回 / 下架后不再签发新 URL，已签发的 URL 最迟在 TTL 内失效（如需即时失效，后续在 OSS 侧删除对象或改 ACL）。
 - 管理端：`GET /api/v1/admin/im/attachments/{attachmentId}` 同样经鉴权换取预签名 URL（响应结构同上），写审计 `admin.im_attachment_downloaded`（metadata 记录 attachmentId / conversationId / messageId / urlExpiresAt）；消息详情返回附件元数据。
 
@@ -890,6 +895,8 @@ type PresignOptions struct {
 | `GET /api/v1/im/conversations` | `listConversations` | 键集分页（`last_message_at DESC, id DESC`），`cursor` / `limit`（默认 20，1–100）；项含 `type` / `title` / `lastMessage` 摘要 / `lastSeq` / `lastReadSeq` / `unreadCount` / `mutedUntil` / `status` |
 | `GET /api/v1/im/conversations/{conversationId}` | `getConversation` | 会话详情 + active 成员（`role` / `lastReadSeq`；不返回手机号等敏感字段）；非成员 403 `NOT_CONVERSATION_MEMBER`，不存在 404 `CONVERSATION_NOT_FOUND` |
 | `PATCH /api/v1/im/conversations/{conversationId}` | `updateConversation` | 群聊改 `title`（1–64）/ `avatarUrl` / `announcement`（≤500，可置空）（owner / admin），写对应 system 消息；1:1 与 official 不允许（400 `INVALID_REQUEST` / 403 `NOT_GROUP_ADMIN`） |
+| `POST /api/v1/im/conversations/{conversationId}/avatar` | `uploadConversationAvatar` | `multipart/form-data` 字段 `file`；仅群聊 owner / admin；PNG / JPEG（宽高 ≤2048，≤ `KEPCUP_CONNECT_ATTACHMENT_MAX_IMAGE_BYTES` 默认 10MiB）；存 `im/avatars/{conversationId}/avatar`（覆盖旧对象）并更新 `avatarUrl` 为公开地址、写 `group_avatar_updated` system 消息与 `conversation.updated` 事件；错误 400 `INVALID_REQUEST`、401、403 `NOT_CONVERSATION_MEMBER` / `NOT_GROUP_ADMIN` / `IM_MUTED` / `IM_BANNED`、404 `CONVERSATION_NOT_FOUND`、409 `CONVERSATION_DISSOLVED`、413 `ATTACHMENT_TOO_LARGE`、415 `ATTACHMENT_TYPE_NOT_ALLOWED`、503 `ATTACHMENT_STORE_UNAVAILABLE` / `IM_DISABLED` |
+| `GET /api/v1/im/conversations/{conversationId}/avatar` | `getConversationAvatar` | 公开读取群头像二进制（无需 Bearer，供客户端 `<img>` 直接加载）；未上传 404 `NOT_FOUND`；im 关闭 503 `IM_DISABLED` |
 | `DELETE /api/v1/im/conversations/{conversationId}` | `leaveConversation` | 退出群聊（1:1 不可退，400）；owner 退出自动转给最早加入的 active 成员（写 `owner_transferred` + `member_left` system 消息），无其他成员则会话 `dissolved` |
 | `POST /api/v1/im/conversations/{conversationId}/members` | `addConversationMembers` | 体 `{userIds[]}`；owner / admin；超上限 409 `CONVERSATION_FULL`；拉入被封禁用户 403 `TARGET_RESTRICTED`；成功写 `member_joined` system 消息 |
 | `DELETE /api/v1/im/conversations/{conversationId}/members/{userId}` | `removeConversationMember` | owner / admin 移除成员（不能移除 owner；成员可移除自己，owner 需先转让）；写 `member_removed` system 消息与 `conversation.member_changed` 事件 |
@@ -934,10 +941,10 @@ type PresignOptions struct {
 **频道与连接令牌**
 
 - 频道命名：只用个人频道 `user:{userId}`（阶段 1 既有命名），不建按会话的频道——群聊事件扇出到成员各自个人频道，避免 token 订阅列表随群数量膨胀；群成员上限（默认 200）使扇出可控。
-- 订阅声明字段：Centrifugo v6 推荐 `subs`（如 `subs: {"user:{userId}": {}}`），`channels` 为旧字段；步骤 5 用真实 Centrifugo v6 进程联调确认后定稿（`Claims` 同时支持 `subs` 与 `channels` 解析，单测覆盖两字段；对外契约为 connect token 不透明串，切换不影响客户端）。
+- 订阅声明字段（步骤 8 真实 Centrifugo v6.10.5 联调后定稿）：**connect token 不再声明 `channels` / `subs`**。原因：Centrifugo 的 subscribe proxy 不代理「token 声明频道」的订阅（见 Centrifugo 文档 Subscribe proxy），且 proxy 请求不携带连接令牌；因此改为客户端连接成功后显式订阅个人频道 `user:{userId}`（`/realtime/token` 响应仍返回 `channels: ["user:{userId}"]` 供客户端订阅），Centrifugo 每次订阅回调 `channel.proxy.subscribe` → `POST /internal/centrifugo/subscribe-check`。连接身份声明 `device_id` / `sv` / `sid` 同时写入 connect token 顶层 claim 与 Centrifugo 连接元数据 claim `meta`，Centrifugo 侧 `channel.proxy.subscribe.include_connection_meta: true` 把 `meta` 转发给校验端点；校验端点兼容 `{client, user, channel, meta}`（真实 Centrifugo 形态）、原始 token 字符串与 claims 对象。命名空间配置：`channel.namespaces` 定义 `name: "user"`（频道名按 `:` 划分命名空间）且 `subscribe_proxy_enabled: true`；proxy 共享密钥通过 `channel.proxy.subscribe.http.static_headers`（环境变量 `CENTRIFUGO_CHANNEL_PROXY_SUBSCRIBE_HTTP_STATIC_HEADERS`）注入 `Authorization: Bearer <KEPCUP_CONNECT_CENTRIFUGO_PROXY_SECRET>`。旧令牌里的 `channels` / `subs` 仍兼容解析（Centrifugo 只按顶层 `sub` 验签，不因多出字段失败）。
 - 阶段 1 遗留 `device_id` 落地：
   - `POST /api/v1/realtime/token` 的 `deviceId` 仍为可选（兼容阶段 1），但**IM 订阅要求 token 带 `device_id`**；无 `device_id` 的 token 不能通过 IM 提示频道订阅校验（fail-closed）。
-  - 订阅校验：connect token 增加 `sv`（`users.security_version`）与 `sid`（`sessions.id`）claim（阶段 2 扩展，`Issuer` 签发时写入）；Centrifugo 配置 `proxy_subscribe`（或 `connect_proxy`）回调 connect 的新内部端点 `POST /internal/centrifugo/subscribe-check`（共享密钥鉴权，不入 OpenAPI 公开契约），核对：① 频道归属 `sub`（只允许 `user:{sub}`）；② token 的 `device_id` 对应设备属于该用户且 `revoked_at IS NULL`；③ 用户 `status='active'` 且当前 `security_version` 等于 `sv`；④ `sid` 对应会话 `status='active'` 且未过期。拒绝即拒绝订阅。
+  - 订阅校验：connect token 增加 `sv`（`users.security_version`）与 `sid`（`sessions.id`）claim（阶段 2 扩展，`Issuer` 签发时写入）；Centrifugo 配置 `proxy_subscribe`（或 `connect_proxy`）回调 connect 的新内部端点 `POST /internal/centrifugo/subscribe-check`（共享密钥 `KEPCUP_CONNECT_CENTRIFUGO_PROXY_SECRET`，`Authorization: Bearer <secret>` 鉴权，未配置时 fail-closed 拒绝；不入 OpenAPI 公开契约），核对：① 频道归属 `sub`（只允许 `user:{sub}`）；② token 的 `device_id` 对应设备属于该用户且 `revoked_at IS NULL`；③ 用户 `status='active'` 且当前 `security_version` 等于 `sv`；④ `sid` 对应会话 `status='active'` 且未过期。拒绝即拒绝订阅。
   - 设备级吊销即时生效：`DELETE /api/v1/me/devices/{deviceId}`、`DELETE /api/v1/me/sessions/{sessionId}`、`POST /admin/users/{userId}/revoke-sessions`、账号 `suspended` 时，除现有 DB 吊销外，若配置了 Centrifugo HTTP API（`KEPCUP_CONNECT_CENTRIFUGO_HTTP_API_URL` + `_HTTP_API_KEY`）调用 `disconnect` 断开该用户连接；未配置时靠订阅校验 DB 查询与短 TTL（1h）令牌兜底。
 
 **消息投递流程**（权威状态在 PG，Centrifugo 只发提示）
@@ -1032,7 +1039,7 @@ type PresignOptions struct {
 - 应用数据目录下按账号隔离：`<appData>/kepcup-chat/<userId>/`（桌面端 Electron `app.getPath('userData')`，移动端沙盒应用数据目录），其下：
   - `chat.db`（SQLite + SQLCipher 加密，WAL 模式，`foreign_keys=ON`，`user_version` 管理 schema 版本；`chat.db` 明文不落盘，首次创建即加密）；
   - `attachments/<yyyy>/<MM>/<attachmentId>.<ext>`（图片 / 文件原文件，扩展名取自服务端 `fileName` 并白名单化，无扩展名则省略）。
-- **本地 SQLite 必须加密（2026-12-29 用户已确认）**：使用 SQLCipher 4 / SQLite3 Multiple Ciphers 兼容的加密实现（具体依赖在步骤 6 选定，需覆盖桌面 Electron 与 iOS / Android）；每账号一个 32 字节随机库密钥，打开库必带 `PRAGMA key`，WAL / 临时文件同样加密（不留明文 `chat.db-wal` / `chat.db-shm`）；密钥由操作系统安全存储保管（桌面 Electron `safeStorage` / iOS Keychain / Android Keystore），不以明文落盘、不进日志；迁移 / 升级沿用同一密钥；「清除本地聊天记录」时连密钥一起删除，下次登录重新生成新库。
+- **本地 SQLite 必须加密（2026-12-29 用户已确认）**：使用 SQLCipher 4 / SQLite3 Multiple Ciphers 兼容的加密实现（步骤 6 已选定 `better-sqlite3-multiple-ciphers` 13.2.0，`cipher='chacha20'`，已覆盖桌面 Electron；移动端需原生加密 SQLite 插件，详见 §11.12 步骤 6 实施记录）；每账号一个 32 字节随机库密钥，打开库必带 `PRAGMA key`，WAL / 临时文件同样加密（不留明文 `chat.db-wal` / `chat.db-shm`）；密钥由操作系统安全存储保管（桌面 Electron `safeStorage` / iOS Keychain / Android Keystore），不以明文落盘、不进日志；迁移 / 升级沿用同一密钥；「清除本地聊天记录」时连密钥一起删除，下次登录重新生成新库。
 - SQLite 只存文本、元数据与附件**相对路径**（相对账号目录，不存绝对路径，避免路径迁移 / 沙盒容器变化失效）；**不存 BLOB / 图片 / 文件二进制**（2026-12-29 用户明确要求）。
 - 账号间物理隔离：切换账号只打开对应 `userId` 目录的库与附件目录，不跨库查询；**退出登录不清理本地聊天数据（2026-12-29 用户已确认）**：保留该账号本地缓存（重新登录同账号复用），退出仅清除内存态与令牌（令牌仍由主进程 `safeStorage` 保管，沿用桌面端现有实现）；设置提供手动「清除本地聊天记录」（删该账号目录下 `chat.db*`、`attachments/`，并删除安全存储中的库密钥）。本地库文件权限 0600、目录 0700。
 - 若重装 / 清数据 / 库损坏：丢弃目录并删除安全存储中的库密钥即可，重新登录后生成新密钥与新库并从服务端重建（见下「接收与同步」）。
@@ -1075,11 +1082,12 @@ type PresignOptions struct {
 
 - 收到图片 / 文件消息时只在 `attachments` 插一行（`local_status=none`），UI 显示占位（图片灰块 / 文件卡片名称与大小）；进入可视区域或用户点开时按 `attachmentId` 调 `GET /api/v1/im/attachments/{attachmentId}`（Bearer 令牌，鉴权换取短时效预签名 URL，`{url, expiresAt, fileName, mime, sizeBytes, sha256}`），随后**客户端直连 OSS 下载**（支持 `Range` 续传）写入 `attachments/<yyyy>/<MM>/<attachmentId>.<ext>.part`，校验 `sizeBytes` 与 `sha256` 通过后原子 rename 到正式路径，回填 `local_rel_path`、`local_status=ready`、`last_access_at`。
 - URL 过期（OSS 403）时重新调用换取接口拿新 URL，从已下载字节数续传；同一 `attachmentId` 并发请求去重（单飞）；下载失败置 `failed` 可重试；换取接口 404（已撤回 / 已删除 / 已非成员）标为不可用并提示「文件已失效」；预签名 URL 与 sha256 不写日志。
+- 桌面端媒体播放 / 原图查看不把预签名 URL 交给渲染层：主进程按 `kepcup-chat:` 协议代理取流（Range 透传，预签名过期重换一次，不落盘不写日志）；`getAttachmentUrl` 只返回协议 URL。本地缓存不因换取签名 403/404 被标为失效（已缓存文件仍可离线查看）。
 - 打开：图片读本地路径展示（大图可选本地生成缩略图缓存，不与 SQLite 混存）；文件用系统默认应用打开本地路径，不经过服务端。
 
 **容量与清理**
 
-- 附件本地缓存上限默认 2 GiB / 设备（设置项可调），按 `last_access_at` LRU 淘汰 `local_status=ready` 且未被 outbox / pending 引用的文件；淘汰后 `local_status=none`、保留元数据，再次查看重新下载。启动时清理 `attachments/.tmp/` 未完成 `.part` 文件。
+- 附件本地缓存上限默认 2 GiB / 设备（设置项可调），按 `last_access_at` LRU 淘汰 `local_status=ready` 且未被 outbox / pending 引用的本地文件（原图与缩略图 / 预览图变体合并统计与排序；原图记 `attachmentId`，变体记 `attachmentId:variant`）；淘汰后 `local_status=none`、保留元数据，再次查看重新下载。启动时清理 `attachments/.tmp/` 未完成 `.part` 文件。
 - 消息本地保留：默认不自动删除（与微信一致，用户可手动「清空该会话本地记录」）；服务端仍是权威，本地删除不影响其它设备。清空会话只删该会话消息与未被其它会话引用的附件文件。
 - 附件不计入 `chat.db`（只存路径），`chat.db` 可按需手动 / 启动低峰 `VACUUM`。
 
@@ -1092,14 +1100,59 @@ type PresignOptions struct {
 
 | 步骤 | 内容 | 验证标准 |
 | --- | --- | --- |
-| **1 · 服务端核心数据 + 用户侧 IM 核心 API** | 迁移 `0008_im_core`（含群公告字段、`message_type` ∈ text/image/file/system、`payload`、usage 表附件列）+ `db/queries/im_*.sql` + `sqlc generate`；`internal/im`（会话、群聊完整能力：建群 / 邀请 / 移除 / 退群 / 角色与群主转让 / 改群名头像公告 / 系统消息；消息、撤回、已读、sync、限流 / 日配额）；契约用户侧端点（会话 / 群成员与角色 / 消息 / 撤回 / 已读 / sync / 举报 / push-token；附件消息在步骤 2 接入前返回 400，审核先默认放行、举报落表）；`authMiddleware` 纳入 `/api/v1/im` | `gofmt -l .` 空；`go vet ./...`、`go build ./...`、`go test ./...`（真实 PG 集成：1:1 幂等、群权限与群主转让 / 成员上限 / 系统消息、并发同会话 `seq` 不重复、`clientMessageId` 幂等、游标增量与多端、已读位单调、日配额）；`sqlc generate` 后 `git diff --exit-code internal/store`；`scripts/sync-openapi.sh --check`；宿主 `pnpm --filter @kepcup/shared check:openapi && pnpm --filter @kepcup/shared check:generated`；Web `npm run check:api && npm run typecheck` |
-| **2 · 服务端附件存储与上传下载** | 迁移 `0009_im_attachments`；`internal/blob`（`oss` 正式实现，SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`；`local` 仅本地 dev / 测试）与 `KEPCUP_CONNECT_ATTACHMENT_*` 配置（OSS endpoint / bucket / region / prefix / 凭据、下载 URL TTL 默认 300s；`store=oss` 缺项构造期 fail-closed）；上传端点经 connect 中转（multipart 流式校验 → OSS `PutObject` → 落库 `im_attachments`；大小 / 类型 / 嗅探 / 宽高 / SHA-256 / 配额）；鉴权换预签名 URL 端点（成员校验 → 短时效预签名 GET URL，带 `response-content-disposition` / `response-content-type`，返回 `{url, expiresAt, fileName, mime, sizeBytes, sha256}`）；发送消息引用 `attachmentId` 绑定、撤回 / 下架联动、`jobs purges` 孤儿清理；错误码 | 集成测试（`local` 存储 + mock presigner）：上传 → 发送绑定 → 成员换取 URL 200（校验 URL / TTL / disposition）/ 非成员 403 / 上传者本人可预览 / 超限 413 / 类型 415 / 配额 429 / 重复绑定 409 / 撤回或下架后换取 404；`oss` 适配器单测（mock OSS：Put / Delete / Check / PresignGet 参数与签名字段、缺配置 fail-closed）；`jobs purges` 孤儿超期清理且 OSS 对象被删；断言 PostgreSQL 不含二进制（对象在 blob 存储，非数据库）；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；Web `check:api && typecheck` |
-| **3 · 审核 / 举报 / 官方账号 / 运营 admin API** | 迁移 `0010_im_moderation`、`0011_im_official_settings`；`internal/moderation`（仅 `local` 关键词规则，不做 `aliyun` 内容安全适配器）；发送前 / 后审核（含 caption）；举报状态机与处置；禁言 / 封禁；官方账号与发送；`/api/v1/admin/im/*` 全部端点（含附件查看：换取预签名 URL 并审计）；开关 / 配额生效值与缓存 | 集成测试：审核 block / review / post 复核（含附件消息 caption）、举报状态机与重复举报、禁言封禁到期与 403 错误码、官方账号懒建会话与发送、settings 开关与审计、管理端附件下载换取预签名 URL 与审计（metadata 含 urlExpiresAt）、用户令牌与管理端令牌互不通用；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；宿主契约检查；Web `check:api && typecheck && npm test && npm run build` |
-| **4 · 实时投递 + 多端同步 + 离线推送** | 迁移 `0012_im_push`；Centrifugo HTTP API 客户端（publish 提示 / disconnect，未配置降级）、订阅校验端点 `POST /internal/centrifugo/subscribe-check` 与 token `sv` / `sid` claim、订阅声明字段兼容（`subs` / `channels`）；推送 provider 接口 + `noop` / `apns` + worker（附件消息文案）；设备吊销触发断开；`updatePushToken` 落地 | `go test -race ./internal/im ./internal/push ./internal/httpapi ./internal/realtime`；httptest 假 Centrifugo / 假 APNs（发布失败不阻断、提示 payload 不含正文与附件 URL、推送指数退避、410 清 token、无凭据 noop、system 消息不推送）；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；Web `check:api && typecheck` |
-| **5 · Web Console 运营页** | §11.10 路由 / 页面 / API 封装 / 单测 / 导航（含消息附件元数据查看下载）；`npm run check:api` 同步 schema | Web `npm run check:api`、`typecheck`、`npm test`、`npm run format:check`、`npx astryx doctor`、`npm run build` 全绿；本地 dev（15173 / 后端 8080）实测会话查询、消息与附件查看下载、下架、举报处置、禁言封禁、官方账号发送、开关保存 |
-| **6 · 客户端 SQLite 缓存与同步层（宿主仓）** | 共享仓储包（如 `packages/chat-store`）：加密 `chat.db`（SQLCipher 4 / SQLite3 Multiple Ciphers 兼容实现，打开必带 `PRAGMA key`、WAL 加密、明文库不落盘；每账号 32 字节随机密钥由 `safeStorage` / Keychain / Keystore 保管，清除本地聊天记录时连密钥一起删）与 `user_version` 迁移、conversations / members / messages / attachments / outbox / pending_actions、发送与重试幂等流水线、`/im/sync` 增量拉取与超期全量重建、附件下载（调换取接口拿预签名 URL → 直连 OSS 下载 / 校验 / 续传 / URL 过期重换）/ LRU、账号目录隔离与清除；退出登录不清理本地聊天数据（仅清内存态与令牌）；桌面主进程 IPC 接口与移动端接入 | 宿主 `typecheck` / `lint` / `test` 全绿；单测用临时目录 + 真实加密 SQLite：迁移幂等、库密钥不以明文落盘 / 进日志、磁盘文件非明文（无 SQLite 明文头）、WAL 加密、无密钥打不开、清除本地记录后密钥一并删除；离线发送重试与幂等回执、回执与同步竞争去重、事件增量与 `resyncRequired` 全量重建、预签名 URL 过期重换与 Range 续传校验、LRU 淘汰、账号切换隔离、退出登录保留本地缓存、断言库内无 BLOB（表结构 / 文件大小） |
-| **7 · 客户端聊天 UI 与联调（宿主仓）** | 会话列表、聊天窗口、文本 / 图片 / 文件发送与预览下载、system 消息、撤回 / 已读 / 失败重试、离线与重连提示；对本地 connect dev（web 15173 / 后端 8080，附件配 OSS 测试桶）+ Centrifugo 联调 | 桌面 / 移动端端到端实测：两账号单聊与群聊发文本 / 图片 / 文件（预签名 URL 直连 OSS 下载与过期重换）、断网发送重连补发、多设备同步、附件落盘路径正确且 `chat.db` 无 BLOB 且为加密库、清本地缓存后从服务端重建；宿主构建与现有测试全绿 |
-| **8 · 阶段 1 遗留硬化 + 真实 Centrifugo 联调** | 管理端独立签名密钥或独立 `kid`（`KEPCUP_CONNECT_ADMIN_JWT_PRIVATE_KEY_PATH` / `_KEY_ID`，生产必填）；真实 Centrifugo v6 进程联调（本地 `deploy/docker-compose.yml` 启用 `centrifugo/centrifugo:v6` + `centrifugo/config.json` 样例；生产计划部署在阿里云轻量应用主机单机，Centrifugo 配置与 `KEPCUP_CONNECT_CENTRIFUGO_HTTP_API_URL` / `_HTTP_API_KEY` 走部署环境变量，补充轻量主机部署说明）；订阅校验端点与 `disconnect` 联调；迁移 `0013_ops_hardening` + `jobs purges` 清理 `admin_sessions` / `audit_log`（`--audit-retention`）/ `im_user_events` / `im_push_jobs` / `im_attachments` 孤儿与 deleted 对象 | 真实 Centrifugo 进程联调（签发 token → ws 连接 → 订阅 `user:{id}` → 发消息收到 `sync` 提示 → 拉取增量；吊销设备 / 移除成员后连接被断开或订阅被拒；附件消息端到端：换取预签名 URL → 直连 OSS 下载校验）；`go test -race ./...` 全绿；`scripts/sync-openapi.sh --check`；宿主 `check:openapi`；Web `check:api` |
+| **1 · 服务端核心数据 + 用户侧 IM 核心 API（已完成 2026-12-29）** | 迁移 `0008_im_core`（含群公告字段、`message_type` ∈ text/image/file/system、`payload`、usage 表附件列）+ `db/queries/im_*.sql` + `sqlc generate`；`internal/im`（会话、群聊完整能力：建群 / 邀请 / 移除 / 退群 / 角色与群主转让 / 改群名头像公告 / 系统消息；消息、撤回、已读、sync、限流 / 日配额）；契约用户侧端点（会话 / 群成员与角色 / 消息 / 撤回 / 已读 / sync / 举报 / push-token；附件消息在步骤 2 接入前返回 400，审核先默认放行、举报落表）；`authMiddleware` 纳入 `/api/v1/im` | `gofmt -l .` 空；`go vet ./...`、`go build ./...`、`go test ./...`（真实 PG 集成：1:1 幂等、群权限与群主转让 / 成员上限 / 系统消息、并发同会话 `seq` 不重复、`clientMessageId` 幂等、游标增量与多端、已读位单调、日配额）；`sqlc generate` 后 `git diff --exit-code internal/store`；`scripts/sync-openapi.sh --check`；宿主 `pnpm --filter @kepcup/shared check:openapi && pnpm --filter @kepcup/shared check:generated`；Web `npm run check:api && npm run typecheck` |
+| **2 · 服务端附件存储与上传下载（已完成 2026-12-29）** | 迁移 `0009_im_attachments`；`internal/blob`（`oss` 正式实现，SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`；`local` 仅本地 dev / 测试）与 `KEPCUP_CONNECT_ATTACHMENT_*` 配置（OSS endpoint / bucket / region / prefix / 凭据、下载 URL TTL 默认 300s；`store=oss` 缺项构造期 fail-closed）；上传端点经 connect 中转（multipart 流式校验 → OSS `PutObject` → 落库 `im_attachments`；大小 / 类型 / 嗅探 / 宽高 / SHA-256 / 配额）；鉴权换预签名 URL 端点（成员校验 → 短时效预签名 GET URL，带 `response-content-disposition` / `response-content-type`，返回 `{url, expiresAt, fileName, mime, sizeBytes, sha256}`）；发送消息引用 `attachmentId` 绑定、撤回 / 下架联动、`jobs purges` 孤儿清理；错误码 | 集成测试（`local` 存储 + mock presigner）：上传 → 发送绑定 → 成员换取 URL 200（校验 URL / TTL / disposition）/ 非成员 403 / 上传者本人可预览 / 超限 413 / 类型 415 / 配额 429 / 重复绑定 409 / 撤回或下架后换取 404；`oss` 适配器单测（mock OSS：Put / Delete / Check / PresignGet 参数与签名字段、缺配置 fail-closed）；`jobs purges` 孤儿超期清理且 OSS 对象被删；断言 PostgreSQL 不含二进制（对象在 blob 存储，非数据库）；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；Web `check:api && typecheck` |
+| **3 · 审核 / 举报 / 官方账号 / 运营 admin API（已完成 2026-12-29）** | 迁移 `0010_im_moderation`、`0011_im_official_settings`；`internal/moderation`（仅 `local` 关键词规则，不做 `aliyun` 内容安全适配器）；发送前 / 后审核（含 caption）；举报状态机与处置；禁言 / 封禁；官方账号与发送；`/api/v1/admin/im/*` 全部端点（含附件查看：换取预签名 URL 并审计）；开关 / 配额生效值与缓存 | 集成测试：审核 block / review / post 复核（含附件消息 caption）、举报状态机与重复举报、禁言封禁到期与 403 错误码、官方账号懒建会话与发送、settings 开关与审计、管理端附件下载换取预签名 URL 与审计（metadata 含 urlExpiresAt）、用户令牌与管理端令牌互不通用；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；宿主契约检查；Web `check:api && typecheck && npm test && npm run build` |
+| **4 · 实时投递 + 多端同步 + 离线推送（已完成 2026-12-29）** | 迁移 `0012_im_push`；Centrifugo HTTP API 客户端（publish 提示 / disconnect，未配置降级）、订阅校验端点 `POST /internal/centrifugo/subscribe-check` 与 token `sv` / `sid` claim、订阅声明字段兼容（`subs` / `channels`）；推送 provider 接口 + `noop` / `apns` + worker（附件消息文案）；设备吊销触发断开；`updatePushToken` 落地 | `go test -race ./internal/im ./internal/push ./internal/httpapi ./internal/realtime`；httptest 假 Centrifugo / 假 APNs（发布失败不阻断、提示 payload 不含正文与附件 URL、推送指数退避、410 清 token、无凭据 noop、system 消息不推送）；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；Web `check:api && typecheck` |
+| **5 · Web Console 运营页（已完成 2026-12-29）** | §11.10 路由 / 页面 / API 封装 / 单测 / 导航（含消息附件元数据查看下载）；`npm run check:api` 同步 schema | Web `npm run check:api`、`typecheck`、`npm test`、`npm run format:check`、`npx astryx doctor`、`npm run build` 全绿；本地 dev（15173 / 后端 8080）实测会话查询、消息与附件查看下载、下架、举报处置、禁言封禁、官方账号发送、开关保存 |
+| **6 · 客户端 SQLite 缓存与同步层（宿主仓）（已完成 2026-12-29）** | 共享仓储包（如 `packages/chat-store`）：加密 `chat.db`（SQLCipher 4 / SQLite3 Multiple Ciphers 兼容实现，打开必带 `PRAGMA key`、WAL 加密、明文库不落盘；每账号 32 字节随机密钥由 `safeStorage` / Keychain / Keystore 保管，清除本地聊天记录时连密钥一起删）与 `user_version` 迁移、conversations / members / messages / attachments / outbox / pending_actions、发送与重试幂等流水线、`/im/sync` 增量拉取与超期全量重建、附件下载（调换取接口拿预签名 URL → 直连 OSS 下载 / 校验 / 续传 / URL 过期重换）/ LRU、账号目录隔离与清除；退出登录不清理本地聊天数据（仅清内存态与令牌）；桌面主进程 IPC 接口与移动端接入 | 宿主 `typecheck` / `lint` / `test` 全绿；单测用临时目录 + 真实加密 SQLite：迁移幂等、库密钥不以明文落盘 / 进日志、磁盘文件非明文（无 SQLite 明文头）、WAL 加密、无密钥打不开、清除本地记录后密钥一并删除；离线发送重试与幂等回执、回执与同步竞争去重、事件增量与 `resyncRequired` 全量重建、预签名 URL 过期重换与 Range 续传校验、LRU 淘汰、账号切换隔离、退出登录保留本地缓存、断言库内无 BLOB（表结构 / 文件大小） |
+| **7 · 客户端聊天 UI 与联调（宿主仓）（已完成 2026-12-29）** | 会话列表、聊天窗口、文本 / 图片 / 文件发送与预览下载、system 消息、撤回 / 已读 / 失败重试、离线与重连提示；对本地 connect dev（web 15173 / 后端 8080，附件配 OSS 测试桶）+ Centrifugo 联调 | **桌面端**端到端实测（移动端聊天 UI 因缺少 Capacitor 加密 SQLite 原生插件尚未接入，见步骤 6/7 实施记录）：两账号单聊与群聊发文本 / 图片 / 文件（预签名 URL 直连 OSS 下载与过期重换）、断网发送重连补发、多设备同步、附件落盘路径正确且 `chat.db` 无 BLOB 且为加密库、清本地缓存后从服务端重建；宿主构建与现有测试全绿 |
+| **8 · 阶段 1 遗留硬化 + 真实 Centrifugo 联调（已完成 2026-12-29）** | 管理端独立签名密钥或独立 `kid`（`KEPCUP_CONNECT_ADMIN_JWT_PRIVATE_KEY_PATH` / `_KEY_ID`，生产必填）；真实 Centrifugo v6 进程联调（本地 `deploy/docker-compose.yml` 启用 `centrifugo/centrifugo:v6` + `centrifugo/config.json` 样例；生产计划部署在阿里云轻量应用主机单机，Centrifugo 配置与 `KEPCUP_CONNECT_CENTRIFUGO_HTTP_API_URL` / `_HTTP_API_KEY` 走部署环境变量，补充轻量主机部署说明）；订阅校验端点与 `disconnect` 联调；迁移 `0013_ops_hardening` + `jobs purges` 清理 `admin_sessions` / `audit_log`（`--audit-retention`）/ `im_user_events` / `im_push_jobs` / `im_attachments` 孤儿与 deleted 对象 | 真实 Centrifugo 进程联调（签发 token → ws 连接 → 订阅 `user:{id}` → 发消息收到 `sync` 提示 → 拉取增量；吊销设备 / 移除成员后连接被断开或订阅被拒；附件消息端到端：换取预签名 URL → 直连 OSS 下载校验）；`go test -race ./...` 全绿；`scripts/sync-openapi.sh --check`；宿主 `check:openapi`；Web `check:api` |
+
+**步骤 6 实施记录（2026-12-29，宿主仓）**
+
+- **选型与理由**：新建共享包 `packages/chat-store`（`@kepcup/chat-store`）；加密 SQLite 复用 `better-sqlite3-multiple-ciphers` 13.2.0（SQLite3 Multiple Ciphers，`PRAGMA cipher='chacha20'` + 32 字节 raw key；与 `@kepcup/core` / 桌面 `team-cache` 同款，仓库已为 Electron 编译，不需要新装 / 编译原生绑定）。实测主库与 `chat.db-wal` 均无 `SQLite format 3` 明文头、正文不以明文出现在 wal / db，关闭时 `wal_checkpoint(TRUNCATE)` 清掉 `-wal` / `-shm`（`-shm` 仅为页号 / 校验共享内存索引，无正文）。**移动端阻塞（如实说明）**：`better-sqlite3-multiple-ciphers` 是 Node 原生模块，无法在 Capacitor WebView 加载；现仓没有带 SQLCipher / SQLite3MC 的 Capacitor SQLite 插件且当前环境无法安装新原生依赖。已提供移动端密钥适配器 `SecureBridgeChatKeyStore`（接到 iOS Keychain / Android Keystore 原生插件，禁止 localStorage / Preferences）与 `packages/chat-store/README.md` 接入说明；移动端运行时 SQLite 适配待原生插件补齐，不在本轮假绿。
+- **实现要点**：`ChatStore` 每账号一库 `<appData>/kepcup-chat/<userId>/chat.db`（目录 0700、库 / wal / shm / 附件文件 0600），打开必带 `PRAGMA key`、`journal_mode=WAL`、`foreign_keys=ON`、`temp_store=MEMORY`；有库无密钥抛 `CHAT_KEY_MISSING`、密钥错 / 损坏抛 `CHAT_DB_UNREADABLE`，绝不悄悄重建；每账号 32 字节随机密钥经 `ChatKeyStore` 注入（桌面 `SafeStorageChatKeyStore` 用 Electron `safeStorage` 密文落 `<appData>/kepcup-chat-keys/<userId>.key`，不可用 fail-closed；密钥不入库、不进日志）；线性 `user_version` 迁移（升级前 checkpoint 并复制同密钥加密的 `chat.db.bak`）；表 `local_meta` / `conversations` / `members` / `messages` / `attachments` / `outbox` / `pending_actions`（全部 TEXT / INTEGER，无 BLOB 列，附件只存相对路径）；未知 messageType / 未知 system event 原样保留行。
+- **发送 / 同步 / 附件**：outbox 先本地 pending 再发送（附件先上传并迁移本地附件 id 为服务端 id，再发消息；`clientMessageId` 幂等；回执与 `message.created` 事件按 `message_id` / `client_msg_id` / `(conversation_id, seq)` 合并去重，任一路径先到都清 outbox；4xx 业务错误置 failed 可手动重试，429 按 `retryAfterSec`、5xx / 网络按 1s→2s→…60s 退避，`status=sending` 重启回退 pending）。`syncOnce` 首次无游标先取当前游标再全量重建（会话列表 + 每会话最新 N 条），有游标按 `GET /im/sync` 循环增量应用并持久化 `account_cursor`；`resyncRequired` 清空服务端消息缓存（保留本地 pending / failed 与 outbox）后重建；`fillConversationGap` 按 `afterSeq` 补缺口、`loadOlderMessages` 按 `beforeSeq` 翻页。附件下载调换取接口拿短时效预签名 URL 后直连下载（不记日志、不落盘）：支持 403 过期重换、`.part` Range 续传与 Content-Range 校验、大小 + sha256 校验、同一 attachmentId 单飞、404/403 标失效；落 `attachments/<yyyy>/<MM>/<attachmentId>.<ext>`；默认 2 GiB LRU 按 `last_access_at` 淘汰 ready 附件（保留元数据、保护 outbox / pending 引用文件）。`clearLocalData` 删账号目录并删 KeyStore 密钥；清空会话只删该会话消息与无引用附件文件。
+- **客户端接入**：桌面主进程新增 `ChatIpcHost` 并注册 `platform:chat:*`（`packages/chat-store/src/ipc.ts`、`apps/desktop/src/main/index.ts`）；preload 暴露 `platform.chat.*`（`apps/desktop/src/preload/index.ts` / `shim.d.ts`）；令牌仍只在主进程，由 `ConnectAccount` 提供 access token / 401 轮换；`@kepcup/shared/connect` 的 `ConnectClient` 补齐阶段 2 用户侧 IM 方法（会话 / 群成员与角色 / 消息 / 撤回 / 已读 / sync / 举报 / push-token），`createChatApiFromConnectClient` 复用；退出登录只关库句柄（保留本地数据与密钥），`clearLocalData` 才清数据与密钥。聊天 UI 与真实链路联调属步骤 7，未在本轮实现。
+- **验证**：`packages/chat-store/test/` 4 个测试文件 32 个单测（真实加密 SQLite + 临时目录）覆盖迁移幂等 / 旧库升级备份 / 密钥不明文落盘不进日志 / 非明文库 + WAL 加密 / 无密钥与错密钥打不开 / 清除后密钥一并删除 / 离线重试与幂等回执 / 回执与同步竞争去重 / 事件增量与 resyncRequired 重建 / 预签名过期重换与 Range 续传 / sha256 校验 / LRU / 账号隔离 / 退出保留 / 无 BLOB 列；宿主仓 `pnpm typecheck` 全绿、变更文件 eslint / prettier 通过、`pnpm --filter @kepcup/desktop run build` 通过；`pnpm test` 中 chat-store / shared / 桌面 connect-account 与 pack-hooks 等全部通过，仓库基线另有 7 个既有失败（schema parity / core 迁移与工具注册表 / wiki-text-source / agent-capabilities 工具数）与本步无关；根 `pnpm lint` 对嵌套仓 `apps/connect/web`、`apps/desktop/release|resources`、`apps/team-server/deploy-out` 等既有文件报错，本轮变更文件 lint 全绿。
+
+**步骤 7 实施记录（2026-12-29，宿主仓）**
+
+- **实现范围**：桌面端渲染层是 Svelte 5（非 React；React 19 只用于 `apps/connect/web` 运维控制台），聊天 UI 按现有桌面风格放在 `apps/desktop/src/renderer/src/lib/features/connect-im/`：`connect-im.svelte.ts`（状态与同步 / 发送 / 附件下载 / 刷新）、`ConnectImView.svelte`（会话列表、新建单聊 / 群聊、清除本地记录确认、鉴权 / 错误态）、`ConnectChatWindow.svelte`（消息流、加载更早、离线 / 重连 / 同步 / 待发提示、输入框与附件选择）、`ConnectMessageItem.svelte`（text / image / file / system / 未知类型占位、撤回、发送中 / 失败重试、已读）、`ConnectAttachment.svelte`（图片懒下载 + 进度 + 预览灯箱、文件下载 / 打开 / 在文件夹中显示 / 重试）、`connect-im-format.ts`（标题 / 摘要 / 系统事件文案 / 撤回窗口）。全部经 preload `platform.chat.*` 调主进程加密 SQLite，不在渲染层直连库或网络。
+- **入口与开关**：左栏 Connect IM 混排与初始化自 §11.24 起在桌面端点**始终启用**（原 `feature-flag.ts` 的 `connectEntryVisible()` 开发环境开关已移除）；设置 → 个人资料的 KepCup Connect 条目自 §11.22 起同样不受环境限制（桌面端点且 `platform.connectAccount` 可用时始终显示）。
+- **主进程 / IPC 扩展**：`packages/chat-store` 新增 `createConversation`（返回归一后的 `ConversationRecord`）、`refreshConversation`（`getConversation` 拉取成员并 upsert，用于 1:1 对端显示名）、`getAttachment`、`readAttachment`（本地附件 base64，≤16 MiB，仅供预览）；`platform:chat:*` 与 preload/shim 同步补齐。`ConnectAccount` 从登录 / 刷新响应持久化 `deviceId` / `sessionId`（旧会话文件通过 `/api/v1/me/sessions` 的 `current` 补全），新增仅主进程可用的 `mainProcessRealtimeToken()`（401 刷新一次重试）。主进程新增 `ConnectRealtime`（依赖 `centrifuge@5.9.1` 官方客户端，Node 全局 WebSocket），申请 token 后连接 Centrifugo，收到 `{"type":"sync","cursor":N}` 仅通过 IPC 事件 `chat:sync-hint` 通知渲染层触发 `/im/sync`；token 与 WebSocket 均在主进程，不暴露给渲染层。**Centrifugo 实测要点**（已被步骤 8 取代）：connect token 已含 `subs` 声明，Centrifugo 会建立 server-side subscription，客户端应监听 client 级 `publication`（再次 `newSubscription().subscribe()` 会返回 105 already subscribed）；频道 `user:{userId}` 含命名空间分隔符 `:`，Centrifugo 配置必须定义名为 `user` 的 channel namespace（否则连接验签 102 unknown channel）——供步骤 8 真实 Centrifugo 配置采用。**已被步骤 8 取代**：真实 Centrifugo v6 的 subscribe proxy 不代理 token 声明的订阅，connect token 不再写 `channels` / `subs`（改为写 `meta`），客户端按响应 `channels` 显式订阅 `user:{userId}`，见步骤 8 实施记录。
+- **同步策略**：实时提示 → 渲染层 `chat.sync()` 增量；未连上 / 未配置 Centrifugo 时前台每 30s 轮询兜底；`online` / `focus` / `visibilitychange` 恢复时立即 flush outbox + pending_actions + sync；收到新消息且当前会话打开时自动推进已读；离线发送失败保留 pending / outbox 并在 2s 定时重试，`retried>0` 显示网络异常提示，恢复后自动补发并清除提示。
+- **联调实测（临时脚本，已删除）**：独立测试 PostgreSQL 库 + 本地构建 connect（端口 18080 / 18081）+ `centrifugo/centrifugo:v6.10.5` 容器（token secret 与 Connect 共享、HTTP API 发布提示）+ Electron 打包（`pnpm --filter @kepcup/desktop build`）由 Playwright 驱动真实桌面端，B 账号走真实 Connect API。验证结果：
+  - 双账号单聊：A UI 发文本 → B API 可见；B API 发文本 → A 经 Centrifugo 实时提示到达（实测 19–50ms，远快于 30s 轮询），实时状态 `connected`。
+  - 附件（`ATTACHMENT_STORE=oss` + 本机 mock OSS HTTP 端点，无真实阿里云凭据）：A UI 发图片 / 文件 → B 换取预签名 URL 并下载字节一致；B 发图片 → A 自动下载并显示预览，本地落盘 `attachments/<yyyy>/<MM>/<attachmentId>.<ext>` 且内容/大小一致；B 发文件 → A 点击下载落盘内容一致；`chat.db` 文件头非明文 SQLite、库与 WAL 不含消息明文、migration 无 BLOB 列。
+  - 群聊：A UI 建群（系统消息「群聊已创建」+ 成员数）、A/B 双向文本、A 撤回成功并显示「已撤回」/ 列表摘要更新。
+  - 断网补发：停止 connect 服务后 A 发送进入 pending 并显示待发与网络异常提示；重启服务后自动补发为 sent，B API 可见，提示消失。
+  - 多端同步：同一账号在两个独立桌面实例（不同 device / userData）登录；设备 2 打开即从服务端重建历史并看到设备 1 消息，设备 2 发送后设备 1 经实时提示在约 40ms 内收到，双端本地 `chat.db` 均加密。
+  - 清本地缓存：清除后重新建库（新 inode）、旧本地数据与密钥删除，会话列表与消息从服务端重建。
+  - local 存储模式（端口 18080，`ATTACHMENT_STORE=local`）：上传 / 发送 / 发送方本地预览与落盘路径正常；**发现服务端契约缺口（未改 connect 仓）**：`local` 实现不提供预签名 URL，接收方 `GET /api/v1/im/attachments/{id}` 返回 503 `ATTACHMENT_STORE_UNAVAILABLE`，因此纯 `local` 模式无法完成接收方下载 / 图片预览联调；附件下载链路已用 `oss` 适配器 + 本机 mock OSS 端点验证，真实阿里云 OSS 桶与真实预签名仍待用户提供桶与凭据后联调（§11.13 #13）。
+- **未覆盖 / 遗留**：① 真实阿里云 OSS 桶（无凭据）、真实 APNs 推送（noop 降级）、真实 Centrifugo `proxy_subscribe` 订阅校验（属步骤 8，本地 Centrifugo 未启用 proxy）；② 移动端聊天 UI 未接入（Capacitor 缺少加密 SQLite 原生插件，见步骤 6 记录，本步仅桌面端实测，复用 `connect-im-format`/平台接口需补移动端 SQLite 运行时）；③ 未知 messageType / system event 占位由 `connect-im-format.svelte.test.ts` 与静态守卫覆盖，未向服务端注入未知类型行做真机渲染；④ `chat.db` 加密通过文件头 / 明文检索与 migration 断言验证，未用 SQLCipher CLI 解密核对表结构。
+- **验证**：`pnpm --filter @kepcup/chat-store run build`、`pnpm --filter @kepcup/chat-store test`（4 文件 33 测试通过）、`pnpm --filter @kepcup/desktop run typecheck`、`pnpm --filter @kepcup/desktop run build` 通过；新增桌面单测 `connect-realtime.test.ts`、`connect-account.test.ts`（19 通过）、`connect-im-format.svelte.test.ts`（6 通过）、`platform-chat.test.ts`、`connect-im-ui.test.ts`、`locales.test.ts` 全部通过；`desktop` / `desktop-svelte` 两个测试项目全绿（`sidebar-active-class.test.ts` 计数随新增入口更新）；改动文件 eslint / prettier 通过。根 `pnpm typecheck` 全绿；全仓 `pnpm test` 为 15380 passed / 9 failed（8 文件），均为仓库既有基线（schema parity、core 迁移与工具注册表、wiki-text-source、agent-capabilities 工具数等），与本步无关。
+
+**步骤 8 实施记录（2026-12-29，connect 仓 + 宿主仓）**
+
+- **管理端独立签名密钥**：config 新增 `AdminJWTConfig`（`KEPCUP_CONNECT_ADMIN_JWT_PRIVATE_KEY_PATH` / `KEPCUP_CONNECT_ADMIN_JWT_KEY_ID`，默认 kid `kepcup-connect-admin-1`）；生产 `ValidateForServe` 必填（缺项 fail-closed），dev 兜底进程内临时密钥；`Validate` 拒绝与用户 JWT 同 kid 或同私钥路径；`admin.AdminJWTConfig` 改用管理端独立私钥 / kid 且不继承 `JWT_ADDITIONAL_PUBLIC_KEYS`（管理端公钥不发布到用户 JWKS）；`admin login` CLI 改需 `KEPCUP_CONNECT_ADMIN_JWT_PRIVATE_KEY_PATH`。测试覆盖缺项 fail-closed、用户/管理端令牌双向不通用、kid 不一致拒绝、token header kid。
+- **迁移 `0013_ops_hardening`**：`audit_log (created_at)` 索引（`admin_sessions` 复用 0006 的 `expires_at` 索引）；`migrations/migrate_test.go` 更新版本数 / 版本断言 / 索引存在与 down 回退断言。
+- **`jobs purges` 扩展**（`internal/purge` + `db/queries/purge.sql` + `sqlc generate`）：新增清理 `admin_sessions`（过期超 `--retention`）、`audit_log` 与 `im_moderation_records`（按 `--audit-retention`，默认 180d、下限 30d；支持 `180d` / 小时写法）、`im_user_events`（按 `--im-event-retention`，缺省取 `KEPCUP_CONNECT_IM_EVENT_RETENTION`=30 天）、`im_push_jobs`（仅终态 sent/failed/dropped 且超 24h）、`im_user_usage_daily`（`day < current_date - 90`）；附件孤儿 / deleted 清理逻辑不变（对象删除失败下轮重试）。单测 + 真实 PG 集成测试覆盖各表过期 / 未过期边界、幂等与越界参数。
+- **Centrifugo v6 部署配置**：新增 `deploy/centrifugo/config.json` 样例（`channel.namespaces` 的 `user` 命名空间 + `subscribe_proxy_enabled: true`；`channel.proxy.subscribe` + `include_connection_meta: true`；`client.token.hmac_secret_key` / `http_api.key` 由环境注入）；`deploy/docker-compose.yml` 增加 `profiles: ['realtime']` 的 `centrifugo/centrifugo:v6.10.5` 服务（`CENTRIFUGO_CHANNEL_PROXY_SUBSCRIBE_HTTP_STATIC_HEADERS` 注入 `Authorization: Bearer <proxy secret>`）；connect README 增加本地 compose 与阿里云轻量应用主机单机部署说明（含必须环境变量，不含真实凭据）。
+- **token / 订阅校验调整（真实 Centrifugo 实测结论）**：v6 实测确认 ① `channel.proxy.subscribe` 只对未在连接 token 里声明、且命名空间开启 `subscribe_proxy_enabled` 的订阅生效（token 声明 `subs` / `channels` 的订阅直接放行、不回调 proxy）；② subscribe proxy 请求体为 `{client, transport, protocol, encoding, user, channel, meta?}`，不含连接令牌；`meta` 来自连接 JWT 的 `meta` claim（须配置 `include_connection_meta: true`）；③ 代理 HTTP header 用 `channel.proxy.subscribe.http.static_headers`（`http_headers` 是另一套透传字段，不是静态头）。据此：connect token 不再写 `channels` / `subs`，改为写 `meta: {device_id, sv, sid}`（顶层 claim 保留兼容）；`internal/realtime/subscribe_check.go` 支持 `meta` 形态（无 token 时以 `user` + `meta` 核对，缺两者拒绝 `missing_token_or_meta`）；宿主桌面端 `ConnectRealtime`（`apps/desktop/src/main/connect-realtime.ts`）改为按 `/realtime/token` 响应的 `channels` 显式 `newSubscription(channel).subscribe()`，监听订阅级 `publication`（保留 client 级兼容），`stop()` 退订。`/realtime/token` 契约未变（无 OpenAPI 改动）。
+- **真实 Centrifugo v6 联调（临时测试库 / 进程 / 容器 / 脚本均已清理）**：`centrifugo/centrifugo:v6.10.5` + 本地构建 connect（18080）+ mock OSS HTTP 端点。实测结果：ws 连接 → 显式订阅 `user:{id}` 经 proxy_subscribe 回调（日志 4 次 subscribe-check 均 200）→ 发消息收到 `{"type":"sync","cursor":1}`（无正文）→ `/api/v1/im/sync` 拉到增量事件；越权订阅他人 `user:{A}` 被 proxy 拒绝（客户端收到 `403 channel_not_allowed`）；移除群成员后不再收到该群消息 sync 提示且增量同步不含该消息；`DELETE /me/devices/{id}` 后在线连接被 disconnect（ws 关闭）、旧 access token 换 token 401、旧 connect token 直接调 subscribe-check 与真实 Centrifugo 订阅均被拒（`403 device_revoked`）；附件端到端（`ATTACHMENT_STORE=oss` + mock OSS）：上传 → 发 file 消息 → 接收方换预签名 URL（`kepcup-test.localhost:19000`，含 `Signature` / `Expires` / `response-content-disposition` / `response-content-type`）→ 直连下载 200 与 Range 206、字节与 sha256 一致；管理端 CLI `admin create` / `admin login` 使用独立私钥签发（header kid `kepcup-connect-admin-*`），管理端 API 200 / 用户 API 401，用户 token 调管理端 API 401，未配 `ADMIN_JWT_PRIVATE_KEY_PATH` 时 `admin login` 直接报错。
+- **验证**：`gofmt -l .` 空；`go vet ./...`、`go build ./...`、`go test -race ./...`（真实 PG：`kepcup_connect_test`）全绿；`sqlc generate` 后 `internal/store` 无差异；`scripts/sync-openapi.sh --check` 通过；宿主 `pnpm --filter @kepcup/shared check:openapi && check:generated` 通过；Web `npm run check:api && npm run typecheck` 通过；宿主变更文件 eslint / prettier 通过、`apps/desktop` typecheck 与 `connect-realtime.test.ts` 通过。
+- **未覆盖 / 风险**：真实阿里云 OSS 桶对象上传下载（无凭据，继续以 mock OSS 端点验证预签名换取与下载校验）；真实 APNs（无凭据，`PUSH_PROVIDER=none` noop 降级）；阿里云轻量应用主机上的实际部署与 `wss://` TLS 终接（交付配置样例 + 部署说明，本地已实测 `ws://`）；迁移后的存量 `realtime` 旧 token（带 `subs`）在 TTL 1h 内仍会被 Centrifugo 按 token 授权订阅（无 proxy 校验），属令牌轮换窗口。
+- **涉及文件**：connect 仓（`internal/config`、`internal/admin`、`internal/realtime`、`internal/purge`、`internal/httpapi`、`migrations/0013_*`、`db/queries/purge.sql`、`internal/store/purge.sql.go`、`cmd/connect`、`deploy/centrifugo/config.json`、`deploy/docker-compose.yml`、`deploy/connect.env.example`、`README.md` 及相关测试）；宿主仓（`apps/desktop/src/main/connect-realtime.ts` + 测试、`docs/design/71-connect.md`）。
+
+**Round 1 独立审查修复记录（2026-12-29，connect 仓 + 宿主仓）**
+
+- **流程约定**：每个阶段完成后由 KepCup审查专员独立审查、实施方按报告逐条修复（含自检与补测）后再交付；Round 1 审查 19 条（P1 2、P2 7、P3 10，无 P0）已全部修复。
+- **服务端（connect 仓）**：C-02/C-07 发送限流移到审核之前、blocked 消息同样受日配额约束；迁移 `0014_im_blocked_seq` 让 blocked 消息用负整数独立序号（不消耗会话 seq / 不推进 last_seq / 不计未读）；C-04 `messageSnapshot` 对下架 / rejected / blocked / 已撤回消息清空正文、不携带附件并写 `recalledAt`；C-08 `sync_limit_default <= sync_limit_max <= 200` 跨字段校验（Web 设置页同规则）；C-09 附件上传独立超时（按附件上限换算，下限 5 分钟 / 上限 30 分钟，`WriteTimeout` 同步抬高，读取每轮检查 ctx）；C-10 生产 `ValidateForServe` 强制 `ATTACHMENT_STORE=oss`、`CENTRIFUGO_PROXY_SECRET`、OSS/APNs/SMS 端点 https、禁止 `CENTRIFUGO_ALLOW_UNSIGNED_CLAIMS`；C-11 订阅校验内部端点仅 loopback / 内网来源（公网 403，反代不得转发 `/internal/*`）、无签名 claims 对象 token 默认拒绝（仅显式开关兼容测试）；C-12 `cursor > current` 返回 `resyncRequired=true`；C-13 附件清理按 `(created_at, id)` 键集游标继续遍历（失败旧行不阻塞后续行）；C-14 推送错误按 rune 截断并清洗控制字符；C-19 `createConversation` 429 仅 `IM_QUOTA_EXCEEDED`、群聊 / 官方会话成员 `lastReadSeq` 恒为 0（契约描述同步）。
+- **客户端（宿主仓）**：C-01 `ConnectAccount` 刷新单飞（并发 401 只提交一次 refresh token）+ 持久化串行化；C-05 refresh 429/5xx 按可重试保留会话（仅 400/401/403 等终态清会话）；C-16 冷启动 `#ensureLoaded` 单飞；C-15 实时仅在订阅 `subscribed` 后上报 connected，订阅被拒 / 退订降级 disconnected；C-06 `platform:chat:open` / `clearLocalData` / API 调用绑定当前登录 Connect 账号（userId 随会话落盘），跨账号拒绝（`CHAT_ACCOUNT_MISMATCH`），删除 `sourcePath` 任意文件分支（仅接受 `bytesBase64`）；C-03 客户端 `pending_rebuild` 标志 + 重建成功后才提交游标（重建失败下次仍重建）；C-04 客户端 `message.recalled` 缺 `recalledAt` 时按事件时间置位并清空附件引用；C-17 本人被移出 / 退出群聊在本地标记 left / removed 并从会话列表隐藏。
+- **文档（C-18）**：`apps/connect/README.md` 阶段表（阶段 2 已完成、阶段 3 已取消）与迁移列表（补 0007–0014）；`docs/design/README.md` 迁移口径；步骤 7 历史记录加「已被步骤 8 取代」标注、验收口径与移动端现状对齐。
+- **验证**：connect 仓 `go build ./...`、`go vet ./...`、`go test ./...`（含 `KEPCUP_CONNECT_TEST_PG_DSN` 真实 PostgreSQL 集成测试）全绿；`scripts/sync-openapi.sh --check` 通过；Web Console `typecheck` 通过、`npm test` 49/50（1 个既有失败：`client-parity.test.ts` 为 `web/src/api/client.ts` 与共享客户端的既有漂移，非本次引入）；宿主 `packages/shared` / `packages/chat-store` / `desktop` typecheck 通过，chat-store 38、desktop connect 相关 35、shared 契约 16 测试通过。
 
 每步结束同步更新 `apps/connect/README.md`、`deploy/connect.env.example`（新配置项）与本文对应小节；契约改动先改宿主仓权威源再 `sync-openapi.sh`。
 
@@ -1108,7 +1161,7 @@ type PresignOptions struct {
 | # | 事项 | 推荐默认 / 已确认结论 | 需要你决定 / 提供 |
 | --- | --- | --- | --- |
 | 1 | 真实 Centrifugo 部署与联调环境 | **已确认（2026-12-29）**：当前本地用 docker compose 调试 `centrifugo/centrifugo:v6`；未来生产部署在阿里云轻量应用主机（单机）；配置与 `KEPCUP_CONNECT_CENTRIFUGO_HTTP_API_URL` / `_HTTP_API_KEY` 仍走部署环境变量注入，不引入额外托管服务 | 已确认，无需再提供（轻量主机部署说明在步骤 8 补齐） |
-| 2 | 管理端独立签名密钥 | **尚未确认**，按推荐默认继续：新增 `KEPCUP_CONNECT_ADMIN_JWT_PRIVATE_KEY_PATH`（Ed25519 PKCS#8 PEM）与 `_KEY_ID`；生产 `ValidateForServe` 必填；密钥由部署环境注入（与 `JWT_PRIVATE_KEY_PATH` 同方式），不入库不入仓 | 生产部署时生成并注入（本地 dev 可自动临时密钥） |
+| 2 | 管理端独立签名密钥 | **已按推荐默认实现（2026-12-29 步骤 8）**：`KEPCUP_CONNECT_ADMIN_JWT_PRIVATE_KEY_PATH`（Ed25519 PKCS#8 PEM）与 `KEPCUP_CONNECT_ADMIN_JWT_KEY_ID`（默认 `kepcup-connect-admin-1`）；生产 `ValidateForServe` 必填；与用户私钥同路径 / 同 kid 在配置校验拒绝；本地 dev 可留空用进程内临时密钥（`admin login` CLI 仍需私钥路径） | 生产部署时生成并注入（与 `JWT_PRIVATE_KEY_PATH` 同方式），不入库不入仓 |
 | 3 | 文本审核服务 | **已确认（2026-12-29）**：不使用阿里云内容安全（不做 `aliyun` 适配器）；一期只用 `local` 关键词规则（覆盖文本正文与图片 / 文件 caption，图片 / 文件内容靠举报人工处置）；`moderation.Provider` 接口保持开放，未来按需接入自建审核服务 | 已确认；后续需要自建审核服务时另行立项 |
 | 4 | APNs 推送凭据 | **尚未确认**，按推荐默认继续：无凭据时 `PUSH_PROVIDER=none` 禁用降级（实时 + 拉取正常）；提供 `.p8` + Key ID + Team ID + bundle topic 后启用 `apns` | 是否有现成 APNs Auth Key 与 iOS bundle id；凭据注入方式 |
 | 5 | 官方账号语义 | **尚未确认**，按推荐默认继续：运维创建的独立官方身份，仅支持按用户列表（≤500 / 次）发 1:1 官方消息；不做群聊内官方账号、不做全员广播 | 是否需要官方群 / 频道 / 全员广播（需要则另行扩展模型） |
@@ -1116,9 +1169,488 @@ type PresignOptions struct {
 | 7 | 服务端附件存储 | **已确认（2026-12-29）**：使用阿里云 OSS 为正式实现（`ATTACHMENT_STORE=oss`，Go SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`），`local` 仅本地 dev / 自动化测试；Bucket 私有读写；对象 key `im/<yyyy>/<MM>/<attachmentId>`；上传仍经 connect 中转校验；附件二进制不入 PostgreSQL | 步骤 2 开始前提供 OSS 桶名、endpoint、region、前缀（可选）与具备该桶读写权限的 RAM AccessKey（部署环境注入，不发聊天） |
 | 8 | 附件下载鉴权方式 | **已确认（2026-12-29）**：下载直连 OSS——`GET /api/v1/im/attachments/{id}` 鉴权后返回短时效预签名 GET URL（TTL 默认 300s，可配），带 `response-content-disposition` / `response-content-type`；客户端直连 OSS 下载（支持 Range、校验 sha256），URL 过期重新换取；connect 不代理二进制流量 | 已确认，无需再提供 |
 | 9 | 每条消息附件数与单条限制 | **尚未确认**，按推荐默认继续：一期每条消息 1 个附件（图片或文件），多图连发多条；image/file 支持 caption ≤500 字符 | 是否需要单条多附件（如最多 9 张图片）；需要则改为 `attachmentIds[]` |
-| 10 | 客户端本地附件缓存与清理 | **尚未确认**，按推荐默认继续：默认 2 GiB / 设备，按最近访问 LRU 淘汰已下载附件（淘汰后可重新下载）；消息默认不自动删除，用户可手动清空会话本地记录；附件文件落 `<appData>/kepcup-chat/<userId>/attachments/<yyyy>/<MM>/`，SQLite 只存相对路径与元数据 | 缓存上限是否调整；是否需要消息本地保留期 / 自动清理 |
+| 10 | 客户端本地附件缓存与清理 | **已确认（2026-12-29 用户修正）**：默认 2 GiB / 设备容量上限，按最近访问 LRU 淘汰已下载附件（**容量上限淘汰，不是按时间清理**；淘汰后可重新下载）；消息默认不自动删除，用户可手动清空会话本地记录；附件文件落 `<appData>/kepcup-chat/<userId>/attachments/<yyyy>/<MM>/`，SQLite 只存相对路径与元数据。**30 天删原文件只在服务端执行**（阶段 A 保留期口径）；客户端不做任何按时间的自动清理，本地缓存由用户自行决定是否清除 | 缓存上限是否调整 |
 | 11 | 客户端本地库是否加密 | **已确认（2026-12-29）**：本地 SQLite 必须加密——采用 SQLCipher 4 / SQLite3 Multiple Ciphers 兼容实现（步骤 6 选定依赖）；每账号 32 字节随机库密钥由系统安全存储（桌面 `safeStorage` / iOS Keychain / Android Keystore）保管，不以明文落盘、不进日志；打开必带 `PRAGMA key`、WAL 加密、明文库不落盘；清除本地聊天记录时连密钥一起删除 | 已确认，无需再提供 |
 | 12 | 客户端本地缓存与退出登录策略 | **已确认（2026-12-29）**：账号目录按 `userId` 隔离；退出登录不清理本地聊天数据（重新登录同账号复用本地缓存），仅清内存态与令牌；设置提供手动「清除本地聊天记录」入口 | 已确认，无需再提供 |
 | 13 | OSS 桶与凭据 | OSS 桶名、endpoint、region、前缀（可选）与具备该桶读写权限的 RAM AccessKey 需由用户提供；只经部署环境注入（可写入 `home/connect-web-dev/connect.env` 或部署环境），不写入仓库与聊天 | 步骤 2 开始前提供 |
 
-已确认项（#1、#3、#7、#8、#11、#12）已写入 §11.3 / §11.5 / §11.8 / §11.11；未确认项（#2、#4、#5、#6、#9、#10）按推荐默认继续，不阻塞实施；需用户提供的 OSS 桶名 / endpoint / RAM 凭据（#13）在步骤 2 开始前补齐，不阻塞步骤 1 实施。
+已确认 / 已落地项（#1、#2、#3、#7、#8、#11、#12）已写入 §11.3 / §11.5 / §11.8 / §11.11 或由阶段 2 步骤 8 落地（#2 管理端独立签名密钥）；未确认项（#4、#5、#6、#9、#10）按推荐默认继续，不阻塞实施；OSS 桶名 / endpoint / RAM 凭据（#13）仍需用户提供后做真实 OSS 联调（只经部署环境注入，不入仓库与聊天）。
+
+### 11.14 阶段 D：左栏混排与分组标记（2026-12-29，宿主仓）
+
+**范围**：把 Connect 真人会话（1v1 / 群聊 / 官方）与本地 Bot 对话按左栏分组混排，加类型标记与右键移动到分组，并写入「30 天清理仅服务端」口径；不涉及服务端媒体管线（阶段 A）与桌面媒体渲染（阶段 B）。
+
+**数据模型（main 0100，SQLite 100 / PG 12）**
+
+- 新表 `connect_conversation_sidebar`：`connect_conversation_id` 主键（对应 `chat-store` 的 `conversation_id`）、`section_id` FK→`sidebar_sections(id)` `ON DELETE SET DEFAULT`（删分组回落「未指定」）、`item_kind`（`human` / `bot` / `official`）、`title` / `last_preview` / `unread_count` / `last_active_at` 最小展示元数据、`created_at` / `updated_at`；索引 `(section_id)`。
+- **不触碰** `conversation_sidebar.conversation_id -> conversations(id)` 外键，也不把 Connect 会话投影进 `conversations`；Connect 聊天数据仍只存在 `chat-store` 加密 SQLite。
+- 迁移 spec `migrations-src/core/main/0100_connect_conversation_sidebar.ts` 生成 SQLite 与团队端 PG 迁移（`0012_connect_conversation_sidebar.sql`）；同步 `packages/core/schema/model.ts` 与 `docs/dev/03-data-model.md`。
+- PG 侧补 `sidebar_sections` 的 `unassigned` 内置种子行（PG 基线 `0001_init.sql` 由模型生成不带 INSERT，0100 spec 里加一条 postgres-only 幂等 `INSERT ... ON CONFLICT DO NOTHING` 进 `0012`），否则 PG 模式下新表默认值与 `assignConnect(null)` 会撞外键。
+
+**RPC 与投影**
+
+- `sidebar.get` / 每次 `sidebar.*` 写入返回的 `SidebarLayout` 增加 `connectItems: SidebarConnectItem[]`（`conversationId` / `sectionId` / `itemKind` / `title` / `lastPreview` / `unreadCount` / `lastActiveAt`；缺省 `[]` 兼容旧载荷）。
+- `sidebar.connect.sync { items }`：渲染层从本地聊天库读出会话后上报类型标记与最小元数据；upsert 已有行时**保留 `section_id`**，新会话默认「未指定」。任务里的读取接口若取不到标题 / 摘要则字段为 `null` / `0`（界面回落本地实时数据或会话 id 前 8 位）。
+- `sidebar.connect.assign { conversationId, sectionId | null }`：移动 Connect 会话到分组（`null` = 未指定），目标分组折叠时自动展开，目标不存在拒绝；与本地会话 `sidebar.assign` 同语义。
+
+**桌面左栏**
+
+- 入口位置：**唯一入口仍是 设置 → 个人资料 的 KepCup Connect 条目**（桌面端点 + `platform.connectAccount` 可用即显示，不再限开发环境），左栏不设 Connect 入口项（`connect-im-nav` 已移除）；左栏只混排 Connect 会话条目。
+- `features/sidebar/sidebar-connect.ts`（纯逻辑）：`buildConnectSidebarViews` 从 `chat-store` 会话 + 映射表构造视图；`layoutMixedSidebarSections` 将 Connect 会话按映射表 `sectionId` 归入同一批分组，与本地对话按「置顶优先、其次最后活跃时间倒序」混排（同时刻本地在前）；`connectSidebarSyncItems` 生成同步载荷。
+- 类型标记：`itemKind` 在展开态渲染为名字左侧的小图标（真人 `User` / 数字员工 `Bot` / 官方 `BadgeCheck`，无底色 / 阴影），图标模式为头像左下角角标；`data-testid="connect-kind-badge"`、`data-connect-kind` 供测试。
+- 类型标记范围：只有 Connect 条目带显式 `itemKind`（`human` / `bot` / `official`；`bot` 目前为前向预留，取决于服务端是否提供 Bot 会话）；本地对话行不落库标记，只按会话类型在渲染层归类，并在条目根节点加低成本的 `data-item-kind` 属性（`bot`：Bot 对话，含 `direct` / `bot_direct` / `card` / `remote_delegation`；`user`：团队成员 `dm`；`group`：项目组 `project`），供后续按类型处理与测试定位。
+- 右键 Connect 会话：「移动到」复用本地会话的同一子菜单（列出全部分组、当前组打勾、就地新建分组），写 `sidebar.connect.assign`；点击条目经 `shell.openConnectIm(conversationId)` 打开聊天页并一次性消费目标选中会话。菜单登记 Esc 层（与本地会话 / 分组菜单同一套关闭逻辑）、打开时焦点进首项，方向键 / Home / End 与分组菜单共用 `sidebar-menu.ts` 的焦点逻辑。
+- `sidebar.connect.sync` 载荷在渲染层做 300ms 防抖合并（只发窗口内最新一份，相同载荷不重置计时；离开就绪态 / 卸载时取消待发，回到就绪态后由同一 `$effect` 按最新状态重新调度）。超过 500 条会话时只上报最近活跃的 500 条：较早会话暂不新建映射行（界面仍按「未指定」分组展示，进入前 500 或手动 `sidebar.connect.assign` 后落库）；标题 / 摘要在 UTF-16 长度口径内截断（≤500），避免单条超限被 zod 整批拒绝。`sidebar.connect.assign` 的 `conversationId` 与 sync 同口径限长 128。
+- Connect 状态 `restart()` 用代次代号（generation token）串行化：并发 restart / 晚到的旧 init / 旧 sync / 旧 flushOutbox / 旧 loadCurrentMessages / 旧 markSelectedRead / 旧 flushPendingActions 在 await 之后发现代次过期即退出；restart 清理期间并发调用的 `init()` 等待清理完成、由该 restart 统一重新 `init`（不抢先 open，也不会被重置回 idle）；旧代次 `chat.open` 尚未落地时 restart 先等它完成再 `logout`，避免 open 晚到重新打开旧库；离开 Connect 页（`shell.showChats()`）清掉一次性待打开目标。
+- Connect 状态改为应用级常驻（离开聊天页不再 `dispose`），登录 / 退出后 `restart()` 重建；左栏通过 `sidebar.connect.sync` 同步展示元数据（同签名去重、写入串行）。
+
+**保留期与本地缓存口径（用户修正，必须遵守）**
+
+- **30 天删除原始图片 / 视频文件只在服务端执行**（阶段 A 的清理任务），服务端保留文字消息与占位缩略图，用户查看已过期图片仍能看到大致轮廓。
+- 客户端**不做任何按时间的自动清理**（不按保留期删除本地消息或附件），本地缓存与附件由用户自行决定是否清除（「清除本地聊天记录」等手动入口保留）。客户端仅保留既有 **2 GiB 容量 LRU**：这是容量上限淘汰（把原图与缩略图 / 预览图变体合并统计，超出上限时按最近访问淘汰可重新下载的 ready 文件），**不是按时间清理**。阶段 A 的服务端实现只需保证「删原图后仍能返回占位符 / 预览并带已过期标记」，不需要客户端配合清理。
+
+**验证与遗留**
+
+- 宿主侧：`connect-sidebar.test.ts`（迁移表结构 / FK / CHECK、sync 保留归属、assign 展开与回落、删分组回落未指定、不动 `conversations` 与 `conversation_sidebar`）、`sidebar-rpc.test.ts`（两个新 RPC 绑定与落库）、`sidebar-contracts.test.ts`（契约与缺省兼容、assign/sync 限长）、`sidebar-connect.svelte.test.ts`（视图 / 混排 / 归一 / sync 截断与 500 条上限 / 防抖调度 / 本地行 itemKind）、`sidebar-menu.test.ts`（Esc 层与菜单焦点导航）、`sidebar-sections-store.svelte.test.ts`（乐观写入、串行、去重、失败重试、sync 与 assign 交错）、`connect-im.svelte.test.ts`（restart / init 并发代次）、`connect-sidebar-wiring.test.ts`（左栏混排 / 标记 / 右键 / 会话常驻接线）；`apps/team-server` 侧 `postgres-adapter/test/connect-sidebar-migration.test.ts` 在真实 PostgreSQL 应用迁移 `0012` 并验证 `sidebar_sections.unassigned` 种子行与 `connect_conversation_sidebar` 默认外键（`section_id` 缺省落 `unassigned`、未知分组被拒）。
+- 遗留：Connect 会话的「置顶」列未建，混排排序只按本地置顶与活跃时间；Connect 会话的未读角标不联动左侧通知/全局搜索（后续阶段按需扩展）；移动端左栏混排未做（Capacitor 加密 SQLite 原生插件未补）；左栏 Connect 混排的开发环境开关已在 §11.24 移除（桌面端点始终显示）。
+
+### 11.15 阶段 B：桌面媒体渲染与输入工具栏（2026-12-29，宿主仓）
+
+**范围**：在阶段 A 服务端媒体管线与阶段 D 左栏混排基础上，补齐客户端媒体缓存与渲染（图片缩略图 / 预览 / 原图、视频封面与播放、语音时长与播放、语音转写展示）以及输入工具栏（表情、语音输入、发语音）；截图原生小应用按阶段 E 后置，本轮不做。
+
+**本地仓储（`packages/chat-store`，schema v2）**
+
+- 迁移 `version: 2`：`messages.duration_ms`；`attachments` 新增 `media_type`、`variant_status`、`original_expires_at`、`original_deleted_at`、`thumb_*` / `preview_*` 元数据；`outbox.payload_json`；新表 `attachment_variants(attachment_id, variant ∈ thumb|preview, mime/size/width/height/sha256, local_status, local_rel_path, downloaded_bytes, last_access_at, local_error, created_at)`，`ON DELETE CASCADE`。旧 v1 库升级前沿用加密备份；旧消息 / 旧附件缺省字段按 null / `none` 读取。
+- `KNOWN_MESSAGE_TYPES` 增 `video`、`voice`；`sendAttachmentMessage` 支持 `image|video|voice|file`，voice 校验 `durationMs` 1–60000ms 并写 `payload_json` / `duration_ms` / outbox `payload_json`；flush 时 voice 以 `messageType=voice` + `payload:{durationMs}` 发送，视频带匹配 `mediaType` 附件。
+- 变体下载：`downloadAttachment(api, id, {variant})` 按 `attachmentId:variant` 单飞，并在换取签名确定实际变体后按 `attachmentId:resolvedVariant` 加锁串行落盘（不同请求变体降级到同一变体时不并发写同一 `.part`）；缩略图 / 预览图落 `attachments/<yyyy>/<MM>/<variant>/<id>.<ext>`（原图路径不变）；服务端返回降级变体（`state=placeholder` / `degraded` / `variant` 与请求不同）时按实际返回变体落盘，不伪造原图缓存；响应中的 `originalExpiresAt` / `originalDeletedAt` / 变体元数据回写本地缓存。`readLocalAttachment` / `getLocalAttachmentPath` 支持 `variant`；新增 `getAttachmentUrl` 换取短时效播放 URL（不下载字节、URL 不落库不进日志）；`getAttachmentUrl` 的 IPC 出口只下发 `kepcup-chat://attachment/<id>?variant=<resolvedVariant>` 协议 URL（含 `variants` 内层 URL 也替换为协议 URL），预签名远程 URL 仅在主进程内部使用。
+- **不按时间清理，只有容量上限 LRU**：按用户口径 30 天原文件清理只在服务端；客户端不新增任何按时间自动删除本地缓存（原图 / 缩略图 / 预览图）的逻辑，仅保留既有 2 GiB 容量 LRU（原图 + 缩略图 / 预览图变体合并统计与淘汰，原图或任一衍生变体落盘后都立即按上限淘汰；容量上限淘汰不是时间清理）与用户手动「清除本地聊天记录」。`rebuildCache({clearServerCache:true})` 删除待清理附件时同步删除原图与变体磁盘文件，不留孤儿 `.webp`。
+- **本地缓存命中**：`downloadAttachment` 命中缓存时按服务端降级规则判断（`original`：原图 → 原图已删时 `thumb→preview`；`thumb` / `preview`：服务端元数据存在该变体时只认该变体，缺失时原图未删只回退 `original`、原图已删回退另一衍生变体），命中非请求变体返回 `resolvedVariant=实际变体`、`degraded=true`、`state` 按 `originalDeletedAt`。换取签名阶段除 404 / 403（按不可用处理、不改本地已有缓存）外的失败与下载阶段一致按请求变体标记 `failed`。
+- **签名换取失败不动本地状态**：`getAttachmentUrl` 遇上游 403/404 只抛 `CHAT_ATTACHMENT_UNAVAILABLE`，不把 `local_status` / 变体状态改成 `failed`，本地已缓存文件仍可离线读取并计入容量。
+- IPC：`platform:chat:sendAttachment` 支持 `video|voice|file` 与 `durationMs`；`downloadAttachment` / `getAttachmentLocalPath` / `readAttachment` 支持 `variant`；新增 `platform:chat:getAttachmentUrl`；preload / shim / `platform-chat.ts` 同步。
+
+**桌面渲染与输入工具栏（`apps/desktop`）**
+
+- 消息类型：`ConnectMessageItem` 识别 `video` / `voice`；`ConnectAttachment` 新增视频分支与图片变体分支；新增 `ConnectVoiceMessage`（时长、播放/暂停、转写文本 `message.body`、错误提示）。
+- 图片：变体可用时先加载 `thumb` 作模糊占位，再加载 `preview` 默认展示；点击打开灯箱（打开后焦点移到对话框，Esc / 背板关闭），可按需「查看原图」（经 `getAttachmentUrl` 得到 `kepcup-chat:` 协议 URL，主进程代理取流）；`originalDeletedAt` 非空或 `state=placeholder` 时显示「原图已过期」提示并继续展示缩略图 / 预览图，不报错；仅缩略图成功而预览图失败时在缩略图下方显示错误条与重试。旧服务端 / 无变体元数据时回落原有原图本地缓存流程。
+- 视频：挂载即自动换取 `original` 短时效签名 URL（不要求先点击占位按钮），拿到后直接展示 ArtPlayer 播放器（`ArtVideoPlayer`，默认暂停态、点击即播放，不自动起播）；解析结果经 `resolvePlaybackKind` 判定——`state=placeholder` / 非原图 / 空 URL 一律显示「原视频已过期」态（保留缩略图 + 过期提示，不再误判成可播放后一直失败）；解析失败或播放失败显示错误卡与重试；播放器控制项保留播放/暂停、进度、时间、音量与直达倍速按钮（默认 1x 档按钮只显示速表图标（内联 SVG，currentColor 跟随控制条前景色）、不显示 1x 文字，非 1x 显示当前倍速文字，按钮宽度固定避免切换抖动，aria-label / title 始终包含当前倍速；菜单条目始终是文字倍速，1x 仍显示为 1x；支持键盘聚焦并用 Enter / Space 开合，点击直接弹出常用档位 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2 列表并高亮当前档位，打开时聚焦当前档位、方向键 / Home / End 移动、Enter / Space 选中，点选即生效并关闭；选中档位、Esc、指针移出播放器或再次点击按钮关闭时焦点回到按钮，点外部、Tab 或销毁关闭时不抢焦点（Tab 不拦截默认导航，待浏览器完成焦点移动后再收起菜单），Esc 只关弹层不退出窗口全屏，菜单文案随应用语言（中 / 英）切换；不启用 ArtPlayer 自带设置面板与倍速二级菜单，默认 1x），全屏只保留 ArtPlayer 窗口全屏（`fullscreenWeb`，fixed 铺满窗口，接入全局 Esc 层级且优先级高于媒体灯箱；窗口全屏按钮两态图标为自定义内联 SVG，`currentColor` 跟随控制条前景色：进入态为向外展开的对角箭头（渲染 15.3px），退出态为向内收缩的四角箭头（按内容占比较正为 18.1px），两态视觉尺寸一致、切换不跳动），移除画中画与浏览器原生全屏（并关闭双击触发原生全屏），右上角不再叠加放大 / 全屏悬浮按钮。
+- 语音：显示时长（`duration_ms` / `payloadJson.durationMs`）与播放控件；本地已有原文件时读成 `blob:` URL 播放（不使用 `data:`），否则经协议 URL 播放并经 `resolvePlaybackKind` 判定过期 / 不可用；停止 / 切换 / 销毁时 `revokeObjectURL`；有转写正文时展示转写文本。
+- 输入工具栏：新增表情面板（基础 emoji，经 Composer 导出方法 `insertText` 按光标 / 选区插入）、语音输入（`sensors` → `voice-recorder` 录音 → `core.call('media.transcribeSpeech')` → 插入输入框光标处）、发语音（录音 → `sendVoice` 上传 WAV 附件 + `durationMs`，60 秒自动停止、10MiB 上限、过短丢弃；取消录音释放麦克风）；超限 / 缺 ASR 配置 / 权限被拒均有中文 / 英文 toast。视频上限 100MiB 在发送前校验；文件类型与服务端默认白名单对齐（图片 `png/jpg/jpeg/webp/gif`、视频 `mp4/m4v/mov/webm` 及服务端允许的文件扩展名），不在范围提前提示「不支持的文件类型」。
+- **主进程媒体代理（`kepcup-chat:`）**：`registerAppsUiScheme` 注册特权协议 `kepcup-chat`（`standard + secure + stream + supportFetchAPI`，`corsEnabled: false`）；默认 session 的协议处理器（`apps/desktop/src/main/chat-media*.ts`）只接受 GET，解析 `kepcup-chat://attachment/<id>?variant=...`（附件 id 只接受 `[A-Za-z0-9_-]{1,128}`）后经 `ChatIpcHost.resolveAttachmentMedia` 做与其它入口一致的账号 / 库校验并换取预签名地址，再用 `net.fetch` 转发并原样回传 `200/206/416`、`content-range`、`content-length`、`content-type`、`accept-ranges`（416 无响应体：取消上游流并去掉 `content-length`）；上游 403（签名过期）重新换取一次并保留 `Range` 重试；响应体流式返回，不落盘、不写日志、不保存 URL；错误映射（404 文件不可用、403 账号不匹配、400 参数非法、502 上游失败）。渲染层 CSP 只在 `img-src` / `media-src` 增加 `kepcup-chat:`，不向 `media-src` 放开远程来源。
+- **30 天口径**：客户端只展示服务端返回的保留期 / 已清理状态与缩略图、预览图，不实现任何客户端按时间的清理；本地缓存只受 2 GiB 容量 LRU（容量上限，非时间清理）与用户手动清除约束。
+
+**验证**
+
+- `packages/chat-store`：新增 `media.test.ts`（v1→v2 迁移与旧行兼容、video/voice 元数据与撤回、voice/video 发送与 outbox payload、变体分目录下载与缓存单飞、原图过期降级落盘、`getAttachmentUrl` 元数据回写与 URL 不落盘、404 仅标记失败变体、重新打开不清理本地缓存，以及复审修复：换取 403 不改本地状态、变体并入 LRU 与容量统计、rebuildCache 清理变体文件、本地降级命中、并发降级到同一变体串行落盘）与 `media-url.test.ts`；`ipc.test.ts` 断言 `getAttachmentUrl` 只返回 `kepcup-chat:` 协议 URL 且 `resolveAttachmentMedia` 不注册到 IPC；chat-store 全量 6 文件 59 例通过（含本地降级命中矩阵）；`pnpm --filter @kepcup/chat-store typecheck/build` 通过。
+- 桌面：`connect-im-media.test.ts`（白名单文件分类、100MiB / 10MiB / 60s 上限、`resolvePlaybackKind` 过期判定、语音时长解析与格式、光标插入、base64 解码）；`connect-im-format` 覆盖 video/voice 摘要；`connect-im-ui` 静态守卫补新组件 / 测试点 / 文案 key / CSP `kepcup-chat:`；`platform-chat` 补 `getAttachmentUrl`；`apps/desktop/src/main/chat-media-policy.test.ts` 覆盖协议 URL 解析 / Range 透传 / 200·206·416 / 上游 403 重换 / 404·403·400 错误映射 / 空 URL；`chat-media.test.ts` 覆盖特权注册与 `net.fetch` 转发；`pnpm --filter @kepcup/desktop run typecheck`（含 svelte-check）0 错 0 警告。
+
+**遗留 / 风险**
+
+- 截图原生小应用（阶段 E）按规划后置，本轮无半成品入口；
+- 视频 / 语音播放与灯箱原图经主进程 `kepcup-chat:` 代理取流（服务端预签名 TTL 仍为 300s，由主进程在 403 时重换一次；仍失败时 UI 显示过期 / 失败并可重试）；渲染层不再直连预签名 URL；
+- 本地缓存容量 LRU 已把原图与缩略图 / 预览图变体合并统计与淘汰（任一类别落盘后触发，不新增按时间自动清理）；
+- `kepcup-chat:` 协议处理器挂在默认 session，未按请求方 frame 区分：当前靠 `corsEnabled: false` + 渲染层 CSP（`connect-src` 不放行 `kepcup-chat:`）兜底，后续若有其它预览 origin 放开 CSP 需重新评估；
+- 真实 OSS 图片变体（OSS 处理）与视频首帧封面的端到端联调依赖真实 OSS 桶凭据（阶段 A 遗留同项）。
+
+### 11.16 阶段 C：服务端用户搜索 / 公开名片与群管理对齐（2026-12-29，apps/connect + 宿主契约）
+
+**范围**：为真人 1v1 开聊提供用户搜索与公开名片能力，并把群管理接口 / 契约说明与既有实现对齐；不改消息与附件管线。
+
+**提交**：`apps/connect` 私有仓 `693e3a8`（`internal/im/users.go`、`db/queries/im_users.sql`、`internal/httpapi/im_handlers.go`、`router.go`、`config.go`、`api/openapi.yaml` 等）；宿主仓 `de3a6e3c`（`packages/shared/src/connect/openapi.yaml` + `generated/openapi.ts`）。
+
+**用户搜索与名片**
+
+- `GET /api/v1/im/users/search?q=&limit=&cursor=`（`searchImUsers`，Bearer）：`q` trim 后 2–32 个 Unicode 码点；`limit` 1–50（默认 20）；键集分页（`(lower(display_name), id)` 不透明游标）。
+- 匹配规则：昵称不区分大小写子串；手机号支持 `+` 开头 E.164 精确匹配，或纯数字（允许空格 / 连字符 / 括号 / 点分隔）且数字 ≥ 4 位时按后缀匹配；只返回 active 用户、排除请求者本人；结果仅含公开字段 `{userId, displayName, avatarUrl, phoneMasked?}`（手机号脱敏）。
+- 限流：每用户每分钟 `KEPCUP_CONNECT_IM_SEARCH_RATE_PER_MINUTE`（默认 30）次，超限 429 `IM_RATE_LIMITED`。
+- `GET /api/v1/im/users/{userId}`（`getImUserProfile`）：精确 userId 公开名片，不存在 / 非 active / 已删除返回 404 `USER_NOT_FOUND`。
+- 联系人口径：**搜索即可开聊，不建好友关系模型**（2026-12-30 起新增好友请求模型，见 §11.23）；1v1 仍用 `POST /api/v1/im/conversations {type:direct, targetUserId}` 的 `direct_key` 幂等创建。
+
+**群管理契约对齐（服务端已具备能力）**
+
+- 建群 / 成员 / 角色 / 退群端点保持不变：`POST/PATCH/DELETE /im/conversations/{id}`、`POST /members`、`DELETE /members/{userId}`、`PUT /members/{userId}/role`；成员列表随会话详情 `members[]` 返回（含 `displayName` / `avatarUrl` / `role`），无独立成员列表端点。
+- 权限语义：owner / admin 可改群名 / 头像 / 公告、邀请、移除成员（owner 不能移除自己需先转让，admin 只能移除普通成员）；仅 owner 可任命 / 撤销管理员、转让群主（原 owner 同事务降为 member）；owner 退群自动转给最早加入的 active 成员，无其他成员则会话 `dissolved`；1v1 不可退群。
+- 群头像本期仅 `PATCH` 的 `avatarUrl` 字符串（≤1024）；独立群头像上传端点后续在 §11.18 补充（`POST /api/v1/im/conversations/{conversationId}/avatar`）。
+
+**验证**：`apps/connect` 随提交新增 `im_users_integration_test.go`（搜索匹配 / 掩码 / 排除本人 / 游标分页 / 限流 / 名片 404 等）；宿主 `packages/shared` 的 `check:openapi` / `check:generated` 通过。
+
+### 11.17 阶段 C 桌面端：用户搜索开聊与群管理 UI（2026-12-29，宿主仓）
+
+**范围**：把阶段 C 服务端的用户搜索 / 名片接入桌面端，新建单聊与建群改为搜索选人，并补齐群聊管理面板；不动左栏混排与媒体渲染。
+
+**数据通道**
+
+- `packages/shared/src/connect/client.ts`：`ConnectClient` 新增 `searchImUsers(query)`、`getImUserProfile(userId)`，为普通类方法，统一走 `request()`；`request()` 内把 `fetchImpl` 取出以普通函数调用（`3653df85` 修复浏览器 `Illegal invocation`）。
+- `packages/chat-store`：`ConnectImClientLike` / `ChatApi` 新增 `searchImUsers`、`getImUserProfile`、`updateConversation`、`leaveConversation`、`addConversationMembers`、`removeConversationMember`、`updateConversationMemberRole`（均带 401 重试包装）；`ChatStore.markConversationLeft` 在本人退群 / 被移出时本地标记成员与会话为 `left` 并从列表隐藏。
+- `ChatIpcHost` 新增 IPC：`platform:chat:searchImUsers`、`getImUserProfile`、`updateConversation`、`addConversationMembers`、`removeConversationMember`、`updateConversationMemberRole`、`leaveConversation`；变更成功后刷新会话详情（失败时回落本地快照），本人被移出 / 退群直接标记本地 `left` 不再拉详情、返回的 `members` 只保留 `active` 成员；`searchImUsers` 在 IPC 边界校验 `q` trim 后 2–32 个 Unicode 码点、`limit` 1–50；preload / `shim.d.ts` / `platform-chat.ts` 同步。
+- `platform-chat.ts`：阶段 2 已有方法为必需能力；阶段 C 新增 7 个方法按可选能力探测（旧 preload / 主进程未重启时缺方法只隐藏 / 禁用相关入口，不再把整个 Connect IM 判不可用），`ConnectImState` 暴露 `searchUsersAvailable` / `userProfileAvailable` / `groupManagementAvailable`。
+
+**渲染层（`apps/desktop/src/renderer/src/lib/features/connect-im/`）**
+
+- `connect-im-users.ts`：搜索词 trim / 码点长度校验（2–32）、手动 UUID 解析与合并去重、多选切换 / 移除、`preventSearchSubmitOnEnter`（搜索框 Enter 不提交外层表单），以及 `groupPermissions` 群管理权限矩阵（owner / admin / member / 非群聊 / 非 active 成员）与 `memberActionsFor`（成员行按钮可见性）。
+- `connect-im-user-search.svelte.ts`：`UserSearchController` 状态机（idle / too-short / too-long / searching / results / empty / error），输入 300ms 防抖、新查询立即清空上一轮结果、代次号丢弃过期响应、`retry`、`loadMore` 去重追加、`dispose` 释放定时器与迟到结果；`UserProfileLookup`（手动 UUID 的公开名片预览，400ms 防抖、代次丢弃过期响应）。
+- `ConnectUserSearch.svelte`：可复用用户搜索选择器（单选 / 多选），展示昵称、头像占位、脱敏手机号与已选标记，支持错误重试、加载更多、排除已在群成员；输入框 Enter 拦截默认提交。
+- `connect-im-new-form.svelte.ts` + `ConnectImView.svelte`：`NewConversationForm` 控制器承载新建单聊 / 建群表单——单聊搜索选人与手动 UUID 互斥清空（输入 / 展开手动输入清已选，选人清手动输入），手动 UUID 防抖预览公开名片；群聊多选 + 已选标签 + 手动 UUID 兜底（`memberUserIds` 去重合并）；搜索能力不可用时隐藏搜索、直接展示手动输入并提示重启。
+- `connect-im-group-panel.svelte.ts` + `ConnectGroupPanel.svelte` + `ConnectChatWindow.svelte`：群聊头部「群聊管理」按钮（仅 active 群聊且 `groupManagementAvailable`），打开时主动 `refreshConversationDetail` 一次；`GroupPanelController` 承载草稿、邀请选人、确认条与串行动作——同一会话的远端更新只回填未修改（非 dirty）草稿，保存发 patch；切换会话 / 面板销毁使在途动作失效不再弹 toast；面板为 `role="dialog"`，挂载聚焦、关闭后焦点回归、Esc 先取消确认条再关闭；群聊解散 / 能力缺失自动关闭面板。编辑群名（1–64 码点）/ 群公告（≤500 码点，owner / admin）、成员列表与角色徽标、设为 / 取消管理员、转让群主、移除成员、搜索邀请成员（排除已在群内）、确认条、退出群聊。
+- `connect-im.svelte.ts`：`searchUsers` / `getUserProfile` / `updateGroupInfo` / `addGroupMembers`（去重校验）/ `removeGroupMember`（移除自己走退群）/ `setMemberRole` / `transferGroupOwner` / `leaveGroup`，错误码映射本地化提示（限流 / 额度用尽 `IM_QUOTA_EXCEEDED` / 附件额度 `ATTACHMENT_QUOTA_EXCEEDED` / 群聊禁用 `IM_GROUP_DISABLED` / 未找到 / 非管理员 / 非群主 / 群满等）；变更后重载本地会话与当前消息并触发同步。
+- 成员水合：群成员 / 单聊对端名片只在 `getConversation` 返回（会话列表与增量事件不含 `members`）——`loadLocal` 对 active 会话缺成员时补拉一次（失败不标记、后续重试）；预览每次只取 1 条；系统消息按会话水位扫描：首次加载（或 `resynced` 后）看最近 20 条窗口，之后 `lastSeq` 变化时用 `afterSeq` 从 `#lastScannedSeq` 分页扫完水位之后的全部增量（单页 100 条、单次最多 10 页；超过上限时提交已扫到的部分水位，下次 `loadLocal` 从该水位续扫，不跳过未扫段），新增超过 20 条也不会漏掉系统消息；扫描到未处理过的系统消息（不再只看最后一条）时失效重拉，刷新成功后才提交系统消息水位（失败下次继续重试）；非活跃会话出现新系统消息时不推进扫描水位，恢复 active 后即使没有新消息也会补拉详情；`selectConversation`（群聊且能力可用）与打开群管理面板时主动 `refreshConversationDetail`；`loadLocal` 用详情代次防止旧快照覆盖期间 `refreshConversationDetail` 拉到的新成员 / 新群信息，已删除会话的簿记随之清理；`resynced` 后清空已尝试记录。`loadCurrentMessages` / `markSelectedRead` / `flushPendingActions` 同样做代次校验，旧账号响应不写回新代次状态。
+- 文案：`zh-CN.ts` / `en-US.ts` 补齐用户搜索、选择器状态、名片预览、群管理、角色、确认提示与错误码文案等 key（`connect-im.svelte.ts` 不再硬编码中文错误）。
+
+**验证**
+
+- `packages/shared/test/unit/connect-contract.test.ts`：用户搜索查询参数 / 加密路径段与 Bearer 鉴权。
+- `packages/chat-store/test/ipc.test.ts` + `fake-api.ts`：搜索 / 名片及 `q` 2–32 / `limit` 1–50 边界、修改群信息、邀请（空数组拒绝）、角色调整（非法角色拒绝）、移除成员、移除自己（`markConversationLeft` 后会话 / 成员置 `left`、返回成员只含 active）、退群后本地隐藏。
+- 桌面：`connect-im-users.test.ts`（词长 / UUID 合并 / 多选 / 权限矩阵 / 按钮可见性 / 搜索框 Enter 拦截）、`connect-im-user-search.svelte.test.ts`（防抖 / 新查询清空旧结果 / 过期响应 / 错误重试 / 分页去重 / dispose + `UserProfileLookup`）、`connect-im-new-form.svelte.test.ts`（模式切换重置 / 选人与手动 UUID 互斥 / 成员合并）、`connect-im-group-panel.svelte.test.ts`（草稿随远端同步与 dirty 保留 / 保存群信息 / 邀请 / 角色 / 移除·转让·退群确认 / busy 串行 / 切换与销毁后在途动作失效）、`connect-im.svelte.test.ts`（搜索与名片、群信息校验与错误码映射、邀请去重、移除自己走退群、角色 / 转让 / 退群、群成员水合与系统消息失效重拉 / 重试 / 超过 20 条增量与分页扫描 / 非活跃会话恢复 active 补拉、可选能力探测、restart / init 串行与旧 open 等待、跨代次响应丢弃）、`connect-im-escape.svelte.test.ts`（灯箱与群管理面板 Esc 行为）、`platform-chat.test.ts`（基础必需 + 阶段 C 可选能力）、`connect-im-ui.test.ts`（静态接线、testid 不重复与双语文案 key 守卫）。
+- `pnpm --filter @kepcup/shared typecheck`、`@kepcup/chat-store typecheck/build`、`@kepcup/desktop typecheck`（含 svelte-check 0 错 0 警告）、eslint、prettier 通过。
+
+**复审修复（同日）**
+
+- P1：群成员数据自动水合——见上文「成员水合」；本地无 members 的群会话在加载 / 选中 / 打开群管理面板后能拿到成员列表，普通成员可退出群聊。
+- P2：搜索框 Enter 拦截默认提交（`preventSearchSubmitOnEnter`），不再误提交建群 / 建单聊。
+- P3：搜索中清空旧结果；单聊手动 UUID 与搜索选人互斥；群面板可访问性（`role="dialog"` / 焦点管理 / Esc / 关闭提醒）与生命周期（解散自动关闭、在途动作不弹过期 toast）；草稿非 dirty 时随远端同步；全部错误文案走 i18n 并补 `IM_QUOTA_EXCEEDED` 等额度 / 禁用错误码；手动 UUID 接入 `getUserProfile` 名片预览；IPC 边界校验搜索参数、移除自己返回 active 成员并补测试；`platform-chat` 阶段 C 方法改为可选能力探测；`connect-im-group-members` 与 `connect-im-group-manual-members` testid 去重；补齐上述行为测试。
+
+**二轮复审 P3 清理（同日）**
+
+- 系统消息水位：`#lastSystemPreview` 只在 `refreshConversation` 成功后提交，失败时下次 `loadLocal` 继续重试；判断窗口扩到最近 20 条并回溯找最新系统消息，系统消息之后紧跟普通消息也能识别；仅在会话 `lastSeq` 变化（`#lastScannedSeq`）时扫窗口，未变化时只取 1 条预览，避免每次 `loadLocal` 对全部会话放大 IPC。
+- 并发保护：`#detailRevision` 按会话递增，`loadLocal` 提交前比对代次，不用加载初期的旧快照覆盖 `refreshConversationDetail` 刚拉到的新成员 / 新群信息；已不在会话列表中的会话清理 `#detailAttempted` / `#lastSystemPreview` / `#detailRevision` / `#lastScannedSeq`。
+- `UserProfileLookup.reset()` 真正清空状态（取消防抖、递增代次丢弃在途响应、回到 idle 并清空名片 / 错误）。
+- 旧 preload 降级提示：`groupManagementAvailable === false` 时群聊头部显示重启应用提示；群管理面板邀请区在 `searchUsersAvailable === false`（有邀请权限时）显示同样提示。
+- Esc 仲裁：图片灯箱与群管理面板的 Esc 层收口到 `connect-im-escape.ts`（`registerConnectLightboxEscape` / `registerConnectGroupPanelEscape`，优先级分别为 `ESCAPE_PRIORITY.lightbox` / `overlay`，群管理面板有确认条时先取消确认条）；灯箱背板设 `aria-hidden="true"`（不与关闭按钮共用「关闭预览」可访问名）。行为由 `connect-im-escape.svelte.test.ts` 用真实 `EscapeLayerStack` 覆盖：两层同开时一次 Esc 只关灯箱、确认条优先、关闭后注销层级。
+
+**遗留 / 风险**
+
+- 群头像暂只能经 `updateGroupInfo` 的 `avatarUrl` 写入 URL，面板未提供头像上传；
+- 用户搜索结果未渲染远端 `avatarUrl`（渲染层 CSP `img-src` 未放开远端域名，当前统一用昵称首字占位）；
+- 真实多账号端到端联调与截图原生小应用（阶段 E）仍待后续轮次。
+
+### 11.18 群头像上传端点（2026-12-29，apps/connect + 宿主契约）
+
+**范围**：为群会话提供头像图片上传 / 更换与公开读取端点，并接入既有 `im_conversations.avatar_url`、群信息更新事件与 `jobs purges` 清理；不改用户头像与 IM 附件协议。
+
+**端点**
+
+- `POST /api/v1/im/conversations/{conversationId}/avatar`（`uploadConversationAvatar`，Bearer）：`multipart/form-data` 字段 `file`；仅群聊（direct / official 返回 400 `INVALID_REQUEST`）且 owner / admin（普通成员 403 `NOT_GROUP_ADMIN`，非成员 403 `NOT_CONVERSATION_MEMBER`，不存在 404 `CONVERSATION_NOT_FOUND`，已解散 409 `CONVERSATION_DISSOLVED`，禁言 / 封禁 403 `IM_MUTED` / `IM_BANNED`）；按内容嗅探仅接受 PNG / JPEG（与用户头像一致），声明为图片时须与嗅探一致，宽高 ≤2048，单文件上限复用 `KEPCUP_CONNECT_ATTACHMENT_MAX_IMAGE_BYTES`（默认 10MiB）；成功 200 返回更新后的 `ImConversation`。
+- `GET /api/v1/im/conversations/{conversationId}/avatar`（`getConversationAvatar`，公开无需 Bearer，`authMiddleware` 单独放行该 GET 路径）：返回头像二进制（`image/png` / `image/jpeg`，`Cache-Control: public, max-age=3600`）；未上传 404 `NOT_FOUND`；存储不可用 503 `ATTACHMENT_STORE_UNAVAILABLE`；`im.enabled=false` 时 503 `IM_DISABLED`。
+- 存储与字段：对象 key 为确定性 `im/avatars/{conversationId}/avatar`（覆盖旧对象，无逐次变更孤儿）；成功后 `avatar_url` 写 `{PUBLIC_BASE_URL}/api/v1/im/conversations/{conversationId}/avatar?v=<毫秒时间戳>`，同事务写 `group_avatar_updated` system 消息并扇出 `conversation.updated`（与 `PATCH` 的 `avatarUrl` 同一链路；`PATCH` 任意 ≤1024 字符串字段保持兼容）。
+- 清理：`jobs purges` 新增 `im_conversation_avatars` 步骤——对 `type=group AND status='dissolved' AND avatar_url IS NOT NULL AND updated_at < now - retention` 的会话先删确定性头像对象，成功后置空 `avatar_url`（不再重复扫描）；对象删除失败计入 `Failed` 留待下轮重试。
+- 错误码沿用 IM 附件约定：413 `ATTACHMENT_TOO_LARGE`（details.maxBytes）、415 `ATTACHMENT_TYPE_NOT_ALLOWED`、503 `ATTACHMENT_STORE_UNAVAILABLE`；`PATCH` 校验 / 行为不变。
+
+**测试与验证**
+
+- `internal/httpapi/im_conversation_avatar_integration_test.go`：owner / admin 上传与覆盖更新、公开读取与缓存头、会话 `avatarUrl` / 系统消息 / `conversation.updated` 事件落库、普通成员 / 非成员 / 不存在 / 单聊 / 已解散错误码、缺字段 / 伪装图片 / 类型不一致 / 超限、IM 关闭 503、存储不可用 503。
+- `internal/purge/purge_test.go`：`TestRunPurgesDissolvedConversationAvatars` 覆盖已解散过期会话头像对象删除与 `avatar_url` 置空、active / 未到期会话保留、无 blob 报错、删除失败下轮重试。
+- 契约与生成物：宿主 `packages/shared/src/connect/openapi.yaml` / `client.ts`（`uploadConversationAvatar`）/ `generated/openapi.ts`，`apps/connect/api/openapi.yaml` + `internal/httpapi/openapi.gen.go`，Web `web/src/api/schema.d.ts`。
+- **未做**：Web Console 群头像上传入口（当前仅官方账号表单有 `avatarUrl` 输入）；桌面端 / 移动端群头像上传 UI 未接入本端点。
+
+### 11.19 自我会话与联系人备注 / 标签 / 拉黑 / 删除（2026-12-29，apps/connect + 宿主契约）
+
+**范围**：新增 Saved Messages 类自我会话与用户私有通讯录关系（备注、标签、拉黑、删除联系人）；不改既有 direct / group / official 会话语义与附件存储。
+
+**迁移**
+
+- `0017_im_self_conversations`：`im_conversations.type` 增加 `self`（CHECK `direct|group|official|self`）；`direct_key` 允许 `self` 且唯一索引覆盖 `('direct','official','self')`；`self` 会话 `direct_key=self:{userId}`，成员仅本人且 `role=owner`，`member_count=1`。down 删除所有 self 会话并恢复旧 CHECK / 索引。
+- `0018_im_contact_meta`：`im_contact_meta(user_id, contact_user_id, remark text NOT NULL DEFAULT '', tags text[] NOT NULL DEFAULT '{}', blocked_at, deleted_at, created_at, updated_at)`，PK `(user_id, contact_user_id)`，CHECK `user_id <> contact_user_id`，部分索引 `(user_id) WHERE deleted_at IS NULL`，`set_updated_at()` 触发器；回填既有 active direct 会话双方互为联系人。down 删除表。
+
+**自我会话（Saved Messages）**
+
+- `POST /api/v1/im/conversations/self`（`getOrCreateSelfConversation`，Bearer）：幂等获取 / 创建自我会话，返回 `ImConversation`；首次 201，已存在 200；`type=self`、`title=""`、`memberCount=1`、`ownerUserId=当前用户`、`members=[{userId: 当前用户, role: owner, lastReadSeq: 0}]`。
+- 既有链路对自我会话生效：发送文本 / 图片 / 视频 / 语音 / 文件消息与附件上传下载、撤回、已读位推进、账号级事件流与 Centrifugo 同步提示、会话列表（按 `COALESCE(last_message_at, created_at) DESC, id DESC` 排序，未读 = `lastSeq - lastReadSeq`）与 `jobs purges`；不产生离线推送 job（`self` 消息只推实时同步提示）。群管理类端点（PATCH / DELETE / members / avatar）对 self 返回 400 `INVALID_REQUEST`，`LEAVE` 不可用；管理员会话查询 `type` 过滤支持 `self`。
+- `ImConversationType` 枚举：`[direct, group, official, self]`。
+
+**联系人 / 备注标签 / 拉黑 / 删除**
+
+- 联系人关系语义：每个 `(user_id, contact_user_id)` 一行；1:1 会话创建（含幂等重入）自动为双方 upsert 联系人（恢复已软删联系人）；设置备注 / 标签或拉黑也会创建 / 恢复联系人；`deleted_at` 非空表示已从当前用户通讯录删除（软删，清空 remark / tags / blocked）。
+- `GET /api/v1/im/contacts`（`listImContacts`，Bearer）：返回 `{items: ImContact[]}`；第一项恒为当前用户自己（`isSelf=true`、`remark=""`、`tags=[]`、`blocked=false`、`updatedAt=null`），其后为 `deleted_at IS NULL` 的联系人（按 `lower(displayName) ASC, userId ASC`）；条目字段 `{userId, displayName, avatarUrl, remark, tags, blocked, isSelf, updatedAt}`，同时作为批量 meta 同步接口。`remark` / `tags` / `blocked` 仅当前用户可见，不改对方公开资料。
+- `PUT /api/v1/im/contacts/{userId}/meta`（`updateImContactMeta`，Bearer）：PUT 全量替换，body `{remark?: string, tags?: string[]}`；`remark` trim 后 ≤64 字符（空串 / 省略视为清除）；`tags` 逐项 trim、去重，最多 20 个、单个 1–20 字符（空项 / 超限 400 `INVALID_REQUEST`，details.field）；`remark` 与 `tags` 均为空时仅清除已有 meta、不新建联系人；目标为自己 400 `INVALID_REQUEST`；目标不存在 / 已删除 404 `USER_NOT_FOUND`；成功 200 返回 `ImContact`。
+- `DELETE /api/v1/im/contacts/{userId}/meta`（`clearImContactMeta`，Bearer）：清空 remark 与 tags（保留联系人与拉黑状态），204；幂等；自己 400；目标不存在 404 `USER_NOT_FOUND`。
+- `DELETE /api/v1/im/contacts/{userId}`（`deleteImContact`，Bearer）：软删联系人并清空备注 / 标签 / 拉黑，204 幂等；删除自己 400 `INVALID_REQUEST`；目标不存在 404 `USER_NOT_FOUND`。**已有 1:1 会话与历史消息保留**（不删除会话、不隐藏历史），重新发起 1:1 会话 / 设置 meta / 拉黑可恢复联系人。
+- `POST /api/v1/im/contacts/{userId}/block`（`blockImContact`，Bearer）：拉黑（幂等；恢复已软删联系人；`blocked=true`），200 返回 `ImContact`；自己 400 `INVALID_REQUEST`；目标不存在 404 `USER_NOT_FOUND`。
+- `DELETE /api/v1/im/contacts/{userId}/block`（`unblockImContact`，Bearer）：解除拉黑（幂等：联系人存在但未拉黑也返回 200 `blocked=false`）；联系人不存在 / 已删除 404 `CONTACT_NOT_FOUND`；自己 400；目标不存在 404 `USER_NOT_FOUND`。
+- 拉黑后 IM 层拦截（仅 direct）：被拉黑方向拉黑方发送消息 / 上传附件返回 403 `CONTACT_BLOCKED`；被拉黑方 `POST /api/v1/im/conversations {type:direct, targetUserId: 拉黑方}` 返回 403 `CONTACT_BLOCKED`（会话已存在或不存在均拦截）；拉黑方仍可查看通讯录、解除拉黑与正常发消息；self / group / official 不受影响。
+- `ImConversationMember.lastReadSeq` 说明更新：仅 direct 返回真实值，self / group / official 恒为 0。
+
+**测试与验证**
+
+- `internal/httpapi/im_contacts_integration_test.go`：自我会话首个 201 / 重复 200 幂等、只含本人成员、与非本人隔离（详情 / 发送 403）、群管理操作 400、文本 / 图片附件 / 列表排序与未读 / 事件流 / 撤回、既有 direct 不受影响、IM 关闭 503 / 未登录 401；联系人初始仅自己（`isSelf=true`）、1:1 自动互为联系人、meta trim / 去重 / 全量替换 / 清除 / 私有性（对方与其他用户不可见、公开名片不泄露）、非法输入与不存在 404、拉黑 / 解除拉黑 / 删除（含删除自己 400、幂等、历史会话保留、重新建聊或设 meta 恢复、拉黑拦截发送 / 上传 / 创建 1:1 返回 403 `CONTACT_BLOCKED`）。
+- `internal/im/contacts_test.go`：备注 / 标签归一化与长度 / 数量边界单测。
+- `internal/migrations/migrate_test.go`：迁移计数 / 表覆盖 / up-down-up 往返与 0017 self 清除、0018 表删除检查。
+- 契约与生成物：宿主 `packages/shared/src/connect/openapi.yaml` + `generated/openapi.ts`，`apps/connect/api/openapi.yaml` + `internal/httpapi/openapi.gen.go`；`check:openapi` / `check:generated` / `scripts/sync-openapi.sh --check` 通过。
+- 验证命令：`gofmt -l`、`go build ./...`、`go vet ./...`、带 `KEPCUP_CONNECT_TEST_PG_DSN` 的 `go test ./internal/im ./internal/migrations ./internal/purge ./internal/httpapi` 全绿。
+
+**未做 / 待桌面端接入**
+
+- 宿主 `packages/shared/src/connect/client.ts` 与 `packages/chat-store` / 桌面端 UI 的接入不在本轮（已由 §11.20 通讯录改造与 §11.21 自我会话入口补齐）；Web Console 未增加联系人运维页。
+
+
+### 11.20 通讯录改造：tab 分组、列表化、字母索引与真人联系人编辑（2026-12-29，宿主仓）
+
+**范围**：设置「通讯录」分区（features/contacts/ContactsSection.svelte，宽屏设置页与窄屏底部通讯录 tab 共用）改为列表 + 顶级 tab 分组 + 字母索引；接入 Connect 通讯录（真人联系人）的备注 / 标签 / 删除 / 拉黑与自我会话显示。不改 Connect 服务端契约，不改项目组设置页与右栏详情组件本体。
+
+**客户端接入（宿主仓）**
+
+- packages/shared/src/connect/client.ts：新增 listImContacts / updateImContactMeta / clearImContactMeta / deleteImContact / blockImContact / unblockImContact / getOrCreateSelfConversation（Bearer，路径按 §11.19）。
+- packages/chat-store：types.ts 增 ImContact / ImContactListResult / UpdateImContactMetaInput 与 ChatApi 可选方法；connect-api.ts（ConnectImClientLike / createChatApiFromConnectClient / withRetryOnUnauthorized）与 ipc.ts（platform:chat:listImContacts / updateImContactMeta / clearImContactMeta / deleteImContact / blockImContact / unblockImContact）补齐；preload / shim.d.ts / platform-chat.ts 同步（可选能力探测，旧 preload 缺方法时真人 tab 显示不可用提示）。
+
+**通讯录 UI（apps/desktop/src/renderer/src/lib/features/contacts/）**
+
+- 顶级 tab（contacts-tabs.ts 的 buildContactTabs）：员工（Bot）/ 真人联系人（Connect 通讯录）/ 项目组三个类别各一个 tab；每个团队服务器端点一个 tab（web 团队端点 team:local + 桌面融合切片 team:<serverHash>，保留原有好友栏 / 团队 Bot / 团队项目组内容）。
+- 列表化：卡片改列表行，移除所有「发消息」按钮（chatAction / MessagesSquare 删除）；点击条目进入编辑界面（**2026-12-30 起点击改为原地「联系人详情」、不再直接进会话，见 §11.22**）：
+  - Bot → chat.openDirect 选中该 Bot 直聊后 shell.openBotPanel('detail') 展开右栏详情（RightPanel 配置页签；窄屏为 BotDetailOverlay 全屏覆盖层）——复用现成组件，不复制实现；
+  - 项目组 → chat.select 后 shell.openProjectSettings('overview')（复用项目组设置页，已归档先恢复）；
+  - 真人联系人 → 通讯录内原地切换联系人编辑页（ContactEditView.svelte，带返回）。
+- 字母索引（contacts-index.ts）：手机通讯录规则——拉丁字母按首字母（NFKD 去变音符）、汉字按拼音首字母（GB2312 一级汉字拼音序区间，表外生僻字回退 Intl.Collator('zh-Hans-CN') 边界比较）、数字 / 符号 / emoji 归 #；分组按 A–Z 后 #，无该字母时不出现空分组。右侧 ContactsLetterNav.svelte：A–Z 固定展示（无该字母置灰不可点），有 # 分组时追加 #；按下即跳转（`pointerdown` 直接按字母或坐标选中，不依赖会被 `setPointerCapture` 重定向吞掉的 `click`；按钮 `onclick` 只处理键盘 / 辅助技术触发的 `detail===0`），按住拖动连续选中，抬起后再按同一字母仍可跳转（状态机见 contacts-letter-nav.ts）；滚动高亮当前可见分组（data-contact-letter 头标 + 最近滚动容器），切 tab / 删除末条后不残留已禁用字母。
+- 真人联系人（connect-contacts.svelte.ts）：platform.chat.listImContacts 拉取通讯录（第一项恒为自己 isSelf）；未登录 Connect → 「登录 KepCup Connect 后显示」并带重试按钮（登录后切回 tab 会重新拉取）、旧版本缺方法 → 「重启应用后再试」、失败 → 错误 + 重试；`load()` 带请求序号，过期响应（旧 GET 晚返回 / 旧失败）直接丢弃，写操作成功后使在途 load 失效（已删联系人不复活、备注 / 拉黑不回退），进 tab 的静默重拉失败保留旧列表；列表行显示备注名优先、原显示名、标签、灰色「已拉黑」徽标，自己条目带「我」徽标。
+- 真人联系人编辑页（ContactEditView.svelte）：备注名（trim 后按码点 ≤64）+ 标签（逗号 / 顿号 / 换行分隔，去重，≤20 个、单个 ≤20 字；标签草稿没改过时保留服务端原标签，含逗号的标签再保存不被拆）经 PUT .../meta 保存并原地刷新；保存 / 删除 / 拉黑在途禁用输入防重复点击，失败 toast、成功后列表原地更新（删除后回到列表）；「拉黑联系人」/「解除拉黑」（blocked 状态）与「删除联系人」均有二次确认；自己条目只展示资料与提示——不渲染备注 / 标签 / 删除 / 拉黑，控制器 canAct 对自己恒为 false（双保险，不会误删 / 误拉黑自己）。
+- 自我会话显示：connect-im-format.ts 的 conversationTitle 对 type='self' 自 §11.24 起返回当前用户自己的用户名（成员表里的本人 displayName 优先，其次账号 displayName，都没有时才回落「我自己」）；新建自我会话入口 / 搜索与手输命中自己 / 通讯录自己条目入口由 §11.21 补齐。
+
+**测试**：contacts-index.test.ts（拼音首字母 / 拉丁 / 数字符号 emoji→#、分组排序与无空分组、字母导航禁用态、同名按 id 兜底）、contacts-tabs.test.ts（tab 生成与失效回落）、contact-edit.test.ts（标签解析与校验、含逗号原标签保留、显示名、草稿）、contacts-actions.test.ts（Bot / 项目组编辑导航次序）、contacts-letter-nav.test.ts（按下即选中 / 拖动连续选中 / 键盘触发 / 抬起后重按）、connect-contacts.svelte.test.ts（加载 / 未登录 / 不可用 / 失败、乱序响应丢弃、写操作使在途 load 失效、保存 / 删除 / 拉黑 / 解除拉黑、自己不可操作、在途防重）、connect-self-chat.svelte.test.ts（通讯录自己条目入口：连点防重、初始化中等待不误报、超时未就绪提示、未登录 / 错误分支）、contacts-ui.test.ts（静态守卫：发消息按钮移除、tab / 字母导航 / 编辑页接线、自己分支无删除拉黑、双语文案齐备）；contacts-cards-compositing.test.ts 同步改列表行；connect-im-format.svelte.test.ts 增 self 标题；packages/chat-store/test/ipc.test.ts 增通讯录 IPC 六通道；packages/shared/test/unit/connect-contract.test.ts 增通讯录与自我会话客户端方法；e2e narrow-layout.spec.ts 通讯录用例改为点条目进 Bot 编辑界面（未在本轮跑 Electron e2e）。
+
+**未做**：团队端点 tab 暂未加字母索引（保留原有好友栏 / 团队名册结构，团队项目组条目仍为点进会话而非设置页）；多音字姓氏按 GB2312 默认音（与部分手机规则不同）；移动端同步未改；Web Console 联系人运维页未做。
+
+### 11.21 桌面端自我会话入口 UI（2026-12-30，宿主仓）
+
+**范围**：把 Connect 自我会话（Saved Messages）接进桌面端，包括 chat-store / preload / platform-chat 链路、Connect 视图入口与通讯录自己条目的入口；不改 Connect 服务端契约。
+
+**链路接入**
+
+- packages/chat-store：types.ts 的 ChatApi 增可选 `getOrCreateSelfConversation(signal?) → ServerConversation`；connect-api.ts（ConnectImClientLike / createChatApiFromConnectClient / withRetryOnUnauthorized）与 ipc.ts 新增 `platform:chat:getOrCreateSelfConversation`（调用服务端幂等端点，写回本地会话库并返回 `{ conversation }`，返回记录为本地 `ConversationRecord`）。
+- apps/desktop：preload / shim.d.ts / platform-chat.ts 同步可选方法 `getOrCreateSelfConversation`；旧 preload 缺方法时 `selfConversationAvailable=false`，运行期调用仍断言并提示重启。
+- connect-im.svelte.ts：`#applyCapabilities` 探测 `selfConversationAvailable`；新增 `openSelfConversation()`（`#chat` 未连接 / 缺方法 / 服务异常分别映射本地化提示；成功后 `loadLocal` + `selectConversation` 选中该会话，已存在时复用同一会话不重复创建）；`#errorText` 增 `CHAT_NOT_OPEN` 登录引导提示。
+
+**UI 入口**
+
+- Connect 视图（ConnectImView.svelte）：左栏标题栏新增「给自己发消息」图标按钮（`data-testid=connect-im-self-chat`）；新建单聊表单顶部新增同样的「给自己发消息」入口行（`connect-im-direct-self`）；两处均只在 `connectIm.selfConversationAvailable` 为真时渲染（旧 preload 能力探测为 false 不渲染，不靠点击后报错；`openingSelf` 在途禁用）。
+- 新建单聊搜索 / 手动输入：选中或输入的用户是自己（`userId === connectIm.selfUserId`）时改走自我会话，不创建普通 1:1；旧 preload 缺能力时直接提示重启，不发请求。
+- 通讯录真人联系人：「自己」条目编辑页（ContactEditView）顶部资料卡片右侧提供纯 icon 的「发送消息」按钮（`contact-edit-send-message`，`aria-label` / `title` 为「发送消息」，仅 `MessageSquareText` 图标；原底部全宽「给自己发消息」按钮 `contact-edit-self-message` 与其专属文案 `connectIm.selfChatEntry` 已移除），仅 `connectIm.selfConversationAvailable` 为真时渲染并在在途中禁用（`selfMessagePending`）；动作由 `ConnectSelfChatOpener`（contacts/connect-self-chat.svelte.ts）承担——单次只允许一个在途（连点忽略），idle 先 `init()`、loading 等 `waitForConnectImReady()` 就绪，未登录 → 登录引导、error → 具体错误、等待超时仍未就绪 → 「Connect 尚未就绪，请稍后重试」（新增 `connectIm.selfChatNotReady`，不再误报「尚未连接」），就绪后 `openSelfConversation()` 并 `shell.openConnectIm(conversationId)` 进入会话。自己条目仍无备注 / 标签 / 删除 / 拉黑入口。
+- 自我会话在会话列表展示：自 §11.24 起标题直接显示自己的用户名（不再用「我自己」占位），左栏条目显示自己的头像（成员表本人头像优先，缺失回退账号头像；都没有时用 icon 占位）、不显示类型徽标；详情窗口不显示群管理入口，消息收发复用 Composer（§11.24）。
+- 文案：新增 `connectIm.errChatNotOpen`（未连接登录引导）；自己条目的发送图标复用 `contacts.sendMessage`（原 `connectIm.selfChatEntry` 随底部按钮移除）。
+
+**测试**：packages/chat-store/test/ipc.test.ts（`platform:chat:getOrCreateSelfConversation` 幂等、写回本地库）；connect-im.svelte.test.ts（`openSelfConversation` 幂等获取并选中、旧 preload 缺方法时 `selfConversationAvailable=false` 并提示重启）；connect-im-ui.test.ts（入口 testid、能力探测 false 时两处入口不渲染的模板守卫、双语文案）；connect-self-chat.svelte.test.ts（连点只发一次、初始化中等待不误报、超时未就绪提示、未登录 / 错误分支）；contacts-ui.test.ts（自己编辑页入口、能力隐藏与在途禁用守卫）。
+
+### 11.22 通讯录详情页与「发送消息」/ 删除入口调整（2026-12-30，宿主仓）
+
+**范围**：通讯录条目点击从「进入编辑界面 / 进会话」改为原地打开「联系人详情」；数字员工详情复用右栏「配置 → 详情」内容，项目组详情复用项目组设置组件内容，真人详情右上角加「更多」菜单承载删除联系人；数字员工 / 项目组详情顶部卡片右侧加「发送消息」图标（= 原点击条目的进会话行为）；数字员工列表条目的删除按钮移除（详情里的「移除员工」承担删除）。不改 Connect 服务端契约。
+
+**联系人详情（features/contacts/）**
+
+- 条目点击（三者共用原地详情，不直接进会话；点 tab 回到列表）：
+  - 数字员工（含 team-server 端团队 Bot）→ BotContactDetail.svelte：顶部返回 + 名称 / 简介卡，内容直接复用右栏「配置 → 详情」同一组件 BotMenu（`view="details"`，新增 `hideDetailsHeader` 由详情页自绘返回头）——分组、行摘要、移除员工入口与右栏一致；团队来源传 `source = team:<hash>`、`teamConversation = true`（web 团队端点 tab 下为 `local` + teamContext.active）。分组负责人开关与右栏同套（BotGroupLoader + sidebarSections.setBotLeader）。
+  - 项目组（含 team-server 端）→ ProjectContactDetail.svelte：复用 ProjectSettingsContent.svelte（从 ProjectSettingsPage 抽出的导航 + 分区内容本体，ProjectSettingsPage 改为同一内容的聊天区包装）——概览 / 成员 / 插件 / 授权 / 定时任务·触发器·网页监看 / 危险区；成员名册按 conversationId 经会话来源拉取（`conversations.members`），成员变更后重拉；「授权」分区按会话加载（`permissions.loadForConversation(id, { foreground: false })`，ProjectSettingsGrants 支持显式 conversationId 用 `permissions.grantsOf`）；ProjectMembersEditor 支持显式 members / leadBotId / onChanged（缺省仍取 chat.current，聊天区设置页行为不变）。
+  - 真人联系人 → ContactEditView.svelte（不变）：删除联系人从页面动作区收进右上角「更多」下拉菜单（bits-ui DropdownMenu，键盘可操作、Esc / 外点关闭；菜单项 → 既有二次确认 → 删除），页面动作区只留拉黑 / 解除拉黑；自己条目无「更多」菜单（不提供删除）。
+- 「发送消息」= 原点击条目的进会话行为（contacts-actions.ts），按钮统一放在详情顶部卡片右侧：只显示 `MessageSquareText` 图标（`aria-label` / `title` 为「发送消息」），底部旧按钮已移除；真人联系人详情（含自己条目）的顶部卡片右侧同样有该图标（自己条目与其它真人共用同一按钮与 testid，仅触发动作不同）：
+  - Bot：`sendBotMessage` —— closeSettings + 会话来源入口（本机 `chat.openDirect`；团队 `openTeamBotChat`），testid `bot-detail-send-message`；
+  - 项目组：`sendProjectMessage` —— closeSettings + 已归档先 `restoreConversation`（团队走 `callSource(source,'conversations.unarchive')`）+ 选中会话（团队走 `chat.select({ source, id })`），顶部卡片含项目头像堆叠 / 名称 / 目标，testid `project-detail-send-message`；
+  - 真人联系人：`ConnectContactChatOpener`（与 `ConnectSelfChatOpener` 同套就绪判定 / 防重入）调 `connectIm.createDirect(userId)` 后 `shell.openConnectIm(conversationId)`，testid `contact-edit-send-message`；自己条目走同一顶部图标按钮（`showSendMessage` / `sendMessageBusy` 按 `isSelf` 切换 onSelfMessage / onSendMessage），点击由 `ConnectSelfChatOpener` 打开自我会话（§11.21）。
+- 顶部卡片布局：三种详情页顶部都是 `rounded-xl border p-4` 卡片（头像 / 名称 / 简介或目标 + 右侧发消息图标）；Bot 详情卡片与右栏一致复用 `BotMenu view="details"`。
+- 详情里的配置行点击 → 复用右栏下钻（`jumpToBotDetailRow`）：先进入该 Bot 会话（同「发送消息」），再 `shell.openBotPanel` —— 配置条目（人设 / 职责 / InkCop / 网络 / 浏览器资料）走锚点（新增 `bot-role` 锚点 → role；BotProfileForm 职责区块补 `data-settings-anchor="bot-role"`），其余条目（记忆 / Skills / Wiki / 安全与授权 / 定时任务 / 触发器 / 网页监看）走右栏页签请求下钻（panel-tab-request.ts 的详情下钻目标扩到 memory / wiki / access / watches）。
+- 列表条目：数字员工行的删除按钮（Trash2 / `bot-delete-<id>`）移除——删除在详情的「移除员工」行：本机走既有 `bot-delete-dialog` 预览确认（contacts.remove），团队（canDelete 且非管家）新增确认框（`bot-team-delete-dialog`，`teamBots.deleteBot`）；团队 hasEdit 铅笔、已归档恢复按钮保留。项目组行的归档（从对话列表移除）/ 恢复按钮全部移除，只保留「发送消息」图标（本机 `project-send-<id>`、团队 `team-project-send-<hash>-<id>`，行为=进会话，已归档先恢复；删除项目在详情危险区里）。点赞当前高亮 tab 也会清空详情回到列表（`selectTab` 先清详情状态再早退）。
+- 团队来源（`source !== 'local'`）写边界：ProjectSettingsContent 按 `readOnlyWrites = source !== 'local'` 展示一句只读提示（`project-settings-readonly-hint`），禁用依赖本机 core 的写控件——概览改名 / 改目标 / 工作目录选择、Bot 成员增删 / 设负责人、插件授权开关（显示只读提示）、危险区删除；授权读 / 撤销传 `source` 给 `permissions.grantsOf(id, source)` / `revokeGrant(id, source)`；定时任务 / 网页监看 / 触发器面板透传 `source` 走来源连接；人类成员面板 `ProjectHumanMembers` 接受显式 `source`，团队来源下即使当前聊天会话不是该项目组也经团队连接渲染实时名册与加人 / 移出 / 转交负责人。
+- 复审修复：`BotMenu` 的「安全与授权」摘要支持 `accessCount`（undefined=右栏当前会话镜像；null=通讯录详情无当前会话上下文显示「—」；数字=显式计数），不把别的 Bot / 会话的授权数张冠李戴；`ProjectContactDetail` 成员拉取加错误态 + 重试（`project-contact-members-error` / `project-contact-members-retry`）与请求序号（旧响应丢弃）；`contacts.delete` 无引用 i18n key 删除；分组负责人接线抽成 `BotGroupLeaderController`（`features/right-panel/bot-group-leader.svelte.ts`，RightPanel 与 BotContactDetail 共用）；新增 `bot-role` 锚点在设置目录登记 `bot.role` 条目（via `propose_profile_change`，深链 bot-panel/profile/bot-role）；设置 → 个人资料 KepCup Connect 条目移除开发环境判断，始终可见。
+
+**文案**：新增 `contacts.botDetailTitle` / `contacts.projectDetailTitle` / `contacts.moreActions` / `contacts.sendMessage`（中英齐备）。
+
+**测试**：contacts-actions.test.ts（发送消息进会话、已归档项目先恢复、配置行 → 右栏下钻目标）；panel-tab-request.test.ts（memory / wiki / access / watches 下钻，其余归位首页）；contacts-ui.test.ts（条目点击只开详情、发送消息 / 更多菜单 / 移除员工接线、条目删除按钮移除、自己条目无更多菜单、双语文案）；bot-config-sections.test.ts（锚点契约）；e2e narrow-layout / direct-chat / browser 用例改为「点条目进详情 → 详情里发送消息 / 移除员工」（未在本轮跑 Electron e2e）。
+
+**边界**：team-server 项目组的设置组件里依赖本机 core 的写入在团队来源下禁用并提示（见上）；插件 / 具名分组面板、定时与监看走来源连接（支持就保留）；改名 / 改目标、Bot 成员增删、插件授权、危险区删除受现有团队能力限制。数字员工详情里「安全与授权」行摘要显示「—」（无当前会话上下文），不沿用右栏 `permissions.grants` 镜像。
+
+### 11.23 好友请求（添加好友）（2026-12-30，apps/connect + 宿主契约）
+
+**范围**：新增好友请求能力（发送 → 对方待处理 → 同意建立联系人关系 / 拒绝关闭），复用 `im_contact_meta` 联系人关系（不改变拉黑 / 备注 / 标签 / 删除语义），并补充待处理计数与实时事件；不改既有会话 / 消息链路。
+
+**迁移**
+
+- `0019_im_friend_requests`：新增 `im_friend_requests(id uuid PK, requester_user_id, addressee_user_id, message text NOT NULL DEFAULT '', status pending|accepted|rejected, created_at, updated_at, responded_at)`；约束 `requester_user_id <> addressee_user_id`、`char_length(message) <= 200`、pending 时 `responded_at IS NULL` / 已处理时非空；唯一部分索引 `(requester_user_id, addressee_user_id) WHERE status='pending'`（同向最多一条待处理，拒绝后可重新发送），收件箱 / 已发部分索引按 `(..., created_at DESC, id DESC)`；`set_updated_at()` 触发器。`im_user_events.event_type` CHECK 扩展 `friend_request.created` / `friend_request.accepted` / `friend_request.rejected`。down 删表、删除新增事件并恢复原事件类型约束。
+
+**接口契约**（Bearer；IM 关闭 503 `IM_DISABLED`；未登录 401 `UNAUTHORIZED`）
+
+- `GET /api/v1/im/friend-requests`（`listImFriendRequests`）：`ImFriendRequestListResponse {received: ImFriendRequest[], sent: ImFriendRequest[], pendingCount}`；仅 `status=pending`，按 `createdAt DESC, id DESC`；`received` 为我收到的，`sent` 为我发出的，`pendingCount = received.length`（客户端轮询计数）。
+- `ImFriendRequest`：`{id, requester, addressee, message, status: pending|accepted|rejected, createdAt, updatedAt, respondedAt}`；`requester` / `addressee` 为 `ImFriendRequestUser {userId, displayName, avatarUrl}`；`message` trim 后 ≤200 字符、未填为空串。
+- `POST /api/v1/im/friend-requests`（`createImFriendRequest`，body `CreateImFriendRequestRequest {targetUserId, message?}`）：
+  - 201 新建待处理请求（写 `friend_request.created` 事件 + Centrifugo 同步提示）；200 同向待处理请求已存在时幂等返回既有请求（不写事件）；200 对方已向我发过待处理请求时自动互相同意（对方那条 pending 直接置为 accepted、不新建同向请求行，建立双方联系人、写 `friend_request.accepted` 事件，返回对方那条已 accepted 请求）。
+  - 边界：向自己 / 缺 `targetUserId` / `message` 超长 400 `INVALID_REQUEST`；双方任一方向存在生效拉黑 403 `CONTACT_BLOCKED`；发送者 403 `IM_BANNED` / `IM_MUTED`、目标受限 403 `TARGET_RESTRICTED`；目标不存在 / 非 active 404 `USER_NOT_FOUND`；请求方通讯录已存在目标（`deleted_at IS NULL`）409 `ALREADY_CONTACTS`。
+- `POST /api/v1/im/friend-requests/{requestId}/accept`（`acceptImFriendRequest`）：仅接收方可操作；200 返回已 accepted 的 `ImFriendRequest`；同意用 `EnsureImContact` 双向写入 / 恢复联系人（保留既有备注 / 标签 / 拉黑语义，不覆盖对方私有 meta）；幂等（已 accepted 再同意返回 200 不重复事件）；403 `NOT_FRIEND_REQUEST_ADDRESSEE`（发起方）/ `CONTACT_BLOCKED`（生效拉黑，请求保持 pending）；404 `FRIEND_REQUEST_NOT_FOUND`（不存在或无关用户）；409 `FRIEND_REQUEST_ALREADY_HANDLED`（已拒绝）。
+- `POST /api/v1/im/friend-requests/{requestId}/reject`（`rejectImFriendRequest`）：仅接收方；200 返回已 rejected 的 `ImFriendRequest`；不建立联系人、拒绝后可重新发送（新行）；幂等（已 rejected 再拒绝返回 200）；403 `NOT_FRIEND_REQUEST_ADDRESSEE`；404 `FRIEND_REQUEST_NOT_FOUND`；409 `FRIEND_REQUEST_ALREADY_HANDLED`（已同意）。
+- `GET /api/v1/im/contacts` 响应 `ImContactListResponse` 增加必填 `pendingRequestCount`（收到待处理数，低成本轮询角标）。
+- 账号事件流（`GET /api/v1/im/sync`）：`ImEventType` 新增 `friend_request.created` / `friend_request.accepted` / `friend_request.rejected`；payload `{requestId, request: ImFriendRequest 快照}`（含 requester / addressee / message / status / 时间），事件写入双方账号流（多端同步；发起方其它设备也能刷新「已发送」/ 已同意状态），事务提交后 best-effort 向双方发布 Centrifugo `{"type":"sync","cursor":N}`。
+
+**实现 / 并发**
+
+- 发送、同意、拒绝均在事务内对用户对 `hashtextextended('im_friend:' + 排序 pair key, 0)` 加 `pg_advisory_xact_lock`，串行化双向同时发送 / 与同意并发，避免互相等待与重复 pending；`im_friend_requests` 部分唯一索引兜底。
+- 新增 `internal/im/friend_requests.go`、`internal/httpapi/im_friend_requests_handlers.go`、`db/queries/im_friend_requests.sql`（sqlc 生成 `internal/store/im_friend_requests.sql.go`）；`ListImContacts` 返回 `pendingRequestCount`。
+
+**测试与验证**
+
+- `internal/im/friend_requests_test.go`：验证消息 trim / 长度 / UTF-8 校验、事件快照字段单测。
+- `internal/httpapi/im_friend_requests_integration_test.go`（真实 PostgreSQL）：发送 / 列表 / 计数 / 幂等重发 / 同意 / 拒绝 / 重新发送、互发自动同意、保留既有备注标签、拉黑双向拦截与同意拦截、自己 / 不存在 / 非接收方 / 无关用户 / 超长 / 已处理错误码、事件流与 Centrifugo 同步提示、IM 关闭 503 / 未登录 401。
+- `internal/migrations/migrate_test.go`：迁移计数 / 表覆盖 / up-down-up 往返（0019 新增表、事件约束扩展与回退）。
+- 验证命令：`gofmt -l`、`go vet ./...`、`go build ./...`、带 `KEPCUP_CONNECT_TEST_PG_DSN` 的 `go test ./...` 全绿；宿主 `pnpm --filter @kepcup/shared run generate:openapi` 更新 `generated/openapi.ts`。
+
+**未做 / 待后续**
+
+- 宿主 `packages/shared/src/connect/client.ts`、chat-store 与桌面端 UI（搜索 / 添加好友、请求列表、角标与实时刷新）接入已由 §11.25 完成。
+- 好友请求列表仅返回 pending；历史 accepted / rejected 记录保留在表内供审计 / 后续扩展，暂无查询端点。
+
+
+### 11.24 真人对话界面调整：左栏条目、单栏聊天、复用 Composer、全局搜索（2026-12-30，宿主仓）
+
+**范围**：桌面端 Connect 真人 IM 界面调整——真人会话（1v1 / 群聊 / 自我会话）作为条目出现在应用左栏并始终可见；主体移除 Connect 自己的会话列表栏，直接显示聊天窗口；输入区直接复用数字员工对话的 Composer（connect 模式，默认两行）；应用左栏全局搜索增加真人成员 / 群聊名称检索；自我会话条目显示自己的用户名。不改 Connect 服务端与契约。
+
+**左栏真人会话条目（AppSidebar / sidebar-connect.ts）**
+
+- 桌面端点始终混排：`connectImVisible = ENDPOINT_KIND === 'desktop'`，`onMount` 始终 `connectIm.init()`；删除 `features/connect-account/feature-flag.ts`（`connectEntryVisible`）及对应测试（§11.22 的个人资料 Connect 条目仍始终显示）。
+- 条目样式与本地数字员工条目不变量一致（同一套 `Sidebar.MenuButton`：`h-auto … rounded-lg p-1` + `SIDEBAR_ROW_ACTIVE_CLASS`、48px 头像位 `size-12`、名字 `text-sm` + 预览 `text-xs text-muted-foreground`、未读徽标 / hover / 选中态同源）。
+- 头像：有头像（群 / 官方会话头像 `conversation.avatarUrl`，单聊取对端成员 `avatarUrl`）显示图片；**没有头像用 icon 占位**（`size-12` 圆形 `bg-muted` + lucide 图标：群聊 `Users` / 官方 `BadgeCheck` / 数字员工类型 `Bot` / 真人 `User`），不再用首字母占位；`buildConnectSidebarViews` 的 `avatarUrl` 按会话类型回填。
+- 自我会话（type=self）：标题为当前用户自己的用户名（`conversationTitle` 取成员表本人 `displayName`，其次 `connectIm.account.displayName`，都没有才回落 `connectIm.selfConversation`）；左栏条目（展开态与图标态）与其它条目一样走 `connectAvatar`：`avatarUrl` 取成员表本人 `avatarUrl`，缺失时回退 `connectIm.account?.avatarUrl`，都没有时为 null 由 `connectAvatar` 的 `User` icon 占位；**不显示类型徽标**，`data-connect-self="true"` 供守卫测试。
+
+**单栏 Connect 视图（ConnectImView / ConnectChatWindow）**
+
+- ConnectImView 不再渲染 `connect-im-conversation-list` 会话列表栏与列表底部「清除本地聊天记录」；状态分支（加载 / 未登录 / 错误重试）保留，就绪后只渲染 `ConnectChatWindow` + 浮层。
+- 原列表栏头部的动作（给自己发消息 `connect-im-self-chat` / 新建单聊 `connect-im-new-direct` / 新建群聊 `connect-im-new-group` / 同步 `connect-im-refresh` / 清除本地记录 `connect-im-clear-local`）以 snippet `headerActions` 传给 ConnectChatWindow，渲染在聊天窗口头栏右侧（头栏恒渲染：无会话时标题为 `connectIm.title`）；新建表单（`connect-im-new-form`）与清除确认（`connect-im-clear-confirm-panel`）改为右上角浮层卡片且**互斥打开**（打开一个即关闭另一个），表单内容 / testid 不变。**以上头栏动作、连接状态、新建表单与清除确认已在 §11.26 全部移除**，头栏右上角只保留群管理按钮与「+」（建群 / 拉人）。
+- 无选中会话时空态引导 `connect-im-empty-chat`（新增文案 `connectIm.emptyChatHint`）。
+
+**输入区复用 Composer（connect 模式，Composer.svelte + composer-connect.ts）**
+
+- 新增可选 prop `connect?: ConnectComposerAdapter | null`（`conversationId` / `isCurrent` / `sendText` / `sendAttachment` / `onAsrUnavailable`）、`leadingTools?: Snippet`、`connectHostVoiceBusy?: boolean` 与 `onConnectVoiceInputBusyChange?: (busy: boolean) => void`；传入即进入 connect 模式，不碰对话会话 / 草稿 / presence / 共享草稿 / @ 提及 / 语音对话模式（各项 effects 与事件回调以 `connectMode` 短路；提示词沿用对话 composer 的输入组件，不另写一套 textarea）；connect 模式不渲染协作在线条（`!connectMode && !oneOnOneDm`）。
+- 布局：`stacked` 在 connect 模式恒真（**默认两行**）——上方是 TipTap 编辑区（`composer-input` / `connect-im-composer` 外层 footer），下方按钮行：左侧附件键 `composer-attach`（connect 模式发出即消息，不走对话附件上传管道）+ `leadingTools`（ConnectChatWindow 传入表情 `connect-im-emoji-button` 与发语音 `connect-im-voice-send-button`）；右侧语音输入 `connect-im-voice-input-button`（Mic，点击录音 / 录音中原位变胶囊 `connect-im-voice-recording`，停止后经 `media.transcribeSpeech` 转写填入光标处，ASR 未配置 / 失败走 `adapter.onAsrUnavailable` → Connect toast）+ 发送 `connect-im-send`（ArrowUp）。
+- 发送：Enter 发送 / Shift+Enter 换行（空内容按 Enter 不产生空行）；取编辑器纯文本（`getText`），发出前清空、失败回填并 toast；附件（+ 键 / 粘贴 / 拖入）当前文本作 caption 调 `connectIm.sendAttachment`，成功后清空；超长粘贴不转 .md 附件（回退单文本节点）；表情面板经组件导出方法 `insertText` 插入光标处；发语音录音（60s 自动停 / 10MiB / 过短丢弃 / 取消释放麦克风）保留在 ConnectChatWindow，走 `connectIm.sendVoice`。
+- 发送竞态与语音互斥（复审修复，见 `composer-connect.ts` 纯函数与 `composer-connect.test.ts`）：适配器固定发起时的 `conversationId` 并带 `isCurrent()`，发送前校验目标仍是当前会话；文本发送与附件发送共用一个在途闸（`connectSending || connectAttaching`，附件在途按 Enter 不会把 caption 再发一遍）；多文件附件逐条发送、caption 只随第一条发出，途中切会话立即中止剩余文件并 toast；失败回填只在仍停留在发起会话时执行（切走后丢弃，不落进新会话输入框）。两路录音共用互斥：ConnectChatWindow 发语音录音 / 发送在途经 `connectHostVoiceBusy` 禁用 Composer 语音输入 Mic 并阻断开始录音；Composer 语音输入（录音 / 转写）经 `onConnectVoiceInputBusyChange` 禁用发语音按钮并阻断开始录音。
+- 对话 / 任务直注模式行为不变（`connect` 未传时全部走原分支）；`composer-inject.test.ts` 中 sharedDraft 隔离断言同步为 `injectMode || connectMode`。
+
+**全局搜索增加真人对话（GlobalSearchDialog + search/connect-search.ts）**
+
+- 新增分组「真人对话」：**成员** = 本地会话成员表匹配（含当前用户自己 `isSelf`，字段取 displayName，按 userId 去重 + 回填已有 1:1 会话 id）+ 服务端 `connectIm.searchUsers` 远程结果（`ConnectUserSearchController`：250ms 防抖，trim 后按 Unicode 码点 2–32 字符才发（emoji 计 1），代次丢弃旧响应，失败静默为空，合并后上限 6 条；远程命中已有 1:1 时经 `buildDirectConversationMap` 同样回填 `conversationId`）；**群聊名称** = `connectIm.conversations` 里 type=group 的标题匹配（上限 6 条）。
+- 点击跳转：成员 → 自己走 `connectIm.openSelfConversation()`、已有 1:1 直接 `shell.openConnectIm(conversationId)`、否则 `connectIm.createDirect(userId)`（幂等）后 `shell.openConnectIm`；群聊 → `shell.openConnectIm(conversationId)`。查询 / 待搜索状态与原有消息搜索并行，任一 pending 时显示加载态（空结果时为整块加载占位，已有本地结果时在结果上方显示加载提示）。
+- **消息内容**：已接入 Connect 服务端消息内容搜索（apps/connect 提交 `f6e6855`，契约见 `packages/shared/src/connect/openapi.yaml` 的 `searchImMessages` / `ImMessageSearchHit` / `ImMessageSearchResponse`）。
+  - 链路：`packages/shared/src/connect/client.ts` 的 `searchImMessages` → chat-store（`ImMessageSearchHit` / `ImMessageSearchResult` 类型、`connect-api` 映射与 401 重试、IPC `platform:chat:searchImMessages` 校验 q trim 后 1–100 码点 / limit 1–50 / cursor 空串视同缺省）→ preload / shim / `platform-chat.ts`（可选能力）→ `connectIm.searchMessages`。
+  - 全局搜索「真人对话」分组在成员 / 群聊之后追加消息命中（最多 20 条）：显示会话标题（`conversationTitle` 优先，空串回退本地会话标题）、会话类型徽标（单聊 / 群聊 / 官方账号 / 自我会话）、发送者、时间与高亮片段；`ConnectMessageSearchController` 250ms 防抖、trim 后按 Unicode 码点 1–100 字校验（`+` 前缀不改写）、代次丢弃旧响应；空查询立即清空。发起前先过 `connectMessageSearchGate(connectIm.status, connectIm.searchMessagesAvailable)`（封装在公共回调 `connectMessageSearchRequest`，组件与单测共用）：Connect 未就绪（`idle` / `loading` / `unauthenticated` / `error`）→ `skip`，静默返回空结果、不调用 `searchMessages`、不显示错误条（与成员远程搜索一致，未登录不误报「请重启」）；仅 `ready` 但旧 preload 缺 `searchImMessages` 能力 → `unavailable`（抛 `CHAT_NO_API`）提示重启应用。搜索 effect 同时依赖 `connectIm.status`：弹框已开且已有查询时状态变为 `ready` 会自动重跑当前查询（仍走防抖与代次丢弃）。超长 / 429 / 旧 preload 缺方法 / 通用失败在结果区显示可读错误条（`global-search-connect-error`），不静默吞掉；加载态纳入 `connectMessageSearchPending`。
+  - 点击命中：`shell.openConnectIm()` + `connectIm.jumpToMessage(conversationId, messageId, seq)`：会话不在本地时先 `refreshConversation` + `loadLocal`；chat-store 新增 `loadMessagesAround` / `getMessagesAround`（IPC 要求 `seq` 正整数；按 `beforeSeq = seq + 1` 与 `afterSeq = seq` 各拉一页并入库，**直接合并本次前后两页**去重并按 `joinedSeq` 下界过滤作为返回窗口，不再反查本地；`hasMore` 按 before 页满页且仍存在可见更早消息计算）→ 替换消息列表并滚到目标消息居中，短暂高亮约 4s 淡出（`bg-accent/60 ring-1 ring-accent` 主题 token，亮暗主题可读）；目标已被撤回 / 删除 / 在入群前返回 `not-found`（toast 提示），被切换会话或新跳转取代返回 `stale` 不报错。
+  - 跳转窗口为游离态（`connectIm.jumpWindowSeq`）：sync / 30s 轮询 / 实时提示 / flush 触发的重载不覆盖当前消息窗口与高亮（只更新预览 / 未读等状态）；消息列表下方提供「回到最新消息」按钮（`connect-im-return-latest`），点击清位并加载最新，滚底键纳入游离态（`connectChatBottomKey`，跳转窗口末条即最新消息时也能滚到底），加载中（`loadingMessages`）滚底 effect 直接跳过，等窗口到达后再按最终键与高亮决定；游离态下「加载更早消息」向前补页拼到窗口前（不调用 `loadCurrentMessages` 回最新；chat-store `loadOlderMessages` 显式 `beforeSeq` 返回更早一页而非本地最新页，`hasMore` 并入服务端分页信息并按 `joinedSeq` 可见下界复核，连续补页到可见历史开头前不会误判已到顶）；切换会话、继续发送、本人发起的群变更（`#afterConversationMutation`）、retry / recall、本人 `joinedSeq` 增大或退出群聊时清位恢复常规行为。游离态下新消息到达仍会由 `markSelectedRead` 按会话最新 `lastSeq` 标记已读；`jumpToMessage` 的非有限或非正 `seq` 直接返回 `not-found`，不进入游离态。
+  - 服务端口径（不变）：`GET /api/v1/im/messages/search?q=<query>&limit=<1-50>&cursor=<opaque>`（Bearer；401 `UNAUTHORIZED` / 503 `IM_DISABLED` / 400 `INVALID_REQUEST` / 429 `IM_RATE_LIMITED`，`q` 1–100 字、`self` 仅本人可见、排除已撤回 / 已删除 / 审核不通过、不产生实时事件）；实现见 `internal/im/message_search.go`、迁移 `0020_im_message_search`。
+
+**team-server 真人联系人复用调研**
+
+- 直接复用：**发送组件**——团队端点真人 DM 与数字员工对话走同一 `features/chats/Composer.svelte`（ChatView / CardChat 同源）；本轮 Connect 输入区也改为复用同一个 Composer（connect 模式），不再另写 textarea。
+- 无法直接复用的部分与原因：
+  - 对话组件 / 消息列表（`ChatView.svelte` + `MessageList.svelte`）：绑定 `getChatSession()` / `chat` store 与 core 的 `MessageView` 模型（RunStatusLine / 权限卡 / messageVisibility / 协作草稿 / 附件 RPC 等）；Connect IM 的消息是本地加密 SQLite（@kepcup/chat-store 的 `MessageRecord`）经 `platform.chat.*` 独立同步，附件走 Connect 媒体变体管线，数据层与生命周期都不同，直接套用需重写数据适配层，本轮保留 `ConnectMessageItem` / `ConnectChatWindow` 消息流，仅复用其输入组件。
+  - 联系人顶部「搜索好友」（ContactsSection.svelte 的 `friendsLane` snippet + `team/friends.svelte.ts`）：状态切片与动作绑定团队服务器 `team.friends.* / team.members.search / friend.*` 事件（经 `connections.get(source)`），Connect 侧对应 `/api/v1/im/friend-requests` + `searchImUsers` + 账号事件流，协议与来源模型不同，不能直接套用 `friendsLane` 的 `slice {friends, incoming, outgoing, blocked}` 状态模型；通讯录真人 tab 的「搜索 / 添加好友」与好友请求条目已在 §11.25 接入（列表顶部右侧圆形「+」打开搜索注册用户对话框 + 结果行加好友 + 请求条目 同意 / 拒绝），客户端 / chat-store / IPC 链路同步补齐。
+
+**测试**：connect-im-ui.test.ts（列表栏已移除的静态守卫；Composer connect 模式接线 / 默认两行 / 右侧语音输入 + 发送 / 左侧附件 + leadingTools；新 testid 清单；加成员对话框遮罩与关闭按钮按标签名边界定位）、connect-im-format.svelte.test.ts（自我会话标题 = 自己用户名 / 账号名回落 / 无名字才回落「我自己」）、sidebar-connect.svelte.test.ts（自我会话标题；成员表缺名回落账号名；对端 / 群 / 自我头像回填与自我头像回退：成员表本人头像优先、缺失回退账号头像、都没有为 null）、connect-sidebar-wiring.test.ts（桌面端始终显示、无 connectEntryVisible、自我会话显示用户名与头像（无头像 icon 占位）且不显示类型徽标）、connect-search.svelte.test.ts（成员 / 群聊本地匹配、自己命中、合并去重封顶、远程命中回填 1:1 conversationId、远程搜索防抖 / 短查询与超 32 码点清空 / emoji 按码点计 / 乱序丢弃 / 失败空结果；`ConnectMessageSearchController` 消息内容防抖 / 1 码点即可发 / `+` 前缀保留 / 超 100 码点 too-long / 慢响应丢弃 / 429 与能力缺失归类；`connectMessageSearchGate` 四态 skip / ready 缺能力 unavailable / ready 有能力 search，及经公共回调 `connectMessageSearchRequest` 门控下未就绪静默为空不调 search、状态变为 ready 后再次调用正常搜索；错误码提取与命中标题回归）、global-search-connect-wiring.test.ts（全局搜索真人成员 / 群聊 / 消息检索接线、消息搜索经 `connectMessageSearchRequest` 门控回调与状态依赖的门控断言、错误条、加载态与跳转）、connect-im-scroll.test.ts（滚底键含游离态，末条不变时「回到最新」换键）、connect-im.svelte.test.ts（`searchMessages` 参数与错误映射、`jumpToMessage` 窗口加载 / 会话不在本地先拉详情 / 高亮 4s 淡出 / not-found / 非有限及非正 seq 不置游离位 / 并发跳转 stale、游离态向前补页（mock 按真实 IPC 契约返回前一页与 `hasMore`，连续两页保持可补页）、旧 preload 能力缺失）、platform-chat.test.ts（新增可选方法 `searchImMessages` / `getMessagesAround` 不进入 required）、chat-store `ipc.test.ts` / `joined-seq.test.ts`（消息搜索 IPC 校验与 `getMessagesAround` 窗口；`loadMessagesAround` 入群下界；`loadOlderMessages` 显式 `beforeSeq` 返回更早一页并沿用服务端 `hasMore`（连续补页 / 到顶 / 入群下界收口）；`seq` 类型守卫与 upsert 预览指针重算）、`packages/shared` connect-contract.test.ts（`searchImMessages` 请求 URL 与鉴权）、composer-connect.test.ts（Connect 发送闸 / 失败回填不串会话 / 多文件 caption 与切会话中止 / 两路录音互斥）、composer-inject.test.ts（sharedDraft 隔离断言同步 `injectMode || connectMode`）；`connect-account/feature-flag.test.ts` 随 feature-flag 删除。
+
+**未做 / 待后续**：通讯录真人联系人 tab 的「搜索 / 添加好友」、好友请求列表与角标已由 §11.25 接入；e2e / 真机视觉未在本轮运行。
+
+### 11.25 桌面端好友请求接入与未看角标（2026-12-30，宿主仓）
+
+**范围**：桌面端接入 §11.23 好友请求能力——通讯录「真人联系人」tab 顶部右侧「+」搜索注册用户 / 添加好友与好友请求条目（收到的同意 / 拒绝、已发出的等待同意），左栏左下角头像按钮与「通讯录」条目的未看数量角标；不改 Connect 服务端。
+
+**客户端链路**
+
+- packages/shared/src/connect/client.ts：新增 `listImFriendRequests` / `createImFriendRequest` / `acceptImFriendRequest` / `rejectImFriendRequest`（Bearer；create 同时覆盖 201 新建 / 200 幂等 / 200 互发自动同意，调用方以返回 `request.status === 'accepted'` 判定自动同意）。
+- packages/chat-store：types.ts 新增 `ImFriendRequestUser` / `ImFriendRequest` / `ImFriendRequestListResult` / `CreateImFriendRequestInput`，`ImContactListResult` 同步必填 `pendingRequestCount`，ChatApi 增可选四个好友请求方法；connect-api.ts（ConnectImClientLike / createChatApiFromConnectClient / withRetryOnUnauthorized）与 ipc.ts 新增 `platform:chat:listImFriendRequests` / `createImFriendRequest`（message 按码点校验 ≤200）/ `acceptImFriendRequest` / `rejectImFriendRequest`，`listImContacts` 透传 `pendingRequestCount`；preload / shim.d.ts / platform-chat.ts 同步（可选能力探测，旧 preload 不影响既有链路）。
+- connect-im.svelte.ts：同步成功后自增 `syncRevision`（供好友请求状态在 Centrifugo 同步提示 → `triggerSync` 后刷新）。
+
+**状态与 UI**
+
+- connect-friend-requests.svelte.ts（ConnectFriendRequestsState）：拉取 / 静默刷新（请求序号丢弃过期响应；`refresh()` 同一时刻只保留一个在途请求，并发调用复用同一 promise，写操作成功使在途 load / refresh 作废）、`sendRequest` / `acceptRequest` / `rejectRequest`（按请求 id / 目标 userId 防重复在途）、错误码中文映射（ALREADY_CONTACTS / CONTACT_BLOCKED / TARGET_RESTRICTED / IM_BANNED / IM_MUTED / NOT_FRIEND_REQUEST_ADDRESSEE / FRIEND_REQUEST_NOT_FOUND / FRIEND_REQUEST_ALREADY_HANDLED 等；`CONTACT_BLOCKED` 按动作区分：发送用 `contacts.errRequestBlocked`，同意用 `contacts.errAcceptBlocked`）；未看角标 = `received` 中 id 不在本地已看集合（localStorage `kepcup.connect.friendRequests.seen.v1`；服务端暂无已读端点）；`markSeen()` 记录当前收到请求并与既有已看记录合并（列表瞬间为空不清空历史；最新 id 排尾，超过 200 条保留最新一批）并隐藏角标，列表未加载时挂起、加载后补记；重启后已看过的不再亮起，新请求 id 重新亮起并只计未看数量；`listsRevision` 在收到的 / 已发出的请求 id 集合变化（初次加载只记基线）时自增。
+- ConnectFriendsSection.svelte（真人联系人列表顶部）：列表顶部右侧为圆形 icon-only 「+」按钮（`connect-friends-search-open`，`rounded-full` + `Plus`，aria-label / title 为「添加好友」），点击打开搜索注册用户对话框（`connect-friends-search-dialog`）；交互逻辑在 `connect-friends.svelte.ts` 的 `ConnectFriendsController`（`searchOpen` / `searchDialogOpen`、`openSearch` / `closeSearch`，排除自己 / 已是联系人、发送 / 同意 / 拒绝流程与 toast），组件只做呈现与连线；搜索输入框抢占提示「输入用户名或手机号搜索注册用户」（`contacts.friendSearchPlaceholder`），防抖（UserSearchController，≥2 字符）并排除自己与已是联系人者，结果行右侧「加好友」按钮（已发送置灰）点击弹出好友申请对话框（`connect-friend-request-dialog`，可选验证消息 ≤200 字按码点校验）；发送成功关闭搜索对话框并清空查询，返回 accepted 时按互发自动同意处理并刷新通讯录；搜索对话框与好友申请对话框同一时刻只开一个（申请对话框打开时搜索让位，取消 / Esc 后回到搜索结果，避免嵌套 modal 焦点 / Esc 冲突）；好友请求条目位于真人联系人列表顶部——收到的显示昵称 / 验证消息 / 时间 + 同意 / 拒绝（在途禁用），已发出的显示「已向 {name} 发送好友请求」+ 等待同意（服务端无取消端点，不提供撤回）；首次加载有轻量加载占位（`connect-friends-loading`）；同意 / 拒绝成功后原地移除并静默重拉，同意后刷新通讯录。通讯录列表接口单独失败 / 未登录时好友请求区仍渲染（通讯录区只显示自身的加载 / 错误态）。
+- 同步后联系人自动刷新：`refreshFriendRequestsAndContacts()` —— 同步事件刷新好友请求后，若 `listsRevision` 变化（例如对方同意了我的请求 → 已发出条目消失，或我在其它终端同意了 → 收到条目消失）且通讯录已就绪，就静默重拉通讯录，新联系人立即出现，无需切走 tab 再切回（沿用通讯录自身的请求序号 / 写操作失效保护）。
+- 角标：左栏左下角头像按钮右上角（`user-menu-friend-request-badge`）、设置页左栏「通讯录」导航条目（`settings-nav-contacts-friend-badge`，展开 / 图标模式）、用户菜单「通讯录」项（`menu-contacts-friend-badge`）与窄屏底部「通讯录」tab（`narrow-tab-friend-request-badge`）显示同一份未看数量（>99 收敛为 `99+`）；点击头像按钮、设置页左栏「通讯录」导航条目（`selectSettingsSection('contacts')`，已停留在通讯录分区时再点也会隐藏）、用户菜单「通讯录」项、窄屏通讯录 tab 或进入 contacts 分区（`ContactsSection` 挂载）时 `markSeen()` 隐藏；AppSidebar / NarrowTabBar / ContactsSection 在 Connect 就绪与每次 `syncRevision` 变化后刷新（并发 refresh 由状态层合并为一次请求）。
+
+**顺带清理（0ef02c0e 复审 5 条建议）**
+
+- e2e narrow-layout 注释改为「顶部卡片发送消息图标」；ProjectSettingsPlugins `openStore()` 加 `if (readOnly) return;` 防御，注释改为只读提示与读取错误并存显示；contacts-ui 断言 `{#if !readOnly}` 出现 2 处；bot-group-leader 运行时用例补 `botId: null` 分支。
+
+**测试**：packages/shared/test/unit/connect-contract.test.ts（4 个好友请求端点路径 / 编码 / Bearer / body）；packages/chat-store/test/ipc.test.ts（4 个 IPC 通道、超长 message 校验、`listImContacts` 的 `pendingRequestCount`）；apps/desktop connect-friend-requests.svelte.test.ts（加载规范化 / 状态机 / 乱序丢弃 / 发送 trim 与自动同意 / 错误映射（含同意场景 `CONTACT_BLOCKED` 文案）/ 同意拒绝在途防重 / 角标持久化与 `markSeen` 挂起与合并保留最新 / 损坏 localStorage 回退 / 并发 refresh 合并 / `listsRevision` 与 `refreshFriendRequestsAndContacts` 自动静默刷新通讯录 / 发送防重）；connect-friends.svelte.test.ts（`ConnectFriendsController`：搜索排除自己与联系人、已发出置灰、验证消息码点校验、发送成功 / 互发自动同意 / 失败 toast、同意 / 拒绝成功与失败 toast 及通讯录静默刷新、搜索对话框与好友申请对话框互斥切换与关闭清理）；contacts-ui.test.ts（搜索 / 请求条目 / 角标 / 同步联动 / 加载占位 / 设置左栏通讯录条目 markSeen / 双语文案静态守卫）；bot-group-leader.svelte.test.ts（`botId: null` 用例）。
+
+**未做 / 说明**：好友请求的「已发出」条目仅展示（服务端无取消端点）；未看角标为本机本地状态（服务端无已读端点，不跨终端同步已读）；e2e / 真机视觉未运行。
+
+---
+
+### 11.26 真人对话组件调整、建群 / 拉人入口与入群历史过滤（2026-12-30，宿主仓）
+
+**范围**：桌面端 Connect 真人 IM 界面收口——移除聊天头栏右上角的旧动作与连接状态、移除输入区上方分割线、消息容器 / 气泡与数字员工对话对齐；1:1 与群聊右上角新增「+」：1:1 选择真人就地创建新群（原 1:1 保留、新群从头开始），群聊选择真人拉入当前群；新成员仅能看到入群之后的新消息（按成员 `joinedSeq` 过滤本地缓存历史）；顺带修复录音互斥的异步启动窗口与 0696d816 复审的 3 条小项。不改 Connect 服务端实现（`joinedSeq` 为服务端后续契约字段，客户端已按可选字段对接）。
+
+**1. 头栏动作与分割线移除（ConnectImView / ConnectChatWindow）**
+
+- 移除头栏右侧的「连接状态」（`connect-im-realtime-status`）、「给自己发消息」（`connect-im-self-chat`）、「新建单聊 / 新建群聊」（`connect-im-new-direct` / `connect-im-new-group`）、「同步 / 重试」（`connect-im-refresh`）、「清除本地记录」（`connect-im-clear-local`）按钮；`headerActions` snippet、新建表单（`connect-im-new-form` 及 `NewConversationForm` / `connect-im-new-form.svelte.ts`）、清除确认浮层（`connect-im-clear-confirm-panel`）、手动 UUID 名片预览（`UserProfileLookup`）、`connectIm.getUserProfile` / `userProfileAvailable` / `connectIm.clearLocalData` 等仅服务这些入口的状态与 i18n 文案一并删除（`connectIm.createGroup` / `createDirect` 等仓储能力保留，供本页「+」/ 通讯录 / 全局搜索调用）。
+- ConnectImView 仅保留状态分支（加载 / 未登录 / 错误重试）与 `ConnectChatWindow`；头栏保留会话标题、群成员数、解散提示、群管理按钮（`connect-im-group-manage-button`）与「+」（`connect-im-add-members-button`）。
+- 输入区（`footer`）移除顶部 `border-t` 分割线，横向内缩改 `px-4` 与消息列对齐（`pt-2 pb-3`）。
+
+**2. 消息容器与气泡对齐数字员工对话（ConnectChatWindow / ConnectMessageItem）**
+
+- 消息列表滚动容器与 `MessageList.svelte` 同构：`scrollbar-gutter: stable; overflow-anchor: none; padding-inline-end: calc(1rem - var(--chat-scrollbar-width))`，内层内容列 `chat-column-width mx-auto flex w-full min-w-0 flex-col`（最大宽度 `--chat-column-max-width` = 48rem + 200px）。
+- 消息气泡列：`chat-flow-width`（`min(78%, 37.44rem)`），手机形态（`narrowLayout.narrow || NATIVE_SHELL`）改 `max-w-[calc(100%-48px)]`；气泡容器复用 `$lib/uiConfig` 的 `uiConfig.messageBubble` + `messageBubbleStyle(metrics, merge, align)`（常规圆角由行高与内边距推导、连排收 6px 角；padding 8×12、字号 14px、行高 21px；媒体消息沿用 6px 内边距）。
+- 配色与数字员工一致：自己的气泡 `bg-primary text-primary-foreground`（右对齐），对方气泡 `bg-muted text-foreground`（左对齐），移除旧 `rounded-2xl border ...`；自己/对方文本消息相邻且同发送者时按 `chainKeys` 连排（仅 text）。群聊 / 官方会话保留对方 28px 首字母头像（单聊不显示头像），发送者名 `mb-0.5 text-[11px]`；系统消息改为 `chat-flow-width rounded-full bg-muted` 与数字员工系统提示一致。
+- 系统消息、时间 / 重试 / 撤回 / 已读等原有特性保持不变。
+
+**3. 右上角「+」：1:1 建群与群聊拉人（ConnectChatWindow / ConnectAddMembersDialog / connect-im-users.ts）**
+
+- 显示条件（`addMembersModeFor`）：1:1 active 且能解析到对端 → `create-group`；群聊 active、当前用户是群主 / 管理员且群管理能力可用 → `add-members`；自我会话 / 官方会话 / 已解散 / 普通群成员不显示。候选排除（`addMembersExcludeIds`）= 自己 + 当前会话 active 成员（含 1:1 对端）；被移出 / 退群成员不排除，可从「+」重新邀请（服务端重新加入时重新记录 `joined_seq` 并再次隔离入群前历史）。
+- 弹窗 `ConnectAddMembersDialog.svelte`：复用 `ConnectUserSearch`（**至少再选 1 人，可多选**，弹窗内提示 `connectIm.memberPickHint`；1:1 建群同样可多选，不限于 3 人群），支持已选标签移除、取消、确认（确认在途禁用防重）；接入统一 Esc 仲裁（`registerConnectOverlayEscape`，提交在途不关闭）与遮罩按钮关闭（`connect-im-add-members-backdrop`）。
+- 1:1 建群：`connectIm.createGroup(defaultGroupTitle([对端名, ...所选真人名]), [对端 userId, ...所选 userId])` → 服务端 `POST /api/v1/im/conversations`（`type=group`，创建者由服务端作为 owner 加入）；默认群名用「、」连接并截断 64 码点（空回落「群聊」）。**原 1:1 会话不删除、不迁移**，新群新 conversationId 无历史消息（仅有服务端 `group_created` 系统消息），创建后 `createGroup` 选中并进入新群，左栏混排自动出现新群条目。
+- 群聊拉人：`connectIm.addGroupMembers(conversationId, userIds)` → `POST /api/v1/im/conversations/{id}/members`，成功后静默刷新成员并继续同步。
+
+**4. 新成员只看入群后消息（joinedSeq）**
+
+- 服务端契约（按用户指定字段名先接）：`ImConversationMember.joinedSeq`（成员入群时的会话 seq 水位；缺省 / 未下发时按 null 不过滤）。
+- chat-store：`ServerConversationMember.joinedSeq?` / `MemberRecord.joinedSeq?`；`normalizeConversation` 透传；本地 `members` 表迁移 v3 新增 `joined_seq` 列并落库（`CHAT_SCHEMA_VERSION = 3`）；成员快照未下发 `joinedSeq` 时保留上次已知水位。读取路径按当前账号在该会话的 `joined_seq` 加下界兜底：`listMessages` 的 latest / `beforeSeq` / `afterSeq` 三种分页均只返回 `seq > joinedSeq` 的消息（`hasMore` 按可见范围）；`loadOlderMessages` 默认 `beforeSeq` 取可见最小 seq；本地待发（`seq=null`）不受影响。新增 `pruneMessagesUpToSeq(conversationId, maxSeq)`（IPC `platform:chat:pruneMessages`）删除 `seq <= maxSeq` 的旧缓存消息并清理不再被 messages / outbox 引用的附件（含本机文件与变体，与 `clearConversation` 同口径）；下界夹到本人 `joinedSeq`（不删可见消息），裁剪后按剩余可见消息重算会话 `last_message_id` / `last_message_at`（无可见消息置空）；写路径（`applyServerMessage` / 分页拉取 / `rebuildCache`）兜底丢弃 `seq <= joinedSeq` 的服务端消息（本地待发 `seq = null` 保留）。
+- 桌面端 `connect-im-format.ts`：`selfJoinedSeq(members, selfUserId)` / `visibleMessagesForMember(messages, joinedSeq)`（`seq <= joinedSeq` 丢弃、`seq === null` 本地待发保留）/ `increasedSelfJoinedSeq` / `memberSetChanged`；`connectIm.loadCurrentMessages` 按当前用户成员 `joinedSeq` 过滤本地缓存历史，`messagesHasMore` 仅在最早可见 `seq > joinedSeq + 1` 时为 true；默认 `limit` 取 `max(60, 当前已加载条数)`（上限 200），重载不丢弃已加载的更早页；请求序号 `#messagesLoadSeq` 只允许最新一次写回（旧响应 / 切换会话 / 重载更早页不互相覆盖）。
+- 本人 `joinedSeq` 增大清理：`loadLocal` 与 `refreshConversationDetail` 检测到本人 `joinedSeq` 较上次增大（含未知 → >0）时调用 `chat.pruneMessages({ conversationId, maxSeq })` 裁剪本地旧缓存（旧 preload 缺方法时跳过，store 读取下界仍兜底），并重载选中会话消息（保留已加载条数）；`loadLocal` 同时按加入后成员下界重取预览 / 过滤旧预览；系统消息增量扫描（`#lastScannedSeq` 路径）同样走受下界约束的 `getMessages`。`refreshConversationDetail` 仅在成员集合（userId + status）或本人 `joinedSeq` 变化时重载当前消息，否则不改动已加载历史（避免打开群管理面板 / 首次刷新晚到导致回退最新 60 条）。
+- 明细：`loadLocal` 对首次无成员记录但已有 `joinedSeq > 0` 的会话也会触发一次幂等裁剪；新成员本地不回填入群前缓存，群成员变化后的历史对未入群者不可见。
+
+**5. 复审小项（0696d816 / 65c7404d）**
+
+- I1 录音互斥异步启动窗口：Composer 新增 `voiceStarting`（`startRecording` 在 `await acquireRecording` 前置位、finally 复位，`onConnectVoiceInputBusyChange` 上报含 `voiceStarting`，Mic 禁用 / `canStartVoiceInput` 计入 `starting`）；ConnectChatWindow 新增 `voiceStarting`（`startVoiceMessage` 在 `await ensureAccess / open / startVoiceRecording` 前置位、finally 复位，并检查会话切换，`connectHostVoiceBusy` 含 `voiceStarting`、发语音禁用 / `canStartVoiceMessage` 计入 `starting`）。`composer-connect.ts` 的 `canStartVoiceInput` / `connectVoiceInputDisabled` / `canStartVoiceMessage` / `connectVoiceMessageButtonDisabled` 支持 `starting`。
+- S1：`GlobalSearchDialog.svelte` 注释改为 `searchImMessages` 已实现、桌面端待接入。
+- S2：`connect-search.ts` 控制器复用 `connectSearchQueryLength`（码点计数口径唯一）。
+- S4：`Composer.sendConnectFiles` 多文件批次切会话中止且 `sent > 0` 时，仅当编辑器文本仍等于发出时 caption 快照才清空，避免残留 caption 被误发到切换后的会话。
+
+**6. 复审整改（f9265039 / 74ab3bff / cd1cfbf5 / a5b48adb 复审，2026-12-30）**
+
+- I-1 / I-2 见上文第 4 点：chat-store 读取下界 + `pruneMessagesUpToSeq` / IPC；桌面端 `loadLocal` / `refreshConversationDetail` 检测 `joinedSeq` 增大触发裁剪与重载；`refreshConversationDetail` 仅在成员集合或本人 `joinedSeq` 变化时重载，且默认加载条数保留已加载更早页。
+- S-1：1:1 建群对话框与本节统一为「至少再选 1 人，可多选」（仍允许多选创建 4+ 人群，非严格 3 人）。
+- S-2：`ConnectAddMembersDialog` 接入 `registerConnectOverlayEscape`（Esc 关闭，提交在途不关闭）与遮罩按钮（`connect-im-add-members-backdrop`）。
+- S-4：`ConnectChatWindow.chainKey` 对已撤回消息返回 null（与 `MessageList` 一致）；`ConnectMessageItem` 自己气泡上的已撤回 / 未知类型 / 附件失败提示改用 `text-primary-foreground/70`（亮暗主题对比度协调）。
+- S-6：`addMembersExcludeIds` 只排除 active 成员，被移出 / 退群成员可从「+」重新邀请。
+- S-5（测试卫生）：删除 `connect-im.svelte.test.ts` 中已无用的 `getImUserProfile` mock。
+- 文档：服务端 §11.26 改号为 §11.27，原 §11.27 资料刷新顺延为 §11.28。
+
+**测试**：connect-im-ui.test.ts（头栏动作 / 连接状态 / 新建表单 / 清除确认已移除与上下分割线移除；消息容器 / 气泡对齐 uiConfig / chat-flow-width / chat-column-width；已撤回不连排与气泡内对比色；「+」按钮与 AddMembersDialog 接线、Esc / 遮罩 / 提示文案；i18n key 存在性）、connect-im-users.test.ts（`addMembersModeFor` 1:1 / 群主管理员 / 普通成员 / 自我 / 官方 / 已解散与 `addMembersExcludeIds` 只排除 active 成员）、connect-im-format.svelte.test.ts（`selfJoinedSeq` / `visibleMessagesForMember` / `increasedSelfJoinedSeq` / `memberSetChanged` / `defaultGroupTitle`）、connect-im.svelte.test.ts（`createGroup` 建群参数与选中断言 / 原 1:1 保留 / 新群空历史；`loadCurrentMessages` 按 `joinedSeq` 过滤与 `messagesHasMore`；`refreshConversationDetail` 未变不重载 / 成员变化按已加载条数重载 / 本人 `joinedSeq` 增大裁剪并重载；`loadLocal` 增大裁剪 / 重取预览 / 重载选中会话且不重复裁剪；`loadCurrentMessages` 并发只写回最新；`applyAccountProfile` 等）、connect-im-user-search.svelte.test.ts（只保留 UserSearchController）、connect-im-escape.svelte.test.ts（灯箱 / 群管理面板 / 通用覆盖层 Esc）、composer-connect.test.ts（`starting` 异步启动窗口互斥）、platform-chat.test.ts（`pruneMessages` 可选方法）；chat-store `crypto-db.test.ts` 迁移版本 3、`joined-seq.test.ts`（成员水位保留 / `listMessages` 三分页下界 / `pruneMessagesUpToSeq` 删消息与孤儿附件 / `loadOlderMessages` 不返回入群前消息）、`ipc.test.ts`（`platform:chat:pruneMessages` 往返与参数校验、`getMessages` 下界）。i18n 新增 `connectIm.addMembers` / `connectIm.memberPickHint` / `selectGroupMembersTitle` / `addMembersTitle`，移除 `clearLocal*` / `newDirect` / `newGroup` / `targetUserId*` / `groupMembers*` / `manualUserIdToggle` / `userProfileLoading` / `realtimeConnected` / `realtimePolling` / `inputUserId`，更新 `emptyChatHint`。
+
+**未做 / 说明**：`joinedSeq` 依赖 Connect 服务端实现与契约同步，服务端未下发前客户端按 null 不过滤；e2e / 真机视觉未运行。
+
+### 11.27 群聊建群 / 拉人与新成员历史隔离（joined_seq，2026-12-30，服务端）
+
+**用户流程与能力**：真人在 1:1 对话右上角 + 选择真人确认后，建 3 人新群（原 1:1 会话保留，新群 `lastSeq` 从 `group_created` 系统消息起，左栏以群聊条目出现）；群聊详情右上角 + 继续拉人。新拉入的真人只能看到入群之后的新消息，入群前历史不可见；被移出 / 退出后重新加入再次隔离。
+
+**接口契约**（权威源 `packages/shared/src/connect/openapi.yaml`；Connect 仓 `api/openapi.yaml` / `internal/httpapi/openapi.gen.go`、Web `schema.d.ts`、本仓 `packages/shared/src/connect/generated/openapi.ts` 已同步）
+- `POST /api/v1/im/conversations`：`type=group` 时必填 `title`，`memberUserIds[]` 可一次指定多位初始成员（例如原 1:1 对端 + 新选真人；创建者自动为 owner，成员上限 `im.quota.max_group_members` 默认 200）。初始成员（含创建者）`joinedSeq=0`，可见建群起全部消息；写 `group_created` 系统消息并向全部初始成员发布 Centrifugo 同步提示。
+- `POST /api/v1/im/conversations/{conversationId}/members`：体 `{userIds[]}`（去重；已 active 成员忽略）。仅群 owner / admin（否则 403 `NOT_GROUP_ADMIN`），调用者禁言 / 封禁 403 `IM_MUTED` / `IM_BANNED`；会话非 active 409 `CONVERSATION_DISSOLVED`；超成员上限 409 `CONVERSATION_FULL`；目标不存在 / 非 active 404 `USER_NOT_FOUND`，目标被封禁 403 `TARGET_RESTRICTED`。成功写 `member_joined` 系统消息（payload `userIds` / `byUserId`），把新成员 / 重新加入成员的 `joined_seq` 设为加入前会话 `lastSeq`（`member_joined` 的 seq = `joined_seq + 1`，对入群者可见）、`last_read_seq` 置为入群后 `lastSeq`（不形成未读）；向 active 成员扇出 `message.created` 与 `conversation.member_changed`（`change=joined`，每个入群者一条，payload `{conversationId, userId, change, conversation}`）事件，并在事务提交后向全部 active 成员发布 Centrifugo 同步提示。拉黑校验仍仅作用于 1:1 建会话 / 发消息 / 传附件（群拉人不因拉黑拒绝，沿用既有语义）。
+- 响应字段：`ImConversation.joinedSeq`（当前用户在该会话的入群起始 seq；可选字段，服务端始终返回）与 `ImConversationMember.joinedSeq`（每名成员）。新成员 / 重新加入成员在 `conversation.member_changed`（`change=joined`）与同步提示后应重拉会话详情或 `/im/sync`；本人重新加入时客户端应按返回的 `joinedSeq` 清理本地该会话 `seq <= joinedSeq` 的旧缓存消息。
+
+**数据模型与迁移**：迁移 `0021_im_group_joined_seq` 给 `im_conversation_members` 增加 `joined_seq bigint NOT NULL DEFAULT 0 CHECK (joined_seq >= 0)`；既有成员回填 0（不截断历史）。新建群初始成员 / direct / official / self 均为 0；移除 / 退出保留原值，重新加入时覆盖为新的加入前 `lastSeq`。
+
+**过滤语义（全部读取路径仅可见 `seq > joined_seq`，老成员 joined_seq=0 行为不变）**：
+- `GET /api/v1/im/conversations/{conversationId}/messages`：latest / `beforeSeq` / `afterSeq` 三种分页均加 `seq > joined_seq` 下界；`beforeSeq` / `afterSeq` 传更小值不能突破下界，`hasMore` 按可见范围计算。
+- `GET /api/v1/im/messages/search`：`SearchImMessages` 增加 `m.seq > cm.joined_seq`，入群前历史不命中。
+- `GET /api/v1/im/sync`：`listImUserEventsAfter` 对 `message.created` / `message.recalled` 事件按当前成员 `joined_seq` 过滤（`msg.seq <= joined_seq` 不下发）；新成员不会收到入群前消息事件，被移出后重新加入的成员也不会经事件流回放过往历史消息事件。
+- `GET /api/v1/im/conversations` / `GET /api/v1/im/conversations/{conversationId}`：`lastMessage` 只取 `seq > joined_seq` 的最新可见消息（无则 `null`）；`unreadCount = max(0, lastSeq - max(lastReadSeq, joinedSeq))`；`joinedSeq` 随会话返回。入群时 `last_read_seq` 已置为入群后 `lastSeq`，新成员初始未读为 0。
+- 按 messageId 直接访问：`recallMessage`（seq <= joined_seq → 404 `NOT_FOUND` message not found）、`createReport`（同上 404 `NOT_FOUND`）、`sendMessage` 的 `replyToId`（不可见 → 400 `INVALID_REQUEST`）、`downloadImAttachment`（绑定消息 seq <= joined_seq → 404 `ATTACHMENT_NOT_FOUND`；上传者本人重新加入后同样拒绝）。`markConversationRead` 的 `seq` 以 `joined_seq` 为下界对齐，未读不含入群前消息。管理端 `/api/v1/admin/im/*` 不受 joined_seq 过滤（运维可见全量）。
+
+**测试与验证**：`internal/migrations/migrate_test.go`（21 个迁移、0021 列 / 默认值 / CHECK / down / 往返）；`internal/httpapi/im_group_joined_seq_integration_test.go`（真实 PostgreSQL：3 人建群初始 joinedSeq=0；拉人后新成员三种分页 / 搜索 / sync / lastMessage / unread / 撤回 / 举报 / 回复 / 附件 / 已读全部隔离且老成员不受影响；移除后重新加入重新记录 joined_seq 再次隔离，含上传者旧附件拒绝与事件流不回放）。桌面端需按上文对接：`conversation.member_changed(change=joined)` 时本人重拉会话并清除 `seq <= joinedSeq` 本地缓存。
+
+---
+
+### 11.28 账号资料更新后桌面端即时刷新（2026-12-30，宿主仓）
+
+**问题**：设置 → 个人资料 → KepCup Connect 修改昵称 / 头像（`PATCH /api/v1/me`、`POST /api/v1/me/avatar`）只更新了设置面板本地状态；`connectIm.account` 仅在 `init()` 读取一次 `/me`，本地 SQLite `members` 表里的本人 `display_name` / `avatar_url` 快照、通讯录「自己」条目都不会随之刷新，导致应用左栏自我会话条目、对话标题 / 群成员列表里的自己仍显示旧昵称与旧头像（重启后旧成员快照仍会覆盖新资料）。
+
+**修复链路（桌面端，不改服务端）**
+
+- `packages/chat-store`：新增 `ChatStore.updateSelfProfile({ displayName?, avatarUrl? })`（仅 `update members set display_name/avatar_url where user_id = 当前账号`，不动角色 / 状态 / 入群水位 / 已读等字段；空 displayName 拒绝、avatarUrl 支持 null 清空）；IPC 通道 `platform:chat:updateSelfProfile`（参数校验 + 返回 `{ updated }`）；`platform-chat.ts` / `preload/index.ts` / `shim.d.ts` 暴露为可选方法（旧 preload 缺失时跳过本地回写，内存态仍刷新）。
+- `connect-im.svelte.ts`：新增 `profileRevision` 与 `applyAccountProfile(user)` —— 更新 `account`（左栏自我会话条目标题 / 头像、对话标题、全局搜索立即刷新）；昵称 / 头像变化时自增 `profileRevision`，同步改写 `membersByConversation` 中本人成员快照（群成员列表 / 标题同步刷新），并异步回写本地 SQLite；不同账号的过期结果忽略，仅改 bio 不触发重刷。`init()` 在 `open` 之后、`loadLocal` 之前用 `/me` 最新资料调用 `updateSelfProfile` 校准本地成员表，`loadLocal` 从本地库读成员时本人字段以 `account` 覆盖（服务端详情刷新成功则信任服务端），保证重启 / 换终端后不再被旧快照覆盖。
+- `ConnectAccountPanel.svelte`：`updateProfile` / `uploadAvatar` 成功后调用 `connectIm.applyAccountProfile(user)`；打开面板 `status()` 成功后也应用最新资料（另一终端改过资料时打开设置即可同步）。
+- `ConnectAccountPanel.svelte` 头像区：有 `avatarUrl` 显示图片（加载失败 `onerror` 回退占位），无头像显示 `User` icon 占位（不再用首字母）；移除右侧「更换头像」按钮，改为悬停 / 键盘聚焦（`group-hover` / `group-focus-within` / `focus-visible`，无 hover 的触屏环境 `[@media(hover:none)]` 始终显示）时在头像上叠加编辑 icon 按钮（`Pencil`，上传中变 `LoaderCircle` 并禁用），点击走隐藏 `<input type="file">` → `AvatarCropper` → `api.uploadAvatar`，成功后 `applyAccountProfile` 即时刷新。已移除头像上方的「已登录账号」标题与右侧的「支持 PNG / JPEG，裁成正方形后上传」提示文案，对应 i18n key `settings.profileConnectAccountTitle` / `settings.profileConnectAvatarHint` 一并从 zh-CN / en-US 删除。
+- `ContactsSection.svelte`：监听 `connectIm.profileRevision`，通讯录已就绪时静默 `connectContacts.load({ silent: true })`，真人联系人列表 / 详情里的「自己」条目的昵称与头像即时更新。
+
+**测试**：`apps/desktop/src/main/chat-self-profile.test.ts`（IPC + 本地库：只更新当前账号成员、跨会话、清空头像、参数校验、未开库 CHAT_NOT_OPEN）；`connect-im.svelte.test.ts`（`applyAccountProfile` 更新账号 / 成员快照 / 左栏自我条目并通过 IPC 回写；`init` 用 `/me` 校准旧成员快照；不同账号忽略、只改 bio 不重刷）；`platform-chat.test.ts` 可选方法列表；`connect-account-panel.test.ts` / `contacts-ui.test.ts` 静态守卫。
+
+**未验证 / 说明**：Connect 服务端未新增资料变更实时事件，其它终端在线时不会主动收到推送，需重启或打开设置面板 / 重新加载会话详情后刷新；e2e 与真机视觉未运行。

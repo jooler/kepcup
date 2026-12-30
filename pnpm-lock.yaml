@@ -92,6 +92,9 @@ importers:
       '@humanspeak/svelte-virtual-list':
         specifier: 0.5.14
         version: 0.5.14(svelte@5.57.1(@typescript-eslint/types@8.76.0))
+      '@kepcup/chat-store':
+        specifier: workspace:*
+        version: link:../../packages/chat-store
       '@kepcup/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -137,12 +140,18 @@ importers:
       '@tiptap/suggestion':
         specifier: ^3.31.4
         version: 3.31.4(@floating-ui/dom@1.8.0)(@tiptap/core@3.31.4(@tiptap/pm@3.31.4))(@tiptap/pm@3.31.4)
+      artplayer:
+        specifier: ^5.4.0
+        version: 5.4.0
       better-sqlite3-multiple-ciphers:
         specifier: 13.2.0
         version: 13.2.0
       bits-ui:
         specifier: 2.19.3
         version: 2.19.3(@internationalized/date@3.12.0)(svelte@5.57.1(@typescript-eslint/types@8.76.0))
+      centrifuge:
+        specifier: 5.9.1
+        version: 5.9.1
       clsx:
         specifier: 2.1.1
         version: 2.1.1
@@ -431,6 +440,12 @@ importers:
       '@kepcup/shared':
         specifier: workspace:*
         version: link:../shared
+
+  packages/chat-store:
+    dependencies:
+      better-sqlite3-multiple-ciphers:
+        specifier: 13.2.0
+        version: 13.2.0
 
   packages/core:
     dependencies:
@@ -3224,6 +3239,9 @@ packages:
     resolution: {integrity: sha512-eOCut5rXlI6aCOS7Z7kCplKRKyiFQ6dHFBem4PwlwKeNFk2/XxTrhRh5T9PyaEWGy/NHTZWbY+nsZlNFJu9rYg==}
     engines: {node: '>=0.10.0'}
 
+  artplayer@5.4.0:
+    resolution: {integrity: sha512-2B+plbx8N2yNsjK4nJU3+EOG8TULm1LRZk/QPkWRAMEX2Ee/MSnZG/WJYz8kcoZxZuLKcQ3uXifqLuPxZOH29A==}
+
   asn1@0.2.6:
     resolution: {integrity: sha512-ix/FxPn0MDjeyJ7i/yoHGFt/EX6LyNbxSEhPPXODPL+KB0VPk86UYfL0lMdy+KCnv+fmvIzySwaK5COwqVbWTQ==}
 
@@ -3427,6 +3445,9 @@ packages:
 
   ccount@2.0.1:
     resolution: {integrity: sha512-eyrF0jiFpY+3drT6383f1qhkbGsLSifNAjA61IUjZjmLCWjItY6LB9ft9YhoDgwfmclB2zhu51Lc7+95b8NRAg==}
+
+  centrifuge@5.9.1:
+    resolution: {integrity: sha512-jl8wogLBUoCefy4HxkzJsvpRSxVvsJHxMa/9y9FGdypOAQpE15bOzfhdzcjfviL/7orQRnkIW8AhDG0s+pMOmA==}
 
   chai@6.3.0:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
@@ -4269,6 +4290,10 @@ packages:
   eventemitter3@5.0.4:
     resolution: {integrity: sha512-mlsTRyGaPBjPedk6Bvw+aqbsXDtoAyAzm5MO7JgU+yVRyMQ5O8bD4Kcci7BS85f93veegeCPkL8R4GLClnjLFw==}
 
+  events@3.3.0:
+    resolution: {integrity: sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q==}
+    engines: {node: '>=0.8.x'}
+
   eventsource-parser@3.1.1:
     resolution: {integrity: sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==}
     engines: {node: '>=18.0.0'}
@@ -4921,6 +4946,10 @@ packages:
 
   khroma@2.1.0:
     resolution: {integrity: sha512-Ls993zuzfayK269Svk9hzpeGUKob/sIgZzyHYdjQoAdQetRKpOLj+k/QQQ/6Qi0Yz65mlROrfd+Ev+1+7dz9Kw==}
+
+  kind-of@6.0.3:
+    resolution: {integrity: sha512-dcS1ul+9tmeD95T+x28/ehLgd9mENa3LsvDTtzm3vyBEO7RPptvAD+t44WVXaUjTBRcrpFeFlC8WCruUR456hw==}
+    engines: {node: '>=0.10.0'}
 
   kleur@3.0.3:
     resolution: {integrity: sha512-eTIzlVOSUR+JxdDFepEYcBMtZ9Qqdef+rnzWdRZuMbOywu5tO2w2N7rqjoANZ5k9vywhL6Br1VRjUIgTQx4E8w==}
@@ -5706,6 +5735,9 @@ packages:
     hasBin: true
     peerDependencies:
       typescript: ^5.x
+
+  option-validator@2.0.6:
+    resolution: {integrity: sha512-tmZDan2LRIRQyhUGvkff68/O0R8UmF+Btmiiz0SmSw2ng3CfPZB9wJlIjHpe/MKUZqyIZkVIXCrwr1tIN+0Dzg==}
 
   option@0.2.4:
     resolution: {integrity: sha512-pkEqbDyl8ou5cpq+VsnQbe/WlEy5qS7xPzMS1U55OCG9KPvwFD46zDbxQIj3egJSFc3D+XhYOPUzz49zQAVy7A==}
@@ -10417,6 +10449,10 @@ snapshots:
     dependencies:
       is-number: 4.0.0
 
+  artplayer@5.4.0:
+    dependencies:
+      option-validator: 2.0.6
+
   asn1@0.2.6:
     dependencies:
       safer-buffer: 2.1.2
@@ -10728,6 +10764,11 @@ snapshots:
   caniuse-lite@1.0.30001812: {}
 
   ccount@2.0.1: {}
+
+  centrifuge@5.9.1:
+    dependencies:
+      events: 3.3.0
+      protobufjs: 7.6.6
 
   chai@6.3.0: {}
 
@@ -11657,6 +11698,8 @@ snapshots:
 
   eventemitter3@5.0.4: {}
 
+  events@3.3.0: {}
+
   eventsource-parser@3.1.1: {}
 
   eventsource@3.0.7:
@@ -12422,6 +12465,8 @@ snapshots:
       '@keyv/serialize': 1.1.1
 
   khroma@2.1.0: {}
+
+  kind-of@6.0.3: {}
 
   kleur@3.0.3: {}
 
@@ -13339,6 +13384,10 @@ snapshots:
       supports-color: 10.2.2
       typescript: 5.8.3
       yargs-parser: 21.1.1
+
+  option-validator@2.0.6:
+    dependencies:
+      kind-of: 6.0.3
 
   option@0.2.4: {}
 

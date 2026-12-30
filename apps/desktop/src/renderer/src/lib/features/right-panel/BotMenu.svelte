@@ -6,6 +6,7 @@
    * 行尾展示当前值摘要，点行由 RightPanel 下钻到对应详情，返回回本页；组件条目
    * 在「组件」tab（BotWidgetsTab，卡片直运行），这里不再列组件。
    */
+  import { untrack } from 'svelte';
   import {
     AppWindow,
     BookOpen,
@@ -37,6 +38,8 @@
   import { permissions } from '$lib/stores/permissions.svelte';
   import { enabledPluginCount } from '$lib/features/bot-panel/bot-plugins';
   import { plugins } from '$lib/features/plugins/plugins.svelte';
+  import { sourcePlugins } from '$lib/features/plugins/source-plugins.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { inkcopCollabEnabled } from '$lib/features/inkcop-collab';
   import { isTeamHidden } from '$lib/features/team/surface-gate';
   import type { BotConfigSection } from '$lib/features/bot-panel/bot-config-sections';
@@ -57,6 +60,10 @@
   let {
     profile,
     botId,
+    /** 当前对话所在来源（'local' 或 team:<hash>）：摘要读取走该来源，不混用本机数据。 */
+    source = 'local',
+    /** 团队来源的服务端模型选项（label 映射摘要用）；null = 非团队来源，用本机设置。 */
+    modelOptions = null,
     /** 当前对话（工作目录行的摘要与开关；缺省不渲染该行）。 */
     conversationId,
     workdirId,
@@ -97,8 +104,15 @@
     onSetGroupLeader,
     /** 读取左栏分组归属失败后的重试入口。 */
     onRetryGroupLeader,
+    /**
+     * 「安全与授权」行摘要的授权数：undefined = 当前会话镜像（右栏）；null = 无当前会话
+     * 上下文（通讯录详情）显示「—」；数字 = 显式计数。
+     */
+    accessCount,
     /** 当前页面：home = 配置首页（高频三项 + 详情入口）；details = 详情二级页面。 */
     view = 'home',
+    /** 详情二级页面是否自绘顶部返回头（通讯录「数字员工详情」外置自己的返回头时传 false）。 */
+    hideDetailsHeader = false,
     onOpenDetails,
     onBackHome,
     onOpenSection,
@@ -114,6 +128,8 @@
   }: {
     profile: BotProfile;
     botId: string;
+    source?: SourceId;
+    modelOptions?: Array<{ ref: string; label: string }> | null;
     conversationId: string | undefined;
     workdirId: string | null;
     workdirDisabled?: boolean;
@@ -132,7 +148,9 @@
     otherGroupLeaderName?: string | null;
     onSetGroupLeader?: (enabled: boolean) => void | Promise<void>;
     onRetryGroupLeader?: () => void;
+    accessCount?: number | null;
     view?: 'home' | 'details';
+    hideDetailsHeader?: boolean;
     onOpenDetails?: () => void;
     onBackHome?: () => void;
     onOpenSection: (section: BotConfigSection) => void;
@@ -149,16 +167,39 @@
 
   // 行摘要依赖的 store（与配置表单 / 各详情同一批；列表载入即可读计数）。
   // 首页与详情二级页面共用同一实例：切页不丢摘要、不重复拉取。
+  // 团队来源：插件目录读该来源的 `plugins.list`（服务端成员只读投影），
+  // 记忆 / 技能按 (source, botId) 分区——**不**触碰本机 plugins / memory / skills 的
+  // 本机拉取（团队端点上这些是本机数据，会串源）。本地来源保持原逻辑。
+  // 只追踪入参（source / teamConversation / botId）；store 内部的 slices / loading
+  // 簿记状态不能进入依赖，否则 load 的同步写回会让 effect 读写同一份 state 无限重跑
+  // （effect_update_depth_exceeded）。
   $effect(() => {
-    plugins.start();
-    void plugins.load().catch(() => undefined);
+    const target = source;
+    const team = teamConversation;
+    untrack(() => {
+      if (team) {
+        sourcePlugins.start(target);
+        void sourcePlugins.load(target).catch(() => undefined);
+      } else {
+        plugins.start();
+        void plugins.load().catch(() => undefined);
+      }
+    });
   });
   $effect(() => {
-    void memoryStore.load(botId).catch(() => undefined);
+    const id = botId;
+    const src = source;
+    untrack(() => {
+      void memoryStore.load(id, false, src).catch(() => undefined);
+    });
   });
   $effect(() => {
-    skillsStore.start();
-    void skillsStore.load(botId);
+    const id = botId;
+    const src = source;
+    untrack(() => {
+      skillsStore.start(src);
+      void skillsStore.load(id, false, src);
+    });
   });
 
   // --- 分组负责人（安全与授权；挂在 Bot 所在左栏命名分组上） --------------------
@@ -211,6 +252,16 @@
     return line.length > 24 ? `${line.slice(0, 24)}…` : line;
   };
 
+  // 「安全与授权」摘要：右栏读当前会话镜像；通讯录详情无当前会话上下文时显「—」，
+  // 不把别的 Bot / 会话的授权数张冠李戴。
+  const accessSummary = $derived(
+    accessCount === undefined
+      ? t('rightPanel.accessCountSummary', { count: permissions.grants.length })
+      : accessCount === null
+        ? '—'
+        : t('rightPanel.accessCountSummary', { count: accessCount }),
+  );
+
   const personaSummary = $derived(
     firstLine(profile.persona.personality) ||
       firstLine(profile.persona.tone) ||
@@ -227,18 +278,32 @@
     const value = profile.runtime.model;
     // 主模型留空 = 跟随设置里的默认主模型，不是「没设置」。
     if (value.length === 0) return t('rightPanel.configFollowDefault');
+    // 团队来源：模型标签只取服务端 modelOptions（不查本机设置里的模型清单）。
+    if (teamConversation) {
+      const option = modelOptions?.find((entry) => entry.ref === value);
+      return option?.label ?? value;
+    }
     const option = settingsStore.availableModelOptions.find((entry) => entry.ref === value);
     return option?.label ?? value;
   });
 
   // P2 注入模型：应用 / MCP / 邮箱三行合并为「插件」，摘要 = 与已装清单求交的启用数。
-  const pluginCount = $derived(enabledPluginCount(profile.runtime.plugin_ids, plugins.plugins));
+  const pluginCount = $derived(
+    teamConversation
+      ? enabledPluginCount(profile.runtime.plugin_ids, sourcePlugins.pluginsOf(source))
+      : enabledPluginCount(profile.runtime.plugin_ids, plugins.plugins),
+  );
 
-  const inkcopOn = $derived(inkcopCollabEnabled(settingsStore.settings));
+  // 团队来源没有本机 InkCop 协作（inkcop.listAgents 在服务端 deny）：恒关闭该行。
+  const inkcopOn = $derived(!teamConversation && inkcopCollabEnabled(settingsStore.settings));
   const inkcopSummary = $derived(profile.runtime.inkcop_agent_keys?.length ?? 0);
 
-  const memoryCount = $derived(memoryStore.botId === botId ? memoryStore.items.length : null);
-  const skillsCount = $derived(skillsStore.botId === botId ? skillsStore.skills.length : null);
+  const memoryCount = $derived(
+    memoryStore.sliceOf(source, botId).loaded ? memoryStore.itemsOf(source, botId).length : null,
+  );
+  const skillsCount = $derived(
+    skillsStore.sliceOf(source, botId).loaded ? skillsStore.skillsOf(source, botId).length : null,
+  );
 
   const networkSummary = $derived(
     profile.runtime.network_policy === 'open'
@@ -248,12 +313,16 @@
         : t('contacts.networkPolicyNone'),
   );
 
+  // 团队来源没有「浏览器资料」（服务端 settings.get 投影剥掉 browserProfiles，成员面无此能力）：
+  // 该行由 visibleBotConfigDetailRows 隐藏，摘要恒空。
   const browserSummary = $derived(
-    profile.runtime.browser_profile.length === 0
-      ? t('rightPanel.configBrowserPrivate')
-      : (settingsStore.settings?.browserProfiles.find(
-          (entry) => entry.id === profile.runtime.browser_profile,
-        )?.name ?? profile.runtime.browser_profile),
+    teamConversation
+      ? ''
+      : profile.runtime.browser_profile.length === 0
+        ? t('rightPanel.configBrowserPrivate')
+        : (settingsStore.settings?.browserProfiles.find(
+            (entry) => entry.id === profile.runtime.browser_profile,
+          )?.name ?? profile.runtime.browser_profile),
   );
 
   const workdir = $derived(
@@ -285,12 +354,15 @@
   {#if view === 'details'}
     <!-- 「详情」二级页面：顶部返回 + 标题，下方按原分组列出其余低频配置项。 -->
     <div class="space-y-3" data-testid="bot-menu-details">
-      <DetailHeader title={t('rightPanel.configDetails')} onBack={() => onBackHome?.()} />
+      {#if !hideDetailsHeader}
+        <DetailHeader title={t('rightPanel.configDetails')} onBack={() => onBackHome?.()} />
+      {/if}
       <div class="space-y-4">
         {#each BOT_CONFIG_DETAIL_GROUPS as group (group.id)}
           {@const rows = visibleBotConfigDetailRows(group, {
             inkcopEnabled: inkcopOn,
             deletable,
+            teamMode: teamConversation,
           })}
           {#if rows.length > 0}
             <ConfigMenuGroup label={t(group.labelKey)}>
@@ -387,9 +459,7 @@
                   <MenuRow
                     icon={ShieldCheck}
                     title={t('rightPanel.menuAccessRow')}
-                    summary={t('rightPanel.accessCountSummary', {
-                      count: permissions.grants.length,
-                    })}
+                    summary={accessSummary}
                     testid="bot-menu-row-access"
                     onclick={onOpenAccess}
                   />

@@ -121,8 +121,6 @@ export const SUBAGENT_CLOSE_GRACE_MS = 10_000;
  * chain would paste B's "已委托给 C" as A's result before C finishes).
  */
 export const DELEGATION_MAX_DEPTH = 1;
-/** B's final reply is truncated to this many characters on A's result card. */
-export const DELEGATION_RESULT_MAX_CHARS = 2000;
 /** Max characters of the task text one delegate_to_bot call may carry. */
 export const DELEGATION_TASK_MAX_CHARS = 4000;
 /**

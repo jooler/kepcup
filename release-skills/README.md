@@ -6,7 +6,7 @@
 
 | Skill | 目录 | 说明 |
 |---|---|---|
-| 实研派投稿 | [`shiyanpai-post/`](./shiyanpai-post/) | 以当前登录用户身份把图文 / 视频帖子投稿到实研派（`app.shiypai.com`）。随附单文件 Node CLI（无运行时依赖，Node ≥ 20），短信验证码登录；凭证只由 CLI 保存与读取，Agent 不接触；`submit` 必须由用户确认后带 `--confirm` 提交。独立开源仓库（MIT）：<https://github.com/jooler/shiyanpai-post-skill>。 |
+| 实研派投稿 | [`shiyanpai-post/`](./shiyanpai-post/) | 以当前登录用户身份把图文 / 视频帖子投稿到实研派（`app.shiypai.com`），并可查询我的投稿审核状态与驳回原因。随附单文件 Node CLI（无运行时依赖，Node ≥ 20），短信验证码登录；凭证只由 CLI 保存与读取，Agent 不接触；`submit` 必须由用户确认后带 `--confirm` 提交。独立开源仓库（MIT）：<https://github.com/jooler/shiyanpai-post-skill>。 |
 
 ## 安装
 

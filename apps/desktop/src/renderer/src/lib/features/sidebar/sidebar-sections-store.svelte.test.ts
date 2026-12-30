@@ -38,6 +38,7 @@ function layout(overrides: Partial<SidebarLayout> = {}): SidebarLayout {
     collapsed: {},
     pinned: {},
     leaders: { sec_a: 'bot_a' },
+    connectItems: [],
     ...overrides,
   };
 }
@@ -253,5 +254,174 @@ describe('SidebarSectionsStore', () => {
     const result = await store.setBotLeader('bot_a', false);
     expect(result.layout.leaders).toEqual({});
     expect(store.state.leaders).toEqual({});
+  });
+
+  it('assignConnect 走 sidebar.connect.assign 并乐观更新映射 / 展开目标', async () => {
+    mocks.responses.push({
+      layout: layout({
+        collapsed: { sec_a: true },
+        connectItems: [
+          {
+            conversationId: 'c_im',
+            sectionId: 'unassigned',
+            itemKind: 'human',
+            title: '张三',
+            lastPreview: null,
+            unreadCount: 0,
+            lastActiveAt: null,
+          },
+        ],
+      }),
+    });
+    const store = new SidebarSectionsStore();
+    await store.start();
+
+    const nextLayout = layout({
+      collapsed: {},
+      connectItems: [
+        {
+          conversationId: 'c_im',
+          sectionId: 'sec_a',
+          itemKind: 'human',
+          title: '张三',
+          lastPreview: null,
+          unreadCount: 0,
+          lastActiveAt: null,
+        },
+      ],
+    });
+    mocks.responses.push({ layout: nextLayout });
+    store.assignConnect('c_im', 'sec_a');
+    // 乐观：立即换组并展开目标分组
+    expect(store.state.connectItems[0]?.sectionId).toBe('sec_a');
+    expect(store.state.collapsed.sec_a).toBeUndefined();
+    await flush();
+    expect(mocks.calls.at(-1)).toEqual([
+      'sidebar.connect.assign',
+      { conversationId: 'c_im', sectionId: 'sec_a' },
+    ]);
+    expect(store.state.connectItems[0]?.sectionId).toBe('sec_a');
+
+    // null = 移回未指定
+    mocks.responses.push({
+      layout: layout({
+        connectItems: [{ ...nextLayout.connectItems[0]!, sectionId: 'unassigned' }],
+      }),
+    });
+    store.assignConnect('c_im', null);
+    expect(store.state.connectItems[0]?.sectionId).toBe('unassigned');
+    await flush();
+    expect(mocks.calls.at(-1)).toEqual([
+      'sidebar.connect.assign',
+      { conversationId: 'c_im', sectionId: null },
+    ]);
+  });
+
+  it('createAndAssignConnect 串行创建分组再写入映射，同签名同步去重且失败可重试', async () => {
+    mocks.responses.push({ layout: layout() });
+    const store = new SidebarSectionsStore();
+    await store.start();
+
+    mocks.responses.push(
+      { layout: layout({ sections: [{ id: 'ssc_im', name: '朋友' }] }) },
+      {
+        layout: layout({
+          sections: [{ id: 'ssc_im', name: '朋友' }],
+          connectItems: [
+            {
+              conversationId: 'c_im',
+              sectionId: 'ssc_im',
+              itemKind: 'human',
+              title: null,
+              lastPreview: null,
+              unreadCount: 0,
+              lastActiveAt: null,
+            },
+          ],
+        }),
+      },
+    );
+    const id = store.createAndAssignConnect('朋友', 'c_im');
+    expect(id).not.toBeNull();
+    await flush();
+    expect(mocks.calls.slice(-2)).toEqual([
+      ['sidebar.sections.create', { id, name: '朋友' }],
+      ['sidebar.connect.assign', { conversationId: 'c_im', sectionId: id }],
+    ]);
+
+    const items = [{ conversationId: 'c_im', itemKind: 'human', title: 't' }];
+    mocks.responses.push({
+      layout: layout({
+        connectItems: [
+          {
+            conversationId: 'c_im',
+            sectionId: 'unassigned',
+            itemKind: 'human',
+            title: 't',
+            lastPreview: null,
+            unreadCount: 0,
+            lastActiveAt: null,
+          },
+        ],
+      }),
+    });
+    store.syncConnect(items);
+    await flush();
+    expect(mocks.calls.at(-1)).toEqual(['sidebar.connect.sync', { items }]);
+    const before = mocks.calls.length;
+    store.syncConnect(items);
+    await flush();
+    expect(mocks.calls.length).toBe(before);
+
+    // 失败后同一份载荷可再发
+    mocks.responses.push(new Error('offline'));
+    store.syncConnect([{ conversationId: 'c_im2', itemKind: 'official' }]);
+    await flush();
+    mocks.responses.push({ layout: layout() });
+    store.syncConnect([{ conversationId: 'c_im2', itemKind: 'official' }]);
+    await flush();
+    expect(mocks.calls.at(-1)?.[0]).toBe('sidebar.connect.sync');
+  });
+
+  it('syncConnect 与 assignConnect 交错：写入串行，迟到的 sync 响应不回退乐观分组', async () => {
+    mocks.responses.push({ layout: layout() });
+    const store = new SidebarSectionsStore();
+    await store.start();
+
+    const connectItem = (sectionId: string) => ({
+      conversationId: 'c_im',
+      sectionId,
+      itemKind: 'human' as const,
+      title: '张三',
+      lastPreview: null,
+      unreadCount: 0,
+      lastActiveAt: null,
+    });
+    const items = [{ conversationId: 'c_im', itemKind: 'human', title: '张三' }];
+    let resolveSync!: (value: unknown) => void;
+    mocks.responses.push(
+      new Promise((resolve) => {
+        resolveSync = resolve;
+      }),
+    );
+    store.syncConnect(items);
+    // sync 在途时移动 Connect 会话到分组：立即乐观更新，写入排在 sync 之后。
+    mocks.responses.push({ layout: layout({ connectItems: [connectItem('sec_a')] }) });
+    store.assignConnect('c_im', 'sec_a');
+    expect(store.state.connectItems[0]?.sectionId).toBe('sec_a');
+    await flush();
+    // sync 在途时 assign 排队等待，不被并发穿插。
+    expect(mocks.calls.map((call) => call[0])).toEqual(['sidebar.get', 'sidebar.connect.sync']);
+
+    // sync 的旧响应（仍在未指定）不得把乐观归属回退；随后才轮到 assign。
+    resolveSync({ layout: layout({ connectItems: [connectItem('unassigned')] }) });
+    await flush();
+    await flush();
+    expect(mocks.calls.map((call) => call[0])).toEqual([
+      'sidebar.get',
+      'sidebar.connect.sync',
+      'sidebar.connect.assign',
+    ]);
+    expect(store.state.connectItems[0]?.sectionId).toBe('sec_a');
   });
 });

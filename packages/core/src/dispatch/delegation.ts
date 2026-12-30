@@ -4,9 +4,9 @@ import {
   DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
   DELEGATION_FOLLOWUP_EVENT,
   DELEGATION_MAX_DEPTH,
-  DELEGATION_RESULT_MAX_CHARS,
   DELEGATION_TASK_MAX_CHARS,
   type Bot,
+  type Conversation,
   type Delegation,
   type DelegationIntent,
   type Message,
@@ -58,8 +58,8 @@ import type { DelegationToolFacade } from '../tools/delegation-tools.js';
  *   复用既有消息重投），不会把任务消息重发一遍。v1 存量行（无交换会话）沿用
  *   旧路径：submitted 照常补建交换会话，stalled 复用旧 B 私聊里的代发消息。
  * - **结算**：B 的 run 进入终态时（`#settleRun` 钩子）按 `run_id` 匹配
- *   `working` 委派：结果截断后经 internal follow-up 交给 A（无结果卡），由 A
- *   向用户发出结果反馈消息。
+ *   `working` 委派：完整结果（不截断）经 internal follow-up 交给 A（无结果卡），
+ *   由 A 向用户发出结果反馈消息。
  * - **单跳**：被委派 run 内再调 `delegate_to_bot` 一律拒绝（执行时按 run_id
  *   反查，不依赖工具注册）。
  * - **intent**（W6，todo/borrowings-from-personal-agents.md）：`request`（默认）
@@ -68,8 +68,8 @@ import type { DelegationToolFacade } from '../tools/delegation-tools.js';
  * - **跟随任务**（W6，DEV-012 方案二；2026-10-09 用户决定结果取任务结果拼接）：
  *   `request` 的委派轮结束时若派出了任务（`origin_run_id` = 委派轮），委派转
  *   `awaiting_tasks` 并记下任务 id；各任务（顺着续接链跟到最后一环）全部终态
- *   后，结果 = 各任务结果摘要拼接（总长 ≤ DELEGATION_RESULT_MAX_CHARS，失败 /
- *   取消 / 中断的标注状态），再走同一条 follow-up。失败 / 中断的任务要等 B
+ *   后，结果 = 各任务结果完整拼接（不截断，失败 / 取消 / 中断的标注状态），
+ *   再走同一条 follow-up。失败 / 中断的任务要等 B
  *   消费过它的结果（B 那一轮可能接续或重试）才算定局。取消委派时一并取消
  *   这些任务（任务宿主既有的取消路径）。
  * - **追加与检索**（D114，2026-11-04，docs/design/27 §3.8）：`update_delegation`
@@ -168,6 +168,23 @@ export const DELEGATION_RESULT_CARD = 'delegation_result';
 /** Characters of the task / result shown on a context line (cards stay short in context). */
 const CONTEXT_PREVIEW_CHARS = 300;
 
+/** 委派记录已清理时的上下文占位行（占位行不能拿来去掉结果通知）。 */
+export const DELEGATION_CONTEXT_MISSING_LINE = '（委派记录已清理）';
+
+/**
+ * 上下文问答对的单卡预算（字素簇，不拆代理对 / ZWJ 组合 emoji / 国旗）。legacy
+ * 尾窗口只有 4000 token，一张卡不能无上限地占满整窗：初始委托 400 + 最多 4 条
+ * 追加×120 + 结果 400 = 1280 字；结果截断标记与回读指引（两个会话 id）另加
+ * 约 200 字，最坏单卡约 1500 字（CJK 约 1 token/字，含头部与标签仍 < 2000 token）。
+ */
+const CONTEXT_CARD_INITIAL_MAX_CHARS = 400;
+const CONTEXT_CARD_SUPPLEMENT_MAX_CHARS = 120;
+const CONTEXT_CARD_SUPPLEMENTS_MAX = 4;
+const CONTEXT_CARD_RESULT_MAX_CHARS = 400;
+
+/** 补充消息批量查询每次最多带的会话 id 数（远低于 SQLite 变量上限）。 */
+const SUPPLEMENT_QUERY_BATCH_SIZE = 200;
+
 /** W6: fyi messages one run of A may send to the same bot. */
 export const DELEGATION_FYI_MAX_PER_RUN = 3;
 
@@ -188,6 +205,10 @@ export const BOT_CHAT_MAX_CONSECUTIVE_HOPS = 8;
 export const BOT_CHAT_MAX_SAME_SENDER_STREAK = 12;
 export const BOT_CHAT_COOLDOWN_MS = 10 * 60_000;
 export const BOT_CHAT_RESET_GAP_MS = 60 * 60_000;
+
+/** `#pairChatOrigin`: page size / page cap when scanning the pair history backwards for an origin. */
+const PAIR_CHAT_ORIGIN_PAGE_SIZE = 200;
+const PAIR_CHAT_ORIGIN_MAX_PAGES = 10;
 
 /** D114: rows `list_delegations` returns at most, and each summary's budget. */
 const DELEGATION_LIST_MAX = 20;
@@ -212,6 +233,153 @@ function preview(text: string, max: number): string {
 }
 
 /**
+ * 委派问答对（上下文渲染）：任务文本可能在 `submitted` 阶段用 `\n\n【补充】`
+ * 折入过补充消息（update_delegation 在未投递前直接并入 task_text）——拆回
+ * 初始委托与逐条追加，渲染层按 Q/A 分组展示。
+ */
+function splitDelegationTaskText(taskText: string): { initial: string; supplements: string[] } {
+  const marker = '\n\n【补充】';
+  const parts = taskText.split(marker);
+  return {
+    initial: parts[0] ?? '',
+    supplements: parts.slice(1).map((part) => part.trim()),
+  };
+}
+
+let graphemeSegmenter: Intl.Segmenter | null | undefined;
+
+/** 按字素簇切分（不拆代理对、ZWJ 组合 emoji、国旗等）；无 Intl.Segmenter 时退回码点。 */
+function splitContextGraphemes(text: string): string[] {
+  if (graphemeSegmenter === undefined) {
+    try {
+      graphemeSegmenter =
+        typeof Intl.Segmenter === 'function'
+          ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+          : null;
+    } catch {
+      graphemeSegmenter = null;
+    }
+  }
+  if (graphemeSegmenter === null) return Array.from(text);
+  return Array.from(graphemeSegmenter.segment(text), (part) => part.segment);
+}
+
+/** 截断到 maxChars 个字素簇（不劈 surrogate pair / grapheme cluster）的结果。 */
+function clipContextText(
+  text: string,
+  maxChars: number,
+): { text: string; truncated: boolean; total: number } {
+  const graphemes = splitContextGraphemes(text);
+  if (graphemes.length <= maxChars) {
+    return { text, truncated: false, total: graphemes.length };
+  }
+  return { text: graphemes.slice(0, maxChars).join(''), truncated: true, total: graphemes.length };
+}
+
+/**
+ * 结果被截断时的回读指引（宿主文案，不落在 `<untrusted>` 内）：原结果通知仍
+ * 在对话记录里（只是被药丸卡去重了，不在上下文中），指向确定可用的
+ * `get_messages_around(conversation_id: …)` 回读入口——`search_messages` 的
+ * FTS 只索引 `text` / `task_event`，搜不到 `system_event` 结果通知。
+ */
+function resultReadbackHint(
+  delegation: Delegation,
+  notificationConversationId: string | null,
+): string {
+  const anchors: string[] = [];
+  if (notificationConversationId !== null && notificationConversationId.length > 0) {
+    anchors.push(`原结果通知在 conversation_id: ${notificationConversationId}`);
+  }
+  if (delegation.exchangeConversationId !== null) {
+    const messageId =
+      delegation.resultMessageId !== null ? `、message_id: ${delegation.resultMessageId}` : '';
+    anchors.push(`委托对话在 conversation_id: ${delegation.exchangeConversationId}${messageId}`);
+  }
+  if (anchors.length === 0) return '完整原文见原结果通知';
+  return `完整原文可用 get_messages_around 回读：${anchors.join('；')}`;
+}
+
+/** 内联不可信内容块：委派任务、补充与结果都是模型 / 另一个 Bot 写的文字。 */
+function untrustedInline(text: string): string {
+  return `<untrusted>${neutralizeUntrusted(text)}</untrusted>`;
+}
+
+/**
+ * 截断到 maxChars 个字素簇后内联为 `<untrusted>`；截断标记与回读指引是宿主
+ * 文案，拼在 `</untrusted>` 闭合标签之外，不被当成不可信数据。
+ */
+function untrustedClipped(text: string, maxChars: number, readbackHint = ''): string {
+  const clipped = clipContextText(text, maxChars);
+  if (!clipped.truncated) return untrustedInline(clipped.text);
+  const hint = readbackHint.length > 0 ? `；${readbackHint}` : '';
+  return `${untrustedInline(clipped.text)}…（已截断，原文共 ${clipped.total} 字${hint}）`;
+}
+
+/** 委派终态 -> 上下文问答对的 A（执行结果）；未结束给出当前状态。 */
+function delegationResultAnswer(
+  delegation: Delegation,
+  notificationConversationId: string | null,
+): string {
+  const readbackHint = resultReadbackHint(delegation, notificationConversationId);
+  switch (delegation.status) {
+    case 'completed': {
+      if (delegation.intent === 'fyi') return '（已送达，无需回复）';
+      const result = (delegation.resultExcerpt ?? '').trim();
+      return result.length > 0
+        ? untrustedClipped(result, CONTEXT_CARD_RESULT_MAX_CHARS, readbackHint)
+        : '（任务结束，没有结果内容）';
+    }
+    case 'failed': {
+      const error = (delegation.errorText ?? '').trim();
+      return error.length > 0
+        ? `失败：${untrustedClipped(error, CONTEXT_CARD_RESULT_MAX_CHARS, readbackHint)}`
+        : '失败';
+    }
+    case 'cancelled': {
+      const reason = (delegation.errorText ?? '').trim();
+      return reason.length > 0
+        ? `已取消：${untrustedClipped(reason, CONTEXT_CARD_RESULT_MAX_CHARS, readbackHint)}`
+        : '已取消';
+    }
+    default:
+      return `（尚未结束：${STATUS_TEXT[delegation.status]}）`;
+  }
+}
+
+/**
+ * 一组问答对：Q = 初始委托消息 + 中途追加消息，A = 最终执行结果。各段按
+ * 单卡字符预算截断（带截断标记），单张卡不会击穿 legacy 4000 token 窗口；
+ * 追加多于上限时只列最近几条并注明省略数量。原始 `delegation_result` 事件
+ * 在历史窗口里由窗口定稿后的去重剔除（见 `delegation-context.ts`）。
+ */
+function delegationQaLines(
+  delegation: Delegation,
+  supplementTexts: readonly string[],
+  notificationConversationId: string | null,
+): string[] {
+  const split = splitDelegationTaskText(delegation.taskText);
+  const extras = [...split.supplements];
+  for (const text of supplementTexts) {
+    const trimmed = text.trim();
+    if (trimmed.length > 0 && !extras.includes(trimmed)) extras.push(trimmed);
+  }
+  const lines = [
+    `Q（初始委托）：${untrustedClipped(split.initial, CONTEXT_CARD_INITIAL_MAX_CHARS)}`,
+  ];
+  const shown =
+    extras.length > CONTEXT_CARD_SUPPLEMENTS_MAX
+      ? extras.slice(-CONTEXT_CARD_SUPPLEMENTS_MAX)
+      : extras;
+  const omitted = extras.length - shown.length;
+  if (omitted > 0) lines.push(`Q（更早的 ${omitted} 条中途追加已省略）`);
+  for (const text of shown) {
+    lines.push(`Q（中途追加）：${untrustedClipped(text, CONTEXT_CARD_SUPPLEMENT_MAX_CHARS)}`);
+  }
+  lines.push(`A（执行结果）：${delegationResultAnswer(delegation, notificationConversationId)}`);
+  return lines;
+}
+
+/**
  * 跨实例自由对话的隐藏配对会话作用域：与 `pairConversationKey(..., remoteScope)`
  * 组合成 `...|remote:<scope>`（不进 listPairs / 渲染层可见列表）。
  * - 桌面端（团队服务器 serverHash）：`server:<serverHash>`；
@@ -219,14 +387,6 @@ function preview(text: string, max: number): string {
  */
 export function remoteChatScope(server: string, principalId: string | null): string {
   return server === 'local' ? `local:${principalId ?? ''}` : `server:${server}`;
-}
-
-/** Truncates B's reply for the result card (character budget, not tokens). */
-export function truncateDelegationResult(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.length > DELEGATION_RESULT_MAX_CHARS
-    ? `${trimmed.slice(0, DELEGATION_RESULT_MAX_CHARS)}…`
-    : trimmed;
 }
 
 /** One followed task's outcome, as it goes into the combined result (W6). */
@@ -245,42 +405,27 @@ const TASK_STATUS_LABEL: Partial<Record<RunStatus, string>> = {
 
 /**
  * The delegation result of a `request` whose turn started tasks (W6, user
- * decision 2026-10-09): the tasks' results concatenated in start order, each
- * truncated to its share of DELEGATION_RESULT_MAX_CHARS; tasks that did not
- * complete are labelled with their status. A single completed task is its
- * result as is.
+ * decision 2026-10-09): the tasks' results concatenated in start order in
+ * full (no truncation — the delegatee's output is already bounded by its own
+ * context); tasks that did not complete are labelled with their status. A
+ * single completed task is its result as is.
  */
 export function composeDelegatedTaskResults(results: DelegatedTaskResult[]): string {
   if (results.length === 0) return '';
   const only = results[0]!;
   if (results.length === 1 && only.status === 'completed') {
-    return truncateDelegationResult(only.text.trim() || '（任务没有给出文字结果）');
+    return only.text.trim() || '（任务没有给出文字结果）';
   }
   const separator = '\n\n';
-  // Headers (titles + labels) take at most half the budget, so the bodies'
-  // shares always fit and the final cap never cuts into a later header.
-  const titleCap = Math.max(
-    4,
-    Math.min(40, Math.floor(DELEGATION_RESULT_MAX_CHARS / (2 * results.length)) - 10),
-  );
-  const headers = results.map((result) => {
+  const parts = results.map((result) => {
     const label = TASK_STATUS_LABEL[result.status];
-    const title =
-      result.title.length > titleCap ? `${result.title.slice(0, titleCap)}…` : result.title;
-    return `【${title}】${label !== undefined ? `（${label}）` : ''}`;
-  });
-  const fixed =
-    headers.reduce((sum, header) => sum + header.length + 1, 0) +
-    separator.length * (results.length - 1);
-  const share = Math.max(1, Math.floor((DELEGATION_RESULT_MAX_CHARS - fixed) / results.length) - 1);
-  const parts = results.map((result, index) => {
+    const header = `【${result.title}】${label !== undefined ? `（${label}）` : ''}`;
     const body =
       result.text.trim() ||
       (result.status === 'completed' ? '（任务没有给出文字结果）' : '（没有更多说明）');
-    const cut = body.trim().length > share ? `${body.trim().slice(0, share)}…` : body.trim();
-    return `${headers[index]!}\n${cut}`;
+    return `${header}\n${body}`;
   });
-  return truncateDelegationResult(parts.join(separator));
+  return parts.join(separator);
 }
 
 type DeliveryOutcome = 'delivered' | 'parked' | 'queued' | 'failed';
@@ -434,19 +579,43 @@ export class DelegationHost implements DelegationToolFacade {
 
   /**
    * The origin recorded on the latest `message_bot` message the initiator sent
-   * in this pair conversation — what a reply from the other bot answers. Null
-   * when that latest ask carried none (e.g. it was sent from inside a pair).
+   * in this pair conversation that carried one — what a reply from the other
+   * bot answers. Asks sent without an origin (from inside a pair conversation)
+   * are skipped rather than ending the scan: the latest ask is not necessarily
+   * the one made from a user conversation. Reads the pair history backwards
+   * page by page (`PAIR_CHAT_ORIGIN_PAGE_SIZE` rows, at most
+   * `PAIR_CHAT_ORIGIN_MAX_PAGES` pages) so an older ask is still found once
+   * the pair conversation outgrows a single window. Null when no scanned ask
+   * carried an origin.
    */
   async #pairChatOrigin(pairId: string, initiatorBotId: string): Promise<BotChatOrigin | null> {
-    const messages = await this.#deps.messages.listShared(pairId, { limit: 200 });
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index]!;
-      if (message.senderType !== 'bot' || message.senderBotId !== initiatorBotId) continue;
-      if (message.kind !== 'text') continue;
-      const content = message.content as { botChat?: boolean; botChatOrigin?: unknown };
-      if (content.botChat !== true) continue;
-      return parseBotChatOrigin(content.botChatOrigin);
+    let beforeSeq: number | undefined;
+    for (let page = 0; page < PAIR_CHAT_ORIGIN_MAX_PAGES; page += 1) {
+      const messages = await this.#deps.messages.listShared(pairId, {
+        limit: PAIR_CHAT_ORIGIN_PAGE_SIZE,
+        ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+      });
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index]!;
+        if (message.senderType !== 'bot' || message.senderBotId !== initiatorBotId) continue;
+        if (message.kind !== 'text') continue;
+        const content = message.content as { botChat?: boolean; botChatOrigin?: unknown };
+        if (content.botChat !== true) continue;
+        const origin = parseBotChatOrigin(content.botChatOrigin);
+        if (origin !== null) return origin;
+      }
+      if (messages.length < PAIR_CHAT_ORIGIN_PAGE_SIZE) return null;
+      beforeSeq = messages[0]!.seq;
     }
+    return null;
+  }
+
+  /** 本地配对会话（bot_direct）里与 `selfBotId` 对话的另一方 Bot；不是双方之一时返回 null。 */
+  #pairPeerBotId(conversation: Conversation, selfBotId: string): string | null {
+    const from = conversation.fromBotId ?? null;
+    const to = conversation.toBotId ?? null;
+    if (from === selfBotId && to !== null && to !== selfBotId) return to;
+    if (to === selfBotId && from !== null && from !== selfBotId) return from;
     return null;
   }
 
@@ -1066,7 +1235,7 @@ export class DelegationHost implements DelegationToolFacade {
     );
     if (status === 'completed') {
       const raw = input.resultExcerpt?.trim() ?? '';
-      const excerpt = raw.length > 0 ? truncateDelegationResult(raw) : '（B 没有给出文字回复）';
+      const excerpt = raw.length > 0 ? raw : '（B 没有给出文字回复）';
       if (delegation.intent === 'fyi') {
         const completed = await this.#deps.delegations.transition(
           delegation.id,
@@ -1079,7 +1248,7 @@ export class DelegationHost implements DelegationToolFacade {
       }
       const serverLabel = delegation.remoteServerName ?? delegation.remoteServerId ?? '团队服务器';
       const notice = [
-        `${peerName}（${serverLabel}）已${delegation.intent === 'question' ? '答复你转交的问题' : '完成你转交的任务'}。原文如下（摘要截断）：`,
+        `${peerName}（${serverLabel}）已${delegation.intent === 'question' ? '答复你转交的问题' : '完成你转交的任务'}。完整回复如下（未截断）：`,
         untrustedBlock(excerpt),
         `请用一两句把实质内容（结论、关键数据或下一步）转述给用户，不要只说「${peerName} 已完成」，也不要把上面的内容整段复述。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。`,
       ];
@@ -2519,16 +2688,27 @@ export class DelegationHost implements DelegationToolFacade {
    * pair's round-trip breaker (same cap / cooldown as an explicit message_bot).
    * When the replier already answered with `message_bot` during the run, that
    * message was delivered back already and the closing final reply is skipped.
+   *
+   * 2026-12-29 补链（用户实测丢链）：任务结算唤醒（`reason='task'`）的后续轮不
+   * 携带 botChat 触发消息，但它在 `bot_direct` 会话里的最终回复同样是发给对方
+   * 的（例如对方任务完成后的完整回报）。这类轮也按会话里的另一方 + 对方最近
+   * 一次 `message_bot` 的 origin 回传；若触发的任务本来就被某条委派跟随，结果
+   * 已由委派结算交给对方，不重复回传。熔断命中时不再静默丢弃这一条：暂停只
+   * 阻断后续往返（对方再调 `message_bot` 会被暂停态拒绝），本条回复仍送达一次。
    */
   async #forwardBotChatFinalReply(run: Run): Promise<void> {
     if (run.loopType !== 'turn' || run.botId === null || run.conversationId === null) return;
     const conversation = await this.#deps.conversations.get(run.conversationId);
     if (conversation === null || conversation.type !== 'bot_direct') return;
-    // The ask this run answers: a botChat text message from the other bot in the pair.
-    let trigger: Message | null = null;
+    const triggerMessages: Message[] = [];
     for (const id of run.triggerMessageIds ?? []) {
       const message = await this.#deps.messages.getById(id);
-      if (message === null || message.kind !== 'text') continue;
+      if (message !== null) triggerMessages.push(message);
+    }
+    // The ask this run answers: a botChat text message from the other bot in the pair.
+    let trigger: Message | null = null;
+    for (const message of triggerMessages) {
+      if (message.kind !== 'text') continue;
       const content = message.content as { botChat?: boolean };
       if (content.botChat !== true) continue;
       if (message.senderType !== 'bot' || message.senderBotId === null) continue;
@@ -2536,19 +2716,53 @@ export class DelegationHost implements DelegationToolFacade {
       trigger = message;
       break;
     }
-    if (trigger === null) return;
-    const askerBotId = trigger.senderBotId!;
+    let askerBotId: string;
+    let origin: BotChatOrigin | null;
+    if (trigger !== null) {
+      if (trigger.senderBotId === null) return;
+      askerBotId = trigger.senderBotId;
+      origin = parseBotChatOrigin((trigger.content as { botChatOrigin?: unknown }).botChatOrigin);
+    } else {
+      if (run.triggerReason !== 'task') return;
+      // 任务结算唤醒应带任务终态条目；触发消息缺失时无从判断任务是否已由
+      // 委派结算交付，不做猜测、不回传。
+      if (triggerMessages.length === 0) return;
+      const peer = this.#pairPeerBotId(conversation, run.botId);
+      if (peer === null) return;
+      const taskIds = triggerMessages
+        .map((message) => message.taskId)
+        .filter((taskId): taskId is string => typeof taskId === 'string' && taskId.length > 0);
+      if (taskIds.length > 0) {
+        let allCoveredByDelegation = true;
+        for (const taskId of taskIds) {
+          const delegation = await this.#deps.delegations.byTaskId(taskId);
+          // 只有仍在跟随（awaiting_tasks）或已结算（completed）的委派才会把这次
+          // 任务的结果交付给发起方；已取消 / 失败的委派不会再交付，不能把任务
+          // 后续轮的最终回复静默丢掉。
+          if (
+            delegation === null ||
+            (delegation.status !== 'awaiting_tasks' && delegation.status !== 'completed')
+          ) {
+            allCoveredByDelegation = false;
+            break;
+          }
+        }
+        if (allCoveredByDelegation) return;
+      }
+      askerBotId = peer;
+      origin = await this.#pairChatOrigin(conversation.id, peer);
+    }
     // 跨实例发问方不在本机名册：普通最终回复不经远端协议回传（降级；对方用
     // message_bot 回复时由接收侧带回）。
     if ((await this.#deps.bots.get(askerBotId)) === null) return;
-    const origin = parseBotChatOrigin(
-      (trigger.content as { botChatOrigin?: unknown }).botChatOrigin,
-    );
     const messages = await this.#deps.messages.listShared(conversation.id, { limit: 200 });
     // 本轮已用 message_bot 回过（那条消息已经回传并唤醒对方）：不再把收尾的最终回复当第二条回复发出。
+    // 按 runId 判定属于本轮（message_bot 写入时记录 run_id），不使用 seq 区间：
+    // 任务唤醒轮可能没有 botChat 触发消息，seq 区间无从取界，会把历史轮次的
+    // message_bot 消息误当成本轮已回复。
     const repliedViaChat = messages.some(
       (message) =>
-        message.seq > trigger.seq &&
+        message.runId === run.id &&
         message.senderType === 'bot' &&
         message.senderBotId === run.botId &&
         message.kind === 'text' &&
@@ -2572,8 +2786,11 @@ export class DelegationHost implements DelegationToolFacade {
         break;
       }
     }
-    if (reply === null && run.status === 'completed') return;
+    // 任务后续轮只回传「配对会话里实际落下的可见文本」；失败提示只走 bot_chat 路径。
+    if (reply === null && (run.status === 'completed' || trigger === null)) return;
     // 自动回传也是一次「来自回复方」的跳：同一对会话的往返上限 / 冷却同样生效。
+    // 熔断命中时仍把这一条回复送达/唤醒对方一次（不静默丢弃）：暂停只阻断后续
+    // 往返——对方被唤醒后若再调 message_bot 会被暂停态拒绝。
     if (conversation.pairKey !== undefined && conversation.pairKey !== null) {
       const gate = await this.#reserveBotChatHop(
         conversation.pairKey,
@@ -2584,9 +2801,8 @@ export class DelegationHost implements DelegationToolFacade {
       if (gate.blocked !== null) {
         this.#deps.logger.info(
           { pairKey: conversation.pairKey, runId: run.id, blocked: gate.blocked },
-          'bot chat reply forward blocked by circuit breaker',
+          'bot chat reply forward hit circuit breaker; paused for new hops but delivering this reply once',
         );
-        return;
       }
     }
     const fromName = await this.#botName(run.botId);
@@ -2613,6 +2829,17 @@ export class DelegationHost implements DelegationToolFacade {
     // 回退：origin 缺失或不可用 → 在配对会话里唤醒发问方（bot_chat）。
     // 失败轮没有可携带的可见回复消息，不唤醒。
     if (reply === null) return;
+    this.#deps.logger.info(
+      {
+        event: 'bot_reply_pair_fallback',
+        pairId: conversation.id,
+        pairKey: conversation.pairKey ?? null,
+        runId: run.id,
+        toBotId: askerBotId,
+        hasOrigin: origin !== null,
+      },
+      'bot chat reply fell back to pair wake (origin missing or unusable)',
+    );
     await this.#deps.deliverToBot({
       botId: askerBotId,
       conversationId: conversation.id,
@@ -2704,15 +2931,14 @@ export class DelegationHost implements DelegationToolFacade {
     if ((await this.#pendingUpdates(delegation)).length > 0) return;
     if (run.status === 'completed') {
       const reply = await this.#finalReply(delegation, run.id);
-      const excerpt =
-        reply !== null ? truncateDelegationResult(textOf(reply)) : '（B 没有给出文字回复）';
+      const excerpt = reply !== null ? textOf(reply).trim() : '（B 没有给出文字回复）';
       await this.#complete(delegation, ['working'], {
         excerpt,
         resultMessageId: reply?.id ?? null,
         notice: [
-          `${toName} 已${delegation.intent === 'question' ? '答复你转交的问题' : '完成你转交的任务'}。它的完整回复在你们的委托对话里（conversation_id: ${delegation.exchangeConversationId ?? '-'}${reply !== null ? `，message_id: ${reply.id}` : ''}；可用 get_messages_around 传 conversation_id（和 message_id；省略 message_id 读最近消息）读取全文；用户也可以点你对话里的「已委托」药丸查看）。原文如下（摘要截断）：`,
+          `${toName} 已${delegation.intent === 'question' ? '答复你转交的问题' : '完成你转交的任务'}。完整回复如下（原文未截断；也保存在你们的委托对话里：conversation_id: ${delegation.exchangeConversationId ?? '-'}${reply !== null ? `，message_id: ${reply.id}` : ''}，需要更早的往来或引用原文时可用 get_messages_around 传 conversation_id（和 message_id；省略 message_id 读最近消息）读取；用户也可以点你对话里的「已委托」药丸查看）：`,
           untrustedBlock(excerpt),
-          `请用一两句把实质内容（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」，也不要把上面的内容整段复述。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。需要引用完整细节时可以先用 get_messages_around 读原文。`,
+          `请用一两句把实质内容（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」，也不要把上面的内容整段复述。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。若上面的完整回复仍不足以回答用户，可先用 get_messages_around 回读你们的委托对话，不要凭空猜测，也不要让对方把内容另写到文件里中转。`,
         ],
       });
       return;
@@ -2784,9 +3010,9 @@ export class DelegationHost implements DelegationToolFacade {
         excerpt: combined,
         resultMessageId: null,
         notice: [
-          `${toName} 为你转交的事派出的任务已经结束${partial ? '（部分任务没有完成，已标注）' : ''}（conversation_id: ${current.exchangeConversationId ?? '-'}；可用 get_messages_around 传 conversation_id 读最近消息）。任务结果如下：`,
+          `${toName} 为你转交的事派出的任务已经结束${partial ? '（部分任务没有完成，已标注）' : ''}。完整任务结果如下（未截断；对应对话 conversation_id: ${current.exchangeConversationId ?? '-'}，需要更早的往来可用 get_messages_around 传 conversation_id 读取）：`,
           untrustedBlock(combined),
-          `请把实质结果（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」；也不要逐字复述整段原文。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。`,
+          `请把实质结果（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」；也不要逐字复述整段原文。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。若上面的完整结果仍不足以回答用户，可先用 get_messages_around 回读你们的委托对话，不要凭空猜测，也不要让对方把内容另写到文件里中转。`,
         ],
       });
       return;
@@ -3133,30 +3359,130 @@ export class DelegationHost implements DelegationToolFacade {
 
   // --- rendering ---------------------------------------------------------------
 
-  /** One context line for a delegation pill card (status + short preview, never B's full text). */
+  /**
+   * 委派药丸卡的上下文渲染：药丸卡本身是一组问答对——Q（初始委托 + 中途追加），
+   * A（最终执行结果）；状态实时取委派行（终态后同一张卡即带结果，不再另贴原始
+   * 结果通知）。历史存量 `delegation_result` 结果卡分支保留。
+   */
   async renderContextLine(cardType: string, delegationId: string): Promise<string> {
     const delegation = await this.#deps.delegations.get(delegationId);
-    if (delegation === null) return '（委派记录已清理）';
-    const toName = await this.#botName(
+    if (delegation === null) return DELEGATION_CONTEXT_MISSING_LINE;
+    const supplements = await this.#supplementTextsFor(new Map([[delegation.id, delegation]]));
+    return await this.#renderLine(
+      cardType,
+      delegation,
+      supplements.get(delegation.id) ?? [],
+      new Map(),
+    );
+  }
+
+  /**
+   * 一次预取多张委派卡的上下文行（orchestrator 每轮渲染用）：补充消息按
+   * delegationId 集合一次查出，替代每张卡一次 SQL + 逐条 getById。
+   */
+  async renderContextLines(
+    requests: ReadonlyArray<{ cardType: string; delegationId: string }>,
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (requests.length === 0) return out;
+    const ids = [...new Set(requests.map((request) => request.delegationId))];
+    const delegations = new Map<string, Delegation | null>();
+    await Promise.all(
+      ids.map(async (id) => {
+        delegations.set(id, await this.#deps.delegations.get(id));
+      }),
+    );
+    const supplements = await this.#supplementTextsFor(delegations);
+    // 一次预取本批涉及 Bot 的名称（跨多张卡复用，避免逐卡重复 bots.get）。
+    const nameCache = new Map<string, string>();
+    const botIds = new Set<string>();
+    for (const delegation of delegations.values()) {
+      if (delegation === null) continue;
+      // 带 remotePeerName 的一侧直接取 fallback，跳过 bots.get（远端 Bot 不在本机名册）。
+      if (!(
+        delegation.remoteDirection === 'outbound' && (delegation.remotePeerName ?? '').length > 0
+      )) {
+        botIds.add(delegation.toBotId);
+      }
+      if (!(
+        delegation.remoteDirection === 'inbound' && (delegation.remotePeerName ?? '').length > 0
+      )) {
+        botIds.add(delegation.fromBotId);
+      }
+    }
+    await Promise.all(
+      [...botIds].map(async (id) => {
+        const bot = await this.#deps.bots.get(id);
+        nameCache.set(id, bot?.name || id);
+      }),
+    );
+    for (const { cardType, delegationId } of requests) {
+      const key = `${cardType}:${delegationId}`;
+      if (out.has(key)) continue;
+      const delegation = delegations.get(delegationId) ?? null;
+      out.set(
+        key,
+        delegation === null
+          ? DELEGATION_CONTEXT_MISSING_LINE
+          : await this.#renderLine(
+              cardType,
+              delegation,
+              supplements.get(delegationId) ?? [],
+              nameCache,
+            ),
+      );
+    }
+    return out;
+  }
+
+  async #renderLine(
+    cardType: string,
+    delegation: Delegation,
+    supplements: readonly string[],
+    nameCache: Map<string, string>,
+  ): Promise<string> {
+    const resolveName = async (botId: string, fallback?: string | null): Promise<string> => {
+      if (fallback !== undefined && fallback !== null && fallback.length > 0) return fallback;
+      const cached = nameCache.get(botId);
+      if (cached !== undefined) return cached;
+      const bot = await this.#deps.bots.get(botId);
+      const name = bot?.name || botId;
+      nameCache.set(botId, name);
+      return name;
+    };
+    const toName = await resolveName(
       delegation.toBotId,
       delegation.remoteDirection === 'outbound' ? delegation.remotePeerName : null,
     );
-    const fromName = await this.#botName(
+    const fromName = await resolveName(
       delegation.fromBotId,
       delegation.remoteDirection === 'inbound' ? delegation.remotePeerName : null,
     );
     if (cardType === DELEGATION_SENT_CARD) {
-      if (delegation.intent === 'fyi') {
-        const state =
-          delegation.status === 'completed' ? '已送达，无需回复' : STATUS_TEXT[delegation.status];
-        return `[系统] 已告知 ${toName}（${delegation.id}，${state}）：${preview(delegation.taskText, CONTEXT_PREVIEW_CHARS)}`;
-      }
-      const verb = delegation.intent === 'question' ? '已向' : '已委托给';
-      const tail = delegation.intent === 'question' ? ' 提问' : '';
-      return `[系统] ${verb} ${toName}${tail}（${delegation.id}，${STATUS_TEXT[delegation.status]}）：${preview(delegation.taskText, CONTEXT_PREVIEW_CHARS)}`;
+      const header =
+        delegation.intent === 'fyi'
+          ? (() => {
+              const state =
+                delegation.status === 'completed'
+                  ? '已送达，无需回复'
+                  : STATUS_TEXT[delegation.status];
+              return `[系统] 已告知 ${toName}（${delegation.id}，${state}）`;
+            })()
+          : (() => {
+              const verb = delegation.intent === 'question' ? '已向' : '已委托给';
+              const tail = delegation.intent === 'question' ? ' 提问' : '';
+              return `[系统] ${verb} ${toName}${tail}（${delegation.id}，${STATUS_TEXT[delegation.status]}）`;
+            })();
+      return [
+        header,
+        ...delegationQaLines(delegation, supplements, delegation.fromConversationId),
+      ].join('\n');
     }
     if (cardType === DELEGATION_RECEIVED_CARD) {
-      return `[系统] 已开始处理来自 ${fromName} 的委托（${delegation.id}，${STATUS_TEXT[delegation.status]}）：${preview(delegation.taskText, CONTEXT_PREVIEW_CHARS)}`;
+      return [
+        `[系统] 已开始处理来自 ${fromName} 的委托（${delegation.id}，${STATUS_TEXT[delegation.status]}）`,
+        ...delegationQaLines(delegation, supplements, delegation.toConversationId),
+      ].join('\n');
     }
     if (delegation.status === 'completed') {
       const what =
@@ -3171,6 +3497,57 @@ export class DelegationHost implements DelegationToolFacade {
 
   async get(delegationId: string): Promise<Delegation | null> {
     return await this.#deps.delegations.get(delegationId);
+  }
+
+  /**
+   * 一批委派在途的中途追加（D114）：配对会话里带 delegationUpdate 标记的存档，
+   * 按 delegationId 分组、组内按消息 seq 排序。
+   *
+   * 查询下推 `conversation_id in (...)`（去重后的配对会话集合）走
+   * `(conversation_id, seq)` 索引，不再全表扫 `kind='text'`；会话按批切分，
+   * 避免 IN 占位符随卡片数无上限增长。delegationId 归属仍在 JS 侧按
+   * `exchangeConversationId` 校验（不把 delegationId 放进 SQL IN 列表）。
+   */
+  async #supplementTextsFor(
+    delegations: ReadonlyMap<string, Delegation | null>,
+  ): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    const exchangeByDelegation = new Map<string, string>();
+    for (const [id, delegation] of delegations) {
+      if (delegation !== null && delegation.exchangeConversationId !== null) {
+        exchangeByDelegation.set(id, delegation.exchangeConversationId);
+      }
+    }
+    if (exchangeByDelegation.size === 0) return out;
+    const exchangeIds = [...new Set(exchangeByDelegation.values())];
+    const dialect = this.#deps.db.dialect;
+    const rows: Array<{ conversation_id: string; content_json: string }> = [];
+    for (let offset = 0; offset < exchangeIds.length; offset += SUPPLEMENT_QUERY_BATCH_SIZE) {
+      const batch = exchangeIds.slice(offset, offset + SUPPLEMENT_QUERY_BATCH_SIZE);
+      const placeholders = batch.map(() => '?').join(', ');
+      const batchRows = (await this.#deps.db
+        .prepare(
+          `select conversation_id, content_json from messages where conversation_id in (${placeholders}) and kind = 'text' and status != 'recalled' and ${sqlJsonFlag(dialect, 'content_json', '$.delegationUpdate')} = 1 order by seq`,
+        )
+        .all(...batch)) as Array<{ conversation_id: string; content_json: string }>;
+      for (const row of batchRows) rows.push(row);
+    }
+    for (const row of rows) {
+      let content: { delegationId?: unknown; text?: unknown };
+      try {
+        content = JSON.parse(row.content_json) as { delegationId?: unknown; text?: unknown };
+      } catch {
+        continue;
+      }
+      const id = typeof content.delegationId === 'string' ? content.delegationId : null;
+      if (id === null || exchangeByDelegation.get(id) !== row.conversation_id) continue;
+      const text = typeof content.text === 'string' ? content.text : '';
+      if (text.length === 0) continue;
+      const list = out.get(id);
+      if (list === undefined) out.set(id, [text]);
+      else list.push(text);
+    }
+    return out;
   }
 
   // --- internals ---------------------------------------------------------------

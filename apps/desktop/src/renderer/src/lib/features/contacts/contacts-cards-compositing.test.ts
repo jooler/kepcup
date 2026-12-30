@@ -25,10 +25,11 @@ describe('通讯录卡片：移动端合成层', () => {
     expect(CSS).not.toMatch(/(?<!html\.kepcup-web )\.contacts-card\s*\{/);
   });
 
-  test('Bot / 项目 / 团队 / 好友卡片 li 都挂了 contacts-card', () => {
+  test('Bot / 真人联系人 / 项目 / 团队 / 好友列表行 li 都挂了 contacts-card', () => {
     const testids = [
       'friend-card-',
       'bot-card-',
+      'contact-card-',
       'team-bot-card-',
       'team-project-card-',
       'project-card-',
@@ -39,12 +40,12 @@ describe('通讯录卡片：移动端合成层', () => {
       // 同一标签里的类名在 data-testid 之前。
       const tagStart = SECTION.lastIndexOf('<li', idx);
       const tag = SECTION.slice(tagStart, idx);
-      expect(tag, `${prefix} 卡片 li 应带 contacts-card`).toContain('contacts-card');
+      expect(tag, `${prefix} 列表行 li 应带 contacts-card`).toContain('contacts-card');
     }
-    // 两种 project-card（在用 / 已归档）都要覆盖。
-    expect(SECTION.match(/project-card-\$\{project\.id\}/g)?.length).toBe(2);
-    // 目前联系人列表共 6 类卡片 li（好友 / Bot / 团队 Bot / 团队项目 / 在用项目 / 已归档项目），
-    // 新增卡片列表时同步补 contacts-card（否则长列表仍可能触发 Android WebView 瓦片错位）。
+    // 项目组统一走同一个列表行模板（在用 / 已归档由行内条件区分）。
+    expect(SECTION.match(/project-card-\$\{project\.id\}/g)?.length).toBe(1);
+    // 通讯录列表共 6 类行 li（好友 / Bot / 真人联系人 / 团队 Bot / 团队项目 / 项目组），
+    // 新增卡片或列表行时同步补 contacts-card（否则长列表仍可能触发 Android WebView 瓦片错位）。
     expect(SECTION.match(/contacts-card/g)?.length).toBe(6);
   });
 });

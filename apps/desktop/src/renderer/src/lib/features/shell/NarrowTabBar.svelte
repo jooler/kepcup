@@ -3,7 +3,11 @@
   import { Blocks, BookUser, MessagesSquare, UserRound, type LucideIcon } from '@lucide/svelte';
   import { t, type MessageKey } from '$lib/i18n';
   import { plugins } from '$lib/features/plugins/plugins.svelte';
+  import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
+  import { connectFriendRequests } from '$lib/features/contacts/connect-friend-requests.svelte';
+  import { pendingCardCountLabel } from '$lib/features/sidebar/pending-card-badge';
   import { shell } from '$lib/stores/shell.svelte';
+  import { untrack } from 'svelte';
   import { narrowLayout } from './narrow-layout.svelte';
   import { narrowTabsFor, type NarrowTab } from './narrow-layout';
   import { teamContext } from '$lib/features/team/team-context.svelte';
@@ -31,10 +35,23 @@
   function select(tab: NarrowTab): void {
     const entering = narrowLayout.tab !== tab;
     narrowLayout.selectTab(tab);
+    if (tab === 'contacts') connectFriendRequests.markSeen();
     if (tab === 'extensions' && entering && plugins.pendingCount > 0) {
       shell.extensionCenterTab = 'pending';
     }
   }
+
+  const friendRequestBadge = $derived(pendingCardCountLabel(connectFriendRequests.unseenCount));
+  const friendRequestBadgeLabel = $derived(
+    t('contacts.friendRequestsBadge', { count: connectFriendRequests.unseenCount }),
+  );
+  // 好友请求在 Connect 就绪与每次同步成功后刷新（与宽屏左栏同口径）。
+  $effect(() => {
+    if (connectIm.status !== 'ready') return;
+    const revision = connectIm.syncRevision;
+    void revision;
+    void untrack(() => connectFriendRequests.refresh());
+  });
 
   // 窄屏没有侧栏，启动时在这里拉一次已安装清单对待安装记录对账（角标跨重启保留）。
   // 只服务于「扩展」tab 角标：团队模式下该 tab 已隐藏，不拉插件清单。
@@ -79,6 +96,16 @@
               data-testid="narrow-tab-pending-badge"
             >
               {plugins.pendingCount}
+            </span>
+          {:else if tab === 'contacts' && friendRequestBadge !== ''}
+            <span
+              class="absolute -top-1 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full
+              bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground"
+              aria-label={friendRequestBadgeLabel}
+              title={friendRequestBadgeLabel}
+              data-testid="narrow-tab-friend-request-badge"
+            >
+              {friendRequestBadge}
             </span>
           {/if}
         </span>

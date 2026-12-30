@@ -181,6 +181,7 @@ const api = {
               userId: string;
               displayName: string;
               avatarUrl: string | null;
+              bio: string | null;
               phoneMasked: string | null;
             };
           }
@@ -199,11 +200,39 @@ const api = {
           userId: string;
           displayName: string;
           avatarUrl: string | null;
+          bio: string | null;
           phoneMasked: string | null;
         };
         isNewUser: boolean;
       }> => ipcRenderer.invoke('platform:connectAccount:login', input),
       logout: (): Promise<{ ok: true }> => ipcRenderer.invoke('platform:connectAccount:logout'),
+      getProfile: (): Promise<{
+        userId: string;
+        displayName: string;
+        avatarUrl: string | null;
+        bio: string | null;
+        phoneMasked: string | null;
+      } | null> => ipcRenderer.invoke('platform:connectAccount:getProfile'),
+      updateProfile: (input: {
+        displayName?: string;
+        bio?: string;
+      }): Promise<{
+        userId: string;
+        displayName: string;
+        avatarUrl: string | null;
+        bio: string | null;
+        phoneMasked: string | null;
+      }> => ipcRenderer.invoke('platform:connectAccount:updateProfile', input),
+      uploadAvatar: (input: {
+        mime: string;
+        bytesBase64: string;
+      }): Promise<{
+        userId: string;
+        displayName: string;
+        avatarUrl: string | null;
+        bio: string | null;
+        phoneMasked: string | null;
+      }> => ipcRenderer.invoke('platform:connectAccount:uploadAvatar', input),
     },
     /**
      * T8 客户端本地缓存（platform.teamCache.*，主进程 team-cache/ 实现）：分区整库
@@ -265,6 +294,224 @@ const api = {
         ipcRenderer.invoke('platform:teamCache:usage', input),
       setAttachmentLimit: (input: { limitBytes: number }): Promise<{ ok: true }> =>
         ipcRenderer.invoke('platform:teamCache:setAttachmentLimit', input),
+    },
+    /**
+     * 阶段 2 步骤 6：IM 本地聊天仓储（platform:chat.*，主进程 @kepcup/chat-store 实现）：
+     * 每账号加密 SQLite + 附件目录（<userData>/kepcup-chat/<userId>/）。错误约定同上
+     * （reject Error.message 是 JSON 载荷）；退出登录不清本地缓存，clearLocalData 才清
+     * 数据与密钥。聊天页面 UI 在步骤 7 接入，本层只提供数据/同步/附件 IPC 面。
+     */
+    chat: {
+      open: (input: { accountId: string }): Promise<{ accountId: string }> =>
+        ipcRenderer.invoke('platform:chat:open', input),
+      logout: (): Promise<{ ok: true }> => ipcRenderer.invoke('platform:chat:logout'),
+      clearLocalData: (input?: { accountId?: string }): Promise<{ ok: true }> =>
+        ipcRenderer.invoke('platform:chat:clearLocalData', input ?? {}),
+      getConversations: (): Promise<{ conversations: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:getConversations'),
+      getConversation: (input: {
+        conversationId: string;
+      }): Promise<{ conversation: unknown; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:getConversation', input),
+      refreshConversation: (input: {
+        conversationId: string;
+      }): Promise<{ conversation: unknown; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:refreshConversation', input),
+      updateSelfProfile: (input: {
+        displayName?: string;
+        avatarUrl?: string | null;
+      }): Promise<{ updated: number }> =>
+        ipcRenderer.invoke('platform:chat:updateSelfProfile', input),
+      pruneMessages: (input: {
+        conversationId: string;
+        maxSeq: number;
+      }): Promise<{ removedMessages: number; removedAttachments: number }> =>
+        ipcRenderer.invoke('platform:chat:pruneMessages', input),
+      createConversation: (input: {
+        type: 'direct' | 'group';
+        targetUserId?: string;
+        title?: string;
+        memberUserIds?: string[];
+      }): Promise<{ created: boolean; conversation: unknown }> =>
+        ipcRenderer.invoke('platform:chat:createConversation', input),
+      getOrCreateSelfConversation: (): Promise<{ conversation: unknown }> =>
+        ipcRenderer.invoke('platform:chat:getOrCreateSelfConversation'),
+      searchImUsers: (input: {
+        q: string;
+        limit?: number;
+        cursor?: string;
+      }): Promise<{ items: unknown[]; nextCursor: string | null }> =>
+        ipcRenderer.invoke('platform:chat:searchImUsers', input),
+      searchImMessages: (input: {
+        q: string;
+        limit?: number;
+        cursor?: string;
+      }): Promise<{ items: unknown[]; nextCursor: string | null }> =>
+        ipcRenderer.invoke('platform:chat:searchImMessages', input),
+      getImUserProfile: (input: { userId: string }): Promise<{ user: unknown }> =>
+        ipcRenderer.invoke('platform:chat:getImUserProfile', input),
+      listImContacts: (): Promise<{ items: unknown[]; pendingRequestCount: number }> =>
+        ipcRenderer.invoke('platform:chat:listImContacts'),
+      updateImContactMeta: (input: {
+        userId: string;
+        remark?: string;
+        tags?: string[];
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:updateImContactMeta', input),
+      clearImContactMeta: (input: { userId: string }): Promise<{ ok: true }> =>
+        ipcRenderer.invoke('platform:chat:clearImContactMeta', input),
+      deleteImContact: (input: { userId: string }): Promise<{ ok: true }> =>
+        ipcRenderer.invoke('platform:chat:deleteImContact', input),
+      blockImContact: (input: { userId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:blockImContact', input),
+      unblockImContact: (input: { userId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:unblockImContact', input),
+      listImFriendRequests: (): Promise<{
+        received: unknown[];
+        sent: unknown[];
+        pendingCount: number;
+      }> => ipcRenderer.invoke('platform:chat:listImFriendRequests'),
+      createImFriendRequest: (input: {
+        targetUserId: string;
+        message?: string;
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:createImFriendRequest', input),
+      acceptImFriendRequest: (input: { requestId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:acceptImFriendRequest', input),
+      rejectImFriendRequest: (input: { requestId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:rejectImFriendRequest', input),
+      updateConversation: (input: {
+        conversationId: string;
+        title?: string;
+        avatarUrl?: string;
+        announcement?: string;
+      }): Promise<{ conversation: unknown; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:updateConversation', input),
+      addConversationMembers: (input: {
+        conversationId: string;
+        userIds: string[];
+      }): Promise<{ conversation: unknown; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:addConversationMembers', input),
+      removeConversationMember: (input: {
+        conversationId: string;
+        userId: string;
+      }): Promise<{ conversation: unknown | null; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:removeConversationMember', input),
+      updateConversationMemberRole: (input: {
+        conversationId: string;
+        userId: string;
+        role: 'owner' | 'admin' | 'member';
+      }): Promise<{ conversation: unknown; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:updateConversationMemberRole', input),
+      leaveConversation: (input: { conversationId: string }): Promise<{ ok: true }> =>
+        ipcRenderer.invoke('platform:chat:leaveConversation', input),
+      getAttachment: (input: { attachmentId: string }): Promise<{ attachment: unknown }> =>
+        ipcRenderer.invoke('platform:chat:getAttachment', input),
+      readAttachment: (input: {
+        attachmentId: string;
+        variant?: 'thumb' | 'preview' | 'original';
+        maxBytes?: number;
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:readAttachment', input),
+      getMessages: (input: {
+        conversationId: string;
+        limit?: number;
+        beforeSeq?: number;
+        afterSeq?: number;
+      }): Promise<{ items: unknown[]; hasMore: boolean }> =>
+        ipcRenderer.invoke('platform:chat:getMessages', input),
+      getMessagesAround: (input: {
+        conversationId: string;
+        seq: number;
+        limit?: number;
+      }): Promise<{ items: unknown[]; hasMore: boolean }> =>
+        ipcRenderer.invoke('platform:chat:getMessagesAround', input),
+      sendText: (input: {
+        conversationId: string;
+        text: string;
+        replyToId?: string;
+      }): Promise<{ message: unknown }> => ipcRenderer.invoke('platform:chat:sendText', input),
+      sendAttachment: (input: {
+        conversationId: string;
+        fileName: string;
+        messageType: 'image' | 'video' | 'voice' | 'file';
+        caption?: string;
+        durationMs?: number;
+        replyToId?: string;
+        bytesBase64?: string;
+      }): Promise<{ message: unknown; attachment: unknown }> =>
+        ipcRenderer.invoke('platform:chat:sendAttachment', input),
+      retryMessage: (input: { localId: string }): Promise<{ ok: boolean }> =>
+        ipcRenderer.invoke('platform:chat:retryMessage', input),
+      flushOutbox: (): Promise<{ sent: number; failed: number; retried: number }> =>
+        ipcRenderer.invoke('platform:chat:flushOutbox'),
+      sync: (): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }> =>
+        ipcRenderer.invoke('platform:chat:sync'),
+      loadOlderMessages: (input: {
+        conversationId: string;
+        beforeSeq?: number;
+        limit?: number;
+      }): Promise<{ items: unknown[]; hasMore: boolean }> =>
+        ipcRenderer.invoke('platform:chat:loadOlderMessages', input),
+      syncConversation: (input: { conversationId: string }): Promise<{ fetched: number }> =>
+        ipcRenderer.invoke('platform:chat:syncConversation', input),
+      downloadAttachment: (input: {
+        attachmentId: string;
+        variant?: 'thumb' | 'preview' | 'original';
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:downloadAttachment', input),
+      getAttachmentLocalPath: (input: {
+        attachmentId: string;
+        variant?: 'thumb' | 'preview' | 'original';
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:getAttachmentLocalPath', input),
+      getAttachmentUrl: (input: {
+        attachmentId: string;
+        variant?: 'thumb' | 'preview' | 'original';
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:getAttachmentUrl', input),
+      markRead: (input: {
+        conversationId: string;
+        seq: number;
+      }): Promise<{ lastReadSeq: number }> => ipcRenderer.invoke('platform:chat:markRead', input),
+      queuePendingAction: (input: {
+        actionType: 'read' | 'recall' | 'report';
+        conversationId?: string;
+        payload?: Record<string, unknown>;
+      }): Promise<{ id: string }> => ipcRenderer.invoke('platform:chat:queuePendingAction', input),
+      flushPendingActions: (): Promise<{ done: number; retried: number; dropped: number }> =>
+        ipcRenderer.invoke('platform:chat:flushPendingActions'),
+      clearConversation: (input: {
+        conversationId: string;
+      }): Promise<{ removedMessages: number; removedAttachments: number }> =>
+        ipcRenderer.invoke('platform:chat:clearConversation', input),
+      setAttachmentLimit: (input: {
+        limitBytes: number;
+      }): Promise<{ evicted: string[]; freedBytes: number }> =>
+        ipcRenderer.invoke('platform:chat:setAttachmentLimit', input),
+      usage: (): Promise<unknown> => ipcRenderer.invoke('platform:chat:usage'),
+      realtimeStart: (): Promise<{ ok: true }> => ipcRenderer.invoke('platform:chat:realtimeStart'),
+      realtimeStop: (): Promise<{ ok: true }> => ipcRenderer.invoke('platform:chat:realtimeStop'),
+      onSyncHint: (callback: (hint: { cursor: number | null }) => void): (() => void) => {
+        const listener = (_event: unknown, hint: { cursor?: unknown }) => {
+          callback({ cursor: typeof hint?.cursor === 'number' ? hint.cursor : null });
+        };
+        ipcRenderer.on('chat:sync-hint', listener);
+        return () => {
+          ipcRenderer.removeListener('chat:sync-hint', listener);
+        };
+      },
+      onRealtimeStatus: (
+        callback: (payload: { status: string; detail: string | null }) => void,
+      ): (() => void) => {
+        const listener = (
+          _event: unknown,
+          payload: { status?: unknown; detail?: unknown } | undefined,
+        ) => {
+          callback({
+            status: typeof payload?.status === 'string' ? payload.status : 'idle',
+            detail: typeof payload?.detail === 'string' ? payload.detail : null,
+          });
+        };
+        ipcRenderer.on('chat:realtime-status', listener);
+        return () => {
+          ipcRenderer.removeListener('chat:realtime-status', listener);
+        };
+      },
     },
   },
   /**

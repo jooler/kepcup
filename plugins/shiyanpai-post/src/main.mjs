@@ -19,13 +19,20 @@ import {
   POST_VIDEO,
   SITE_HOME,
   SITE_MARKET,
+  STATUS_FAILED,
+  STATUS_PUBLISHED,
+  STATUS_REVIEWING,
+  SUBMISSION_PAGE_SIZE_DEFAULT,
+  SUBMISSION_PAGE_SIZE_MAX,
   SUMMARY_MAX,
   TITLE_MAX,
   ToolError,
   VIDEO_MAX_BYTES,
   jwtExpiryMs,
+  mapSubmissionList,
   maskMobile,
   normalizeSite,
+  normalizeSubmissionQuery,
   normalizeVerificationCode,
   tagSnapshot,
   text,
@@ -33,7 +40,7 @@ import {
 import { defaultStateDir, SessionStore } from './session.mjs';
 
 const SERVER_NAME = 'shiyanpai-post';
-const SERVER_VERSION = '0.2.3';
+const SERVER_VERSION = '0.2.4';
 const PROTOCOL_FALLBACK = '2025-06-18';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   '2025-11-25',
@@ -112,6 +119,16 @@ function requireMobile() {
  * @type {{ mobile: string, stamp: string | null, token: string }}
  */
 let loadedSession = { mobile: '', stamp: null, token: '' };
+
+/**
+ * 服务端已经判定这张凭证失效：清掉内存与磁盘上的旧 token，避免后续每次调用都失败。
+ * @param {string} mobile
+ */
+async function clearAuthSession(mobile) {
+  api.setToken('');
+  loadedSession = { mobile, stamp: null, token: '' };
+  await session.clear(mobile).catch(() => {});
+}
 
 /** 把磁盘上的凭据同步到内存（文件变化或删除都会反映出来；不变时不解析文件）。 */
 async function refreshSession() {
@@ -290,9 +307,7 @@ async function loginStatus(signal) {
   } catch (error) {
     if (error instanceof ToolError && error.code === 'AUTH') {
       // 服务端已经不认这张凭证：清掉内存与磁盘上的旧 token，避免后续每次调用都失败。
-      api.setToken('');
-      loadedSession = { mobile, stamp: null, token: '' };
-      await session.clear(mobile).catch(() => {});
+      await clearAuthSession(mobile);
       return { status: 'logged_out', loggedIn: false, message: errorText(error) };
     }
     return { status: 'unknown', loggedIn: false, message: errorText(error) };
@@ -416,7 +431,8 @@ async function submitPost(args, signal) {
   }
   const expiry = jwtExpiryMs(api.token);
   if (expiry !== null && expiry <= Date.now()) {
-    // 本地就能看出过期：别先上传图片再被平台拒绝。
+    // 本地就能看出过期：清掉本机失效凭据，别先上传图片再被平台拒绝。
+    await clearAuthSession(mobile);
     throw new ToolError(
       'AUTH',
       '登录已过期。请让用户到「扩展中心 → 已安装 → 实研派投稿 → 管理」重新登录后再投稿。',
@@ -454,11 +470,95 @@ async function submitPost(args, signal) {
       account: { mobile: maskMobile(mobile) },
       message:
         '已提交投稿，平台会先做敏感词与人工审核；审核通过前不会在 App 展示。' +
-        '投稿接口的响应没有可靠的帖子 ID，审核状态请到 App「我的发布」查看。',
+        '审核状态可用 list_my_submissions 传 post_id 查询该帖状态。',
     },
     null,
     2,
   );
+}
+
+/** 跨页匹配 post_id 时每页拉取的条数与最多翻查的页数（50 × 20 = 1000 条）。 */
+const SUBMISSION_SEARCH_PAGE_SIZE = 50;
+const SUBMISSION_SEARCH_MAX_PAGES = 20;
+
+/**
+ * 查询当前登录用户的投稿与审核状态（只读）：`GET /post/mine`。
+ * 接口不支持按 id 过滤：传 post_id 时按 `p.id DESC` 跨页翻查匹配（最多最近 1000 条）。
+ * @param {Record<string, unknown>} args @param {AbortSignal} signal
+ */
+async function listMySubmissions(args, signal) {
+  requireMobile();
+  const query = normalizeSubmissionQuery(args);
+  if (!api.hasToken) {
+    throw new ToolError(
+      'AUTH_MISSING',
+      '这个条目还没有登录实研派。请让用户在「扩展中心 → 已安装 → 实研派投稿 → 管理」里编辑该条目，点「发送验证码」用短信验证码登录并保存后再试。',
+    );
+  }
+  const expiry = jwtExpiryMs(api.token);
+  if (expiry !== null && expiry <= Date.now()) {
+    await clearAuthSession(configuredMobile());
+    throw new ToolError(
+      'AUTH',
+      '登录已过期。请让用户到「扩展中心 → 已安装 → 实研派投稿 → 管理」重新登录后再查询。',
+    );
+  }
+  const filters = {
+    postType: query.postType,
+    publishSite: query.publishSite,
+    auditResult: query.auditResult,
+  };
+  try {
+    const firstPage = await api.myPosts(
+      { pageNum: query.pageNum, pageSize: query.pageSize, ...filters },
+      signal,
+    );
+    const submissions = mapSubmissionList(firstPage.list);
+    /** @type {Record<string, unknown>} */
+    const result = {
+      ok: true,
+      page: { pageNum: query.pageNum, pageSize: query.pageSize, total: firstPage.total },
+      submissions,
+    };
+    if (query.postId !== null) {
+      let hit = submissions.find((row) => row.id === query.postId) ?? null;
+      let pages = 1;
+      let scanned = submissions.length;
+      let truncated = false;
+      if (hit === null) {
+        // 只有请求本身就是「第 1 页、每页 50 条」时才复用首页；否则首页已看过的条数
+        // 计入 scanned，再从第 1 页按每页 50 条重查。
+        const reuseFirst = query.pageNum === 1 && query.pageSize === SUBMISSION_SEARCH_PAGE_SIZE;
+        let total = firstPage.total;
+        let searchScanned = reuseFirst ? submissions.length : 0;
+        if (!(reuseFirst && searchScanned >= total)) {
+          const startPage = reuseFirst ? 2 : 1;
+          for (let pageNum = startPage; pageNum <= SUBMISSION_SEARCH_MAX_PAGES; pageNum += 1) {
+            const page = await api.myPosts(
+              { pageNum, pageSize: SUBMISSION_SEARCH_PAGE_SIZE, ...filters },
+              signal,
+            );
+            const rows = mapSubmissionList(page.list);
+            total = page.total;
+            pages += 1;
+            scanned += rows.length;
+            searchScanned += rows.length;
+            hit = rows.find((row) => row.id === query.postId) ?? null;
+            if (hit !== null || rows.length === 0 || searchScanned >= total) break;
+            if (pageNum === SUBMISSION_SEARCH_MAX_PAGES) truncated = searchScanned < total;
+          }
+        }
+      }
+      result.submission = hit;
+      result.search = { pages, scanned, truncated };
+    }
+    return JSON.stringify(result, null, 2);
+  } catch (error) {
+    if (error instanceof ToolError && error.code === 'AUTH') {
+      await clearAuthSession(configuredMobile());
+    }
+    throw error;
+  }
 }
 
 const CONTENT_TOOLS = [
@@ -481,6 +581,56 @@ const CONTENT_TOOLS = [
           type: 'string',
           enum: [SITE_HOME, SITE_MARKET],
           description: '不传时返回首页与市集两组标签。',
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: 'list_my_submissions',
+    description:
+      `查询当前登录用户在实研派的投稿列表与审核状态（只读）。${entryPrefix()}` +
+      '审核状态通常为「审核中（reviewing）/ 已发布（published）/ 发布失败（failed）」三档；出现未识别文案时为 unknown。发布失败时 rejectReason 给出驳回原因（可能为 null），rePublishable 表示可编辑后重新提交。' +
+      '注意：failed / auditResult=3 不是终态——AI 拒稿后后台人工仍可能复核改判为通过（改判后 rejectReason 清空并发布），可稍后重新查询。' +
+      '平台没有人工审核明细、审核人或审核时间，也不会推送审核结果；投稿后用 submit_post 返回的 postId 传 post_id 查询该帖状态。' +
+      '接口不支持按 id 过滤：post_id 由插件跨页逐条匹配（每页 50 条，最多查最近 1000 条）；筛选条件（status / post_type / site）同样作用于 post_id 跨页检索，会缩短扫描范围；submission 为 null 表示本次检索未命中。' +
+      '传 post_id 时额外返回 search（pages=实际翻查页数含首页，scanned=实际逐条比对的条数，truncated=true 表示超过 1000 条仍未查到；传入非默认分页时首页与重查页可能重叠计数）。结果按帖子 id 倒序（最新在前）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: {
+          type: 'string',
+          enum: ['all', STATUS_REVIEWING, STATUS_PUBLISHED, STATUS_FAILED],
+          description:
+            '审核状态筛选：all（默认，全部）/ reviewing（审核中）/ published（已发布）/ failed（发布失败）。',
+        },
+        post_type: {
+          type: 'string',
+          enum: [POST_IMAGE, POST_VIDEO],
+          description: '帖子类型筛选（不传则不限）。',
+        },
+        site: {
+          type: 'string',
+          enum: [SITE_HOME, SITE_MARKET],
+          description: '发布站点筛选（不传则不限）。',
+        },
+        post_id: {
+          type: 'integer',
+          minimum: 1,
+          description:
+            '指定帖子 id（正整数，通常来自 submit_post 返回的 postId）：额外返回 submission（命中行；筛选条件下未命中或超过最近 1000 条均为 null）与 search（pages / scanned / truncated）；接口不支持按 id 过滤，插件会跨页匹配。筛选条件（status / post_type / site）同样作用于 id 跨页检索，会缩短扫描范围。',
+        },
+        page: {
+          type: 'integer',
+          minimum: 1,
+          description: '页码，默认 1（从 1 开始）。',
+        },
+        page_size: {
+          type: 'integer',
+          minimum: 1,
+          maximum: SUBMISSION_PAGE_SIZE_MAX,
+          description: `每页条数，默认 ${SUBMISSION_PAGE_SIZE_DEFAULT}，上限 ${SUBMISSION_PAGE_SIZE_MAX}。`,
         },
       },
       additionalProperties: false,
@@ -617,6 +767,8 @@ async function dispatch(name, args, signal) {
       return getSubmissionContext(signal);
     case 'list_tags':
       return listTags(args, signal);
+    case 'list_my_submissions':
+      return listMySubmissions(args, signal);
     case 'send_login_code':
       if (!EXPOSE_LOGIN_TOOLS) throw new ToolError('UNKNOWN_TOOL', `未知工具：${name}`);
       return sendLoginCode(signal);
@@ -659,7 +811,7 @@ async function handleRequest(request) {
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
         instructions:
-          '投稿前先调用 get_submission_context 查看登录状态与参数说明；未登录时请用户到插件管理界面（扩展中心 → 已安装 → 实研派投稿 → 管理）登录该条目；标签用 list_tags 拉取。',
+          '投稿前先调用 get_submission_context 查看登录状态与参数说明；未登录时请用户到插件管理界面（扩展中心 → 已安装 → 实研派投稿 → 管理）登录该条目；标签用 list_tags 拉取；投稿后用 list_my_submissions 查询审核状态与驳回原因。',
       },
     });
     return;

@@ -1,7 +1,7 @@
 # 实研派投稿
 
 让 Bot 以**当前登录用户的身份**把帖子投稿到实研派（`app.shiypai.com`）：图文 / 视频、首页 / 市集、
-标题、简介、封面、Markdown 正文、平台标签与市集需求。
+标题、简介、封面、Markdown 正文、平台标签与市集需求；投稿后还能查询审核状态与驳回原因。
 
 条目里只需要两样东西：**备注**与**登录手机号**。没有需要手填的 API token：第一次使用时 Bot 发短信
 验证码，你把收到的验证码告诉它，插件用验证码换到成员凭据并**自己保存**在本机
@@ -47,12 +47,13 @@ Bot 的工具面里没有登录工具——未登录时 Bot 只会提示你到�
 
 ## Bot 怎么用
 
-条目绑定到 Bot 后，Bot 会看到三个工具：
+条目绑定到 Bot 后，Bot 会看到四个工具：
 
 | 工具 | 作用 |
 |---|---|
 | `get_submission_context` | 读取登录状态、账号信息、完整的投稿参数说明与两个站点的标签。**投稿前先调用** |
 | `list_tags` | 拉取首页 / 市集当前可用的标签（投稿的 `tags` 只能从这里返回的条目里选） |
+| `list_my_submissions` | 查询当前账号的投稿列表与审核状态（只读）：可按审核状态 / 类型 / 站点筛选、分页；传 `post_id` 时额外返回该帖（跨页匹配） |
 | `submit_post` | 投稿（需要审批） |
 
 典型流程：
@@ -60,8 +61,11 @@ Bot 的工具面里没有登录工具——未登录时 Bot 只会提示你到�
 1. Bot 调 `get_submission_context`：看到当前账号（未登录则提示你到插件管理界面登录）与全部参数说明；
 2. 已登录后，Bot 按对话内容填写 `post_type`、`publish_site`、`title`、`summary`、正文、`cover`、`tags`；
    标签先 `list_tags` 拉取，只能从返回条目里选；
-3. 用户批准后，插件把 Markdown 转成 HTML、清洗、把本机图片 / 视频上传到平台图床并提交；
-4. 帖子进入平台「敏感词 + 人工审核」，通过后才在 App 展示。
+3. 用户批准后，插件把 Markdown 转成 HTML、清洗、把本机图片 / 视频上传到平台图床并提交，返回 `postId`；
+4. 帖子进入平台「敏感词 + 人工审核」，通过后才在 App 展示；需要确认结果时，Bot 用
+   `list_my_submissions`（通常传 `post_id`）查询：`status` 为 `reviewing`（审核中）/ `published`（已发布）/
+   `failed`（发布失败），失败时 `rejectReason` 给出驳回原因、`rePublishable` 表示可编辑后重新提交；
+5. 平台不推送审核结果，Bot 只能在需要时查询或按你的要求轮询。
 
 ### 投稿参数（与 App 发布接口一致）
 
@@ -104,6 +108,7 @@ Bot 的工具面里没有登录工具——未登录时 Bot 只会提示你到�
   本机插件数据目录（`0600`），工具参数、工具输出、审批卡与日志都不含凭据。
 - **发布者是唯一确定的**：请求里没有 `userId`，只能用当前登录账号发帖。
 - **发布需要审批**：`submit_post` 命中写动词，风险档为 destructive；无人值守下不会静默发布。
+  `list_my_submissions` 是只读工具（`readOnlyHint: true`），不修改账号数据，也不返回凭据。
 - **内容清洗**：Markdown 转出的 HTML 与 `content_html` 都经 `sanitize-html` 白名单清洗；
   平台侧仍会做自己的审核。
 - **不需要 CORS 例外**：所有 HTTP 请求都在本地 MCP 子进程里用 Node `fetch` 发出，渲染层不直连
@@ -127,7 +132,7 @@ node packages/app-validator/dist/cli.js pack plugins/shiyanpai-post --out /tmp/s
 - **兼容旧宿主**：管理界面的登录区声明在包内 `mcp/manifest.json` 的 `kepcup.instanceLogin`
   块里（不是 `plugin.json`）。MCPB 清单是 looseObject，旧宿主会忽略它、照常安装；旧宿主没有
   管理界面登录，此时插件仍把发码 / 登录工具暴露给 Bot（`KEPCUP_INSTANCE_LOGIN_UI` 标记
-  不存在），对话里可以登录。新宿主在普通实例进程注入该标记 → Bot 的工具面只有三个内容工具，
+  不存在），对话里可以登录。新宿主在普通实例进程注入该标记 → Bot 的工具面只有四个内容工具，
   登录统一走管理界面。`engines.kepcup` 不需要因此抬高。
 - `build.mjs` 会校验 `plugin.json` 的 `instanceFields` 与 `mcp/manifest.json` 的 `user_config`
   同键、同类型、同 `sensitive` / `required`，以及 env 注入与代码读取三向一致；改字段时一起改。
@@ -136,8 +141,17 @@ node packages/app-validator/dist/cli.js pack plugins/shiyanpai-post --out /tmp/s
 
 ## 已知限制
 
-- 投稿接口的响应 `data` 在 App 里不被消费，没有可靠的帖子 ID；插件只在返回正整数时才给出
-  `postId`（通常是 `null`）。审核状态与帖子 ID 请在实研派 App / 后台「我的发布」查看。
+- **审核状态通常为三档**：`list_my_submissions` 依据 App 端 `GET /wechat/post/mine`，返回「审核中 /
+  已发布 / 发布失败」和驳回原因（`rejectReason`，失败时偶尔为空）；出现未识别文案时为 `unknown`。
+  `failed` / `auditResult=3` **不是终态**：AI 拒稿后后台人工仍可能复核改判为通过（改判后 `rejectReason`
+  清空并发布），可稍后重新查询。App 端没有人工审核明细、审核人、审核时间与 AI 审核摘要；平台也没有
+  审核结果推送或通知，需要时请让 Bot 主动查询（人工审核没有固定时长）。
+- **不支持按 `post_id` 直接查询**：接口没有 id 过滤参数且按帖子 id 倒序；传 `post_id` 时插件逐页跨页匹配
+  （每页 50 条，最多翻 20 页 = 最近 1000 条），超出范围返回 `submission: null` 且 `search.truncated: true`，
+  此时请翻页查看或到实研派 App「我的发布」确认。`search.pages` 是实际翻查页数（含首页），
+  `search.scanned` 是实际逐条比对的条数（传入非默认分页时首页与重查页可能重叠计数）；筛选条件
+  （status / post_type / site）同样作用于 `post_id` 检索，会缩短扫描范围。
+- 投稿接口的响应 `data` 即新帖 id（正整数），插件解析为 `postId`；异常返回非正整数时归一为 `null`。
 - 视频只支持 MP4，且受 OSS 直传签名 policy 限制（实测 20MB）。
 - 标签只能从后端已有条目里选，不能创建新标签。
 - 不支持视频自动截帧：视频帖必须显式提供封面。

@@ -87,6 +87,7 @@ import { handoverViewSchema } from '../domain/handover.js';
 import {
   SIDEBAR_SECTION_NAME_MAX_CHARS,
   sidebarBotGroupSchema,
+  sidebarConnectItemKindSchema,
   sidebarLayoutSchema,
 } from '../domain/sidebar.js';
 import {
@@ -3243,6 +3244,29 @@ export const sidebarSetBotLeaderOutputSchema = z.object({
 /** 查询某个 Bot 的左栏分组归属与负责人（`sidebar.botGroup`）。 */
 export const sidebarBotGroupInputSchema = z.object({ botId: z.string().min(1) });
 export const sidebarBotGroupOutputSchema = sidebarBotGroupSchema;
+/**
+ * Connect 会话侧栏映射的最小元数据同步（`sidebar.connect.sync`）：渲染层从本地聊天库
+ * 读出会话列表后上报类型标记与摘要，core 只更新已有行的元数据（保留分组归属与置顶）。
+ */
+export const sidebarConnectSyncInputSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        conversationId: z.string().min(1).max(128),
+        itemKind: sidebarConnectItemKindSchema,
+        title: z.string().max(500).nullable().optional(),
+        lastPreview: z.string().max(500).nullable().optional(),
+        unreadCount: z.number().int().min(0).optional(),
+        lastActiveAt: z.number().nullable().optional(),
+      }),
+    )
+    .max(2000),
+});
+/** 用户把 Connect 会话移进分组（`sectionId: null` = 移回「未指定」）。 */
+export const sidebarConnectAssignInputSchema = z.object({
+  conversationId: z.string().min(1).max(128),
+  sectionId: z.string().min(1).nullable(),
+});
 
 // --- share（D94，macOS Share Extension 分享接收） ------------------------------
 // 平台方法（port B，主进程调 core）：share.targets / share.consume。
@@ -4366,6 +4390,14 @@ export const rpcMethodSchemas = {
     input: sidebarBotGroupInputSchema,
     output: sidebarBotGroupOutputSchema,
   },
+  'sidebar.connect.sync': {
+    input: sidebarConnectSyncInputSchema,
+    output: sidebarLayoutOutputSchema,
+  },
+  'sidebar.connect.assign': {
+    input: sidebarConnectAssignInputSchema,
+    output: sidebarLayoutOutputSchema,
+  },
   // D94: share.targets / share.consume are platform methods (port B, main → core);
   // share.failed.* are app methods (port A, renderer → core).
   'share.targets': { input: voidInput, output: shareTargetsOutputSchema },
@@ -5287,6 +5319,8 @@ export const APP_METHODS = [
   'wiki.page',
   'wiki.search',
   'wiki.history',
+  'wiki.commitTree',
+  'wiki.commitPage',
   'wiki.rollback',
   'wiki.deletePage',
   'wiki.sources',

@@ -29,6 +29,8 @@ describe('bot-config-sections', () => {
     // 未受影响的锚点维持原映射。
     expect(BOT_CONFIG_ANCHOR_SECTIONS['bot-agent']).toBe('model');
     expect(BOT_CONFIG_ANCHOR_SECTIONS['bot-inkcop-agents']).toBe('inkcop');
+    // 通讯录「数字员工详情」的职责行深链（右键下钻到职责表单）。
+    expect(BOT_CONFIG_ANCHOR_SECTIONS['bot-role']).toBe('role');
   });
 
   it('每个区块的文案键在两份词典里都有（缺 key 的分区会渲染出键名）', () => {

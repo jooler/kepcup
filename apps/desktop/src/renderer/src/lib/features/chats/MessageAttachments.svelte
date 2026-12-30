@@ -7,23 +7,25 @@
     Film,
     Image as ImageIcon,
     Paperclip,
-    Play,
     type LucideIcon,
   } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import type { SourceId } from '$lib/rpc/connections.svelte';
+  import { shouldAutoLoadAttachment, type AttachmentKind } from './attachment-autoload';
   import { attachmentUrl } from './attachments.svelte';
   import { getChatSession } from './chat-session-context';
   import { mediaViewer } from './media-viewer.svelte';
   import { fileViewer } from '$lib/features/files/file-viewer.svelte';
   import AudioPlayer from './AudioPlayer.svelte';
+  import ArtVideoPlayer from './ArtVideoPlayer.svelte';
 
   /**
    * 消息附件行（docs/design/20-conversation-media.md）：按 mime 大类内联
-   * 渲染——图片缩略图（点击灯箱）、音视频点击加载后内联播放（可再点放大进
-   * 灯箱）、文件 chip 点击进统一文件预览层（FileViewer，能预览的直接看，不能
-   * 预览的给说明 + 打开位置 / 打开方式 + 下载）。字节经 attachments.svelte.ts 的
-   * 共享缓存（灯箱复用）。svg 等浏览器不可解码的图片格式由 <img> onerror 回退文件 chip。
+   * 渲染——图片缩略图（点击灯箱）、视频挂载即加载并默认展示 ArtPlayer 播放器
+   * （暂停态，点击播放；解析失败回退文件 chip）、音频点击加载后内联播放、
+   * 文件 chip 点击进统一文件预览层（FileViewer，能预览的直接看，不能预览的给
+   * 说明 + 打开位置 / 打开方式 + 下载）。字节经 attachments.svelte.ts 的共享
+   * 缓存（灯箱复用）。svg 等浏览器不可解码的图片格式由 <img> onerror 回退文件 chip。
    */
   let { attachments }: { attachments: Attachment[] } = $props();
 
@@ -31,8 +33,6 @@
   // 事件回调（openAttachment / ensureLoaded）里不得再调 getChatSession()，否则抛
   // lifecycle_outside_component。
   const session = getChatSession();
-
-  type AttachmentKind = 'image' | 'video' | 'audio' | 'file';
 
   function kindOf(mime: string): AttachmentKind {
     if (mime.startsWith('image/')) return 'image';
@@ -115,10 +115,12 @@
     loaded[attachment.id] = { url: null, failed: true };
   }
 
-  // 图片缩略图挂载即加载（音视频保持点击加载，避免大文件自动下载）。
+  // 图片缩略图与视频挂载即加载：视频拿到字节地址后直接渲染 ArtPlayer
+  // 播放器（默认暂停态，点击即播放），不再先显示占位卡等用户再点一次；
+  // 音频保持点击加载，避免大文件自动下载。
   $effect(() => {
     for (const attachment of attachments) {
-      if (kindOf(attachment.mime) === 'image') ensureLoaded(attachment);
+      if (shouldAutoLoadAttachment(kindOf(attachment.mime))) ensureLoaded(attachment);
     }
   });
 </script>
@@ -156,22 +158,11 @@
       </button>
     {:else if kind === 'video'}
       {#if state.url !== null}
-        <!-- svelte-ignore a11y_media_has_caption --><!-- 生成的视频无字幕轨道可挂 -->
-        <div
-          class="relative overflow-hidden rounded-xl border border-border/50"
-          data-testid="attachment-video"
-        >
-          <video src={state.url} controls class="max-h-64 max-w-80"></video>
-          <button
-            type="button"
-            class="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-full bg-black/50 text-white transition-colors hover:bg-black/70"
-            onclick={() => openLightbox(attachment)}
-            aria-label={t('attachments.openPreview', { name: attachment.fileName })}
-            title={t('attachments.openPreview', { name: attachment.fileName })}
-            data-testid="attachment-video-expand"
-          >
-            <Expand class="size-3.5" aria-hidden="true" />
-          </button>
+        <!-- 对话内联视频：默认即 ArtPlayer 播放器（暂停态，点击播放），容器宽度 =
+             min(原始宽度, 消息容器宽度)，高度按原始宽高比等比计算
+             （ArtVideoPlayer / art-video-size.ts）。不再叠加右上角放大按钮。 -->
+        <div class="max-w-full min-w-0" data-testid="attachment-video">
+          <ArtVideoPlayer src={state.url} />
         </div>
       {:else if state.failed}
         {@render fileChip({
@@ -180,18 +171,14 @@
           onOpen: () => openAttachment(attachment),
         })}
       {:else}
-        <button
-          type="button"
-          class="relative flex h-24 w-44 items-center justify-center overflow-hidden rounded-xl border border-border/50 bg-black/80 text-white"
-          onclick={() => ensureLoaded(attachment)}
-          data-testid="attachment-video-placeholder"
+        <!-- 字节解析中：占位骨架，不展示「文件名 · 大小」占位卡，用户无需再点一次。 -->
+        <div
+          class="flex h-24 w-44 items-center justify-center rounded-xl border border-border/50 bg-black/80 text-white"
+          data-testid="attachment-video-loading"
           aria-label={t('attachments.playVideo', { name: attachment.fileName })}
         >
-          <Play class="size-8" />
-          <span class="absolute bottom-1 left-2 text-[10px] text-white/80">
-            {attachment.fileName} · {sizeLabel(attachment.size)}
-          </span>
-        </button>
+          <Film class="size-6 animate-pulse text-white/80" aria-hidden="true" />
+        </div>
       {/if}
     {:else if kind === 'audio'}
       {#if state.url !== null}

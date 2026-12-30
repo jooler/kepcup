@@ -309,7 +309,15 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(375);
     await settle(page);
     await page.screenshot({ path: path.join(SHOT_DIR, '04-contacts.png') });
-    await page.locator('[data-testid^="bot-open-"]').click();
+    // 点击条目进入「数字员工详情」（原地详情，复用右栏「配置 → 详情」内容），
+    // 不再直接进会话：聊天区不出现。
+    await page.locator('[data-testid^="bot-edit-"]').first().click();
+    const botDetail = page.locator('[data-testid="bot-contact-detail"]');
+    await expect(botDetail).toBeVisible();
+    await expect(botDetail.locator('[data-testid="bot-menu-details"]')).toBeVisible();
+    await expect(page.locator('[data-testid="chat-view"]')).toHaveCount(0);
+    // 详情页顶部卡片「发送消息」图标 = 原点击条目的行为：进入与该 Bot 的会话。
+    await botDetail.locator('[data-testid="bot-detail-send-message"]').click();
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
     await expect(page.locator('[data-testid="narrow-list-layer"]')).toHaveJSProperty('inert', true);
     await page.locator('[data-testid="narrow-back-button"]').click();
@@ -362,9 +370,7 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     // 分区根（SettingsSectionView）和模型配置详情（ModelConfigDetail）都带
     // data-settings-section="models"：后者给设置目录扫描器把该文件里的锚点
     // 归到 models。深链只断言分区根，避免 strict mode 命中两个节点。
-    await expect(
-      modelsContent.locator('[data-settings-section="models"]').first(),
-    ).toBeVisible();
+    await expect(modelsContent.locator('[data-settings-section="models"]').first()).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(settingsPage).toHaveCount(0);
     // 再走一次，用返回按钮：同样一次回到来源页。

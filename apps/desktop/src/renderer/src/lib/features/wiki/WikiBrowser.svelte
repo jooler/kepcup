@@ -1,11 +1,13 @@
 <script lang="ts">
   import type { WikiHistoryEntry, WikiOwner, WikiPage, WikiSearchHit } from '@kepcup/shared';
+  import { untrack } from 'svelte';
   import { BookOpen, ArrowLeft, History, Trash2, Folder, ChevronLeft } from '@lucide/svelte';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { lazyMarkdown } from '$lib/features/chats/markdown-lazy.svelte';
   import Markdown from '../chats/Markdown.svelte';
   import { wikiCrumbs, wikiStore, type WikiCrumb } from '$lib/stores/wiki.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { listWikiDir } from './wiki-browse';
   import WikiSourcesPanel from './WikiSourcesPanel.svelte';
   import DetailHeader from '../right-panel/DetailHeader.svelte';
@@ -27,6 +29,8 @@
     active,
     onBack = null,
     headerTitle = '',
+    source = 'local',
+    readOnly = false,
   }: {
     owner: WikiOwner;
     active: boolean;
@@ -34,15 +38,22 @@
     onBack?: (() => void) | null;
     /** DetailHeader 的标题（aria-label 与无面包屑兜底，仅 onBack 传入时用）。 */
     headerTitle?: string;
+    /** 数据来源（'local' 或 team:<hash>）：读取与写入都走该来源连接。 */
+    source?: SourceId;
+    /**
+     * 只读（团队来源的 Bot Wiki）：服务端对成员拒绝 bot wiki 写入，隐藏回滚 /
+     * 删除 / 加源 / 删源等写入口（项目 Wiki 仍可写，不受此标志影响）。
+     */
+    readOnly?: boolean;
   } = $props();
 
   /** The sources sub-view (project wikis only — bot wikis have no ledger). */
   let sourcesOpen = $state(false);
 
-  const nav = $derived(wikiStore.navOf(owner));
-  const pages = $derived(wikiStore.pagesOf(owner));
-  const history = $derived(wikiStore.historyOf(owner));
-  const crumbs = $derived(wikiCrumbs(owner));
+  const nav = $derived(wikiStore.navOf(owner, source));
+  const pages = $derived(wikiStore.pagesOf(owner, source));
+  const history = $derived(wikiStore.historyOf(owner, source));
+  const crumbs = $derived(wikiCrumbs(owner, source));
   const listing = $derived(listWikiDir(pages, nav.dir));
   /** 浏览视图根目录：提示文本与历史入口只在这里出现，其余位置由面包屑导航。 */
   const atRoot = $derived(nav.mode === 'list' && nav.dir === '' && nav.pagePath === null);
@@ -93,12 +104,15 @@
    */
   const historyCrumbs = $derived.by(() => {
     const crumbs: WikiCrumb[] = [
-      { label: t('rightPanel.tabWiki'), onJump: () => wikiStore.openHistoryDir(owner, '') },
+      { label: t('rightPanel.tabWiki'), onJump: () => wikiStore.openHistoryDir(owner, '', source) },
     ];
     const segments = nav.historyDir.split('/').filter((segment) => segment.length > 0);
     segments.forEach((segment, index) => {
       const target = segments.slice(0, index + 1).join('/');
-      crumbs.push({ label: segment, onJump: () => wikiStore.openHistoryDir(owner, target) });
+      crumbs.push({
+        label: segment,
+        onJump: () => wikiStore.openHistoryDir(owner, target, source),
+      });
     });
     if (historyPageCrumb !== null) crumbs.push({ label: historyPageCrumb });
     return crumbs;
@@ -107,8 +121,13 @@
   // bits-ui keeps inactive tab content mounted (hidden): fetch only while the
   // tab is visible, and refetch on every activation (MemoryTab precedent).
   $effect(() => {
-    wikiStore.start();
-    if (active) void wikiStore.load(owner, true);
+    const src = source;
+    const currentOwner = owner;
+    const open = active;
+    untrack(() => {
+      wikiStore.start(src);
+      if (open) void wikiStore.load(currentOwner, true, src);
+    });
   });
 
   // P13 任务 7: markdown pipeline loads on first page view (startup cost).
@@ -130,7 +149,7 @@
     page = null;
     pageLoading = true;
     void wikiStore
-      .page(owner, path)
+      .page(owner, path, source)
       .then((result) => {
         if (!cancelled) {
           page = result;
@@ -140,7 +159,7 @@
       .catch((error) => {
         if (!cancelled) {
           pageLoading = false;
-          wikiStore.closePage(owner);
+          wikiStore.closePage(owner, source);
           toast.error(
             errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')),
           );
@@ -163,7 +182,7 @@
     commitPages = null;
     commitPagesLoading = true;
     void wikiStore
-      .commitTree(owner, oid)
+      .commitTree(owner, oid, source)
       .then((result) => {
         if (!cancelled) {
           commitPages = result;
@@ -173,7 +192,7 @@
       .catch((error) => {
         if (!cancelled) {
           commitPagesLoading = false;
-          wikiStore.closeHistoryCommit(owner);
+          wikiStore.closeHistoryCommit(owner, source);
           toast.error(
             errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')),
           );
@@ -197,7 +216,7 @@
     historyPage = null;
     historyPageLoading = true;
     void wikiStore
-      .commitPage(owner, oid, path)
+      .commitPage(owner, oid, path, source)
       .then((result) => {
         if (!cancelled) {
           historyPage = result;
@@ -207,7 +226,7 @@
       .catch((error) => {
         if (!cancelled) {
           historyPageLoading = false;
-          wikiStore.closeHistoryPage(owner);
+          wikiStore.closeHistoryPage(owner, source);
           toast.error(
             errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')),
           );
@@ -233,7 +252,7 @@
 
   async function runSearch(query: string): Promise<void> {
     try {
-      const result = await wikiStore.search(owner, query);
+      const result = await wikiStore.search(owner, query, source);
       // A newer edit superseded this request; keep its pending result.
       if (query !== search.trim()) return;
       hits = result;
@@ -251,7 +270,7 @@
     search = '';
     hits = null;
     searching = false;
-    wikiStore.openPage(owner, hit.path);
+    wikiStore.openPage(owner, hit.path, source);
   }
 
   /** 历史按钮：下屏切换为提交列表（再点一次回到浏览视图）。 */
@@ -261,8 +280,8 @@
       return;
     }
     rollbackTarget = null;
-    wikiStore.openHistory(owner);
-    void wikiStore.loadHistory(owner, true).catch((error) => {
+    wikiStore.openHistory(owner, source);
+    void wikiStore.loadHistory(owner, true, source).catch((error) => {
       toast.error(
         errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')),
       );
@@ -272,7 +291,7 @@
   /** 退出历史视图回浏览（提示行左侧的返回按钮与历史按钮共用）。 */
   function closeHistoryView(): void {
     rollbackTarget = null;
-    wikiStore.closeHistory(owner);
+    wikiStore.closeHistory(owner, source);
   }
 
   async function rollback(): Promise<void> {
@@ -281,12 +300,12 @@
     rollingBack = true;
     try {
       // wiki.rollback records a NEW commit — history grows by one entry.
-      await wikiStore.rollback(owner, target.oid);
+      await wikiStore.rollback(owner, target.oid, source);
       toast.success(t('wiki.rollbackDone'));
       rollbackTarget = null;
       // 回滚整树替换页面内容：打开中的页面视图不再可靠，退回列表。
-      wikiStore.closePage(owner);
-      await wikiStore.loadHistory(owner, true);
+      wikiStore.closePage(owner, source);
+      await wikiStore.loadHistory(owner, true, source);
     } catch (error) {
       toast.error(
         errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')),
@@ -302,10 +321,10 @@
     if (path === null) return;
     deleting = true;
     try {
-      await wikiStore.deletePage(owner, path);
+      await wikiStore.deletePage(owner, path, source);
       toast.success(t('wiki.deleteDone'));
       deleteArmed = false;
-      wikiStore.closePage(owner);
+      wikiStore.closePage(owner, source);
     } catch (error) {
       toast.error(
         errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')),
@@ -337,7 +356,7 @@
       页面删除（pages/ 页面才有）：图标按钮贴在面包屑行右侧（Bot 右栏在
       DetailHeader 动作区，项目 Wiki 页在顶行右端），两步确认原地展开。
     -->
-    {#if nav.mode === 'list' && nav.pagePath !== null && nav.pagePath.startsWith('pages/')}
+    {#if !readOnly && nav.mode === 'list' && nav.pagePath !== null && nav.pagePath.startsWith('pages/')}
       {#if deleteArmed}
         <Button
           size="sm"
@@ -507,7 +526,7 @@
           {t('wiki.historyHint')}
         </p>
         <div class="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1" data-testid="wiki-history-list">
-          {#if wikiStore.historyLoadingOf(owner)}
+          {#if wikiStore.historyLoadingOf(owner, source)}
             <p class="text-sm text-muted-foreground">…</p>
           {:else if history.length === 0}
             <p class="text-sm text-muted-foreground" data-testid="wiki-history-empty">
@@ -525,7 +544,7 @@
                   <span>{new Date(entry.createdAt).toLocaleString()}</span>
                 </p>
                 <div class="mt-1 flex items-center justify-end gap-1">
-                  {#if rollbackTarget?.oid === entry.oid}
+                  {#if !readOnly && rollbackTarget?.oid === entry.oid}
                     <Button
                       size="sm"
                       variant="ghost"
@@ -549,20 +568,22 @@
                       size="sm"
                       variant="ghost"
                       class="h-6 px-2 text-xs"
-                      onclick={() => wikiStore.openHistoryCommit(owner, entry.oid)}
+                      onclick={() => wikiStore.openHistoryCommit(owner, entry.oid, source)}
                       data-testid={`wiki-history-open-${entry.oid}`}
                     >
                       {t('wiki.viewVersion')}
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      class="h-6 px-2 text-xs"
-                      onclick={() => (rollbackTarget = entry)}
-                      data-testid={`wiki-rollback-${entry.oid}`}
-                    >
-                      {t('wiki.rollback')}
-                    </Button>
+                    {#if !readOnly}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        class="h-6 px-2 text-xs"
+                        onclick={() => (rollbackTarget = entry)}
+                        data-testid={`wiki-rollback-${entry.oid}`}
+                      >
+                        {t('wiki.rollback')}
+                      </Button>
+                    {/if}
                   {/if}
                 </div>
               </div>
@@ -581,7 +602,7 @@
             size="sm"
             variant="ghost"
             class="h-6 px-2 text-xs"
-            onclick={() => wikiStore.closeHistoryCommit(owner)}
+            onclick={() => wikiStore.closeHistoryCommit(owner, source)}
             data-testid="wiki-commit-back"
           >
             <ArrowLeft class="size-3.5" aria-hidden="true" />
@@ -630,7 +651,7 @@
                   <li>
                     <button
                       class="w-full rounded-md border p-2 text-left text-sm hover:bg-muted/50"
-                      onclick={() => wikiStore.openHistoryPage(owner, 'index.md')}
+                      onclick={() => wikiStore.openHistoryPage(owner, 'index.md', source)}
                       data-testid="wiki-history-page-index"
                       data-page-path="index.md"
                     >
@@ -644,7 +665,7 @@
                     {#if entry.kind === 'dir'}
                       <button
                         class="w-full rounded-md border p-2 text-left text-sm hover:bg-muted/50"
-                        onclick={() => wikiStore.openHistoryDir(owner, entry.dir)}
+                        onclick={() => wikiStore.openHistoryDir(owner, entry.dir, source)}
                         data-testid={`wiki-history-dir-${slug(entry.dir)}`}
                         data-dir={entry.dir}
                       >
@@ -662,7 +683,7 @@
                     {:else}
                       <button
                         class="w-full rounded-md border p-2 text-left text-sm hover:bg-muted/50"
-                        onclick={() => wikiStore.openHistoryPage(owner, entry.page.path)}
+                        onclick={() => wikiStore.openHistoryPage(owner, entry.page.path, source)}
                         data-testid={`wiki-history-page-${slug(entry.page.path)}`}
                         data-page-path={entry.page.path}
                       >
@@ -694,8 +715,8 @@
         {/if}
       </div>
     </div>
-  {:else if sourcesOpen && owner.kind === 'project'}
-    <WikiSourcesPanel {owner} />
+  {:else if sourcesOpen && owner.kind === 'project' && !readOnly}
+    <WikiSourcesPanel {owner} {source} />
   {:else}
     <Input
       placeholder={t('wiki.searchPlaceholder')}
@@ -724,7 +745,7 @@
           {/each}
         {/if}
       </div>
-    {:else if wikiStore.loadingOf(owner) && pages.length === 0}
+    {:else if wikiStore.loadingOf(owner, source) && pages.length === 0}
       <p class="text-sm text-muted-foreground" data-testid="wiki-loading">…</p>
     {:else if pages.length === 0}
       <!-- 页面树（wiki.tree）为空：项目 wiki 未初始化 / Bot 还没有整理过资料 -->
@@ -738,7 +759,7 @@
           <li>
             <button
               class="w-full rounded-md border p-2 text-left text-sm hover:bg-muted/50"
-              onclick={() => wikiStore.openPage(owner, 'index.md')}
+              onclick={() => wikiStore.openPage(owner, 'index.md', source)}
               data-testid="wiki-page-index"
               data-page-path="index.md"
             >
@@ -752,7 +773,7 @@
             {#if entry.kind === 'dir'}
               <button
                 class="w-full rounded-md border p-2 text-left text-sm hover:bg-muted/50"
-                onclick={() => wikiStore.openDir(owner, entry.dir)}
+                onclick={() => wikiStore.openDir(owner, entry.dir, source)}
                 data-testid={`wiki-dir-${slug(entry.dir)}`}
                 data-dir={entry.dir}
               >
@@ -767,7 +788,7 @@
             {:else}
               <button
                 class="w-full rounded-md border p-2 text-left text-sm hover:bg-muted/50"
-                onclick={() => wikiStore.openPage(owner, entry.page.path)}
+                onclick={() => wikiStore.openPage(owner, entry.page.path, source)}
                 data-testid={`wiki-page-${slug(entry.page.path)}`}
                 data-page-path={entry.page.path}
               >

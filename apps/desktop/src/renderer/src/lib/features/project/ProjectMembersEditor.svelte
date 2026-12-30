@@ -16,15 +16,40 @@
    * shared member picker. The lead's remove button is disabled — the backend
    * would reject it with PROJECT_LEAD_REQUIRED; replace the lead first.
    */
-  let { conversationId }: { conversationId: string } = $props();
+  let {
+    conversationId,
+    members: membersOverride,
+    leadBotId: leadBotIdOverride,
+    onChanged,
+    readOnly = false,
+  }: {
+    conversationId: string;
+    /** 显式成员名册（通讯录「项目组详情」页用；缺省取 chat.current 当前会话）。 */
+    members?: ProjectMemberView[];
+    /** 显式负责人 id（与 members 配套；缺省取当前会话的 leadBotId）。 */
+    leadBotId?: string | null;
+    /** 成员变更成功后回调（显式名册的调用方据此重拉）。 */
+    onChanged?: () => void | Promise<void>;
+    /** 团队来源：增删 / 设负责人走本机 core，disable 不让点击报错。 */
+    readOnly?: boolean;
+  } = $props();
 
   browserPages.start();
 
+  const leadBotId = $derived(
+    leadBotIdOverride !== undefined
+      ? leadBotIdOverride
+      : chat.current?.conversation.id === conversationId
+        ? (chat.current.conversation.leadBotId ?? null)
+        : null,
+  );
   const members = $derived.by(() => {
     const current = chat.current;
-    if (current?.conversation.id !== conversationId) return [];
-    const leadBotId = current.conversation.leadBotId ?? null;
-    const list = [...(current.members ?? [])];
+    const source =
+      membersOverride ??
+      (current?.conversation.id === conversationId ? (current.members ?? []) : null);
+    if (source === null) return [];
+    const list = [...source];
     list.sort((a, b) => {
       if (a.bot.id === leadBotId) return -1;
       if (b.bot.id === leadBotId) return 1;
@@ -32,11 +57,6 @@
     });
     return list;
   });
-  const leadBotId = $derived(
-    chat.current?.conversation.id === conversationId
-      ? (chat.current.conversation.leadBotId ?? null)
-      : null,
-  );
   const memberIds = $derived(members.map((member) => member.bot.id));
 
   let detail = $state<ProjectMemberView | null>(null);
@@ -47,7 +67,18 @@
   );
 
   async function addMember(botId: string): Promise<void> {
-    await chat.addProjectMembers(conversationId, [botId]);
+    if (readOnly) return;
+    if (await chat.addProjectMembers(conversationId, [botId])) await onChanged?.();
+  }
+
+  async function setLead(botId: string): Promise<void> {
+    if (readOnly) return;
+    if (await chat.setProjectLead(conversationId, botId)) await onChanged?.();
+  }
+
+  async function removeMember(botId: string): Promise<void> {
+    if (readOnly) return;
+    if (await chat.removeProjectMember(conversationId, botId)) await onChanged?.();
   }
 </script>
 
@@ -88,7 +119,8 @@
       variant="ghost"
       size="sm"
       class="h-6 shrink-0 px-2 text-xs"
-      onclick={() => void chat.setProjectLead(conversationId, member.bot.id)}
+      disabled={readOnly}
+      onclick={() => void setLead(member.bot.id)}
       data-testid={`project-make-lead-${member.bot.id}`}
     >
       {t('projectSettings.makeLead')}
@@ -99,8 +131,8 @@
     class="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
     aria-label={t('projectSettings.removeMember')}
     title={isLead ? t('projectSettings.removeLeadBlocked') : t('projectSettings.removeMember')}
-    disabled={isLead}
-    onclick={() => void chat.removeProjectMember(conversationId, member.bot.id)}
+    disabled={isLead || readOnly}
+    onclick={() => void removeMember(member.bot.id)}
     data-testid={`project-member-remove-${member.bot.id}`}
   >
     <X class="size-3.5" aria-hidden="true" />
@@ -124,15 +156,17 @@
 <div class="space-y-3" data-testid="project-member-list" data-settings-anchor="project-members">
   <!-- Add-member sits above the list; its candidate panel opens as a dropdown
        only while the search input has focus. -->
-  <div class="space-y-1.5">
-    <p class="text-xs font-medium">{t('project.members.add')}</p>
-    <ProjectMemberPicker
-      excludeIds={memberIds}
-      onPick={addMember}
-      testid="project-member-add"
-      variant="dropdown"
-    />
-  </div>
+  {#if !readOnly}
+    <div class="space-y-1.5">
+      <p class="text-xs font-medium">{t('project.members.add')}</p>
+      <ProjectMemberPicker
+        excludeIds={memberIds}
+        onPick={addMember}
+        testid="project-member-add"
+        variant="dropdown"
+      />
+    </div>
+  {/if}
 
   <ul class="space-y-1">
     {#each members as member (member.bot.id)}

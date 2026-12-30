@@ -36,14 +36,7 @@ export type {
 export type MainView = 'chats' | 'workbench';
 
 /** 项目组会话内容区的模块视图（D92 41 §11.2）；'settings' 是项目详情页。 */
-export type ProjectView =
-  | 'chat'
-  | 'wiki'
-  | 'board'
-  | 'tasks'
-  | 'okr'
-  | 'calendar'
-  | 'settings';
+export type ProjectView = 'chat' | 'wiki' | 'board' | 'tasks' | 'okr' | 'calendar' | 'settings';
 
 class ShellState {
   /**
@@ -70,14 +63,50 @@ class ShellState {
 
   openWorkbench(): void {
     this.workbenchIntent += 1;
+    this.imOpen = false;
+    this.settingsOpen = false;
     this.mainView = 'workbench';
     saveLastMainView(globalThis.localStorage ?? null, 'workbench');
   }
 
   /** 收口回对话视图并记住落点（`chat.select()` / 新建项目组）；启动时据此恢复。 */
   showChats(): void {
+    this.imOpen = false;
+    // 离开 Connect 聊天页时清掉一次性待打开目标，避免下次进入错误选中旧会话。
+    this.connectImConversationId = null;
     this.mainView = 'chats';
     saveLastMainView(globalThis.localStorage ?? null, 'chats');
+  }
+
+  /**
+   * 桌面端 KepCup Connect 聊天页是否占用主区（与工作台 / 设置页互斥）。
+   * 入口：设置 → 个人资料 的 KepCup Connect 条目（桌面端点且能力可用时始终显示）；
+   * 左栏混排 Connect 会话与初始化在桌面端点始终启用（不再按开发环境开关隐藏）。
+   */
+  imOpen = $state(false);
+
+  /**
+   * 左栏点击某条 Connect 会话时带给聊天页的待打开会话 id（一次性目标）：
+   * ConnectImView 在状态就绪后消费并调用 selectConversation，然后清空。
+   */
+  connectImConversationId = $state<string | null>(null);
+
+  openConnectIm(conversationId?: string | null): void {
+    this.closeSettings();
+    this.connectImConversationId = conversationId ?? null;
+    this.imOpen = true;
+  }
+
+  closeConnectIm(): void {
+    this.imOpen = false;
+    this.connectImConversationId = null;
+  }
+
+  /** 消费待打开的 Connect 会话目标（读一次后清空；状态未就绪时不调用）。 */
+  takeConnectImConversation(): string | null {
+    const target = this.connectImConversationId;
+    this.connectImConversationId = null;
+    return target;
   }
 
   /**

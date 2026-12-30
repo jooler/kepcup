@@ -1483,14 +1483,15 @@ describe('跨实例委派：团队事件分发', () => {
     }
   });
 
-  it('request 入站返回终态 → 回传 report（含 localDelegationId / resultExcerpt）', async () => {
+  it('request 入站返回终态 → 回传 report（含 localDelegationId / 完整 resultExcerpt）', async () => {
+    const longResult = `已完成 ${'长'.repeat(3000)}`;
     const f = await setupRemote({
       platform: {
         'teamDelegation.inbound': () => ({
           ok: true,
           delegationId: 'local_9',
           status: 'completed',
-          resultExcerpt: '已完成',
+          resultExcerpt: longResult,
         }),
       },
     });
@@ -1511,7 +1512,7 @@ describe('跨实例委派：团队事件分发', () => {
         requestId: 'req_2',
         status: 'completed',
         localDelegationId: 'local_9',
-        resultExcerpt: '已完成',
+        resultExcerpt: longResult,
       });
     } finally {
       f.close();
@@ -1613,7 +1614,8 @@ describe('跨实例委派：团队事件分发', () => {
     }
   });
 
-  it('team.remoteDelegation → teamDelegation.update（字段对齐、截断在 schema 内）', async () => {
+  it('team.remoteDelegation → teamDelegation.update（字段对齐、完整透传不截断）', async () => {
+    const longResult = `团队侧结果 ${'长'.repeat(3000)}`;
     const f = await setupRemote();
     try {
       await connectAndReconcile(f);
@@ -1621,7 +1623,7 @@ describe('跨实例委派：团队事件分发', () => {
         memberId: 'm1',
         requestId: 'dlg_1',
         status: 'completed',
-        resultExcerpt: '团队侧结果',
+        resultExcerpt: longResult,
         remoteRecordId: 'rec_1',
       });
       await waitFor(
@@ -1635,7 +1637,7 @@ describe('跨实例委派：团队事件分发', () => {
             serverHash: f.serverHash,
             requestId: 'dlg_1',
             status: 'completed',
-            resultExcerpt: '团队侧结果',
+            resultExcerpt: longResult,
             remoteRecordId: 'rec_1',
           },
         },

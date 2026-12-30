@@ -8,8 +8,10 @@ import { sectionIdOf, UNASSIGNED_SECTION_ID } from './sidebar-sections';
  *   用户的单聊（`type === 'direct'`、非只读）在某个命名分组里、且该分组负责人就是
  *   这个 Bot（`leaders[sectionId] === bot.id`）、Bot 处于 active 时才显示徽标。
  * - 「未指定」分组不显示负责人；项目组 / Bot 间对话等非单聊行不显示。
- * - 头像右上角同时可能挂着「待确认权限卡片」：权限卡片优先（更需要用户注意），
- *   负责人徽标让到它左侧（展开态）/ 左侧偏移（图标态），避免两个角标重叠。
+ * - 展开态：徽标放在名字文字左侧、与名字同一行（inline 形态），只显示证件卡 icon（IdCard，无底色/圆形背景/阴影），
+ *   尺寸与颜色跟随名字文字（text-sm），不再叠在头像角上。
+ * - 图标态（折叠侧栏没有名字文字）：保持头像右上角的 icon 角标；同时可能挂着「待确认权限卡片」时
+ *   权限卡片优先，负责人徽标让到它左侧，避免两个角标重叠。
  */
 export interface GroupLeaderConversation {
   id: string;
@@ -41,29 +43,31 @@ export function isConversationGroupLeader(
   return leaders[sectionId] === bot.id;
 }
 
+export type GroupLeaderBadgeVariant = 'inline' | 'corner';
+
 export interface GroupLeaderBadgePlacement {
   visible: boolean;
-  /** 绝对定位 class（相对头像容器）。 */
+  /** inline = 名字文字左侧同行（展开态）；corner = 头像右上角角标（图标态）。 */
+  variant: GroupLeaderBadgeVariant;
+  /** 仅 corner 形态使用的绝对定位 class（相对头像容器）。 */
   positionClass: string;
 }
 
 export function groupLeaderBadgePlacement(input: {
   /** 展开态（头像在行内）还是图标态（折叠侧栏的 52px 按钮）。 */
   expanded: boolean;
-  /** 同一头像上是否有待确认权限卡片。 */
+  /** 同一头像上是否有待确认权限卡片（仅图标态角标需要避让）。 */
   hasPendingCard: boolean;
   /** 该行的 Bot 是否为分组负责人。 */
   groupLeader: boolean;
 }): GroupLeaderBadgePlacement {
-  if (!input.groupLeader) return { visible: false, positionClass: '' };
+  if (!input.groupLeader) return { visible: false, variant: 'inline', positionClass: '' };
   if (input.expanded) {
-    return {
-      visible: true,
-      positionClass: input.hasPendingCard ? '-top-1 right-6' : '-top-1 -right-1',
-    };
+    return { visible: true, variant: 'inline', positionClass: '' };
   }
   return {
     visible: true,
+    variant: 'corner',
     positionClass: input.hasPendingCard ? '-top-0.5 right-4' : '-top-0.5 -right-0.5',
   };
 }

@@ -10,8 +10,11 @@
  */
 
 import {
+  SIDEBAR_CONNECT_ITEM_KINDS,
   SIDEBAR_SECTION_NAME_MAX_CHARS,
   SIDEBAR_UNASSIGNED_ID,
+  type SidebarConnectItem,
+  type SidebarConnectItemKind,
   type SidebarLayout,
   type SidebarSection,
 } from '@kepcup/shared';
@@ -50,6 +53,7 @@ export function emptySidebarSections(): SidebarSectionsState {
     collapsed: {},
     pinned: {},
     leaders: {},
+    connectItems: [],
   };
 }
 
@@ -150,7 +154,118 @@ export function normalizeSidebarSections(input: unknown): SidebarSectionsState {
     }
   }
 
-  return { sections, order, assignments, collapsed, pinned, leaders };
+  const connectItems = normalizeConnectItems(raw.connectItems, known);
+
+  return { sections, order, assignments, collapsed, pinned, leaders, connectItems };
+}
+
+function isConnectItemKind(value: unknown): value is SidebarConnectItemKind {
+  return (
+    typeof value === 'string' && (SIDEBAR_CONNECT_ITEM_KINDS as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * 归一 Connect 会话的左栏映射条目：丢掉缺 id / 重复 / 非法类型的条目；分组 id
+ * 不在已知分组里时回落「未指定」；负数未读归零。
+ */
+export function normalizeConnectItems(
+  raw: unknown,
+  knownSections: ReadonlySet<string>,
+): SidebarConnectItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: SidebarConnectItem[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== 'object') continue;
+    const item = entry as Partial<SidebarConnectItem>;
+    if (typeof item.conversationId !== 'string' || item.conversationId.length === 0) continue;
+    if (seen.has(item.conversationId)) continue;
+    if (!isConnectItemKind(item.itemKind)) continue;
+    const sectionId =
+      typeof item.sectionId === 'string' &&
+      (item.sectionId === UNASSIGNED_SECTION_ID || knownSections.has(item.sectionId))
+        ? item.sectionId
+        : UNASSIGNED_SECTION_ID;
+    const unreadCount =
+      typeof item.unreadCount === 'number' && Number.isFinite(item.unreadCount)
+        ? Math.max(0, Math.trunc(item.unreadCount))
+        : 0;
+    const lastActiveAt =
+      typeof item.lastActiveAt === 'number' && Number.isFinite(item.lastActiveAt)
+        ? item.lastActiveAt
+        : null;
+    seen.add(item.conversationId);
+    items.push({
+      conversationId: item.conversationId,
+      sectionId,
+      itemKind: item.itemKind,
+      title: typeof item.title === 'string' ? item.title : null,
+      lastPreview: typeof item.lastPreview === 'string' ? item.lastPreview : null,
+      unreadCount,
+      lastActiveAt,
+    });
+  }
+  return items;
+}
+
+/** Connect 会话当前所在分组（未知分组回落「未指定」）。 */
+export function connectSectionIdOf(
+  state: Pick<SidebarSectionsState, 'sections' | 'connectItems'>,
+  conversationId: string,
+): string {
+  const item = state.connectItems.find((entry) => entry.conversationId === conversationId);
+  if (item === undefined) return UNASSIGNED_SECTION_ID;
+  if (item.sectionId === UNASSIGNED_SECTION_ID) return UNASSIGNED_SECTION_ID;
+  return state.sections.some((section) => section.id === item.sectionId)
+    ? item.sectionId
+    : UNASSIGNED_SECTION_ID;
+}
+
+/**
+ * 把 Connect 会话放进分组（乐观更新）：缺条目时以默认「真人」标记补一条，目标
+ * 分组不存在时视为「未指定」；目标折叠时展开，与本地会话的 assignConversation 同语义。
+ */
+export function assignConnectConversation(
+  state: SidebarSectionsState,
+  conversationId: string,
+  sectionId: string,
+  defaults?: Partial<Pick<SidebarConnectItem, 'itemKind' | 'title' | 'lastPreview'>>,
+): SidebarSectionsState {
+  if (conversationId.length === 0) return normalizeSidebarSections(state);
+  const normalized = normalizeSidebarSections(state);
+  const target =
+    sectionId !== UNASSIGNED_SECTION_ID &&
+    normalized.sections.some((section) => section.id === sectionId)
+      ? sectionId
+      : UNASSIGNED_SECTION_ID;
+  const existingIndex = normalized.connectItems.findIndex(
+    (item) => item.conversationId === conversationId,
+  );
+  let connectItems: SidebarConnectItem[];
+  if (existingIndex >= 0) {
+    if (normalized.connectItems[existingIndex]?.sectionId === target) {
+      connectItems = normalized.connectItems;
+    } else {
+      connectItems = normalized.connectItems.map((item, index) =>
+        index === existingIndex ? { ...item, sectionId: target } : item,
+      );
+    }
+  } else {
+    connectItems = [
+      ...normalized.connectItems,
+      {
+        conversationId,
+        sectionId: target,
+        itemKind: defaults?.itemKind ?? 'human',
+        title: defaults?.title ?? null,
+        lastPreview: defaults?.lastPreview ?? null,
+        unreadCount: 0,
+        lastActiveAt: null,
+      },
+    ];
+  }
+  return expanded({ ...normalized, connectItems }, target);
 }
 
 /**

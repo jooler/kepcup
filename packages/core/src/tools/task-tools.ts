@@ -663,8 +663,8 @@ export function buildTaskTools(input: {
       '对话轮只有只读查询工具（无 bash / 写入）；任务拥有完整工具面（bash、写文件、浏览器等），执行中会按需申请权限——本轮做不了的，就用 start_task 派任务去做。' +
       '任务完成后它的结果会交回给你，由你决定怎么告诉用户；过程中只有一条状态通知会更新给用户看（不堆消息）。' +
       'instruction 写清要做什么、要什么结果、约束；source_message_ids 填用户的原消息 id（任务会看到原文与附件）。' +
-      'writes=true 表示要改文件——写任务默认并行（多个写任务可同时改同一目录，互斥是文件级认领、先到先得：任务首次写入某路径即认领，后来者收到 WRITE_CLAIMED，由任务间 send_to_task / wait_for_task 协调；因此交代各任务写不同的文件 / 区域）。' +
-      '要收紧边界时可用 writes 传相对 cwd 的 glob 数组（如 ["apps/renderer/**","docs/**"]）声明写域，域外写入会被硬拒。只读调研用 writes=false。' +
+      'writes 必须显式设置：普通任务省略等同 writes=false（只读），接续任务（continues_task_id）省略继承来源任务声明；写任务被按只读派出后执行到写入会被硬拒（RUN_READ_ONLY），只能取消重派。writes=true 表示要改文件——写任务默认并行（多个写任务可同时改同一目录，互斥是文件级认领、先到先得：任务首次写入某路径即认领，后来者收到 WRITE_CLAIMED，由任务间 send_to_task / wait_for_task 协调；因此交代各任务写不同的文件 / 区域）。' +
+      '要收紧边界时可用 writes 传相对 cwd 的 glob 数组（如 ["apps/renderer/**","docs/**"]）声明写域，域外写入会被硬拒。凡是会改文件、跑改状态的命令、提交、安装依赖、构建产出、生成 / 写入媒体、改配置等不只纯读取的任务都是写任务，要显式传 writes=true（拿不准按写任务）；只有纯只读调研才传 writes=false。' +
       '任务的工作目录（cwd）有三种：workdir（对话绑定的主工作目录）、workspace（本对话临时区）、home（你的员工文件夹，跨对话持久，不支持写域，writes 只能 true / false）；cwd 也可直接填本对话已绑定的其它工作目录的绝对路径（见 <workdir> 列表），在那个目录里执行并取得它自己的写入租约。省略 cwd 时：后台写任务默认 home（即使绑定了 workdir）；否则有可用主工作目录用主目录，没有则 home。' +
       '任务要用 <capabilities> 里的外部能力（连接应用 / 自定义 MCP）时，在 capabilities 里列出它们的 id（如 ["app:github"]）：任务只会挂上你列出的能力，其余能力任务里也能用，但要先查一步，更慢。' +
       '要接着一条已结束的任务重做，用 continues_task_id（先 cancel_task 进行中的那条）。' +
@@ -694,7 +694,7 @@ export function buildTaskTools(input: {
             ],
             {
               description:
-                'true = 写任务（默认与其他写任务并行，文件级先到先得认领）；glob 数组 = 声明写域（如 ["apps/renderer/**"]），域外写入会被拒绝；false / 省略 = 只读。接续任务省略时继承来源任务。员工文件夹（cwd: "home"）不支持写域，只支持 true / false；后台写任务同样不支持 glob 写域，只允许 writes: true + cwd: "home"（缺省）或 "workspace"，禁止 workdir、worktree 与 glob 写域',
+                '显式设置，不要依赖省略的默认值：true = 写任务（默认与其他写任务并行，文件级先到先得认领）；glob 数组 = 声明写域（如 ["apps/renderer/**"]），域外写入会被拒绝；false / 省略 = 只读（省略等同 false）。会改文件、跑改状态的命令、提交、安装依赖、构建产出、生成 / 写入媒体、改配置或任何不只纯读取的操作都必须显式传 true 或写域数组（拿不准按 true）；只有纯只读调研才传 false。接续任务省略时继承来源任务。员工文件夹（cwd: "home"）不支持写域，只支持 true / false；后台写任务同样不支持 glob 写域，只允许 writes: true + cwd: "home"（缺省）或 "workspace"，禁止 workdir、worktree 与 glob 写域',
             },
           ),
         ),

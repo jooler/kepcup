@@ -31,6 +31,8 @@ export const TEAM_EVENT_NAMES = [
   'team.localDelegation',
   // 跨实例自由对话（双向 message_bot）：团队 Bot → 成员本机 Bot 的下行消息。
   'team.localMessage',
+  // Bot 分组 / 负责人在服务端变化：全员广播（不含私有 Bot id，客户端重拉 groups.list）。
+  'team.bots.groupsChanged',
 ] as const satisfies readonly string[];
 export type TeamEventName = (typeof TEAM_EVENT_NAMES)[number];
 
@@ -140,5 +142,13 @@ export const teamEventSchemas = {
     fromBotId: z.string().min(1).max(REMOTE_BOT_ID_MAX_CHARS),
     fromBotName: z.string().min(1).max(REMOTE_BOT_NAME_MAX_CHARS),
     message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
+  }),
+
+  /**
+   * Bot 分组 / 负责人在服务端变化（广播给全部在线成员）：载荷只带可选的
+   * groupId，绝不含私有 Bot id；客户端收到后重拉 `team.bots.groups.list`。
+   */
+  'team.bots.groupsChanged': z.strictObject({
+    groupId: z.string().min(1).optional(),
   }),
 } satisfies Record<TeamEventName, z.ZodTypeAny>;

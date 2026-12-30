@@ -22,11 +22,14 @@
     conversation,
     members,
     onManageMembers,
+    readOnly = false,
   }: {
     conversationId: string;
     conversation: Conversation;
     members: ProjectMemberView[];
     onManageMembers: () => void;
+    /** 团队来源：改名 / 改目标 / 工作目录走本机 core，disable 不让点击报错。 */
+    readOnly?: boolean;
   } = $props();
 
   const leadMember = $derived(
@@ -44,7 +47,8 @@
   const titleField = new AutoSaveField({
     delayMs: SAVE_DELAY_MS,
     plan: (draft, current) => planTitleSave(draft, current ?? ''),
-    save: (value) => chat.renameProject(conversationId, value ?? ''),
+    save: (value) =>
+      readOnly ? Promise.resolve(true) : chat.renameProject(conversationId, value ?? ''),
     current: () => conversation.title,
   });
 
@@ -67,7 +71,8 @@
   const goalField = new AutoSaveField({
     delayMs: SAVE_DELAY_MS,
     plan: (draft, current) => planGoalSave(draft, current),
-    save: (value) => chat.updateProjectGoal(conversationId, value),
+    save: (value) =>
+      readOnly ? Promise.resolve(true) : chat.updateProjectGoal(conversationId, value),
     current: () => conversation.goal ?? null,
   });
 
@@ -91,6 +96,7 @@
     <Input
       id="project-title-input"
       bind:value={titleField.draft}
+      disabled={readOnly}
       maxlength={PROJECT_TITLE_MAX}
       data-testid="project-title-input"
       data-settings-anchor="project-title"
@@ -109,6 +115,7 @@
     <Textarea
       id="project-goal-input"
       bind:value={goalField.draft}
+      disabled={readOnly}
       maxlength={PROJECT_GOAL_MAX_CHARS}
       rows={4}
       class="min-h-0 resize-y"
@@ -135,7 +142,7 @@
     <WorkdirSelector
       {conversationId}
       workdirId={conversation.workdirId}
-      disabled={conversation.readOnly}
+      disabled={readOnly || conversation.readOnly}
       single
     />
   </div>

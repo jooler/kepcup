@@ -378,4 +378,118 @@ describe('D157: bot_chat 回复自动回传并唤醒发起方（origin 对话）
       ),
     ).toBe(true);
   }, 60_000);
+
+  it('B 的任务结算唤醒轮（reason=task）在配对会话里的最终回复也回传到 origin 对话并唤醒 A', async () => {
+    const rig = await makeRig();
+    const { core, llm } = rig.stack;
+    const { a, b, aConv } = rig;
+
+    const taskStep = step().inTask().replyText('TASK-RESULT 阶段 C 服务端已完成');
+    llm.script('mock-main', [
+      step()
+        .inTurn()
+        .expect(
+          (req) =>
+            req.lastUserText().includes('ASK_TAG_TASK') &&
+            req.lastUserText().includes('<trigger reason="direct"'),
+        )
+        .replyToolCall('message_bot', {
+          bot_id: b.id,
+          message: 'ASK_TASK_TO_B 做阶段 C，完成后把结果回报给我',
+        }),
+      step()
+        .inTurn()
+        .expect(
+          (req) =>
+            req.lastUserText().includes('ASK_TAG_TASK') &&
+            req.lastUserText().includes('<trigger reason="direct"'),
+        )
+        .replyText('已去请小乙处理阶段 C。'),
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('<trigger reason="bot_chat"'))
+        .replyToolCall('start_task', {
+          title: '阶段 C',
+          instruction: '完成阶段 C 并回报',
+          source_message_ids: [],
+          writes: false,
+        }),
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('<trigger reason="bot_chat"'))
+        .replyText('已开始阶段 C，完成后回报。'),
+      taskStep,
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('<trigger reason="task"'))
+        .replyText('REPORT_TAG 阶段 C 服务端已完成（apps/connect 693e3a8）。'),
+      step()
+        .inTurn()
+        .expect(
+          (req) =>
+            req.lastUserText().includes('event="bot_reply"') &&
+            req.lastUserText().includes('已开始阶段 C'),
+        )
+        .replyText('小乙已开始阶段 C。'),
+      step()
+        .inTurn()
+        .expect(
+          (req) =>
+            req.lastUserText().includes('event="bot_reply"') &&
+            req.lastUserText().includes('REPORT_TAG'),
+        )
+        .replyText('小乙已完成阶段 C 服务端。'),
+    ]);
+
+    const [userMsg] = await sendBatch(core, aConv.id, ['ASK_TAG_TASK 请让小乙完成阶段 C']);
+    expect(userMsg).toBeDefined();
+
+    // 任务完成后的最终回复（在配对会话里）回传到 A 的 origin 对话：有 bot_reply 事件。
+    const reportEvent = await waitFor(
+      async () =>
+        (await listAllMessages(core, aConv.id)).find(
+          (message) =>
+            message.kind === 'system_event' &&
+            (message.content as { event?: string; text?: string }).event === 'bot_reply' &&
+            ((message.content as { text?: string }).text ?? '').includes('REPORT_TAG'),
+        ) ?? null,
+      { timeoutMs: 20_000, label: 'A 收到任务完成后的 bot_reply 事件' },
+    );
+    const reportText = (reportEvent.content as { text?: string }).text ?? '';
+    expect(reportText).toContain('阶段 C 服务端已完成（apps/connect 693e3a8）。');
+    expect(reportText).toContain(aConv.id);
+
+    // A 在 origin 对话里被唤醒并给出反馈（任务报告）。
+    await waitFor(
+      async () =>
+        (await listMessages(core, aConv.id)).find(
+          (message) =>
+            message.senderType === 'bot' &&
+            message.senderBotId === a.id &&
+            (message.content as { text?: string }).text === '小乙已完成阶段 C 服务端。',
+        ) ?? null,
+      { timeoutMs: 20_000, label: 'A 在 origin 对话里反馈任务结果' },
+    );
+
+    // B 的 task 唤醒轮确实跑在配对会话里（triggerReason=task）。
+    const pair = await pairOf(rig);
+    const pairTurnRuns = await turnRunsIn(rig, pair.id);
+    const taskWakeRun = pairTurnRuns.find(
+      (run) => run.botId === b.id && run.triggerReason === 'task',
+    );
+    expect(taskWakeRun).toBeDefined();
+    expect(taskWakeRun!.status).toBe('completed');
+
+    // 配对会话里也保留 B 的最终回复消息（作为报告消息 id 出现在事件文本里）。
+    const pairMessages = await listAllMessages(core, pair.id);
+    const reportMessage = pairMessages.find(
+      (message) =>
+        message.senderType === 'bot' &&
+        message.senderBotId === b.id &&
+        (message.content as { text?: string }).text?.includes('REPORT_TAG') === true,
+    );
+    expect(reportMessage).toBeDefined();
+    expect(reportText).toContain(`配对会话 ${pair.id}`);
+    expect(reportText).toContain(`回复消息 ${reportMessage!.id}`);
+  }, 60_000);
 });

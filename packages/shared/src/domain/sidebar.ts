@@ -38,6 +38,32 @@ export const sidebarSectionSchema = z.object({
 export type SidebarSection = z.infer<typeof sidebarSectionSchema>;
 
 /**
+ * Connect（真人即时通讯）会话在左栏的条目类型标记：真人会话 / 数字员工（Bot）/
+ * 官方来源（official 会话）。与本地 Bot 对话混排但保留区分，后续按标记做进一步处理。
+ */
+export const SIDEBAR_CONNECT_ITEM_KINDS = ['human', 'bot', 'official'] as const;
+export const sidebarConnectItemKindSchema = z.enum(SIDEBAR_CONNECT_ITEM_KINDS);
+export type SidebarConnectItemKind = z.infer<typeof sidebarConnectItemKindSchema>;
+
+/**
+ * Connect 会话的左栏映射条目（`connect_conversation_sidebar`）：归属分组、类型标记与
+ * 最小展示元数据。元数据快照由渲染层从本地聊天库同步而来；取不到时为 null / 0。
+ */
+export const sidebarConnectItemSchema = z.object({
+  conversationId: z.string().min(1),
+  /** 所属分组 id；`unassigned` = 未指定。 */
+  sectionId: z.string().min(1),
+  itemKind: sidebarConnectItemKindSchema,
+  title: z.string().nullable(),
+  /** 最后一条消息摘要（纯文本）；暂未同步或为空时为 null。 */
+  lastPreview: z.string().nullable(),
+  unreadCount: z.number().int().min(0),
+  /** 最后活跃时间（epoch ms）；未知时为 null。 */
+  lastActiveAt: z.number().nullable(),
+});
+export type SidebarConnectItem = z.infer<typeof sidebarConnectItemSchema>;
+
+/**
  * 左栏分组投影（`sidebar.get` / 每次写入后的返回值）。
  * 形状与渲染层 `SidebarSectionsState` 一致：`sections` 只放用户建的分组，
  * 显示顺序看 `order`（始终包含内置「未指定」）。
@@ -58,6 +84,11 @@ export const sidebarLayoutSchema = z.object({
    * 缺省补 `{}` 容忍旧调用方（`sidebar.import` 旧数据不带该字段）。
    */
   leaders: z.record(z.string(), z.string().min(1)).default({}),
+  /**
+   * Connect 会话的左栏映射条目（混排在本地对话/Bot 所在分组里）。缺省补 `[]`
+   * 兼容旧 core / 旧载荷；渲染层按本地聊天库中实际存在的会话做展示。
+   */
+  connectItems: z.array(sidebarConnectItemSchema).default([]),
 });
 export type SidebarLayout = z.infer<typeof sidebarLayoutSchema>;
 

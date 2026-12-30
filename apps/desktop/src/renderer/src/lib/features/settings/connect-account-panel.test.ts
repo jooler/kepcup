@@ -7,8 +7,9 @@ const panel = readFileSync(new URL('./ConnectAccountPanel.svelte', import.meta.u
 const profile = readFileSync(new URL('./ProfileSection.svelte', import.meta.url), 'utf8');
 
 describe('个人资料 → KepCup Connect（静态守卫）', () => {
-  it('入口只在桌面端点且 platform.connectAccount 可用时出现，点进二级视图有返回', () => {
+  it('入口在桌面端点且 platform.connectAccount 可用时始终出现（不限开发环境），点进二级视图有返回', () => {
     expect(profile).toContain("ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null");
+    expect(profile).not.toContain('connectEntryVisible');
     expect(profile).toContain("t('settings.profileMenuConnect')");
     expect(profile).toContain("view: 'connect'");
     expect(profile).toContain('<ConnectAccountPanel />');
@@ -32,6 +33,13 @@ describe('个人资料 → KepCup Connect（静态守卫）', () => {
       'profile-connect-code-error',
       'profile-connect-send-code',
       'profile-connect-submit',
+      'profile-connect-avatar',
+      'profile-connect-avatar-pick',
+      'profile-connect-avatar-input',
+      'profile-connect-bio',
+      'profile-connect-profile-form',
+      'profile-connect-profile-save',
+      'profile-connect-profile-error',
     ]) {
       expect(panel, testId).toContain(`data-testid="${testId}"`);
     }
@@ -52,6 +60,65 @@ describe('个人资料 → KepCup Connect（静态守卫）', () => {
     expect(panel).toContain('api.login');
     expect(panel).toContain('api.status');
     expect(panel).toContain('api.logout');
+    expect(panel).toContain('api.updateProfile');
+    expect(panel).toContain('api.uploadAvatar');
+    // 资料更新成功后同步到常驻 Connect 状态（左栏 / 对话 / 本地成员快照立即刷新）。
+    expect(panel).toContain('connectIm.applyAccountProfile');
+  });
+
+  it('登录后复用 AvatarCropper 裁切头像再上传，展示头像 / 昵称 / 简介编辑', () => {
+    expect(panel).toContain("import AvatarCropper from '$lib/avatars/AvatarCropper.svelte'");
+    expect(panel).toContain('<AvatarCropper');
+    expect(panel).toContain('onCropConfirm');
+    expect(panel).toContain('api.uploadAvatar');
+    expect(panel).toContain('api.updateProfile');
+    expect(panel).toContain('profile-connect-avatar-image');
+    expect(panel).toContain('profile-connect-avatar-placeholder');
+    expect(panel).toContain('MAX_DISPLAY_NAME_LENGTH = 60');
+    expect(panel).toContain('MAX_BIO_LENGTH = 500');
+  });
+
+  it('头像：无头像用 User icon 占位，hover / 聚焦显示编辑 icon 按钮，移除右侧「更换头像」按钮', () => {
+    // 占位符：不再用昵称首字母，改用图标（与左栏 Connect 条目无头像 icon 占位一致）
+    expect(panel).not.toContain('avatarInitial');
+    expect(panel).toContain('<User');
+    expect(panel).toContain('data-testid="profile-connect-avatar-placeholder"');
+    // 图片加载失败回退占位（不出现破图）
+    expect(panel).toContain('onerror=');
+    expect(panel).toContain('failedAvatarUrl');
+    // hover / 键盘聚焦 / 无 hover 触屏环境都显示编辑入口
+    expect(panel).toContain('group-hover:opacity-100');
+    expect(panel).toContain('group-focus-within:opacity-100');
+    expect(panel).toContain('focus-visible:opacity-100');
+    expect(panel).toContain('[@media(hover:none)]:opacity-100');
+    expect(panel).toContain('<Pencil');
+    expect(panel).toContain('<LoaderCircle');
+    expect(panel).toContain('aria-label={avatarUploading');
+    expect(panel).toContain('title={avatarUploading');
+    // 旧右侧「更换头像」按钮已移除：pickAvatar 只挂在头像上叠加的原生 button（编辑 icon 按钮）
+    expect(panel.match(/onclick=\{pickAvatar\}/g) ?? []).toHaveLength(1);
+    expect(panel).toMatch(
+      /<button[\s\S]{0,800}?onclick=\{pickAvatar\}[\s\S]{0,400}?data-testid="profile-connect-avatar-pick"/,
+    );
+    expect(panel).toContain('disabled={avatarUploading}');
+  });
+
+  it('头像区不加说明文案：移除头像上方「已登录账号」与右侧提示，并删除对应 i18n key', () => {
+    expect(panel).not.toContain('profileConnectAccountTitle');
+    expect(panel).not.toContain('profileConnectAvatarHint');
+    expect(panel).not.toContain('已登录账号');
+    expect(panel).not.toContain('裁成正方形后上传');
+    // 头像区是账号卡片的第一个内容，上方不再有标题行
+    expect(panel).toMatch(
+      /data-testid="profile-connect-account">\s*<div class="flex items-center gap-3">\s*<div class="group relative size-16/,
+    );
+    for (const key of [
+      'settings.profileConnectAccountTitle',
+      'settings.profileConnectAvatarHint',
+    ]) {
+      expect(Object.keys(zhCN), `zh-CN still has ${key}`).not.toContain(key);
+      expect(Object.keys(enUS), `en-US still has ${key}`).not.toContain(key);
+    }
   });
 
   it('面板用到的文案 key 在 zh-CN / en-US 都存在', () => {

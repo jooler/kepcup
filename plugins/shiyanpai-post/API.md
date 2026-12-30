@@ -1,6 +1,6 @@
 # 实研派投稿 API 使用记录（App 公开接口）
 
-> 记录时间：2026-12-08 · 对应插件版本：0.2.0
+> 记录时间：2026-12-08 · 对应插件版本：0.2.4（0.2.4 新增 §6「我的发布」；0.2.0 起改用 App 公开接口）
 >
 > 0.2.0 起插件改用实研派 **App 公开接口**（`https://app.shiypai.com/wechat`），不再使用管理后台
 > 接口：用手机号 + 短信验证码换成员凭据，发布者恒为当前登录用户。字段与行为的完整实测记录见
@@ -122,12 +122,74 @@ Body（`IPostSavePayload`，源码）：
 要点：
 
 - **没有 `userId`**：发布者由 `Authorization` 决定，恒为当前登录用户。
-- 响应 `data` App 未消费（源码未声明结构）：不要依赖它取帖子 ID，审核状态请查 `GET /wechat/post/mine`。
+- 响应 `data` 是新帖 id（`JsonResult<Long>`）：插件解析为 `postId`（`submit_post` 返回值），
+  可传给 `list_my_submissions` 的 `post_id` 查询审核状态（见 §6）。
 - 提交后进审核：敏感词检测 → 人工审核，通过后才在 App 展示。
 - 视频帖 `content` 为空，正文说明放 `summary`；封面必须显式提供（不会自动截帧）。
 - 写操作请用测试环境（`SHIYANPAI_API_BASE` 覆盖）或 mock，不要反复用真实账号刷内容。
 
-## 6. 插件本地的凭据文件
+## 6. 我的发布（审核状态）
+
+```http
+GET /wechat/post/mine?pageNum=1&pageSize=10&postType=&publishSite=&auditResult=
+Authorization: <JWT>
+```
+
+- App 端**唯一**返回审核状态的接口；`GET /wechat/post/detail/{id}` 不含任何审核字段。
+- 只返回当前登录用户自己的帖子，按 `p.id DESC`（最新在前）排序；**没有 `id` 过滤参数**。
+
+Query 参数（都可选）：
+
+| 参数 | 值 | 说明 |
+|---|---|---|
+| `pageNum` | 正整数 | 页码，默认 1 |
+| `pageSize` | 正整数 | 每页条数，默认 10；插件上限 50 |
+| `postType` | 1 图文 / 2 视频 | 帖子类型筛选 |
+| `publishSite` | 1 首页 / 2 市集 | 发布站点筛选 |
+| `auditResult` | 1 待审核 / 2 审核通过 / 3 审核拒绝 | 审核状态筛选（展示口径：审核中 / 已发布 / 发布失败） |
+
+响应 `data`：`{ total, list: [AppPostMineDto] }`。行字段（只列插件用到的）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | number | 帖子 id（与 `POST /post/submit` 返回的 `data` 一致） |
+| `postType` / `publishSite` | number | 1 图文 / 2 视频；1 首页 / 2 市集 |
+| `title` / `summary` | string | 标题 / 简介 |
+| `coverImg` / `videoUrl` | string \| null | 封面图 / 视频地址 |
+| `tagNames` | string | 标签名称快照，**逗号分隔**（如 `"多组学,转录调控"`） |
+| `gmtCreated` / `publishTime` | string \| null | 提交时间 / 发布时间（`yyyy-MM-dd HH:mm:ss`，UTC+8；未过审时 `publishTime` 为空） |
+| `auditResult` | number | 1 待审核 / 2 审核通过 / 3 审核拒绝（由敏感词审核 + 人工审核推导） |
+| `statusText` | string | 审核中 / 已发布 / 发布失败 |
+| `rePublishable` | boolean | 是否可编辑后重新提交（发布失败时为 true） |
+| `rejectReason` | string \| null | 驳回原因（≤500 字；AI 拒稿写 AI 理由，敏感词拒绝兜底「命中敏感词」；**失败时也可能为空串**） |
+| `sensitiveStatus` / `auditStatus` | number | 底层两列：敏感词 1/2/3、人工 1/2/3（插件不输出） |
+| `readCount` / `likeCount` / `commentCount` / `collectCount` | number | 阅读 / 点赞 / 评论 / 收藏数 |
+
+### 6.1 插件侧的状态推导（`list_my_submissions`）
+
+- `status`：`statusText` 优先——含「已发布」或「通过」→ `published`、含「失败」或「拒绝」→ `failed`、
+  含「审核」→ `reviewing`；`statusText` 为空或不命中时回退 `auditResult`（2→`published`、1→`reviewing`、
+  3→`failed`）；都不命中为 `unknown`。
+- 工具入参 `status`（`all|reviewing|published|failed`）映射为 `auditResult`：`reviewing`→1、`published`→2、
+  `failed`→3、`all` 不传；`post_type`→`postType`（图文=1、视频=2）；`site`→`publishSite`（首页=1、市集=2）。
+- 行输出字段：`id`、`title`、`summary`、`postType`、`site`、`status`、`statusText`、`auditResult`、
+  `rejectReason`、`rePublishable`、`tagNames`、`coverImg`、`videoUrl`、`gmtCreated`、`publishTime`、
+  `readCount`、`likeCount`、`commentCount`、`collectCount`；其中 `postType` 输出「图文 / 视频」、
+  `site` 输出「首页 / 市集」、`tagNames` 拆成数组、空 `rejectReason` 归一为 `null`。
+- `post_id` 匹配：接口没有 id 过滤，插件先查请求的分页，再按每页 50 条逐页翻查（最多 20 页 = 最近
+  1000 条）直到命中或翻完；传 `post_id` 时 `page` / `page_size` 只影响首屏范围（非法值忽略并回退默认值）。
+  筛选条件（status / post_type / site）同样作用于 `post_id` 检索。返回值额外带 `submission`（命中行或
+  `null`）与 `search: { pages, scanned, truncated }`：`pages` 为实际翻查页数（含首页），`scanned` 为实际
+  逐条比对的条数（传入非默认分页时首页与重查页可能重叠计数）；超过 1000 条仍未命中时 `truncated: true`。
+- `failed` / `auditResult=3` 不是终态：AI 拒稿后后台人工仍可能复核改判为通过（改判后 `rejectReason` 清空
+  并发布），调用方应允许稍后重新查询。
+
+### 6.2 已知边界
+
+- App 端没有「审核意见 / 审核人 / 审核时间 / AI 审核明细（issues）」；这些只在管理后台 `PostDto` 里。
+- 平台没有审核结果的推送或通知；人工审核没有固定时长，插件只能按需查询或轮询。
+
+## 7. 插件本地的凭据文件
 
 - 目录：`{KEPCUP_HOME:-~/.kepcup}/plugin-data/io.kepcup/shiyanpai-post/`（目录 0700）。
 - 文件：`session-<sha256(手机号) 前 24 位>.json`（0600，原子写入）：
@@ -135,12 +197,12 @@ Body（`IPostSavePayload`，源码）：
 - `SHIYANPAI_STATE_DIR` 可覆盖目录（测试 / 联调）；`SHIYANPAI_API_BASE` 可覆盖接口地址。
 - 宿主卸载插件时会清理该插件数据目录（`plugin-data/{ns}/{name}`）。
 
-## 7. 已知限制与注意事项
+## 8. 已知限制与注意事项
 
 - **内部接口**：无公开文档、无版本承诺；平台升级可能改路径 / 字段 / 校验规则。
 - **凭据是账号身份**：只保存在本机插件数据目录（0600），不要写日志、不要发到对话、不要入库明文。
 - **发布者不可指定**：没有「替别人发帖」的能力；需要换账号就换条目里的手机号并重新登录。
 - **封面必填**：图文与视频帖都要求封面；插件不做正文首图回落。
 - **标签随运营变化**：每次投稿前实时取 `/tag/list`，不要硬编码 ID。
-- **审核异步**：提交成功只代表进入审核队列。
+- **审核异步**：提交成功只代表进入审核队列；用 `list_my_submissions`（`GET /wechat/post/mine`）查询结果。
 - **视频实测范围**：`postType: 2` 的字段来自 APK 源码与桌面端口径；OSS 侧 20MB 上限已实测。

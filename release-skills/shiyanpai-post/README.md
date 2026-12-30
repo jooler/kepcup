@@ -103,7 +103,29 @@ node <技能目录>/scripts/shiyanpai-post.mjs <命令> [选项]
 | `logout` | 删除本机保存的凭证与待验证状态 |
 | `context` | 登录状态、投稿字段说明 `parameters` 与两个站点的标签 |
 | `tags [--site 首页\|市集]` | 拉取当前站点可用标签（不传 `--site` 返回两组） |
+| `submissions [选项]` | 查询我的投稿审核状态、驳回原因与能否重投（只读；默认文本，`--json` 输出 JSON） |
 | `submit <选项> --confirm` | 提交投稿（**必须带 `--confirm`**） |
+
+### submissions 选项
+
+```text
+--status reviewing|published|failed   按审核状态筛选（不传或 all 为全部）
+--type <图文|视频>                    按帖子类型筛选
+--site <首页|市集>                    按发布站点筛选
+--post-id <正整数>                    按帖子 ID 本地跨页查找（每页 50 条，最多 20 页 = 最近 1000 条；超出未命中返回 truncated: true）
+--page <正整数>                       页码，默认 1
+--page-size <1-50>                    每页条数，默认 10，上限 50
+--json                                输出 JSON（不加时输出可读文本）
+```
+
+示例：
+
+```sh
+node <技能目录>/scripts/shiyanpai-post.mjs submissions --post-id 4321
+node <技能目录>/scripts/shiyanpai-post.mjs submissions --status failed --json
+```
+
+审核结果字段：`status`（`reviewing` 审核中 / `published` 已发布 / `failed` 发布失败 / `unknown`）、`statusText`、`auditResult`（1 / 2 / 3）、`rejectReason`（无驳回时为 `null`）、`rePublishable`（是否可修改后重新提交）、`gmtCreated` / `publishTime` 等。通常只有三档状态与驳回原因，**没有人工审核意见、审核人、审核时间或 AI 审核明细**；审核结果没有推送，只能按需查询。`failed` / `auditResult=3` 不是终态：AI 拒稿后后台人工仍可能复核改判为通过，可稍后重新查询。
 
 ### submit 选项
 
@@ -135,7 +157,7 @@ CLI 不读取平台草稿的内容（没有「读取草稿」命令）。带 `--
 1. 调用 `submit` 前，先把要提交的内容展示给用户，至少包括：发布站点（首页 / 市集）与帖子类型（图文 / 视频）、标题、简介、标签（名称 / id）、封面来源、正文要点（字数、结构、图片数量与来源；视频则给路径与宽高）、市集帖的需求卡片（如有）；草稿流再附上草稿 ID。
 2. 只有用户明确同意（例如「确认提交」「可以发」）后，才在命令里加 `--confirm`。用户改了任何内容，就重新展示、重新确认。
 3. 不带 `--confirm` 时 CLI 会在本地直接拒绝（`CONFIRM_REQUIRED`），不读取正文文件、不访问网络、不上传任何内容。不要尝试绕过。
-4. 提交后帖子进入「敏感词 + 人工审核」，审核通过前不会在 App 展示；`postId` 可能为 `null`。请告诉用户到实研派 App「我的发布」查看审核状态，**不要说「已经发布成功」**。
+4. 提交后帖子进入「敏感词 + 人工审核」，审核通过前不会在 App 展示。响应的 `postId` 可用于 `submissions --post-id <postId>` 查询审核结果；仅查询到 `published` 才能说审核通过，**不要说「已经发布成功」**。
 5. 如果用户只想准备内容、还没确认，不要运行带 `--confirm` 的 `submit`。
 
 ## 输出与退出码
@@ -154,7 +176,7 @@ node --test test/cli.test.mjs test/skill.test.mjs test/bundle.test.mjs
 
 - 构建期依赖锁在 `build-deps/package.json` + `build-deps/package-lock.json`（esbuild 0.28.2 / marked 18.0.11 / sanitize-html 2.17.0）；`build.mjs` 用 `npm ci` 装到系统临时目录（用完清理），不污染仓库（需要联网）。
 - 构建脚本输出确定性的单文件 ESM（带 `#!/usr/bin/env node` 与可执行位），产物入库；`test/bundle.test.mjs` 会重建到临时目录并与入库产物比对 sha256（离线时自动跳过并说明原因）。
-- 测试全部使用本机 mock HTTP server（不访问真实网络），覆盖：两段式 / 交互式登录、0600 凭据、`status` 脱敏、`context` / `tags`、`submit` 的 `--confirm` 门槛与请求体、`--draft-id`、HTML 清洗、本地图片 / `data:` URI 上传、`--demands-file`、`logout` 清 pending、`AUTH_EXPIRED` 清凭据、错误映射与凭据失效、损坏凭证提示、输出 / 错误脱敏、`SKILL.md` frontmatter 与硬规则关键字。
+- 测试全部使用本机 mock HTTP server（不访问真实网络），覆盖：两段式 / 交互式登录、0600 凭据、`status` 脱敏、`context` / `tags`、`submissions`（状态 / 类型 / 站点筛选、分页、`--post-id` 跨页匹配与未找到、空 `rejectReason`、非法参数、401）、`submit` 的 `--confirm` 门槛与请求体、`--draft-id`、HTML 清洗、本地图片 / `data:` URI 上传、`--demands-file`、`logout` 清 pending、`AUTH_EXPIRED` 清凭据、错误映射与凭据失效、损坏凭证提示、输出 / 错误脱敏、`SKILL.md` frontmatter 与硬规则关键字。
 - `test/cli.test.mjs` 直接导入构建后的 `scripts/shiyanpai-post.mjs` 的 `main()`，以注入 `baseUrl` / `configDir` / stdin / stdout / stderr 的方式端到端测试；真正运行时 `baseUrl` 固定为正式接口，不接受环境变量覆盖。
 
 ## 已知限制
@@ -162,7 +184,9 @@ node --test test/cli.test.mjs test/skill.test.mjs test/bundle.test.mjs
 - 实研派使用的是 App 私有接口（`/wechat/*`，无公开文档、无版本承诺）；平台改版时需更新 `src/api.mjs` 并重新构建。
 - 单账号；不支持多账号 / 多目标切换。
 - 封面必填；视频只支持 MP4（≤20MB），必须显式提供宽高，不自动截帧。
-- 不支持编辑 / 删除已发布帖子；审核状态与帖子 ID 请在实研派 App「我的发布」查看（提交响应里的 `postId` 可能为 `null`）。
+- 不支持编辑 / 删除已发布帖子。
+- 审核结果通常只能查到三档状态（审核中 / 已发布 / 发布失败；未识别文案为 `unknown`）与驳回原因；没有人工审核意见、审核人、审核时间或 AI 审核明细，也没有推送，只能按需查询。
+- `GET /post/mine` 不支持按 id 过滤：`submissions --post-id` 是 CLI 按提交时间倒序逐页（每页 50 条，最多 20 页 = 最近 1000 条）本地匹配，超出未命中返回 `truncated: true`；翻页期间若列表变化可能影响排序。
 - 平台侧只接受已有标签，不能创建新标签。
 - 交互式登录的提示写到 stderr，stdout 保持纯 JSON；管道喂入两行（手机号、验证码）也能完成登录。
 - 上传失败时不会在同一次命令内自动重试（重跑命令即可重新获取签名）。

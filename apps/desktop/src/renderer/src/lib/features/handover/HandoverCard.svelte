@@ -315,13 +315,13 @@
 {:else if variant === 'folded' && (pending || status === 'denied' || status === 'cancelled')}
   <!-- 消息流里的折叠记录：待确认的交互卡在 dock 里 -->
   <div
-    class="mx-auto flex w-full max-w-3xl items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
+    class="mx-auto flex w-full max-w-3xl items-center gap-2 overflow-hidden px-3 py-1 text-xs text-muted-foreground"
     data-testid={`approval-record-${approval.id}`}
     data-approval-status={approval.status}
     data-approval-kind="bot_handover"
   >
     <ArrowRightLeft class="size-3.5 shrink-0" aria-hidden="true" />
-    <span>{t('handover.title')} · {direction}</span>
+    <span class="min-w-0 truncate whitespace-nowrap">{t('handover.title')} · {direction}</span>
     <span class="shrink-0" data-testid="handover-status" data-status={status}
       >{t(`handover.status.${status}` as MessageKey)}</span
     >

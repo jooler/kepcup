@@ -12,7 +12,8 @@
   import type { WidgetCard, WidgetsListItem } from '@kepcup/shared';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
-  import { core } from '$lib/rpc/client.svelte';
+  import { callSource } from '$lib/rpc/source-call';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { widgetViewer } from '$lib/features/widgets/widget-viewer.svelte';
   import { checkBadge } from '$lib/features/widgets/check-status';
   import { formatBytes } from '$lib/features/settings/mcpb-install';
@@ -30,11 +31,18 @@
     botId,
     conversationId = undefined,
     testid = 'bot-widgets-tab',
+    source = 'local',
+    /** 团队来源：服务端 `widgets.delete` 对成员 deny，隐藏删除入口（保留运行 / 查看）。 */
+    readOnly = false,
   }: {
     botId: string;
     /** scope='bot' 组件的运行 anchor（回复与回传落点）；缺省不能运行。 */
     conversationId?: string | undefined;
     testid?: string;
+    /** 数据来源（'local' 或 team:<hash>）：调用走该来源连接。 */
+    source?: SourceId;
+    /** 只读（团队来源）：隐藏删除菜单。 */
+    readOnly?: boolean;
   } = $props();
 
   let widgets = $state<WidgetsListItem[]>([]);
@@ -53,9 +61,9 @@
   async function refresh(): Promise<void> {
     loading = true;
     try {
-      const result = (await core.call('widgets.list', { botId })) as {
-        widgets: WidgetsListItem[];
-      };
+      const result = await callSource<{ widgets: WidgetsListItem[] }>(source, 'widgets.list', {
+        botId,
+      });
       widgets = result.widgets;
     } catch {
       // 菜单是辅助入口：拉不到就不显示组件区。
@@ -78,11 +86,15 @@
     }
     runningId = entry.widgetId;
     try {
-      const result = (await core.call('widgets.runCard', {
-        botId,
-        widgetId: entry.widgetId,
-        conversationId: anchor,
-      })) as { messageId: string; card: WidgetCard };
+      const result = await callSource<{ messageId: string; card: WidgetCard }>(
+        source,
+        'widgets.runCard',
+        {
+          botId,
+          widgetId: entry.widgetId,
+          conversationId: anchor,
+        },
+      );
       widgetViewer.show(result.messageId, result.card, anchor);
     } catch (error) {
       toast.error(
@@ -98,10 +110,10 @@
     if (target === null) return;
     deleting = true;
     try {
-      const result = (await core.call('widgets.delete', {
+      const result = await callSource<{ ok: boolean }>(source, 'widgets.delete', {
         botId,
         widgetId: target.widgetId,
-      })) as { ok: boolean };
+      });
       if (!result.ok) {
         toast.error(t('widgetsTab.actionFailed'));
         return;
@@ -167,7 +179,10 @@
               {/if}
             </div>
             <!-- metadata（原组件详情页的信息行移到这里，2026-11-06 精简）。 -->
-            <p class="mt-1 text-xs text-muted-foreground" data-testid={`bot-widget-meta-${entry.widgetId}`}>
+            <p
+              class="mt-1 text-xs text-muted-foreground"
+              data-testid={`bot-widget-meta-${entry.widgetId}`}
+            >
               v{entry.version}
               · {t('widgetsTab.versionCount', { n: entry.versionCount })}
               · {formatBytes(entry.sizeBytes)}
@@ -186,59 +201,63 @@
             {/if}
           </button>
 
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger
-              class="absolute top-2 right-2 flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              aria-label={t('widgetsTab.moreMenu')}
-              title={t('widgetsTab.moreMenu')}
-              data-testid={`bot-widget-more-${entry.widgetId}`}
-            >
-              <MoreHorizontal class="size-4" aria-hidden="true" />
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Content class="min-w-40" align="end">
-              <DropdownMenu.Item
-                class="text-destructive data-[highlighted]:text-destructive"
-                onSelect={() => (deleteTarget = entry)}
-                data-testid={`bot-widget-delete-${entry.widgetId}`}
+          {#if !readOnly}
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger
+                class="absolute top-2 right-2 flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                aria-label={t('widgetsTab.moreMenu')}
+                title={t('widgetsTab.moreMenu')}
+                data-testid={`bot-widget-more-${entry.widgetId}`}
               >
-                {t('widgetsTab.delete')}
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
+                <MoreHorizontal class="size-4" aria-hidden="true" />
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Content class="min-w-40" align="end">
+                <DropdownMenu.Item
+                  class="text-destructive data-[highlighted]:text-destructive"
+                  onSelect={() => (deleteTarget = entry)}
+                  data-testid={`bot-widget-delete-${entry.widgetId}`}
+                >
+                  {t('widgetsTab.delete')}
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Root>
+          {/if}
         </div>
       {/each}
     </div>
   {/if}
 </div>
 
-<Dialog
-  bind:open={() => deleteTarget !== null, (value) => (deleteTarget = value ? deleteTarget : null)}
->
-  <DialogContent class="max-w-md" data-testid="bot-widget-delete-dialog">
-    <DialogHeader>
-      <DialogTitle>
-        {t('widgetsTab.deleteTitle', { title: deleteTarget?.title ?? '' })}
-      </DialogTitle>
-    </DialogHeader>
-    <p class="text-sm text-muted-foreground" data-testid="bot-widget-delete-body">
-      {t('widgetsTab.deleteBody')}
-    </p>
-    <DialogFooter>
-      <Button
-        variant="outline"
-        onclick={() => (deleteTarget = null)}
-        data-testid="bot-widget-delete-cancel"
-      >
-        {t('common.cancel')}
-      </Button>
-      <Button
-        variant="destructive"
-        disabled={deleting}
-        onclick={() => void confirmDelete()}
-        data-testid="bot-widget-delete-confirm"
-      >
-        {t('widgetsTab.deleteConfirm')}
-      </Button>
-    </DialogFooter>
-  </DialogContent>
-</Dialog>
+{#if !readOnly}
+  <Dialog
+    bind:open={() => deleteTarget !== null, (value) => (deleteTarget = value ? deleteTarget : null)}
+  >
+    <DialogContent class="max-w-md" data-testid="bot-widget-delete-dialog">
+      <DialogHeader>
+        <DialogTitle>
+          {t('widgetsTab.deleteTitle', { title: deleteTarget?.title ?? '' })}
+        </DialogTitle>
+      </DialogHeader>
+      <p class="text-sm text-muted-foreground" data-testid="bot-widget-delete-body">
+        {t('widgetsTab.deleteBody')}
+      </p>
+      <DialogFooter>
+        <Button
+          variant="outline"
+          onclick={() => (deleteTarget = null)}
+          data-testid="bot-widget-delete-cancel"
+        >
+          {t('common.cancel')}
+        </Button>
+        <Button
+          variant="destructive"
+          disabled={deleting}
+          onclick={() => void confirmDelete()}
+          data-testid="bot-widget-delete-confirm"
+        >
+          {t('widgetsTab.deleteConfirm')}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+{/if}

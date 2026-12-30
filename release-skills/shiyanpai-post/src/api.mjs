@@ -303,6 +303,32 @@ export class ShiyanpaiApi {
     return Array.isArray(data) ? data : [];
   }
 
+  /**
+   * 我的投稿列表（含审核状态与驳回原因）：`GET /post/mine`。
+   * 接口没有按 id 过滤的参数，只按提交时间倒序分页；字段见 `mapSubmissionRow`。
+   * @param {{ pageNum?: number, pageSize?: number, postType?: number, publishSite?: number, auditResult?: number }} [query]
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ total: number, list: unknown[] }>}
+   */
+  async myPosts(query = {}, signal) {
+    const data = await this.#call('/post/mine', {
+      query: {
+        pageNum: query.pageNum,
+        pageSize: query.pageSize,
+        postType: query.postType,
+        publishSite: query.publishSite,
+        auditResult: query.auditResult,
+      },
+      signal,
+    });
+    const list = Array.isArray(data?.list) ? data.list : [];
+    const total = Number(data?.total);
+    return {
+      total: Number.isFinite(total) && total >= 0 ? total : list.length,
+      list,
+    };
+  }
+
   // --- OSS 上传 ----------------------------------------------------------------
 
   /** 取 OSS 直传签名；缓存 10 分钟，避免每张图都请求一次。 */

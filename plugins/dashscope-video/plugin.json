@@ -1,0 +1,95 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/dashscope-video",
+  "name": "HappyWan 视频生成",
+  "icon": "icon.svg",
+  "version": "1.0.0",
+  "description": "阿里云百炼 HappyWan 全能参考视频生成官方插件：通过 generate_video 按提示词生成视频（支持文生视频与首帧 / 首尾帧 / 参考素材），异步任务自动轮询、完成后下载并保存到本机。",
+  "usage": "安装后在插件详情「账号实例」添加百炼账号：填 API Key、业务空间 ID（{WorkspaceId}，控制台业务空间详情查看）与地域（默认 cn-beijing）；HappyWan 只能用业务空间专属域名调用，三者须属于同一地域。再到 Bot 详情展开本插件卡片勾选「HappyWan 视频生成（标准版）」或「HappyWan 视频生成（优速版 Prime）」条目，即可用 generate_video。未填 Key 或业务空间 ID 时调用会提示补配。可添加多个账号实例，但当前宿主在同时启用多个实例时会报实例歧义（先只保留一个账号实例）；修改业务空间 / 地域后需重启 KepCup 应用（或在扩展中心停用本插件后再启用）生效。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://kepcup.com",
+  "engines": {
+    "kepcup": ">=0.5.14"
+  },
+  "instances": ["capability-model"],
+  "runtime": {
+    "entry": "dist/main.js",
+    "hostApi": "^1",
+    "network": {
+      "allow": ["*.maas.aliyuncs.com"]
+    },
+    "timeouts": {
+      "media.submitVideo": 90000,
+      "media.videoStatus": 90000,
+      "media.cancelVideo": 90000
+    },
+    "instanceFields": [
+      {
+        "key": "apiKey",
+        "type": "string",
+        "title": "百炼 API Key",
+        "description": "阿里云百炼控制台（bailian.console.aliyun.com）创建的 API Key；须与业务空间、地域属于同一地域。只保存在本机，调用时由应用注入插件进程",
+        "required": true,
+        "sensitive": true
+      },
+      {
+        "key": "workspaceId",
+        "type": "string",
+        "title": "业务空间 ID",
+        "description": "百炼业务空间 ID（即文档里的 {WorkspaceId}，在控制台业务空间详情里查看）；HappyWan 只能经 {WorkspaceId}.{region}.maas.aliyuncs.com 调用，不支持 dashscope.aliyuncs.com",
+        "required": true,
+        "sensitive": false
+      },
+      {
+        "key": "region",
+        "type": "string",
+        "title": "地域",
+        "description": "可选，默认 cn-beijing。可选值：cn-beijing / ap-southeast-1 / ap-northeast-1 / eu-central-1 / us-east-1 / cn-hongkong；须与 API Key 和业务空间同一地域",
+        "required": false,
+        "sensitive": false,
+        "default": "cn-beijing"
+      }
+    ]
+  },
+  "contributions": {
+    "capabilityModels": [
+      {
+        "id": "happywan",
+        "capability": "video",
+        "model": "happywan",
+        "displayName": "HappyWan 视频生成（标准版）",
+        "description": "百炼 HappyWan（happywan）异步视频生成：文生视频（支持对白 / 音效 / 配乐），提交任务后由应用轮询状态。默认 720P / 5 秒 / 自适应画幅 / 有声；支持 480P–1080P、2–45 秒、21:9~9:16 等画幅。任务数据与视频 URL 保留 24 小时，应用会立即下载保存。",
+        "params": {
+          "resolution": "720P",
+          "ratio": "adaptive",
+          "duration": 5,
+          "audio": true,
+          "watermark": false,
+          "output_format": "mp4",
+          "return_last_frame": false,
+          "reference_task_type": "auto"
+        }
+      },
+      {
+        "id": "happywan-prime",
+        "capability": "video",
+        "model": "happywan-prime",
+        "displayName": "HappyWan 视频生成（优速版 Prime）",
+        "description": "百炼 HappyWan 优速版（happywan-prime）：完成速度更快、能力对齐标准版，额外支持 4K 分辨率与 HDR 动态范围输出。默认 720P / 5 秒 / 自适应画幅 / 有声；任务数据与视频 URL 保留 24 小时，应用会立即下载保存。",
+        "params": {
+          "resolution": "720P",
+          "ratio": "adaptive",
+          "duration": 5,
+          "audio": true,
+          "watermark": false,
+          "output_format": "mp4",
+          "return_last_frame": false,
+          "reference_task_type": "auto"
+        }
+      }
+    ]
+  }
+}

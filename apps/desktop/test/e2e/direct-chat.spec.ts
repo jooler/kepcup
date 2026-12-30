@@ -357,16 +357,24 @@ test('removing the conversation archives it (restorable from the contacts); dele
     });
     await page.locator('[data-testid="user-menu-trigger"]').click();
     await page.locator('[data-testid="menu-contacts"]').click();
+    // 条目上不再有删除按钮：点条目进「数字员工详情」，详情里的「移除员工」行触发删除。
     await page
       .locator('li[data-testid^="bot-card-"]')
       .filter({ hasText: '小明' })
-      .locator('[data-testid^="bot-delete-"]')
+      .locator('[data-testid^="bot-edit-"]')
       .click();
+    const botDetail = page.locator('[data-testid="bot-contact-detail"]');
+    await expect(botDetail).toBeVisible();
+    await botDetail.locator('[data-testid="bot-remove"]').click();
     await expect(page.locator('[data-testid="bot-delete-dialog"]')).toBeVisible();
     await page.locator('[data-testid="bot-delete-confirm"]').click();
+    // 删除完成前确认框仍在（deleting 中），先等它和详情一起关闭再按 Esc，
+    // 否则第一次 Esc 会被仍在关闭中的确认框消费。
+    await expect(page.locator('[data-testid="bot-delete-dialog"]')).toBeHidden({ timeout: 60_000 });
     await expect(
       page.locator('li[data-testid^="bot-card-"]').filter({ hasText: '小明' }),
     ).toBeHidden({ timeout: 60_000 });
+    await expect(page.locator('[data-testid="bot-contact-detail"]')).toBeHidden();
 
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-testid="settings-page"]')).toBeHidden();

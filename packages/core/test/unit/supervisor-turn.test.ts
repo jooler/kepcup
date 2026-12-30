@@ -671,6 +671,20 @@ describe('turn version of <platform_rules>', () => {
     expect(prompt).toContain('已知的坑随单交代');
     expect(prompt).toContain('核验强度按风险配');
     expect(prompt).toContain('剩余风险与未做项');
+    // 任务模式（writes）必须显式设置：省略 = 只读，误派只读会撞 RUN_READ_ONLY。
+    expect(prompt).toContain('调用 start_task 前先判定这次任务会不会产生任何写入或状态变更');
+    expect(prompt).toContain(
+      '不要依赖省略时的默认值：普通任务省略等同 writes=false（只读），接续任务（continues_task_id）省略继承来源任务声明',
+    );
+    expect(prompt).toContain('拿不准时按写任务（writes: true）派');
+    expect(prompt).toContain(
+      '撞到 RUN_READ_ONLY 拒绝时不要试图绕过，说明原因并以写任务（writes: true）重派',
+    );
+    expect(prompt).toContain('writes 必须显式设置（见下条）');
+    // 任务版提示词没有 start_task，不含这条对话轮专属规则。
+    expect(buildSystemPrompt({ ...base, loop: 'task' })).not.toContain(
+      '调用 start_task 前先判定这次任务会不会产生任何写入或状态变更',
+    );
     expect(prompt).not.toContain('步上限');
     expect(prompt).not.toContain('步工具调用');
     expect(prompt).toContain('这一轮只读；任务按各自 cwd 读写');

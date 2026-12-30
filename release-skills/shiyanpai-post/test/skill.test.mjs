@@ -140,3 +140,32 @@ test('文档口径：列出 ~/.codex/skills，写明 --draft-id 需先确认、�
   assert.match(refs, /不会自动重试/);
   assert.match(refs, /从草稿发布/);
 });
+
+test('文档口径：submissions 查询审核结果、审核时序与限制', async () => {
+  const skill = await readText('SKILL.md');
+  const readme = await readText('README.md');
+  const refs = await readText('references/submission-fields.md');
+  assert.match(skill, /submissions --post-id/);
+  assert.match(skill, /--status/);
+  assert.match(skill, /审核时序/);
+  assert.match(skill, /没有人工审核意见/);
+  assert.match(readme, /submissions/);
+  assert.match(readme, /post-id/);
+  assert.match(refs, /post\/mine/);
+  for (const content of [skill, readme, refs]) {
+    assert.equal(content.includes('App「我的发布」查看'), false);
+  }
+  const help = await new Promise((resolve, reject) => {
+    const result = spawnSync(
+      process.execPath,
+      [path.join(skillDir, 'scripts', 'shiyanpai-post.mjs'), '--help'],
+      {
+        encoding: 'utf8',
+      },
+    );
+    if (result.status !== 0) reject(new Error(result.stderr));
+    else resolve(result.stdout);
+  });
+  assert.match(help, /submissions/);
+  assert.match(help, /--post-id/);
+});
