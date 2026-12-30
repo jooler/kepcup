@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '@kepcup/shared';
+import { i18n } from '$lib/i18n';
 import { EMPTY_COMPOSER_DOC } from './composer-draft-persist';
 import {
   ATTACHMENT_ALREADY_SENT_CODE,
@@ -88,6 +89,7 @@ async function flushAsync(): Promise<void> {
 }
 
 beforeEach(() => {
+  i18n.setLocale('zh-CN');
   rpc.calls = [];
   rpc.handlers = new Map();
   rpc.identity = { id: 'client_local', name: '设备', connectionId: 'conn-1' };
