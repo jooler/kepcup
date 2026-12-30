@@ -110,7 +110,7 @@ describe('任务直注模式（Composer 复用，D115）', () => {
     // 右侧按钮位的落地：空输入 + 无 ASR 时仍渲染发送键，但必须 disabled；
     // 有内容时也渲染发送键（与对话里一致）。按钮状态经公用场景配置合成。
     expect(source).toContain(
-      "{#if composerButtons.send.visible && (hasContent || rightAction === 'send')}",
+      "{#if composerButtons.send.visible && (hasContent || rightAction === 'send' || (connectMode && connectSendBusy))}",
     );
     expect(source).toContain(
       '(connectMode ? connectSendBusy : injectMode ? injectSending : false)',

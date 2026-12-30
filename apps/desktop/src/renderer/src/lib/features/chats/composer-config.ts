@@ -49,7 +49,7 @@ export type ResolvedComposerButtons = Record<ComposerButtonId, ResolvedComposerB
  * - `bot`（数字员工私聊 / 群聊）：全开；
  * - `project`（项目组会话）：无语音对话模式（语音模式只属于私聊，与既有行为一致）；
  * - `team-dm`（team-server 真人 DM）：与私聊一致，含语音对话；
- * - `connect`（Connect 真人对话）：语音对话不适用（真人侧是「发语音」经 leadingTools 提供），
+ * - `connect`（Connect 真人对话）：语音对话不适用（真人侧是「发语音」经 leadingTools 传在右侧组最前），
  *   语音输入（ASR 转文字）保留；
  * - `task-inject`（任务直注坞）：无语音对话。
  */

@@ -9,6 +9,23 @@ export function isOwnMessage(message: MessageRecord, selfUserId: string | null):
   );
 }
 
+/**
+ * 1:1 会话对端成员（active 优先，其次任意非本人成员）；非 1:1（群聊 / 自我 / 官方）
+ * 或无对端时返回 null。聊天头药丸、右栏联系人资料与 1:1 建群共用同一口径。
+ */
+export function directPeerOf(
+  conversation: ConversationRecord | null,
+  members: readonly MemberRecord[],
+  selfUserId: string | null,
+): MemberRecord | null {
+  if (conversation === null || conversation.type !== 'direct') return null;
+  return (
+    members.find((member) => member.status === 'active' && member.userId !== selfUserId) ??
+    members.find((member) => member.userId !== selfUserId) ??
+    null
+  );
+}
+
 export function conversationTitle(
   conversation: ConversationRecord,
   members: readonly MemberRecord[],

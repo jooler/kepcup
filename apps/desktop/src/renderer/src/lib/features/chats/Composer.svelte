@@ -4,7 +4,6 @@
     AudioLines,
     ChevronRight,
     Loader2,
-    Mic,
     Paperclip,
     Plus,
     Reply,
@@ -235,14 +234,15 @@
     onRequestAttachSetup?: () => void;
     /**
      * Connect IM 输入坞适配器：传入即进入 connect 模式（真人 IM 复用同一输入
-     * 组件）——默认两行布局（上输入、下按钮行），右侧语音输入 + 发送，左侧
-     * 其它按钮（附件键 + 宿主经 leadingTools 传入的表情 / 发语音键）。不碰
+     * 组件）——与数字员工对话同一套标准两态布局：单行＝附件键（+）｜输入｜右侧
+     * （宿主经 leadingTools 传入的发语音键 + 语音对话入口 + 语音输入/发送）同行；
+     * 内容换行时沉底＝输入占满整宽，附件键落左下，右侧按钮组沉底右下。不碰
      * 对话会话 / 草稿 / 协作 / 语音对话，发送走 adapter 回调。
      */
     connect?: ConnectComposerAdapter | null;
-    /** connect 模式左下额外按钮（表情面板、发语音），渲染在附件键之后。 */
+    /** connect 模式右侧附加按钮（发语音），渲染在右侧按钮组最前（语音对话入口 / 语音输入键 / 发送键左侧）；单行与沉底两种布局都渲染。 */
     leadingTools?: Snippet;
-    /** Connect 宿主「发语音」录音 / 发送在途：禁用语音输入 Mic（两路录音互斥）。 */
+    /** Connect 宿主「发语音」录音 / 发送在途：禁用语音输入键（AudioLines）（两路录音互斥）。 */
     connectHostVoiceBusy?: boolean;
     /** Connect 语音输入（录音 / 转写）占用变化：宿主据此禁用发语音按钮。 */
     onConnectVoiceInputBusyChange?: (busy: boolean) => void;
@@ -415,21 +415,13 @@
    */
   const voiceKeyVisible = $derived(!injectMode || settingsStore.isCapabilityReady('asr'));
 
-  /** 右侧按钮位：录音胶囊 > 空输入的语音键 > 发送键（纯逻辑在 composer-inject.ts）。 */
-  const rightAction = $derived(
-    composerRightAction({
-      recording: recording !== null || voiceBusy,
-      hasContent,
-      voiceKeyVisible,
-    }),
-  );
-
   /**
    * 沉底两态的开关：内容换行（multiline）或有待发送图片/文件时，输入占满
    * 整行、附件键与发送键沉到底部两角（参考 Grok 的图 2/图 3 形态）。
+   * Connect IM 走同一套两态布局（按内容自动单行↔沉底；附件直发不攒待发送
+   * 队列，pendingUploads 恒为空，只看 multiline）。
    */
-  // Connect IM 模式默认就是两行布局（上方输入、下方按钮行），不随内容收回单行。
-  const stacked = $derived(connectMode || multiline || pendingUploads.length > 0);
+  const stacked = $derived(multiline || pendingUploads.length > 0);
 
   const placeholder = $derived(
     placeholderText ?? (isProject ? t('composer.mentionPlaceholder') : t('composer.placeholder')),
@@ -654,8 +646,6 @@
    * 从多行塌回单行后 rAF 再测一次，让软换行能在收窄后立刻重新进入，无需等下一键。
    */
   function measureMultiline(): void {
-    // Connect IM 模式恒为两行布局（stacked=true），不做单行 / 多行测量。
-    if (connectMode) return;
     const host = editorHostEl;
     const pill = composerPillEl;
     if (host === null) return;
@@ -1589,6 +1579,18 @@
   /** Connect 发送闸：文本发送与附件发送共用（附件发送在途按 Enter 不会再发一遍 caption）。 */
   const connectSendBusy = $derived(
     isConnectSendBusy({ sending: connectSending, attaching: connectAttaching }),
+  );
+
+  /**
+   * 右侧按钮位：录音胶囊 > 空输入的语音键 > 发送键（纯逻辑在 composer-inject.ts）。
+   * Connect 发送在途时占住发送键位（禁用 + 转圈），不让位给空输入的语音键。
+   */
+  const rightAction = $derived(
+    composerRightAction({
+      recording: recording !== null || voiceBusy,
+      hasContent: hasContent || (connectMode && connectSendBusy),
+      voiceKeyVisible,
+    }),
   );
 
   /** Connect 发送失败回填：把发送前清掉的内容放回编辑器。 */
@@ -3314,6 +3316,10 @@
                 </Button>
               {/if}
             {/snippet}
+            {#snippet leftTools()}
+              <!-- 左侧工具组：附件键（+）。单行 / 沉底两种布局只在各自的分支里渲染一次（不会重复）。 -->
+              {@render attachButton()}
+            {/snippet}
             {#snippet voiceModeEntry()}
               {#if composerButtons.voiceChat.visible}
                 <!-- 语音对话入口（53 号 D106）：发送键左侧；录音中禁用，点击预检
@@ -3346,21 +3352,27 @@
                 style:color={botAccentPaint?.color}
                 onclick={onSendClick}
                 disabled={composerButtons.send.disabled}
-                title={composerButtons.send.hint ?? undefined}
-                data-testid="composer-send"
+                title={composerButtons.send.hint ?? t('composer.send')}
+                data-testid={connectMode ? 'connect-im-send' : 'composer-send'}
                 aria-label={t('composer.send')}
               >
-                <ArrowUp class="size-4" />
+                {#if connectMode && connectSendBusy}
+                  <Loader2 class="size-4 animate-spin" aria-hidden="true" />
+                {:else}
+                  <ArrowUp class="size-4" />
+                {/if}
               </button>
             {/snippet}
-            <!-- 两态布局（参考 Grok）：单行＝附件键｜输入｜语音对话键 + 发送键；
-               沉底＝输入占满整行，附件键落左下，语音对话键/发送键落右下。@ 文字色
-               与发送/语音键取当前 Bot 的强调色；mention 经 --mention-color 下发。 -->
+            <!-- 两态布局（参考 Grok）：单行＝附件键｜输入｜[connect 宿主发语音键 +] 语音对话键 + 语音输入/发送键；
+               沉底＝输入占满整行，附件键落左下，右侧按钮组沉底右下。Connect
+               走同一套两态、同一份标准右侧渲染，只是右侧组最前多一个发语音键（leadingTools）；
+               @ 文字色与发送/语音键取当前 Bot 的强调色（Connect 无 Bot 强调色）；mention 经 --mention-color 下发。 -->
             <div class="flex {stacked ? 'flex-col' : 'flex-row items-center'}">
               {#if !stacked}
-                <!-- 左下工具行：附件键。语音对话键（53 号 D106）在右侧发送键左边。 -->
+                <!-- 单行左侧工具组（附件键）。语音对话键
+                   （53 号 D106）在右侧发送键左边。 -->
                 <div class="flex shrink-0 items-center gap-1">
-                  {@render attachButton()}
+                  {@render leftTools()}
                 </div>
               {/if}
               <div
@@ -3376,129 +3388,74 @@
               >
                 {#if stacked}
                   <div class="flex items-center gap-1">
-                    {@render attachButton()}
-                    {#if connectMode}{@render leadingTools?.()}{/if}
+                    {@render leftTools()}
                   </div>
                 {/if}
                 <div class="flex items-center gap-1">
-                  {#if connectMode}
-                    <!-- Connect IM：右侧 = 语音输入（点击式录音，录音中原位变胶囊）+ 发送。 -->
-                    {#if composerButtons.voiceInput.visible}
-                      {#if recording !== null || voiceBusy}
-                        <button
-                          type="button"
-                          class="flex h-8 shrink-0 {voiceBusy
-                            ? 'cursor-default'
-                            : 'cursor-pointer'} items-center gap-2 rounded-full bg-foreground/10 pr-3 pl-2.5"
-                          onclick={() => void finishRecording(true)}
-                          disabled={voiceBusy}
-                          aria-label={t('composer.recordingStop')}
-                          data-testid="connect-im-voice-recording"
-                        >
-                          {#if voiceBusy}
-                            <Loader2
-                              class="size-3.5 animate-spin text-foreground"
-                              aria-hidden="true"
-                            />
-                          {:else}
-                            <span class="size-2.5 rounded-[3px] bg-foreground" aria-hidden="true"
-                            ></span>
-                          {/if}
-                          <span class="text-xs text-foreground tabular-nums">
-                            {formatRecordingDuration(recordingElapsed)}
-                          </span>
-                        </button>
+                  <!-- 标准右侧（Bot / 团队 DM / 项目组 / Connect 真人对话共用，无专属分支）：
+                       [connect 宿主附加按钮（发语音）→] 语音对话入口 → 录音胶囊 → 空输入的语音键 → 发送键。
+                       Connect 的语音对话预设关闭（不渲染 Speech 键），无 Bot 强调色时
+                       语音键走前景色填色；data-testid 在 Connect 下保留 connect-im-* 前缀。 -->
+                  {#if connectMode}{@render leadingTools?.()}{/if}
+                  {@render voiceModeEntry()}
+                  {#if recording !== null || voiceBusy}
+                    <!-- 录音胶囊（点击式录音，参考 Grok）：点击停止并转写填入输入框；
+                     Esc 取消。识别中（voiceBusy）原位显示加载态。 -->
+                    <button
+                      type="button"
+                      class="flex h-8 shrink-0 {voiceBusy
+                        ? 'cursor-default'
+                        : 'cursor-pointer'} items-center gap-2 rounded-full bg-foreground/10 pr-3 pl-2.5"
+                      onclick={() => void finishRecording(true)}
+                      disabled={voiceBusy}
+                      aria-label={t('composer.recordingStop')}
+                      data-testid={connectMode
+                        ? 'connect-im-voice-recording'
+                        : 'composer-recording'}
+                    >
+                      {#if voiceBusy}
+                        <Loader2 class="size-3.5 animate-spin text-foreground" aria-hidden="true" />
                       {:else}
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground"
-                          onclick={() => void startRecording()}
-                          disabled={composerButtons.voiceInput.disabled}
-                          aria-label={t('composer.voiceStart')}
-                          title={composerButtons.voiceInput.hint ?? t('composer.voiceStart')}
-                          data-testid="connect-im-voice-input-button"
-                        >
-                          <Mic class="size-4" aria-hidden="true" />
-                        </Button>
+                        <span class="size-2.5 rounded-[3px] bg-foreground" aria-hidden="true"
+                        ></span>
                       {/if}
-                    {/if}
-                    {#if composerButtons.send.visible}
-                      <button
-                        type="button"
-                        class={cn(buttonVariants({ size: 'icon' }), 'shrink-0 rounded-full')}
-                        onclick={onSendClick}
-                        disabled={composerButtons.send.disabled}
-                        data-testid="connect-im-send"
-                        aria-label={t('connectIm.send')}
-                        title={composerButtons.send.hint ?? t('connectIm.send')}
-                      >
-                        {#if connectSendBusy}
-                          <Loader2 class="size-4 animate-spin" aria-hidden="true" />
-                        {:else}
-                          <ArrowUp class="size-4" />
-                        {/if}
-                      </button>
-                    {/if}
-                  {:else}
-                    <!-- 语音对话入口：蓝色发送键（空输入时是同色的语音键）左侧。 -->
-                    {@render voiceModeEntry()}
-                    {#if recording !== null || voiceBusy}
-                      <!-- 录音胶囊（点击式录音，参考 Grok）：点击停止并转写填入输入框；
-                       Esc 取消。识别中（voiceBusy）原位显示加载态。 -->
-                      <button
-                        type="button"
-                        class="flex h-8 shrink-0 {voiceBusy
-                          ? 'cursor-default'
-                          : 'cursor-pointer'} items-center gap-2 rounded-full bg-foreground/10 pr-3 pl-2.5"
-                        onclick={() => void finishRecording(true)}
-                        disabled={voiceBusy}
-                        aria-label={t('composer.recordingStop')}
-                        data-testid="composer-recording"
-                      >
-                        {#if voiceBusy}
-                          <Loader2
-                            class="size-3.5 animate-spin text-foreground"
-                            aria-hidden="true"
-                          />
-                        {:else}
-                          <span class="size-2.5 rounded-[3px] bg-foreground" aria-hidden="true"
+                      <span class="text-xs text-foreground tabular-nums">
+                        {formatRecordingDuration(recordingElapsed)}
+                      </span>
+                      <span class="flex items-center gap-0.5" aria-hidden="true">
+                        {#each [0, 1, 2, 3] as dot (dot)}
+                          <span
+                            class="voice-dot size-1 rounded-full bg-foreground/70"
+                            style="animation-delay: {dot * 0.18}s"
                           ></span>
-                        {/if}
-                        <span class="text-xs text-foreground tabular-nums">
-                          {formatRecordingDuration(recordingElapsed)}
-                        </span>
-                        <span class="flex items-center gap-0.5" aria-hidden="true">
-                          {#each [0, 1, 2, 3] as dot (dot)}
-                            <span
-                              class="voice-dot size-1 rounded-full bg-foreground/70"
-                              style="animation-delay: {dot * 0.18}s"
-                            ></span>
-                          {/each}
-                        </span>
-                      </button>
-                    {:else if rightAction === 'voice' && composerButtons.voiceInput.visible}
-                      <!-- 语音键：点击开始录音（录音中原位变胶囊）；有内容时
-                       此位让给发送键。语音对话模式的入口在右侧发送键左边（Speech 键）。 -->
-                      <button
-                        type="button"
-                        class="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-90 {botAccentPaint
-                          ? ''
-                          : 'bg-foreground text-background'}"
-                        style:background={botAccentPaint?.background}
-                        style:color={botAccentPaint?.color}
-                        onclick={() => void startRecording()}
-                        disabled={composerButtons.voiceInput.disabled}
-                        aria-label={t('composer.voiceStart')}
-                        title={composerButtons.voiceInput.hint ?? t('composer.voiceStart')}
-                        data-testid="composer-voice-start"
-                      >
-                        <AudioLines class="size-4" />
-                      </button>
-                    {/if}
-                    {#if composerButtons.send.visible && (hasContent || rightAction === 'send')}
-                      {@render sendButton()}
-                    {/if}
+                        {/each}
+                      </span>
+                    </button>
+                  {:else if rightAction === 'voice' && composerButtons.voiceInput.visible}
+                    <!-- 语音键：点击开始录音（录音中原位变胶囊）；有内容时
+                     此位让给发送键。语音对话模式的入口在右侧发送键左边（Speech 键）。 -->
+                    <button
+                      type="button"
+                      class="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:cursor-default disabled:opacity-50 {botAccentPaint
+                        ? ''
+                        : 'bg-foreground text-background'}"
+                      style:background={botAccentPaint?.background}
+                      style:color={botAccentPaint?.color}
+                      onclick={() => void startRecording()}
+                      disabled={composerButtons.voiceInput.disabled}
+                      aria-label={t('composer.voiceStart')}
+                      title={composerButtons.voiceInput.hint ?? t('composer.voiceStart')}
+                      data-testid={connectMode
+                        ? 'connect-im-voice-input-button'
+                        : 'composer-voice-start'}
+                    >
+                      <AudioLines class="size-4" />
+                    </button>
+                  {/if}
+                  <!-- Connect 发送在途时内容已清空、hasContent 变 false；录音中 rightAction 让位给胶囊，
+                       这里补 connectSendBusy 让发送键（转圈）不被挤掉。 -->
+                  {#if composerButtons.send.visible && (hasContent || rightAction === 'send' || (connectMode && connectSendBusy))}
+                    {@render sendButton()}
                   {/if}
                 </div>
               </div>

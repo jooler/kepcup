@@ -326,7 +326,7 @@
       {#if variantPreviewSrc !== null || variantThumbSrc !== null}
         <button
           type="button"
-          class="group relative block max-w-64 overflow-hidden rounded-xl border border-border/60 bg-muted/30 p-0"
+          class="group relative block size-[86px] shrink-0 overflow-hidden rounded-xl border border-border/50 bg-muted/30 p-0"
           onclick={() => void openLightbox()}
           aria-label={t('connectIm.imagePreview')}
           data-testid="connect-im-image-preview"
@@ -335,14 +335,14 @@
             <img
               src={variantPreviewSrc}
               alt={attachment.fileName}
-              class="block max-h-64 max-w-64 object-contain"
+              class="block size-full object-cover"
               draggable="false"
             />
           {:else if variantThumbSrc !== null}
             <img
               src={variantThumbSrc}
               alt={attachment.fileName}
-              class="block h-40 w-40 scale-105 object-cover blur-sm"
+              class="block size-full scale-105 object-cover blur-sm"
               draggable="false"
               data-testid="connect-im-image-thumb"
             />
@@ -403,7 +403,7 @@
         </div>
       {:else}
         <div
-          class="flex h-24 w-36 items-center justify-center rounded-xl border border-border/60 bg-muted/40 text-muted-foreground"
+          class="flex size-[86px] items-center justify-center rounded-xl border border-border/50 bg-muted/40 text-muted-foreground"
           data-testid="connect-im-image-loading"
         >
           <ImageIcon class="size-5 animate-pulse" aria-hidden="true" />
@@ -412,7 +412,7 @@
     {:else if legacyPreview !== null}
       <button
         type="button"
-        class="group relative block max-w-64 overflow-hidden rounded-xl border border-border/60 bg-muted/30 p-0"
+        class="group relative block size-[86px] shrink-0 overflow-hidden rounded-xl border border-border/50 bg-muted/30 p-0"
         onclick={openLightbox}
         aria-label={t('connectIm.imagePreview')}
         data-testid="connect-im-image-preview"
@@ -420,7 +420,7 @@
         <img
           src={legacyPreview}
           alt={attachment.fileName}
-          class="block max-h-64 max-w-64 object-contain"
+          class="block size-full object-cover"
           draggable="false"
         />
         {#if attachment.fileName}
@@ -441,7 +441,7 @@
       </button>
     {:else if attachment.localStatus === 'ready' || busy === 'reading'}
       <div
-        class="flex h-24 w-36 items-center justify-center rounded-xl border border-border/60 bg-muted/40 text-muted-foreground"
+        class="flex size-[86px] items-center justify-center rounded-xl border border-border/50 bg-muted/40 text-muted-foreground"
         data-testid="connect-im-image-loading"
       >
         <ImageIcon class="size-5 animate-pulse" aria-hidden="true" />
@@ -469,7 +469,7 @@
     {:else}
       <button
         type="button"
-        class="flex h-24 w-36 flex-col items-center justify-center gap-1.5 rounded-xl border border-border/60 bg-muted/40 text-xs text-muted-foreground transition-colors hover:bg-muted/60"
+        class="flex size-[86px] flex-col items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-border/50 bg-muted/40 text-xs text-muted-foreground transition-colors hover:bg-muted/60"
         onclick={() => void startDownload()}
         data-testid="connect-im-image-placeholder"
       >
@@ -480,12 +480,12 @@
               ? t('connectIm.downloading', { percent: progress })
               : t('connectIm.downloadingIndeterminate')}
           </span>
-          <span class="h-1 w-20 overflow-hidden rounded-full bg-border">
+          <span class="h-1 w-14 overflow-hidden rounded-full bg-border">
             <span class="block h-full bg-primary transition-[width]" style="width: {progress}%"
             ></span>
           </span>
         {:else}
-          <span class="max-w-28 truncate">{attachment.fileName}</span>
+          <span class="max-w-16 truncate px-1">{attachment.fileName}</span>
         {/if}
       </button>
     {/if}

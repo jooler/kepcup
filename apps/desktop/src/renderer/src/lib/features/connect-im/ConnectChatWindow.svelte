@@ -1,17 +1,25 @@
 <script lang="ts">
   import type { ImUserSummary, MessageRecord } from '@kepcup/chat-store';
-  import { AudioLines, Loader2, Plus, Settings2, WifiOff } from '@lucide/svelte';
-  import { onDestroy } from 'svelte';
+  import { Loader2, Plus, Settings2, Speech, WifiOff } from '@lucide/svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
+  import { shell } from '$lib/stores/shell.svelte';
   import { sensors } from '$lib/sensors/sensors.svelte';
   import { SensorDisabledError } from '$lib/sensors/types';
+  import MemberAvatar from '../team/MemberAvatar.svelte';
+  import { connectContacts } from '../contacts/connect-contacts.svelte';
   import { connectIm } from './connect-im.svelte';
   import ConnectAddMembersDialog from './ConnectAddMembersDialog.svelte';
   import ConnectGroupPanel from './ConnectGroupPanel.svelte';
   import ConnectMessageItem from './ConnectMessageItem.svelte';
-  import { conversationTitle, defaultGroupTitle, isOwnMessage } from './connect-im-format';
+  import {
+    conversationTitle,
+    defaultGroupTitle,
+    directPeerOf,
+    isOwnMessage,
+  } from './connect-im-format';
   import { connectChatBottomKey } from './connect-im-scroll';
   import { addMembersExcludeIds, addMembersModeFor } from './connect-im-users';
   import { MAX_VOICE_BYTES } from './connect-im-media';
@@ -22,9 +30,10 @@
     startVoiceRecording,
     type ActiveRecording,
   } from '../chats/voice-recorder';
-  // 输入区直接复用数字员工对话的 Composer（connect 模式：默认两行布局，上输入、
-  // 下按钮行；右侧语音输入 + 发送，左侧附件键 + 本组件经 leadingTools 传入的表情 /
-  // 发语音键）。不再另写一套输入框。
+  // 输入区直接复用数字员工对话的 Composer（connect 模式：与对话同一套标准两态
+  // 布局——单行＝附件键｜输入｜发语音 + 语音输入 + 发送同行，内容换行后沉底；
+  // 右侧组最前是本组件经 leadingTools 传入的发语音键，其后是语音输入 + 发送）。
+  // 不再另写一套输入框。
   import Composer from '../chats/Composer.svelte';
   import {
     canStartVoiceMessage,
@@ -66,13 +75,55 @@
       !connectIm.groupManagementAvailable,
   );
   /** 1:1 对端（建 3 人群时一并拉入，成为新群初始成员）。 */
-  const directPeer = $derived.by(() => {
-    if (conversation === null || conversation.type !== 'direct') return null;
-    return (
-      members.find(
-        (member) => member.status === 'active' && member.userId !== connectIm.selfUserId,
-      ) ?? null
-    );
+  const directPeer = $derived(directPeerOf(conversation, members, connectIm.selfUserId));
+
+  /**
+   * 顶栏「真人名称药丸」（与数字员工对话 dm-header 同款）：1:1 与自我会话显示，
+   * 点击开合右栏（1:1 → 联系人资料与备注；自我会话 → 个人资料编辑）。
+   */
+  const showContactPill = $derived(
+    conversation !== null && (conversation.type === 'direct' || conversation.type === 'self'),
+  );
+  const pillPeerId = $derived(
+    conversation === null
+      ? null
+      : conversation.type === 'direct'
+        ? (directPeer?.userId ?? null)
+        : conversation.type === 'self'
+          ? connectIm.selfUserId
+          : null,
+  );
+  const pillContact = $derived(pillPeerId === null ? null : connectContacts.contactOf(pillPeerId));
+  const selfMember = $derived(
+    members.find((member) => member.userId === connectIm.selfUserId) ?? null,
+  );
+  /** 药丸显示名：1:1 优先当前用户给对端设置的备注名，否则会话标题（与左栏同源）。 */
+  const pillName = $derived(
+    (conversation?.type === 'direct' ? (pillContact?.remark ?? '').trim() : '') || title,
+  );
+  const pillAvatar = $derived(
+    conversation?.type === 'self'
+      ? (selfMember?.avatarUrl ?? connectIm.account?.avatarUrl ?? null)
+      : (pillContact?.avatarUrl ?? directPeer?.avatarUrl ?? null),
+  );
+  const panelCollapsed = $derived(shell.rightPanelCollapsed);
+
+  // 通讯录（备注 / 标签 / 头像）按需拉取：药丸显示备注名也依赖它；同步后静默刷新。
+  let lastContactsRevision = -1;
+  $effect(() => {
+    const current = conversation;
+    if (current === null || current.type !== 'direct') return;
+    const revision = connectIm.syncRevision;
+    untrack(() => {
+      if (connectContacts.status === 'idle') {
+        void connectContacts.load();
+        return;
+      }
+      if (connectContacts.status === 'ready' && revision !== lastContactsRevision) {
+        lastContactsRevision = revision;
+        void connectContacts.load({ silent: true });
+      }
+    });
   });
   /**
    * 右上角「+」：1:1 会话点开选择真人建新群（原 1:1 保留）；群聊仅群主 / 管理员可拉人；
@@ -124,7 +175,7 @@
 
   // 发语音（语音消息）：录音 → connectIm.sendVoice(WAV 附件 + durationMs)。
   // 语音输入（转文字填输入框）由 Composer 的语音键承担，不在这里重复；
-  // 两路录音互斥：本组件录音 / 启动中 / 发送在途 → Composer Mic 禁用；Composer 语音输入占用（含启动中）→ 本组件发语音禁用。
+  // 两路录音互斥：本组件录音 / 启动中 / 发送在途 → Composer 语音输入键（AudioLines）禁用；Composer 语音输入占用（含启动中）→ 本组件发语音禁用。
   let voiceInputBusy = $state(false);
   function setVoiceInputBusy(busy: boolean): void {
     voiceInputBusy = busy;
@@ -389,28 +440,55 @@
   class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
   data-testid="connect-im-chat"
 >
+  <!-- 顶部工具栏整条是窗口拖拽区（app-drag，与 ChatView 顶部药丸 / 其它页面同源）；
+       其中的按钮 / 药丸自动或显式 app-no-drag，不吞点击。
+       wco-inset-end：Windows / Linux 原生 caption 三键让位（与 ProjectHeader 同款，mac 无感）。 -->
   <header
-    class="flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4"
+    class="app-drag wco-inset-end flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4"
     data-testid="connect-im-chat-header"
   >
     <div class="flex min-w-0 items-center gap-2">
-      <h2 class="truncate text-sm font-medium" data-testid="connect-im-chat-title">
-        {conversation === null ? t('connectIm.title') : title}
-      </h2>
-      {#if conversation !== null}
+      {#if conversation === null}
+        <h2 class="truncate text-sm font-medium" data-testid="connect-im-chat-title">
+          {t('connectIm.title')}
+        </h2>
+      {:else if showContactPill}
+        <!-- 真人名称药丸（与数字员工对话 dm-header 同款样式）：点开 / 收起右栏。 -->
+        <Button
+          variant="outline"
+          class="app-no-drag h-8 min-w-0 cursor-pointer gap-1.5 rounded-full border-border/25 bg-background/75 py-0 pr-2.5 pl-1.5 text-sm font-medium shadow-sm transition-colors duration-200 hover:bg-background dark:border-input/25 dark:bg-background/75 dark:hover:bg-background"
+          onclick={() => shell.toggleRightPanel()}
+          title={panelCollapsed ? t('memberProfile.panelExpand') : t('memberProfile.panelCollapse')}
+          aria-expanded={!panelCollapsed}
+          data-testid="connect-im-contact-pill"
+        >
+          <MemberAvatar
+            name={pillName}
+            avatar={pillAvatar}
+            class="size-6"
+            testId="connect-im-contact-pill-avatar"
+          />
+          <span class="max-w-48 truncate pr-1.5" data-testid="connect-im-chat-title">
+            {pillName}
+          </span>
+        </Button>
+      {:else}
+        <h2 class="truncate text-sm font-medium" data-testid="connect-im-chat-title">
+          {title}
+        </h2>
         {#if conversation.type === 'group' && activeMemberCount > 0}
           <span class="shrink-0 text-xs text-muted-foreground">
             {t('connectIm.membersCount', { count: activeMemberCount })}
           </span>
         {/if}
-        {#if conversation.status === 'dissolved'}
-          <span class="shrink-0 text-xs text-destructive"
-            >{t('connectIm.system.conversationDissolved')}</span
-          >
-        {/if}
+      {/if}
+      {#if conversation !== null && conversation.status === 'dissolved'}
+        <span class="shrink-0 text-xs text-destructive"
+          >{t('connectIm.system.conversationDissolved')}</span
+        >
       {/if}
     </div>
-    <div class="flex shrink-0 items-center gap-1">
+    <div class="app-no-drag flex shrink-0 items-center gap-1">
       {#if canManageGroup}
         <Button
           size="icon-sm"
@@ -615,7 +693,8 @@
             {#if connectIm.sendingVoice}
               <Loader2 class="size-4 animate-spin" aria-hidden="true" />
             {:else}
-              <AudioLines class="size-4" aria-hidden="true" />
+              <!-- 与 Composer 语音对话入口同款（Speech 幽灵描边圆）：右侧组最前。 -->
+              <Speech class="size-4" aria-hidden="true" />
             {/if}
           </Button>
         {/snippet}

@@ -289,20 +289,24 @@ describe('代码块主题接线', () => {
     expect(markdown).toMatch(/\n\s*\{shikiTheme\}\n/);
   });
 
-  it('MessageBody 用户气泡（含 Bot↔Bot 交换会话发起方）带 data-user-markdown 且传入 surface；Bot 气泡不传', () => {
-    const body = read('MessageBody.svelte');
-    expect(body).toContain("message.senderType === 'user' || userStyle");
-    const userBranchStart = body.indexOf("{:else if message.senderType === 'user' || userStyle}");
-    const botBranchStart = body.indexOf('{:else if hasBotText}');
+  it('MessageTextBubble 用户气泡（含 Bot↔Bot 交换会话发起方）带 data-user-markdown 且传入 surface；Bot 气泡不传', () => {
+    const bubble = read('MessageTextBubble.svelte');
+    const userBranchStart = bubble.indexOf("{#if tone === 'user'}");
+    const botBranchStart = bubble.indexOf('{:else}', userBranchStart);
     expect(userBranchStart).toBeGreaterThan(-1);
     expect(botBranchStart).toBeGreaterThan(userBranchStart);
-    const userBranch = body.slice(userBranchStart, botBranchStart);
+    const userBranch = bubble.slice(userBranchStart, botBranchStart);
     expect(userBranch).toContain('data-user-markdown');
     expect(userBranch).toContain('<Markdown');
-    expect(userBranch).toContain('surface={userBubbleSurface}');
-    const botBranch = body.slice(botBranchStart);
+    expect(userBranch).toContain('surface={{ accent, isUserBubble: true }}');
+    const botBranch = bubble.slice(botBranchStart);
     expect(botBranch).not.toContain('data-user-markdown');
     expect(botBranch).not.toContain('surface=');
+    // 数字员工对话经 MessageBody 走同一个气泡组件：用户侧透传强调色、Bot 侧不传。
+    const body = read('MessageBody.svelte');
+    expect(body).toContain("message.senderType === 'user' || userStyle");
+    expect(body).toContain('accent={userBubbleAccent}');
+    expect(body).toContain('<MessageTextBubble content={botText} tone="bot" {merge}');
     // Bot↔Bot 交换会话的发起方以用户气泡形态渲染（ChatMessageRow 传 userStyle）。
     expect(read('ChatMessageRow.svelte')).toContain(
       "<MessageBody {message} {merge} userStyle={exchangeShape?.side === 'issuer'} />",

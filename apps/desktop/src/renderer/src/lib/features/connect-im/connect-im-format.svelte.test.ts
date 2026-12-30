@@ -5,6 +5,7 @@ import {
   canRecallMessage,
   conversationTitle,
   defaultGroupTitle,
+  directPeerOf,
   formatClock,
   increasedSelfJoinedSeq,
   isDirectPeerRead,
@@ -290,5 +291,21 @@ describe('入群历史过滤（joinedSeq）与默认群名', () => {
     expect(
       memberSetChanged(base, [member('me', '我'), member('peer', '对方', { status: 'left' })]),
     ).toBe(true);
+  });
+});
+
+describe('directPeerOf', () => {
+  it('1:1 优先返回 active 的非本人成员（其次任意非本人），其余会话类型返回 null', () => {
+    const left = member('old', '已退出', { status: 'left' });
+    const peer = member('peer', '对方');
+    expect(directPeerOf(conversation(), [member('me', '我'), left, peer], 'me')).toBe(peer);
+    expect(directPeerOf(conversation(), [member('me', '我'), left], 'me')).toBe(left);
+    expect(directPeerOf(conversation(), [member('me', '我')], 'me')).toBeNull();
+    expect(directPeerOf(conversation(), [], 'me')).toBeNull();
+    // 自我会话 / 群聊 / 官方 / 已解散 / 无会话都不是 1:1 对端场景。
+    for (const type of ['self', 'group', 'official']) {
+      expect(directPeerOf(conversation({ type }), [member('me', '我'), peer], 'me')).toBeNull();
+    }
+    expect(directPeerOf(null, [member('me', '我'), peer], 'me')).toBeNull();
   });
 });
