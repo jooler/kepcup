@@ -4,7 +4,7 @@
  *
  *   node plugins/mcp-sciverse/build.mjs
  *
- * 1. 在临时目录 `npm install sciverse-mcp-server@^1`（官方 server，npm 包自带 dist 产物）；
+ * 1. 在临时目录 `npm install sciverse-mcp-server@1.6.0`（官方 server，npm 包自带 dist 产物；固定精确版本保证可复现构建）；
  * 2. 拷入 `mcp/manifest.json`（MCPB v0.3 清单，user_config = token(sensitive)）；
  * 3. 用系统 `zip` 打包为 `mcp/sciverse.mcpb`（相对路径、条目排序固定）。
  *
@@ -16,7 +16,16 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -49,7 +58,7 @@ writeFileSync(
 try {
   execFileSync(
     'npm',
-    ['install', '--omit=dev', '--no-audit', '--no-fund', 'sciverse-mcp-server@^1.0.1'],
+    ['install', '--omit=dev', '--no-audit', '--no-fund', 'sciverse-mcp-server@1.6.0'],
     {
       cwd: buildDir,
       stdio: 'inherit',
@@ -81,16 +90,14 @@ if (distFiles.length === 0) {
   rmSync(buildDir, { recursive: true, force: true });
   throw new Error('sciverse-mcp-server 的 dist 目录为空——检查 npm 源与包版本');
 }
-const distSource = distFiles
-  .map((f) => readFileSyncSafe(path.join(buildDir, f)))
-  .join('\n');
+const distSource = distFiles.map((f) => readFileSyncSafe(path.join(buildDir, f))).join('\n');
 if (!distSource.includes('SCIVERSE_API_TOKEN')) {
   rmSync(buildDir, { recursive: true, force: true });
   throw new Error(
     'sciverse-mcp-server 的 dist 产物不再读取 SCIVERSE_API_TOKEN——manifest.json 的 env 键名需要同步更新',
   );
 }
-// 取证：明确本次实际安装到的官方包版本（^x 范围会随上游发版漂移，版本变了就是独立升版发布）。
+// 取证：明确本次实际安装到的官方包版本（版本变了就是独立升版发布）。
 const officialVersion = JSON.parse(
   readFileSync(path.join(buildDir, 'node_modules/sciverse-mcp-server/package.json'), 'utf8'),
 ).version;
@@ -105,6 +112,9 @@ cpSync(path.join(mcpDir, 'manifest.json'), path.join(buildDir, 'manifest.json'))
 const bundled = listFiles(buildDir).filter(
   (f) => f !== 'package.json' && f !== 'package-lock.json',
 );
+// 固定条目 mtime：系统 zip 会写入文件修改时间，不归一化会让每次构建的产物字节不同。
+const fixedTime = new Date('2020-01-01T00:00:00Z');
+for (const f of bundled) utimesSync(path.join(buildDir, f), fixedTime, fixedTime);
 rmSync(output, { force: true });
 try {
   execFileSync('zip', ['-r', '-X', '-q', output, ...bundled], {

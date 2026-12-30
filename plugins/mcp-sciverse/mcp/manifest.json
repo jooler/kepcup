@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "sciverse-mcp",
   "display_name": "Sciverse 文献检索",
-  "version": "1.0.0",
-  "description": "Sciverse 官方检索 server（github.com/opendatalab/Sciverse-Agent-Tools）：语义检索、元数据查询、全文阅读、引用关系与图表获取。",
+  "version": "1.1.0",
+  "description": "Sciverse 官方检索 server（github.com/opendatalab/Sciverse-Agent-Tools，sciverse-mcp-server 1.6.0）：统一智能检索 search、多实体元数据查询、语义检索、全文阅读、引用关系与图表获取。",
   "author": {
     "name": "OpenDataLab"
   },
