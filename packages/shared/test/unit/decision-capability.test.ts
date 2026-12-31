@@ -209,3 +209,61 @@ describe('弹框允许集', () => {
     ]);
   });
 });
+
+describe('实时语音能力（realtime）', () => {
+  const slot = (
+    slotName: Parameters<typeof matchesCapabilitySlot>[0],
+    input: ModelInput[],
+    output: ModelOutput[],
+  ) => matchesCapabilitySlot(slotName, input, output);
+
+  it('capabilityModelsSchema 含 realtime 槽位，可保存并校验配置', () => {
+    expect(capabilityModelsSchema.parse({}).realtime).toBeNull();
+    const settings = settingsSchema.parse({
+      capabilityModels: { realtime: { provider: 'dashscope', model: 'qwen-audio-4-live' } },
+    });
+    expect(settings.capabilityModels.realtime).toEqual({
+      provider: 'dashscope',
+      model: 'qwen-audio-4-live',
+    });
+    expect(CAPABILITY_SETTING_IDS.realtime).toBe('capability.realtime');
+    expect(getSettingItem('capability.realtime')?.store).toEqual({
+      kind: 'settings',
+      paths: ['capabilityModels.realtime'],
+    });
+  });
+
+  it('谓词：output∋realtime 匹配 realtime，且不落进 chat / tts / asr', () => {
+    expect(slot('realtime', ['text', 'audio'], ['realtime'])).toBe(true);
+    expect(slot('chat', ['text', 'audio'], ['realtime'])).toBe(false);
+    expect(slot('tts', ['text', 'audio'], ['realtime'])).toBe(false);
+    expect(slot('asr', ['text', 'audio'], ['realtime'])).toBe(false);
+    expect(slot('realtime', ['text'], ['text'])).toBe(false);
+    expect(deriveCapabilities(['text', 'audio'], ['realtime'])).toEqual(['realtime']);
+  });
+
+  it('providerModelSchema 接受纯 realtime 输出，拒绝 realtime 与其它输出混合', () => {
+    const pure = providerModelSchema.parse({
+      id: 'qwen-audio-4-live',
+      input: ['text', 'audio'],
+      output: ['realtime'],
+    });
+    expect(pure.output).toEqual(['realtime']);
+    const mixed = providerModelSchema.safeParse({
+      id: 'qwen-audio-4-live',
+      input: ['text', 'audio'],
+      output: ['realtime', 'audio'],
+    });
+    expect(mixed.success).toBe(false);
+    if (!mixed.success) {
+      expect(mixed.error.issues.some((issue) => issue.message.includes('互斥'))).toBe(true);
+    }
+  });
+
+  it('allowedOutputsForInstance：仅 dashscope 开放 realtime 输出', () => {
+    expect(allowedOutputsForInstance({ vendor: 'dashscope' })).toContain('realtime');
+    expect(allowedOutputsForInstance({ vendor: 'volcengine' })).not.toContain('realtime');
+    expect(allowedOutputsForInstance({ api: 'openai-completions' })).not.toContain('realtime');
+    expect(allowedOutputsForInstance({ builtinCatalog: true })).not.toContain('realtime');
+  });
+});

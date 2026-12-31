@@ -3,13 +3,14 @@ import type { ModelCapability } from './vendors.js';
 /**
  * 模型能力的「输入支持 / 输出支持」两区模型（docs/design/16-capability-models.md）。
  *
- * 能力槽位（对话 / 向量 / 重排 / 图片理解 / 语音识别 / 语音合成 / 决策）不再是模型上
- * 互斥的枚举标签，而是由模型声明的输入能力与输出能力共同派生的谓词：
+ * 能力槽位（对话 / 向量 / 重排 / 图片理解 / 语音识别 / 语音合成 / 实时语音 / 决策）不再是
+ * 模型上互斥的枚举标签，而是由模型声明的输入能力与输出能力共同派生的谓词：
  * - 对话 = 输入含 text ∧ 输出含 text
  * - 图片理解 = 输入含 image ∧ 输出含 text
  * - 决策 = 输出含 decision（决策模型不输出文本）
  * - 向量 = 输出含 vector；重排 = 输出含 rerank；语音合成 = 输出含 audio；
- *   语音识别 = 输入含 audio ∧ 输出含 text。
+ *   语音识别 = 输入含 audio ∧ 输出含 text；
+ *   实时语音 = 输出含 realtime（双向流式，单独声明，与其它输出互斥）。
  */
 
 export const MODEL_INPUT_VALUES = ['text', 'image', 'video', 'audio'] as const;
@@ -20,10 +21,15 @@ export const MODEL_OUTPUT_VALUES = [
   'image',
   'video',
   'audio',
+  'realtime',
   'vector',
   'rerank',
   'decision',
 ] as const;
+
+/** 只能单独声明的输出类型（与其它输出互斥）：决策 / 实时语音。 */
+export const EXCLUSIVE_MODEL_OUTPUTS = ['decision', 'realtime'] as const;
+export type ExclusiveModelOutput = (typeof EXCLUSIVE_MODEL_OUTPUTS)[number];
 export type ModelOutput = (typeof MODEL_OUTPUT_VALUES)[number];
 
 /** 决策模型可用的协议 id（`auto` 表示按实例 / 内置目录推断）。 */
@@ -46,6 +52,7 @@ export const MODEL_CAPABILITY_SLOT_KEYS = [
   'decision',
   'tts',
   'asr',
+  'realtime',
 ] as const;
 
 export function isModelInput(value: unknown): value is ModelInput {
@@ -77,6 +84,8 @@ function hasOutput(values: readonly ModelOutput[] | undefined, output: ModelOutp
  * - multimodal：input∋image ∧ output∋text（决策模型输出 decision，不匹配）
  * - asr：input∋audio ∧ output∋text
  * - tts：output∋audio
+ * - realtime：output∋realtime（实时语音模型单独声明 output=['realtime']，
+ *   因此天然不落进 chat / tts / asr 等候选）
  * - decision：output∋decision
  * - image / video（插件条目能力）：output∋image / video
  */
@@ -100,6 +109,8 @@ export function matchesCapabilitySlot(
       return hasOutput(output, 'audio');
     case 'asr':
       return hasInput(input, 'audio') && hasOutput(output, 'text');
+    case 'realtime':
+      return hasOutput(output, 'realtime');
     case 'image':
       return hasOutput(output, 'image');
     case 'video':
@@ -126,6 +137,7 @@ const DERIVED_CAPABILITY_ORDER: readonly ModelCapability[] = [
   'image',
   'tts',
   'asr',
+  'realtime',
   'video',
 ];
 
@@ -156,6 +168,13 @@ export function modelIoIssues(
   ) {
     issues.push('「决策模型」与其他输出类型互斥，只能单独作为输出');
   }
+  if (
+    output.length > 0 &&
+    output.includes('realtime') &&
+    output.some((value) => value !== 'realtime')
+  ) {
+    issues.push('「实时语音」与其他输出类型互斥，只能单独作为输出');
+  }
   return issues;
 }
 
@@ -169,7 +188,8 @@ export function migrateLegacyModel(raw: unknown): unknown {
 
   if (hasOutputArray && !hasCapabilities) {
     if (hasInputArray) return raw;
-    return { ...row, input: ['text'] };
+    const outputs = Array.isArray(row.output) ? row.output : [];
+    return { ...row, input: outputs.includes('realtime') ? ['text', 'audio'] : ['text'] };
   }
   if (hasOutputArray && hasCapabilities) {
     // 新形状已存在：只丢掉 legacy `capabilities` 字段。
@@ -224,6 +244,11 @@ export function migrateLegacyModel(raw: unknown): unknown {
         inputs.add('text');
         outputs.add('audio');
         break;
+      case 'realtime':
+        inputs.add('text');
+        inputs.add('audio');
+        outputs.add('realtime');
+        break;
       case 'image':
         inputs.add('text');
         outputs.add('image');
@@ -270,7 +295,8 @@ export function allowedInputsForInstance(_instance?: ModelIoInstanceLike): Model
  */
 export function allowedOutputsForInstance(instance?: ModelIoInstanceLike): ModelOutput[] {
   if (instance?.builtinCatalog === true) return ['text', 'decision'];
-  if (instance?.vendor === 'dashscope') return ['text', 'vector', 'rerank', 'audio', 'decision'];
+  if (instance?.vendor === 'dashscope')
+    return ['text', 'vector', 'rerank', 'audio', 'realtime', 'decision'];
   if (instance?.vendor === 'volcengine') return ['text', 'vector', 'decision'];
   if (instance?.api === 'anthropic-messages') return ['text', 'decision'];
   return ['text', 'vector', 'audio', 'decision'];

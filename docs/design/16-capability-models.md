@@ -2,7 +2,9 @@
 
 > **D155（2026-12-14）**：`decision` 能力模型（命令安全判断）与 `systemone` 决策协议是**可选后续**；P0 的误杀修复不依赖它。它不属于媒体能力，运行时由 core 决策服务消费，`media` 网关显式排除。设计见 [68-command-guard-and-decision-model.md](68-command-guard-and-decision-model.md)。
 
-对话（推理）模型走 pi 的厂商注册表（见 [14-models-and-browser.md](14-models-and-browser.md)），本篇定义其余模型能力——向量、重排、多模态（图片理解）、语音识别、语音生成——的**配置方式**与**逐厂商 API 适配**。联网检索供应商（web_search 工具的配置）见 [21-web-search.md](21-web-search.md)；语音/视频的 Bot 工具消费见 [20-conversation-media.md](20-conversation-media.md)。
+对话（推理）模型走 pi 的厂商注册表（见 [14-models-and-browser.md](14-models-and-browser.md)），本篇定义其余模型能力——向量、重排、多模态（图片理解）、语音识别、语音生成、实时语音——的**配置方式**与**逐厂商 API 适配**。
+
+**中间层结论（2026-12-31）**：各家 TTS / ASR / 实时语音的数据结构与端点标准并不统一（同为百炼，qwen-audio-4-tts / qwen3-tts / qwen-audio-3.x 音频生成系 / cosyvoice 四种协议；ASR 有兼容 chat 与原生 multimodal-generation 两条通道；实时语音是独立 WebSocket 事件协议）。仓库现有 `MediaService`（应用内唯一调用入口，按能力槽位解析实例与凭据）+ `VendorAdapter`（逐厂商实现、把各家请求 / 响应 / 事件格式化为应用内部标准类型）就是这层中间层；本期把 dashscope 适配器内的「模型 id 硬编码分流」收敛为每能力一张**协议路由表**（`resolveTtsRoute` / `resolveAsrRoute`），新增型号只改路由表或加一条分支，调用方（工具 / RPC）仍只面对厂商无关参数。联网检索供应商（web_search 工具的配置）见 [21-web-search.md](21-web-search.md)；语音/视频的 Bot 工具消费见 [20-conversation-media.md](20-conversation-media.md)。
 
 **DEV-133（2026-11-17）**：图片生成与视频生成的应用内实现（内置厂商引擎方法 + `settings.capabilityModels.image/video` 全局槽位 + `media.generateImage / generateVideo / videoStatus` RPC）已**全部删除**——这两类能力统一由能力模型插件条目提供（唯一通道），见文末「插件条目」与 [60 号](60-capability-model-plugins.md) / [61 号](61-plugin-runtime-platform.md)。`ModelCapability` 枚举保留 `image / video`（插件清单条目仍以这两种能力声明）。ASR / TTS 保留全局槽位：语音输入 / 语音回复（`media.transcribeSpeech` / `media.synthesizeSpeech`）是**无 Bot 上下文的前台功能**，插件条目是 Bot 绑定域、无法接管。
 
@@ -26,6 +28,7 @@
 | rerank | ✓（原生 text-rerank） | ✗（数据面无 rerank 接口，重排在 VikingDB） |
 | multimodal | ✓ | ✓（seed-2.1 系自带多模态理解） |
 | asr / tts | ✓ | ✗（语音属火山独立语音产品线） |
+| realtime（实时语音） | ✓（qwen-audio-4-live，WebSocket /api-ws/v1/live，需业务空间专属域名） | ✗ |
 | image / video | ✗（DEV-133：交由能力模型插件条目，dashscope-t2i 插件为图片试点） | ✗（同左；seedream / seedance 不再走内置引擎） |
 
 预置模型只登记核验时官方「模型列表」**在售**的 id（下线模型实测/文档均不可用，如方舟 seed-1.6 系、doubao 文本向量）；DEV-133 起 qwen-image / wan 系与 seedream / seedance 系不再出现在内置预置里（图像 / 视频生成由插件条目承载）；datalist 仅供候选，可自由输入其他 id。
@@ -36,8 +39,8 @@ v0.5.6 起为两栏布局（对齐 ZCode 的模型设置）：左栏顶部「**�
 
 | 位置 | 内容 |
 |---|---|
-| 模型配置 | 默认模型（主/轻量 + 组件审查模型）、并发上限、**能力槽位**（向量 → 重排 → 图片识别 → 语音识别 → 语音生成 → 决策；DEV-133 起图片 / 视频槽位已删，这两个能力由插件条目承载、入口在扩展中心，每个槽位一条「供应商实例 + 模型」默认选择，候选由模型的**输入 / 输出两区声明**经共用谓词筛选 + 厂商预置 id；**图片识别**（`multimodal`）= 输入含 `image` ∧ 输出含 `text`，**决策**（`decision`）= 输出含 `decision`，决策模型即使用户勾了输入图片也不会进图片识别候选）、向量来源（本地模型 / 上方向量槽位） |
-| 供应商实例详情 | 连接区（baseUrl / Key / 测试连接 / 启停 / 删除）+ 模型列表（模型 ID、上下文、派生能力 badge、编辑弹框：左右两区勾选输入（文本 / 图片 / 视频 / 音频）与输出（文本 / 图片 / 视频 / 音频 / 向量 / 排序 / 决策）+ 上下文窗口；视频 / 音频输入当前只作元数据） |
+| 模型配置 | 默认模型（主/轻量 + 组件审查模型）、并发上限、**能力槽位**（向量 → 重排 → 图片识别 → 语音识别 → 语音生成 → 实时语音 → 决策；DEV-133 起图片 / 视频槽位已删，这两个能力由插件条目承载、入口在扩展中心，每个槽位一条「供应商实例 + 模型」默认选择，候选由模型的**输入 / 输出两区声明**经共用谓词筛选 + 厂商预置 id；**图片识别**（`multimodal`）= 输入含 `image` ∧ 输出含 `text`，**决策**（`decision`）= 输出含 `decision`，决策模型即使用户勾了输入图片也不会进图片识别候选）、向量来源（本地模型 / 上方向量槽位） |
+| 供应商实例详情 | 连接区（baseUrl / Key / 测试连接 / 启停 / 删除）+ 模型列表（模型 ID、上下文、派生能力 badge、编辑弹框：左右两区勾选输入（文本 / 图片 / 视频 / 音频）与输出（文本 / 图片 / 视频 / 音频 / 实时语音 / 向量 / 排序 / 决策）+ 上下文窗口；视频 / 音频输入当前只作元数据；决策 / 实时语音输出与其他输出互斥） |
 | 添加供应商 | **替换右栏容器**（非弹框）：扁平模板网格（不分组），我们的 dashscope / volcengine 两张媒体厂商卡 + ZCode 内置目录 32 张模板卡（同供应商不同端点是独立卡片，OpenAI 兼容根 / Anthropic 端点 / 预置模型 / 图标取自 ZCode 核验数据）+ pi-ai 内置供应商目录 13 家（`builtinCatalog` 实例——模型清单直接来自 pi，注册表不覆盖同名 provider）+ TypeSafe / OpenCode Zen / OpenCode Go 三张决策模型模板，共 50 张 + 创建自定义供应商卡（pi 内置目录模板只能添加一次；实例内模型 id 必须唯一，模板 presets 与 decisionPresets 同 id 时以决策为准）。对话线协议按实例 `api` 字段路由（openai-completions / anthropic-messages / openai-responses，pi 三种都有实现）。 |
 
 模板与媒体能力的边界：dashscope / volcengine 模板带 `vendor`（向量/重排/语音等走原生适配器）；anthropic-messages 端点实例与 pi 目录实例不提供向量 / 重排 / 语音等 OpenAI 兼容媒体能力（能力槽位候选排除）；其余模板与自定义实例为 对话 + 向量 + 标准语音（DEV-133：通用适配器补齐 OpenAI 兼容 `/audio/speech` 与 `/audio/transcriptions`）。唯一例外是**图片识别（multimodal）**：用户已添加的任意供应商实例（含自定义、anthropic-messages / openai-responses 模板与 pi 内置目录实例）只要模型具备图片识别能力就进入候选，运行时经 pi 模型注册表按实例线协议调用（见下文「多模态」）。
@@ -95,19 +98,20 @@ capabilityModelSchema = z.object({
   provider: z.string().min(1).max(80),           // 供应商实例 id
   model: z.string().min(1).max(200),
 });
-settingsSchema.capabilityModels = { embedding, rerank, multimodal, asr, tts, decision }; // 6 个键不变；DEV-133：image / video 键已删（存量 JSON 残留键随 parse 静默剥离）
+settingsSchema.capabilityModels = { embedding, rerank, multimodal, asr, tts, realtime, decision }; // 7 个键；DEV-133：image / video 键已删（存量 JSON 残留键随 parse 静默剥离）
 ```
 
 ### 输入 / 输出两区模型（2026-12-31）
 
-- **唯一事实源**：模型登记只写 `input`（`text / image / video / audio`）与 `output`（`text / image / video / audio / vector / rerank / decision`），不再写 `capabilities`；视频 / 音频输入当前仅元数据（运行时暂未接入）。
+- **唯一事实源**：模型登记只写 `input`（`text / image / video / audio`）与 `output`（`text / image / video / audio / realtime / vector / rerank / decision`），不再写 `capabilities`；视频 / 音频输入当前仅元数据（运行时暂未接入）。
 - **共用谓词**（`packages/shared/src/domain/model-io.ts`，core / 桌面端 / team-server 共用）：
   - 对话 `chat` = `input∋text ∧ output∋text`；图片识别 `multimodal` = `input∋image ∧ output∋text`；决策 `decision` = `output∋decision`；
-  - 向量 `embedding` = `output∋vector`；重排 `rerank` = `output∋rerank`；语音识别 `asr` = `input∋audio ∧ output∋text`；语音合成 `tts` = `output∋audio`。
-- **互斥与去重**：`output` 含 `decision` 时不得再含其它输出（决策模型不输出文本）；`input` / `output` 不允许重复枚举项；同一供应商实例内模型 id 必须唯一（`providerInstanceSchema` 拒绝重复）。决策模型勾了图片输入不会再被图片识别候选旁路。
+  - 向量 `embedding` = `output∋vector`；重排 `rerank` = `output∋rerank`；语音识别 `asr` = `input∋audio ∧ output∋text`；语音合成 `tts` = `output∋audio`；
+  - 实时语音 `realtime` = `output∋realtime`（实时语音模型单独声明 `output=['realtime']`，因此天然不落进 chat / tts / asr 候选）。
+- **互斥与去重**：`output` 含 `decision` 或 `realtime` 时不得再含其它输出（两者都只能单独声明；历史混合数据按 `decision` 优先、其次 `realtime` 归一）；`input` / `output` 不允许重复枚举项；同一供应商实例内模型 id 必须唯一（`providerInstanceSchema` 拒绝重复）。决策模型勾了图片输入不会再被图片识别候选旁路。
 - **派生兼容字段**：`ProviderInfo.models[].capabilities` 保留为 `deriveCapabilities(input, output)` 的只读视图；`vision` 仅在满足图片识别谓词（`input∋image ∧ output∋text`）时置 `true`——**模板预置模型建档时**即按 pi-ai 内置目录的视觉元数据把 `input` 落成 `['text', 'image']`（`templatePresetInputs`），运行时不再按模型 id 回填 pi 目录（用户显式取消图片输入后不再算视觉）。
-- **旧数据迁移**（`migrateLegacyModel`，幂等；读路径执行；旧记录未声明 `input` 时 core 按 pi 目录为视觉对话模型补 `image`，显式写过 `input` 的保留原值）：`chat → text/text`（带旧 `input:['image']` 则 `text,image/text`）；`multimodal → text,image/text`；`embedding → 旧input??text / vector`；`rerank → text/rerank`；`asr → audio/text`；`tts → text/audio`；`decision → 旧input??text / decision`（旧混合异常按决策优先）；`image/video → text/image|video`。
-- **弹框允许集**（`allowedInputsForInstance` / `allowedOutputsForInstance`）：输入区所有实例放开四选项（video/audio 标注暂未接入）；输出区按适配器收口——pi 内置目录：文本 / 决策；百炼：文本 / 向量 / 重排 / 语音 / 决策；火山方舟：文本 / 向量 / 决策；Anthropic 端点：文本 / 决策；其余自定义兼容端点：文本 / 向量 / 语音 / 决策。
+- **旧数据迁移**（`migrateLegacyModel`，幂等；读路径执行；旧记录未声明 `input` 时 core 按 pi 目录为视觉对话模型补 `image`，显式写过 `input` 的保留原值）：`chat → text/text`（带旧 `input:['image']` 则 `text,image/text`）；`multimodal → text,image/text`；`embedding → 旧input??text / vector`；`rerank → text/rerank`；`asr → audio/text`；`tts → text/audio`；`realtime → text,audio/realtime`；`decision → 旧input??text / decision`（旧混合异常按决策优先）；`image/video → text/image|video`。
+- **弹框允许集**（`allowedInputsForInstance` / `allowedOutputsForInstance`）：输入区所有实例放开四选项（video/audio 标注暂未接入）；输出区按适配器收口——pi 内置目录：文本 / 决策；百炼：文本 / 向量 / 重排 / 语音 / 实时语音 / 决策；火山方舟：文本 / 向量 / 决策；Anthropic 端点：文本 / 决策；其余自定义兼容端点：文本 / 向量 / 语音 / 决策。
 - **设置页面与镜像**：桌面端（`apps/desktop/src/renderer/src/lib/features/settings/model-capabilities.ts`、`provider-instances.ts`）与 team-server console（`console/src/lib/model-capabilities.ts`、`model-options.ts`）的弹框草稿、候选筛选、派生 badge 全部复用 shared `model-io.ts`（`matchesCapabilitySlot` / `deriveCapabilities` / `allowed*ForInstance` / `migrateLegacyModel`）；保存只写 `input` / `output`，供应商表单重存时按 id 保留既有对话模型的两区声明（`mergeVendorChatModels`，不冲掉已编辑的输入 / 输出）。
 - **传给 pi 的输入过滤**：pi 只接受 `text | image`，注册 / 分类时过滤 `video | audio`。
 - **兼容不变式**：内置厂商首个实例沿用厂商 id（`dashscope`），重复添加追加 `-2`/`-3`；自定义实例带 `custom:` 前缀。存量模型 ref（`defaultMainModel` 等 `provider/modelId`）与密钥名（`provider:{实例id}`）在迁移后全部原样有效。
@@ -129,10 +133,11 @@ core 侧 `media/` 每家厂商一个适配器，实现厂商无关的 `VendorAda
 | `understandImage?(ctx, model, params)` | multimodal | 图片理解（视觉问答），返回文本 |
 | `transcribeSpeech?(ctx, model, params)` | asr | 语音转文本 |
 | `synthesizeSpeech?(ctx, model, params)` | tts | 文本转语音（base64） |
+| `openRealtime?(ctx, model, params)` | realtime | 实时语音：建立会话并返回标准化的 `RealtimeSession`（ready / sendAudio / sendText / events / close） |
 | `generateImage?(ctx, model, params)` | image | 文生图 / 图片编辑（**仅执行型插件托管适配器实现**，DEV-133 内置厂商已移除） |
 | `submitVideo / videoStatus / cancelVideo?` | video | 异步任务提交 / 轮询 / 尽力取消（同上，仅插件托管适配器） |
 
-`VendorAdapter` 契约冻结（`ModelCapability` 含 image/video——插件清单仍声明这两种能力；安装期校验「条目声明的能力 ∈ 引擎 capabilities」，内置引擎不再声明 image/video，绑引擎的生成条目拒装 `PLUGIN_INVALID`）。未挂方法的组合在 UI（能力矩阵）与运行时（`NOT_IMPLEMENTED`）都不开放。网关公开方法：`rerank`、`understandImage`、`embedTexts(provider, model, texts)`、`embeddingReady()`、`testCapability(capability, {provider, model})`（`provider` = 供应商实例 id）；RPC `media.synthesizeSpeech / transcribeSpeech / rerank / understandImage`（DEV-133：`media.generateImage / generateVideo / videoStatus` 已删——渲染层无生产调用方，Bot 工具走条目路径）。`media.*` 入参的 `model` 是**裸模型 id**（省略时用能力配置），不再携带厂商前缀。
+`VendorAdapter` 契约冻结（`ModelCapability` 含 image/video——插件清单仍声明这两种能力；安装期校验「条目声明的能力 ∈ 引擎 capabilities」，内置引擎不再声明 image/video，绑引擎的生成条目拒装 `PLUGIN_INVALID`）。未挂方法的组合在 UI（能力矩阵）与运行时（`NOT_IMPLEMENTED`）都不开放。网关公开方法：`rerank`、`understandImage`、`embedTexts(provider, model, texts)`、`embeddingReady()`、`openRealtimeSession(params)`（实时语音单点入口，返回标准化流式会话对象）、`testCapability(capability, {provider, model})`（`provider` = 供应商实例 id；`realtime` 探测 = 建连 → 等 `session.updated` → `session.close`）；RPC `media.synthesizeSpeech / transcribeSpeech / rerank / understandImage`（DEV-133：`media.generateImage / generateVideo / videoStatus` 已删——渲染层无生产调用方，Bot 工具走条目路径）。`media.*` 入参的 `model` 是**裸模型 id**（省略时用能力配置），不再携带厂商前缀。
 
 ## 逐能力 API 参考
 
@@ -182,23 +187,65 @@ core 侧 `media/` 每家厂商一个适配器，实现厂商无关的 `VendorAda
 
 | 厂商 | 端点 | 说明 |
 |---|---|---|
-| 百炼 | 兼容根 `POST /chat/completions` + `input_audio` 内容块 | qwen3-asr 系列；音频为 data URI，回复即转写文本 |
+| 百炼（qwen3-asr 系列） | 兼容根 `POST /chat/completions` + `input_audio` 内容块 | `qwen3-asr-flash`；音频为 data URI，回复即转写文本；语种经 `asr_options.language` |
+| 百炼（qwen-audio-asr 系列） | 原生 `POST {apiRoot}/api/v1/services/aigc/multimodal-generation/generation` | `qwen-audio-4-asr`（及别名 `qwen4-asr`）、`qwen-audio-3.1/3.0-asr-flash`：`input.messages[{role:'user',content:[{type:'input_audio',input_audio:{data:<data URI>}}]}]`；`parameters.format` 必填（`wav / mp3 / opus`），语种经 `parameters.language_hints`；响应取顶层 `text`（qwen-audio-4-asr）或 `output.text`（3.x） |
 | 火山方舟 | —— | 数据面不提供，能力矩阵不开放 |
 
-预置：百炼 `qwen3-asr-flash`。
+适配器按模型族路由（`resolveAsrRoute`）：`qwen-audio-*-asr` / `qwen4-asr` → 原生端点；其余 → 兼容 chat（qwen3-asr-flash）。不支持的音频格式（非 wav / mp3 / opus）在原生通道直接报 `INVALID_INPUT`。
+
+预置：百炼 `qwen3-asr-flash / qwen-audio-4-asr`。
 
 ### 语音生成（tts）
 
 | 厂商 | 端点 | 说明 |
 |---|---|---|
 | 百炼（qwen-audio-tts 系列） | `POST {apiRoot}/api/v1/services/audio/tts/SpeechSynthesizer` | 音频生成（官方「音频生成 API 参考」）：文本放 `input.text_prompt`，**不接收 voice/parameters**（声音由参考音频驱动，不支持系统音色）；仅非实时型号可用（`qwen-audio-3.1-tts-next` 实测可用；`qwen-audio-3.1-tts-flash` 为实时 WebSocket 专用型号，HTTP 通道报错） |
+| 百炼（qwen-audio-4-tts） | `POST {apiRoot}/api/v1/services/audio/tts/SpeechSynthesizer` | 新一代音色驱动合成（含别名 `qwen4-tts`）：`input` 下 `text / voice / format / rate`（**不在 parameters 下**）；默认音色 `longanhuan_v4`；官方「Qwen-Audio-TTS HTTP API」 |
 | 百炼（qwen3-tts 系列） | `POST {apiRoot}/api/v1/services/aigc/multimodal-generation/generation` | 音色驱动的语音生成，与图片生成同端点；`input.text` + `parameters.voice`（Qwen 音色如 `Cherry`，CosyVoice 音色无效）；响应同下 |
 | 百炼（cosyvoice 系列） | `POST {apiRoot}/api/v1/services/audio/tts/SpeechSynthesizer` | CosyVoice（逐步下架）；音色/格式/语速在 `parameters` 下；预置音色按模型代际带后缀（v2 → `longxiaochun_v2`，v3 系 → `longxiaochun_v3`，适配器自动选择） |
 | 火山方舟 | —— | 数据面不提供，能力矩阵不开放 |
 
-适配器按模型 id 分流：`qwen-audio-*tts*` → SpeechSynthesizer + text_prompt（无音色）；`qwen*tts*` → multimodal-generation + 音色；其余（cosyvoice）→ SpeechSynthesizer + 代际音色。三路响应结构一致（`output.audio.data` 或 24h 有效直链，立即取回字节）。
+适配器按协议路由表分流（`resolveTtsRoute`）：`qwen-audio-4*tts` / `qwen4-tts` → SpeechSynthesizer + `input.{text,voice,format,rate}`；其余 `qwen-audio-*tts*` → SpeechSynthesizer + text_prompt（无音色）；`qwen*tts*` → multimodal-generation + parameters 音色；其余（cosyvoice）→ SpeechSynthesizer + 代际音色。各路响应结构一致（`output.audio.data` 或 24h 有效直链，立即取回字节）。
 
-预置：百炼 `qwen-audio-3.1-tts-next / qwen3-tts-flash / qwen3-tts-instruct-flash / cosyvoice-v3-flash / cosyvoice-v2`（`qwen-audio-3.1-tts-flash` 为实时专用、`cosyvoice-v3.5-flash` 不存在，均不可用于 HTTP 通道）。
+预置：百炼 `qwen-audio-3.1-tts-next / qwen3-tts-flash / qwen3-tts-instruct-flash / cosyvoice-v3-flash / cosyvoice-v2 / qwen-audio-4-tts`（`qwen-audio-3.1-tts-flash` 为实时专用、`cosyvoice-v3.5-flash` 不存在，均不可用于 HTTP 通道）。
+
+### 实时语音（realtime）
+
+能力槽位 `capabilityModels.realtime`（设置页「实时语音模型」）。实时语音是**双向流式**：不是一次性请求 / 响应，适配层契约抽象为**流式会话对象**（`packages/core/src/media/types.ts`）：
+
+```ts
+interface RealtimeSession {
+  ready: Promise<void>;                 // 服务端确认会话配置（session.updated）后 resolve
+  sendAudio(pcmBase64: string): void;   // 上行 16 kHz / 16-bit / 单声道 PCM（Base64，标准输入格式）
+  sendText(text: string): void;         // 注入用户文本消息
+  events(): AsyncIterable<RealtimeSessionEvent>; // 标准化事件流
+  close(): Promise<void>;               // 请求关闭并等关闭确认（超时强制断开）
+}
+type RealtimeSessionEvent =
+  | { type: 'input-transcript'; delta; startMs?; endMs? }
+  | { type: 'output-transcript'; delta; startMs?; endMs? }
+  | { type: 'output-audio'; audioBase64; startMs?; endMs? }
+  | { type: 'usage'; usage: { seconds; activeSeconds?; pausedSeconds? } }
+  | { type: 'error'; code?; message; recoverable }
+  | { type: 'closed'; reason?; usage? }
+  | { type: 'other'; eventType; raw };
+```
+
+应用内唯一入口：`MediaService.openRealtimeSession(params)`（解析 `capabilityModels.realtime` → 实例 / Key → 适配器 `openRealtime`）；`testCapability('realtime', …)` 走「建连 → 等 `session.updated` → `session.close`」最小探测。各厂商 WebSocket 协议（端点、鉴权头、事件名、音频编码、会话参数）在适配器内消化，调用方只看到上面的统一事件。
+
+**百炼 qwen-audio-4-live**（官方「Qwen-Audio-Live WebSocket 接入 / 客户端事件 / 服务端事件」，2026-12-31）：
+
+| 项 | 内容 |
+|---|---|
+| 端点 | `wss://{WorkspaceId}.{cn-beijing\|ap-southeast-1}.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-4-live`（官方注明仅支持**业务空间专属域名**；适配器由实例 baseUrl 的 host 推导 wss 地址，默认 `dashscope.aliyuncs.com` 会报 `INVALID_INPUT` 并提示填写业务空间根地址） |
+| 鉴权 | 握手请求头 `Authorization: Bearer <API Key>` |
+| 会话配置 | 连接后发 `{type:'session.update', event_id, session:{ model:'beta', modalities:['text','audio'], voice:'zhixia', delegation:{type:'none'}, instructions? }}`，等 `session.updated`；`delegation.type` 必填（本适配器固定 `none` 关闭任务委派） |
+| 上行音频 | `{type:'session.input_audio.append', audio:<base64 PCM16LE 16kHz mono>}`（一帧推荐 ≤ 40ms = 1280 字节采样） |
+| 上行文本 | `{type:'session.item.create', item:{type:'message', role:'user', content:[{type:'input_text', text}]}}` |
+| 下行事件 | `session.input_transcript.delta` / `session.output_transcript.delta`（`delta,start_ms,end_ms`）；`session.output_audio.delta`（`delta` 为 base64 PCM16LE 24kHz mono）；`session.usage.updated`（`seconds/active_seconds/paused_seconds`）；`session.closed`（`reason,usage`）；`error`（`error.type/code/message/param`） |
+| 关闭 | 发 `{type:'session.close', event_id}`，等 `session.closed`（适配器 8s 超时后强制断开） |
+
+说明：`qwen-audio-3.1-live` 走同一 `/api-ws/v1/live` 通道（`session.model='qwen-audio-4.0-realtime-preview'`、`turn_detection:{type:'duplex'}`、`delegation:{type:'client'}`），适配器已兼容；`session.paused/resumed`、委派事件、`session.event` 等暂以 `other` 原样透出，不阻塞后续消费方接入。
 
 ### 图片 / 视频生成（image / video，DEV-133 起插件条目唯一通道）
 

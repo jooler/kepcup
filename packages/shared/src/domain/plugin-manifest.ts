@@ -1171,7 +1171,16 @@ export type PluginRuntimeSection = z.infer<typeof pluginRuntimeSectionSchema>;
  */
 export const capabilityModelEntrySchema = z.strictObject({
   id: pluginMcpIdSchema,
-  capability: z.enum(['image', 'video', 'tts', 'asr', 'embedding', 'rerank', 'multimodal']),
+  capability: z.enum([
+    'image',
+    'video',
+    'tts',
+    'asr',
+    'realtime',
+    'embedding',
+    'rerank',
+    'multimodal',
+  ]),
   /** 厂商模型 id，如 'qwen-image-2.0'。 */
   model: z.string().min(1).max(200),
   /**

@@ -28,6 +28,7 @@ export const modelCapabilitySchema = z.enum([
   'image',
   'tts',
   'asr',
+  'realtime',
   'video',
 ]);
 export type ModelCapability = z.infer<typeof modelCapabilitySchema>;
@@ -78,9 +79,18 @@ export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = 
     name: '阿里云百炼',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     apiRoot: 'https://dashscope.aliyuncs.com',
-    capabilities: ['chat', 'embedding', 'rerank', 'multimodal', 'tts', 'asr', 'decision'],
+    capabilities: [
+      'chat',
+      'embedding',
+      'rerank',
+      'multimodal',
+      'tts',
+      'asr',
+      'realtime',
+      'decision',
+    ],
     inputs: ['text', 'image', 'video', 'audio'],
-    outputs: ['text', 'vector', 'rerank', 'audio', 'decision'],
+    outputs: ['text', 'vector', 'rerank', 'audio', 'realtime', 'decision'],
     presets: {
       chat: ['qwen-plus', 'qwen-max', 'qwen-turbo', 'deepseek-v3.1', 'qwen3-vl-plus'],
       embedding: [
@@ -104,8 +114,11 @@ export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = 
         'qwen3-tts-instruct-flash',
         'cosyvoice-v3-flash',
         'cosyvoice-v2',
+        'qwen-audio-4-tts',
       ],
-      asr: ['qwen3-asr-flash'],
+      asr: ['qwen3-asr-flash', 'qwen-audio-4-asr'],
+      // 实时语音（双向流式 WebSocket）：走原生 /api-ws/v1/live 通道，需业务空间专属域名。
+      realtime: ['qwen-audio-4-live'],
       decision: ['decision-model', 'decision-model-preview'],
     },
     consoleUrl: 'https://bailian.console.aliyun.com/',
@@ -137,6 +150,7 @@ export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = 
       multimodal: ['doubao-seed-2-1-pro-260915', 'doubao-seed-2-1-lite-260915'],
       tts: [],
       asr: [],
+      realtime: [],
       decision: [],
     },
     consoleUrl: 'https://console.volcengine.com/ark/',

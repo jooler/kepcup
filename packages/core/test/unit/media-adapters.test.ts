@@ -55,6 +55,43 @@ function readJson(req: RecordedRequest): Record<string, unknown> {
   return JSON.parse(req.body as string) as Record<string, unknown>;
 }
 
+type SocketListener = (event?: unknown) => void;
+
+/** 测试用最小 WebSocket：手动触发 open / message / close，记录发送帧与请求头。 */
+class ManualRealtimeSocket {
+  static last: ManualRealtimeSocket | null = null;
+  readonly url: string;
+  readonly options: { headers?: Record<string, string> } | undefined;
+  readonly sent: Array<Record<string, unknown>> = [];
+  readonly listeners = new Map<string, SocketListener[]>();
+  closeCalls = 0;
+
+  constructor(url: string, options?: { headers?: Record<string, string> }) {
+    this.url = url;
+    this.options = options;
+    ManualRealtimeSocket.last = this;
+  }
+
+  send(data: string): void {
+    this.sent.push(JSON.parse(data) as Record<string, unknown>);
+  }
+
+  close(): void {
+    this.closeCalls += 1;
+    this.emit('close', { code: 1000, reason: '' });
+  }
+
+  addEventListener(type: string, listener: SocketListener): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  emit(type: string, event?: unknown): void {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) listener(event);
+  }
+}
+
 describe('dashscope adapter（原生 multimodal-generation / SpeechSynthesizer）', () => {
   it('语音合成：默认音色按模型代际带后缀（parameters 下），audio.url 无鉴权下载并转 base64', async () => {
     const audioBytes = Buffer.from('fake-mp3-bytes');
@@ -165,6 +202,286 @@ describe('dashscope adapter（原生 multimodal-generation / SpeechSynthesizer�
       },
     );
     expect(result.text).toBe('识别文本');
+  });
+
+  it('语音合成：qwen-audio-4-tts 走 SpeechSynthesizer，参数在 input 下（voice/format/rate）', async () => {
+    const fetchImpl = scriptedFetch([
+      (req) => {
+        expect(req.url).toBe(
+          'https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
+        );
+        const body = readJson(req);
+        expect(body).toEqual({
+          model: 'qwen-audio-4-tts',
+          input: { text: '你好', voice: 'longanhuan_v4', format: 'wav', rate: 1.2 },
+        });
+        return jsonResponse({
+          output: { audio: { data: Buffer.from('a4-bytes').toString('base64') } },
+        });
+      },
+    ]);
+    const result = await dashscopeAdapter.synthesizeSpeech(
+      ctx('https://dashscope.aliyuncs.com/compatible-mode/v1', fetchImpl),
+      'qwen-audio-4-tts',
+      { text: '你好', format: 'wav', speed: 1.2 },
+    );
+    expect(result.mimeType).toBe('audio/wav');
+    expect(result.audioBase64).toBe(Buffer.from('a4-bytes').toString('base64'));
+  });
+
+  it('语音合成：qwen4-tts 别名同样走 qwen-audio-4 协议（默认音色 longanhuan_v4）', async () => {
+    const fetchImpl = scriptedFetch([
+      (req) => {
+        const body = readJson(req);
+        expect(body).toEqual({
+          model: 'qwen4-tts',
+          input: { text: '你好', voice: 'longanhuan_v4', format: 'mp3' },
+        });
+        return jsonResponse({ output: { audio: { data: 'QUJD' } } });
+      },
+    ]);
+    const result = await dashscopeAdapter.synthesizeSpeech(
+      ctx('https://dashscope.aliyuncs.com/compatible-mode/v1', fetchImpl),
+      'qwen4-tts',
+      { text: '你好' },
+    );
+    expect(result.audioBase64).toBe('QUJD');
+  });
+
+  it('语音识别：qwen-audio-4-asr 走原生 multimodal-generation（format / language_hints 在 parameters）', async () => {
+    const audioBase64 = Buffer.from('wav-bytes').toString('base64');
+    const fetchImpl = scriptedFetch([
+      (req) => {
+        expect(req.url).toBe(
+          'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
+        );
+        const body = readJson(req);
+        expect(body).toEqual({
+          model: 'qwen-audio-4-asr',
+          input: {
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  {
+                    type: 'input_audio',
+                    input_audio: { data: `data:audio/wav;base64,${audioBase64}` },
+                  },
+                ],
+              },
+            ],
+          },
+          parameters: { format: 'wav', language_hints: ['zh'] },
+        });
+        return jsonResponse({ text: '识别文本', sentence: { text: '识别文本' } });
+      },
+    ]);
+    const result = await dashscopeAdapter.transcribeSpeech(
+      ctx('https://dashscope.aliyuncs.com/compatible-mode/v1', fetchImpl),
+      'qwen-audio-4-asr',
+      { audioBase64, audioMime: 'audio/wav', language: 'zh' },
+    );
+    expect(result.text).toBe('识别文本');
+  });
+
+  it('语音识别：qwen-audio-3.1-asr-flash 走原生端点并读取 output.text；不支持的格式报 INVALID_INPUT', async () => {
+    const fetchImpl = scriptedFetch([
+      (req) => {
+        expect(req.url).toBe(
+          'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
+        );
+        const body = readJson(req);
+        expect(body.parameters).toEqual({ format: 'mp3' });
+        return jsonResponse({ output: { text: '原生识别文本' } });
+      },
+    ]);
+    const result = await dashscopeAdapter.transcribeSpeech(
+      ctx('https://dashscope.aliyuncs.com/compatible-mode/v1', fetchImpl),
+      'qwen-audio-3.1-asr-flash',
+      { audioBase64: 'QUJD', audioMime: 'audio/mpeg' },
+    );
+    expect(result.text).toBe('原生识别文本');
+    await expect(
+      dashscopeAdapter.transcribeSpeech(
+        ctx('https://dashscope.aliyuncs.com/compatible-mode/v1'),
+        'qwen-audio-4-asr',
+        { audioBase64: 'QUJD', audioMime: 'audio/webm' },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  });
+
+  it('实时语音：qwen-audio-4-live 走 /api-ws/v1/live，session.update 与会话事件标准化', async () => {
+    const session = await dashscopeAdapter.openRealtime!(
+      {
+        ...ctx('https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'),
+        webSocketImpl: ManualRealtimeSocket as never,
+      },
+      'qwen-audio-4-live',
+      { instructions: '你是测试助手' },
+    );
+    const ws = ManualRealtimeSocket.last!;
+    expect(ws.url).toBe(
+      'wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-4-live',
+    );
+    expect(ws.options?.headers?.Authorization).toBe('Bearer sk-test');
+    ws.emit('open');
+    expect(ws.sent[0]).toMatchObject({
+      type: 'session.update',
+      session: {
+        model: 'beta',
+        delegation: { type: 'none' },
+        voice: 'zhixia',
+        modalities: ['text', 'audio'],
+        instructions: '你是测试助手',
+      },
+    });
+    let ready = false;
+    void session.ready.then(() => {
+      ready = true;
+    });
+    await Promise.resolve();
+    expect(ready).toBe(false);
+    ws.emit('message', {
+      data: JSON.stringify({ type: 'session.updated', event_id: 'e1', session: {} }),
+    });
+    await session.ready;
+    session.sendAudio('AAAA');
+    session.sendText('你好');
+    expect(ws.sent[1]).toMatchObject({ type: 'session.input_audio.append', audio: 'AAAA' });
+    expect(ws.sent[2]).toMatchObject({
+      type: 'session.item.create',
+      item: { role: 'user', type: 'message', content: [{ type: 'input_text', text: '你好' }] },
+    });
+    ws.emit('message', {
+      data: JSON.stringify({
+        type: 'session.input_transcript.delta',
+        delta: '用户说',
+        start_ms: 1,
+        end_ms: 2,
+      }),
+    });
+    ws.emit('message', {
+      data: JSON.stringify({
+        type: 'session.output_transcript.delta',
+        delta: '回复',
+        start_ms: 3,
+        end_ms: 4,
+      }),
+    });
+    ws.emit('message', {
+      data: JSON.stringify({
+        type: 'session.output_audio.delta',
+        delta: 'QUJD',
+        start_ms: 5,
+        end_ms: 6,
+      }),
+    });
+    ws.emit('message', {
+      data: JSON.stringify({
+        type: 'session.usage.updated',
+        usage: { seconds: 3, active_seconds: 2, paused_seconds: 1 },
+      }),
+    });
+    ws.emit('message', {
+      data: JSON.stringify({
+        type: 'session.closed',
+        reason: 'close_requested',
+        usage: { seconds: 4, active_seconds: 4, paused_seconds: 0 },
+      }),
+    });
+    const events = [];
+    for await (const event of session.events()) events.push(event);
+    expect(events).toEqual([
+      { type: 'input-transcript', delta: '用户说', startMs: 1, endMs: 2 },
+      { type: 'output-transcript', delta: '回复', startMs: 3, endMs: 4 },
+      { type: 'output-audio', audioBase64: 'QUJD', startMs: 5, endMs: 6 },
+      { type: 'usage', usage: { seconds: 3, activeSeconds: 2, pausedSeconds: 1 } },
+      {
+        type: 'closed',
+        reason: 'close_requested',
+        usage: { seconds: 4, activeSeconds: 4, pausedSeconds: 0 },
+      },
+    ]);
+  });
+
+  it('实时语音：默认 dashscope 域名不支持 /api-ws/v1/live，给出业务空间专属域名提示', async () => {
+    await expect(
+      dashscopeAdapter.openRealtime!(
+        ctx('https://dashscope.aliyuncs.com/compatible-mode/v1'),
+        'qwen-audio-4-live',
+        {},
+      ),
+    ).rejects.toThrow('业务空间专属域名');
+    await expect(
+      dashscopeAdapter.openRealtime!(
+        {
+          ...ctx('https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'),
+          webSocketImpl: ManualRealtimeSocket as never,
+        },
+        'qwen3-tts-flash',
+        {},
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  });
+
+  it('实时语音：error 事件在就绪前 reject ready 并作为 error 事件下发', async () => {
+    const session = await dashscopeAdapter.openRealtime!(
+      {
+        ...ctx('https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'),
+        webSocketImpl: ManualRealtimeSocket as never,
+      },
+      'qwen-audio-4-live',
+      {},
+    );
+    const ws = ManualRealtimeSocket.last!;
+    ws.emit('open');
+    ws.emit('message', {
+      data: JSON.stringify({
+        type: 'error',
+        event_id: 'e',
+        error: {
+          type: 'invalid_request_error',
+          code: 'invalid_session_configuration',
+          message: 'Invalid voice',
+        },
+      }),
+    });
+    await expect(session.ready).rejects.toThrow('Invalid voice');
+    const iterator = session.events()[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    expect(first.value).toMatchObject({
+      type: 'error',
+      code: 'invalid_session_configuration',
+      message: 'Invalid voice',
+      recoverable: true,
+    });
+    ws.emit('message', { data: JSON.stringify({ type: 'session.closed', reason: 'error' }) });
+    await expect(session.close()).resolves.toBeUndefined();
+  });
+
+  it('实时语音：close 发送 session.close 并等待 session.closed 后关闭连接', async () => {
+    const session = await dashscopeAdapter.openRealtime!(
+      {
+        ...ctx('https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'),
+        webSocketImpl: ManualRealtimeSocket as never,
+      },
+      'qwen-audio-4-live',
+      {},
+    );
+    const ws = ManualRealtimeSocket.last!;
+    ws.emit('open');
+    ws.emit('message', {
+      data: JSON.stringify({ type: 'session.updated', event_id: 'e', session: {} }),
+    });
+    await session.ready;
+    const closing = session.close();
+    expect(ws.sent.some((entry) => entry.type === 'session.close')).toBe(true);
+    expect(ws.closeCalls).toBe(0);
+    ws.emit('message', {
+      data: JSON.stringify({ type: 'session.closed', reason: 'close_requested' }),
+    });
+    await expect(closing).resolves.toBeUndefined();
+    expect(ws.closeCalls).toBe(1);
   });
 
   it('DEV-133：generateImage / submitVideo / videoStatus / cancelVideo 不再挂载（图像/视频生成归插件条目）', () => {

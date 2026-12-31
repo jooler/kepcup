@@ -117,7 +117,8 @@ function enrichLegacyVisionInput(rawModel: unknown, migrated: unknown): unknown 
     return migrated;
   }
   const output = row.output as unknown[];
-  if (!output.includes('text') || output.includes('decision')) return migrated;
+  if (!output.includes('text') || output.includes('decision') || output.includes('realtime'))
+    return migrated;
   if ((row.input as unknown[]).includes('image')) return migrated;
   if (!catalogModelSupportsImage(row.id)) return migrated;
   return { ...row, input: [...(row.input as unknown[]), 'image'] };
@@ -144,6 +145,10 @@ function repairInstanceModels(models: unknown[]): { models: unknown[]; changed: 
     if (row.output.includes('decision') && row.output.length > 1) {
       changed = true;
       return { ...row, output: ['decision'] };
+    }
+    if (row.output.includes('realtime') && row.output.length > 1) {
+      changed = true;
+      return { ...row, output: ['realtime'] };
     }
     return model;
   });

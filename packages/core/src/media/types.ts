@@ -17,6 +17,8 @@ export interface VendorCallContext {
   apiKey: string;
   logger: CoreLogger;
   fetchImpl?: typeof fetch;
+  /** 测试注入 WebSocket 构造器（缺省用运行时全局 WebSocket，Node 22+ 内置）。 */
+  webSocketImpl?: RealtimeWebSocketCtor;
   /**
    * D124 插件条目级参数覆盖（`CapabilityModelEntry.params`，60 号 §7）：只走
    * 既有全局槽位路径的调用不携带（行为零变化）。`params` 白名单消费原则：
@@ -125,6 +127,70 @@ export interface TranscriptionResult {
   text: string;
 }
 
+/**
+ * 实时语音（双向流式）统一会话契约（docs/design/16-capability-models.md）：
+ * 应用内部只面对这一套「开场 → 上行 PCM 音频 / 文本 → 下行标准化事件 → 关闭」，
+ * 各家 WebSocket 协议差异（事件名、字段名、base64 / 分片约定）在适配器内消化。
+ */
+
+/** 实时语音会话参数（厂商无关；未填走适配器默认）。 */
+export interface RealtimeSessionParams {
+  /** 前台会话指令（system prompt）。 */
+  instructions?: string;
+  /** 音色 ID（厂商各自音色；未填走适配器默认）。 */
+  voice?: string;
+  /** 输出模态，默认 ['text', 'audio']。 */
+  modalities?: Array<'text' | 'audio'>;
+}
+
+export interface RealtimeUsage {
+  seconds: number;
+  activeSeconds?: number;
+  pausedSeconds?: number;
+}
+
+/** 标准化服务端事件。 */
+export type RealtimeSessionEvent =
+  | { type: 'input-transcript'; delta: string; startMs?: number; endMs?: number }
+  | { type: 'output-transcript'; delta: string; startMs?: number; endMs?: number }
+  | { type: 'output-audio'; audioBase64: string; startMs?: number; endMs?: number }
+  | { type: 'usage'; usage: RealtimeUsage }
+  | { type: 'error'; code?: string; message: string; recoverable: boolean }
+  | { type: 'closed'; reason?: string; usage?: RealtimeUsage }
+  | { type: 'other'; eventType: string; raw: Record<string, unknown> };
+
+/** 实时语音会话对象：连接建立即返回，ready 在服务端确认会话配置后 resolve。 */
+export interface RealtimeSession {
+  /** 会话就绪（session.updated / 等价确认）；失败时 reject AppError。 */
+  readonly ready: Promise<void>;
+  /** 上行音频：16 kHz / 16-bit / 单声道 PCM 的 Base64（标准输入格式）。 */
+  sendAudio(pcmBase64: string): void;
+  /** 发送一条用户文本（作为 user message 注入会话）。 */
+  sendText(text: string): void;
+  /** 服务端事件流（按到达顺序；收到 closed 或连接断开后结束）。 */
+  events(): AsyncIterable<RealtimeSessionEvent>;
+  /** 请求结束会话并等待关闭确认（超时后强制断开连接）。 */
+  close(): Promise<void>;
+}
+
+/** 测试 / Node 共用的最小 WebSocket 结构子集（含自定义鉴权头）。 */
+export interface RealtimeWebSocketLike {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: 'open', listener: () => void): void;
+  addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
+  addEventListener(
+    type: 'close',
+    listener: (event: { code?: number; reason?: string }) => void,
+  ): void;
+  addEventListener(type: 'error', listener: (event: unknown) => void): void;
+}
+
+export type RealtimeWebSocketCtor = new (
+  url: string,
+  options?: { headers?: Record<string, string> },
+) => RealtimeWebSocketLike;
+
 export interface VideoGenerationParams {
   prompt: string;
   /** 首帧参考图（图生视频）。 */
@@ -188,6 +254,15 @@ export interface VendorAdapter {
     model: string,
     params: SpeechParams,
   ): Promise<SpeechResult>;
+  /**
+   * 实时语音（双向流式）：建立会话，返回统一事件流的会话对象。
+   * 实现内部处理各家 WebSocket 协议（端点 / 鉴权 / 事件名 / 音频编码）。
+   */
+  openRealtime?(
+    ctx: VendorCallContext,
+    model: string,
+    params: RealtimeSessionParams,
+  ): Promise<RealtimeSession>;
   /** 语音识别（ASR）。 */
   transcribeSpeech?(
     ctx: VendorCallContext,

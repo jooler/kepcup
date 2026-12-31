@@ -493,7 +493,16 @@ export const pluginCapabilityEntryGroupSchema = z.object({
   entries: z.array(
     z.object({
       entryId: z.string(),
-      capability: z.enum(['image', 'video', 'tts', 'asr', 'embedding', 'rerank', 'multimodal']),
+      capability: z.enum([
+        'image',
+        'video',
+        'tts',
+        'asr',
+        'realtime',
+        'embedding',
+        'rerank',
+        'multimodal',
+      ]),
       model: z.string(),
       displayName: z.string().nullable(),
       /** 数据型条目的绑定引擎 id；执行型条目 `source: 'plugin'`（`engine` 恒 null，61 §2）。 */

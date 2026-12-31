@@ -191,8 +191,8 @@ const ARK_ID = 'io.kepcup/volcengine-ark';
 const EXPECTED = {
   [DASHSCOPE_ID]: {
     name: '阿里云百炼',
-    entries: 13,
-    byCapability: { embedding: 3, rerank: 2, multimodal: 2, tts: 5, asr: 1 },
+    entries: 16,
+    byCapability: { embedding: 3, rerank: 2, multimodal: 2, tts: 6, asr: 2, realtime: 1 },
   },
   [ARK_ID]: {
     name: '火山方舟',
@@ -288,11 +288,12 @@ describe('plugins.listCapabilityEntries 投影 builtin 条目（P4 验收面）'
     });
     expect(dashscope.entries.some((entry) => entry.capability === 'image')).toBe(false);
     expect(dashscope.entries.some((entry) => entry.capability === 'video')).toBe(false);
-    // 方舟无 rerank / tts / asr（描述符能力矩阵为空，条目不含）；生成能力同样不含。
+    // 方舟无 rerank / tts / asr / realtime（描述符能力矩阵为空，条目不含）；生成能力同样不含。
     const ark = byId.get(ARK_ID)!;
     expect(ark.entries.some((entry) => entry.capability === 'rerank')).toBe(false);
     expect(ark.entries.some((entry) => entry.capability === 'tts')).toBe(false);
     expect(ark.entries.some((entry) => entry.capability === 'asr')).toBe(false);
+    expect(ark.entries.some((entry) => entry.capability === 'realtime')).toBe(false);
     expect(ark.entries.some((entry) => entry.capability === 'image')).toBe(false);
     expect(ark.entries.some((entry) => entry.capability === 'video')).toBe(false);
   });

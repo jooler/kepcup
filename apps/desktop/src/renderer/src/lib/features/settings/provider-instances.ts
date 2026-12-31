@@ -141,8 +141,12 @@ function modelIoOf(model: Omit<ModelIoLike, 'id'>): { input: ModelInput[]; outpu
   const uniqueOutput = [...new Set(output)];
   return {
     input: [...new Set(input)],
-    // 历史异常混合输出按决策优先归一（与 model-capabilities.normalizeOutputs 同口径）。
-    output: uniqueOutput.includes('decision') ? ['decision'] : uniqueOutput,
+    // 历史异常混合输出按互斥类型优先归一（决策优先，其次实时语音；与 model-capabilities 同口径）。
+    output: uniqueOutput.includes('decision')
+      ? ['decision']
+      : uniqueOutput.includes('realtime')
+        ? ['realtime']
+        : uniqueOutput,
   };
 }
 

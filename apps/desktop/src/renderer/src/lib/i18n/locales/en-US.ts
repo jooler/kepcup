@@ -475,6 +475,7 @@ export const enUS = {
   'settings.capabilityTitle.multimodal': 'Image recognition model',
   'settings.capabilityTitle.asr': 'Speech recognition model',
   'settings.capabilityTitle.tts': 'Speech generation model',
+  'settings.capabilityTitle.realtime': 'Realtime voice model',
   'settings.capabilityTitle.decision': 'Decision model',
   'settings.capabilityHint.embedding':
     'Used for memory retrieval when Vector source is set to Vendor API. Changing the model rebuilds the vector index.',
@@ -484,6 +485,8 @@ export const enUS = {
     'Recognizes images as a fallback when the conversation model does not accept image input, and for standalone image understanding calls. Both multimodal models and chat models that accept image input (such as deepseek-flash or glm-5.3-flash) can be selected.',
   'settings.capabilityHint.asr': 'Converts voice messages to text.',
   'settings.capabilityHint.tts': 'Text to speech.',
+  'settings.capabilityHint.realtime':
+    'Realtime voice conversation (full-duplex streaming): voice input and voice replies, e.g. Qwen qwen-audio-4-live on DashScope.',
   'settings.capabilityHint.decision':
     'Model used for judgment and decision-making capabilities (more capabilities coming later).',
   'settings.capability.chat': 'Chat',
@@ -494,6 +497,7 @@ export const enUS = {
   'settings.capability.video': 'Video generation',
   'settings.capability.tts': 'Speech synthesis',
   'settings.capability.asr': 'Speech recognition',
+  'settings.capability.realtime': 'Realtime voice',
   'settings.capability.decision': 'Decision',
   'settings.modelPlaceholder': 'Select a model (provider/model ID)',
   'settings.concurrency': 'Per-vendor concurrency limit',
@@ -576,13 +580,15 @@ export const enUS = {
   'settings.modelDialogInputsHint': 'Content types the model accepts (at least one)',
   'settings.modelDialogOutputs': 'Output support',
   'settings.modelDialogOutputsHint':
-    'Content types the model produces; choosing Decision disables other outputs',
+    'Content types the model produces; choosing Decision or Realtime voice disables other outputs',
   'settings.modelDialogInputVideoNote':
     'Video and audio inputs are metadata only for now and not wired into the runtime yet',
   'settings.modelDialogIssue.inputRequired': 'Select at least one input type',
   'settings.modelDialogIssue.outputRequired': 'Select at least one output type',
   'settings.modelDialogIssue.decisionExclusive':
     'Decision is exclusive and cannot be combined with other output types',
+  'settings.modelDialogIssue.realtimeExclusive':
+    'Realtime voice is exclusive and cannot be combined with other output types',
   'settings.modelIo.input.text': 'Text',
   'settings.modelIo.input.image': 'Image',
   'settings.modelIo.input.video': 'Video',
@@ -591,6 +597,7 @@ export const enUS = {
   'settings.modelIo.output.image': 'Image',
   'settings.modelIo.output.video': 'Video',
   'settings.modelIo.output.audio': 'Audio',
+  'settings.modelIo.output.realtime': 'Realtime voice',
   'settings.modelIo.output.vector': 'Vector',
   'settings.modelIo.output.rerank': 'Rerank',
   'settings.modelIo.output.decision': 'Decision',
@@ -1469,6 +1476,7 @@ export const enUS = {
   'botPanel.plugins.entryGroup.video': 'Video generation',
   'botPanel.plugins.entryGroup.tts': 'Speech synthesis',
   'botPanel.plugins.entryGroup.asr': 'Speech recognition',
+  'botPanel.plugins.entryGroup.realtime': 'Realtime voice',
   'botPanel.plugins.entryGroup.multimodal': 'Image understanding',
   'botPanel.plugins.entryGroup.embedding': 'Embedding',
   'botPanel.plugins.entryGroup.rerank': 'Rerank',
@@ -5405,6 +5413,11 @@ export const enUS = {
   'settingsItem.capability.tts.summary': 'Reads text aloud and generates speech',
   'settingsItem.capability.tts.field.provider': 'Provider',
   'settingsItem.capability.tts.field.model': 'Model',
+  'settingsItem.capability.realtime.title': 'Realtime voice model',
+  'settingsItem.capability.realtime.summary':
+    'Used for realtime voice conversation (full-duplex streaming voice input and replies)',
+  'settingsItem.capability.realtime.field.provider': 'Provider',
+  'settingsItem.capability.realtime.field.model': 'Model',
   'settingsItem.capability.decision.title': 'Decision model',
   'settingsItem.capability.decision.summary':
     'Model used for judgment and decision-making capabilities (more capabilities coming later)',

@@ -491,7 +491,7 @@ export const providerModelSchema = z.preprocess(
       contextWindow: z.number().int().positive().max(10_000_000).default(128_000),
       /** 输入支持（text / image / video / audio）；缺省 = 纯文本。 */
       input: z.array(modelInputSchema).min(1).default(['text']),
-      /** 输出支持（text / image / video / audio / vector / rerank / decision）。 */
+      /** 输出支持（text / image / video / audio / realtime / vector / rerank / decision）。 */
       output: z.array(modelOutputSchema).min(1),
       /** 决策协议（仅 output 含 decision 时有意义；缺省 auto）。 */
       decisionApi: decisionApiSchema.optional(),
@@ -792,6 +792,7 @@ export const capabilityModelsSchema = z.object({
   multimodal: capabilityModelSchema.nullable().default(null),
   asr: capabilityModelSchema.nullable().default(null),
   tts: capabilityModelSchema.nullable().default(null),
+  realtime: capabilityModelSchema.nullable().default(null),
   decision: capabilityModelSchema.nullable().default(null),
 });
 export type CapabilityModels = z.infer<typeof capabilityModelsSchema>;
@@ -2693,6 +2694,7 @@ export const setupRequirementSchema = z.discriminatedUnion('kind', [
       'multimodal',
       'asr',
       'tts',
+      'realtime',
       'decision',
       'image',
       'video',

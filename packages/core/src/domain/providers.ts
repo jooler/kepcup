@@ -40,6 +40,7 @@ const CAPABILITY_PROBE_ORDER = [
   'multimodal',
   'asr',
   'tts',
+  'realtime',
   'decision',
 ] as const;
 

@@ -63,6 +63,7 @@ describe('编辑模型弹框：输入 / 输出两区草稿', () => {
       'vector',
       'rerank',
       'audio',
+      'realtime',
       'decision',
     ]);
     expect(modelDialogOutputs({ vendor: 'volcengine' })).toEqual(['text', 'vector', 'decision']);
@@ -111,5 +112,18 @@ describe('编辑模型弹框：输入 / 输出两区草稿', () => {
     expect(modelDialogIssues([], ['text'])).toEqual(['inputRequired']);
     expect(modelDialogIssues(['text'], [])).toEqual(['outputRequired']);
     expect(modelDialogIssues(['text'], ['decision', 'text'])).toEqual(['decisionExclusive']);
+    expect(modelDialogIssues(['text'], ['realtime', 'text'])).toEqual(['realtimeExclusive']);
+  });
+
+  it('实时语音输出互斥：勾选清空其它输出、期间锁定其它输出；历史混合按决策优先/实时语音归一', () => {
+    expect(toggleModelOutput(['text', 'audio'], 'realtime', true)).toEqual(['realtime']);
+    expect(isModelOutputLocked(['realtime'], 'text')).toBe(true);
+    expect(isModelOutputLocked(['realtime'], 'realtime')).toBe(false);
+    expect(toggleModelOutput(['realtime'], 'audio', true)).toEqual(['realtime']);
+    expect(toggleModelOutput(['realtime'], 'realtime', false)).toEqual([]);
+    expect(seedModelDialogIo({ input: ['text', 'audio'], output: ['realtime', 'text'] })).toEqual({
+      input: ['text', 'audio'],
+      output: ['realtime'],
+    });
   });
 });

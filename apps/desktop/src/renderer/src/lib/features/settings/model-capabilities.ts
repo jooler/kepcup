@@ -14,12 +14,19 @@ import {
 /**
  * 模型编辑弹框的输入 / 输出两区草稿逻辑（docs/design/16-capability-models.md）：
  * 唯一事实源是 `input`（文本 / 图片 / 视频 / 音频）与 `output`（文本 / 图片 / 视频 /
- * 音频 / 向量 / 重排 / 决策）两区声明，不再写 `capabilities`；判定与允许集全部复用
- * shared `model-io.ts`，本文件只做弹框草稿态的归一与勾选。
+ * 音频 / 实时语音 / 向量 / 重排 / 决策）两区声明，不再写 `capabilities`；判定与允许集
+ * 全部复用 shared `model-io.ts`，本文件只做弹框草稿态的归一与勾选。
  */
 
 /** 决策模型输出：与其他输出互斥，只能单独声明。 */
 export const DECISION_OUTPUT = 'decision' as const satisfies ModelOutput;
+
+/** 实时语音输出：与其他输出互斥，只能单独声明（不与决策混选）。 */
+export const REALTIME_OUTPUT = 'realtime' as const satisfies ModelOutput;
+
+function exclusiveOutputOf(values: readonly ModelOutput[]): ModelOutput | undefined {
+  return values.find((value) => value === DECISION_OUTPUT || value === REALTIME_OUTPUT);
+}
 
 /** 模型形状的最小面（登记模型 / ProviderInfo 投影 / 旧 capabilities 数据）。 */
 export interface ModelIoLike {
@@ -45,10 +52,11 @@ function toOutputs(values: readonly unknown[] | undefined): ModelOutput[] {
   return MODEL_OUTPUT_VALUES.filter((value) => present.has(value));
 }
 
-/** 历史异常混合输出（如 `['decision', 'text']`）按决策优先归一为 `['decision']`。 */
+/** 历史异常混合输出（如 `['decision', 'text']`）按互斥类型优先归一（决策优先，其次实时语音）。 */
 function normalizeOutputs(values: readonly unknown[] | undefined): ModelOutput[] {
   const output = toOutputs(values);
-  return output.includes(DECISION_OUTPUT) ? [DECISION_OUTPUT] : output;
+  const exclusive = exclusiveOutputOf(output);
+  return exclusive !== undefined ? [exclusive] : output;
 }
 
 /** 归一模型的输入 / 输出两区（旧 capabilities 形状经 shared 幂等迁移；缺省文本/文本）。 */
@@ -96,19 +104,20 @@ export function toggleModelInput(
   return toInputs(current.filter((entry) => entry !== value));
 }
 
-/** 决策输出已勾选时，其他输出都锁定不可勾选（决策本身仍可取消勾选）。 */
+/** 互斥输出（决策 / 实时语音）已勾选时，其他输出都锁定不可勾选（互斥项本身仍可取消勾选）。 */
 export function isModelOutputLocked(current: readonly ModelOutput[], value: ModelOutput): boolean {
-  return value !== DECISION_OUTPUT && current.includes(DECISION_OUTPUT);
+  const exclusive = exclusiveOutputOf(current);
+  return exclusive !== undefined && value !== exclusive;
 }
 
-/** 勾选 / 取消输出类型：勾选「决策」会清空其他全部输出；决策勾选期间其他输出锁定。 */
+/** 勾选 / 取消输出类型：勾选「决策」或「实时语音」会清空其他全部输出；勾选期间其他输出锁定。 */
 export function toggleModelOutput(
   current: readonly ModelOutput[],
   value: ModelOutput,
   checked: boolean,
 ): ModelOutput[] {
-  if (value === DECISION_OUTPUT) {
-    return checked ? [DECISION_OUTPUT] : toOutputs(current.filter((entry) => entry !== value));
+  if (value === DECISION_OUTPUT || value === REALTIME_OUTPUT) {
+    return checked ? [value] : toOutputs(current.filter((entry) => entry !== value));
   }
   if (isModelOutputLocked(current, value)) return toOutputs(current);
   return checked
@@ -117,7 +126,8 @@ export function toggleModelOutput(
 }
 
 /** 保存前校验（与 shared modelIoIssues 同口径，返回 i18n key 后缀）。 */
-export type ModelIoIssue = 'inputRequired' | 'outputRequired' | 'decisionExclusive';
+export type ModelIoIssue =
+  'inputRequired' | 'outputRequired' | 'decisionExclusive' | 'realtimeExclusive';
 
 export function modelDialogIssues(
   input: readonly ModelInput[],
@@ -132,6 +142,13 @@ export function modelDialogIssues(
     output.some((value) => value !== DECISION_OUTPUT)
   ) {
     issues.push('decisionExclusive');
+  }
+  if (
+    output.length > 0 &&
+    output.includes(REALTIME_OUTPUT) &&
+    output.some((value) => value !== REALTIME_OUTPUT)
+  ) {
+    issues.push('realtimeExclusive');
   }
   return issues;
 }

@@ -436,6 +436,75 @@ describe('按能力连通性测试（testCapability）', () => {
     expect(wav.length).toBeGreaterThan(44);
     expect(wav.readUInt32LE(4)).toBe(wav.length - 8);
   });
+
+  it('realtime：openRealtimeSession 走能力槽位并注入 WebSocket；testCapability 开会话后关闭', async () => {
+    class AutoRealtimeSocket {
+      static readonly all: AutoRealtimeSocket[] = [];
+      readonly url: string;
+      readonly listeners = new Map<string, Array<(event?: unknown) => void>>();
+      constructor(url: string) {
+        this.url = url;
+        AutoRealtimeSocket.all.push(this);
+        queueMicrotask(() => this.emit('open'));
+      }
+      send(data: string): void {
+        const payload = JSON.parse(data) as { type?: string };
+        if (payload.type === 'session.update') {
+          this.emit('message', {
+            data: JSON.stringify({ type: 'session.updated', event_id: 'e', session: {} }),
+          });
+        } else if (payload.type === 'session.close') {
+          this.emit('message', {
+            data: JSON.stringify({ type: 'session.closed', reason: 'close_requested' }),
+          });
+        }
+      }
+      close(): void {
+        this.emit('close', { code: 1000, reason: '' });
+      }
+      addEventListener(type: string, listener: (event?: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(listener);
+        this.listeners.set(type, list);
+      }
+      emit(type: string, event?: unknown): void {
+        for (const listener of [...(this.listeners.get(type) ?? [])]) listener(event);
+      }
+    }
+    const settings = makeSettings({
+      modelProviders: [
+        {
+          ...structuredClone(DASHSCOPE_INSTANCE),
+          baseUrl: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        },
+        structuredClone(VOLCENGINE_INSTANCE),
+      ],
+      capabilityModels: { realtime: { provider: 'dashscope', model: 'qwen-audio-4-live' } },
+    });
+    const service = new MediaService({
+      settings: fakeSettingsStore(settings),
+      secrets: fakeSecrets({ 'provider:dashscope': 'k' }),
+      logger: LOGGER,
+      webSocketImpl: AutoRealtimeSocket as never,
+    });
+    const session = await service.openRealtimeSession({ instructions: '测试' });
+    expect(AutoRealtimeSocket.all[0]!.url).toBe(
+      'wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-4-live',
+    );
+    await session.ready;
+    await session.close();
+    await service.testCapability('realtime', {
+      provider: 'dashscope',
+      model: 'qwen-audio-4-live',
+    });
+    expect(AutoRealtimeSocket.all).toHaveLength(2);
+    await expect(
+      mediaService(makeSettings({}), { 'provider:volcengine': 'k' }).testCapability('realtime', {
+        provider: 'volcengine',
+        model: 'x',
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_IMPLEMENTED' });
+  });
 });
 
 describe('ProvidersService.test 厂商缺省路由', () => {

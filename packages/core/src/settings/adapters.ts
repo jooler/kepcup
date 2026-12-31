@@ -657,6 +657,8 @@ function defaultModelIoForCapability(capability: CapabilityModelKey): {
       return { input: ['audio'], output: ['text'] };
     case 'tts':
       return { input: ['text'], output: ['audio'] };
+    case 'realtime':
+      return { input: ['text', 'audio'], output: ['realtime'] };
     case 'decision':
       return { input: ['text'], output: ['decision'] };
   }
@@ -686,17 +688,20 @@ function mergeModelForCapability(
   if (model === undefined) {
     return { id: modelId, contextWindow, ...defaults };
   }
-  if (model.output.includes('decision') && capability !== 'decision') {
+  const exclusive = model.output.find((value) => value === 'decision' || value === 'realtime');
+  if (exclusive !== undefined && exclusive !== capability) {
     throw new AppError(
       'INVALID_INPUT',
-      `模型「${modelId}」已声明为决策模型，不能与「${capability}」能力合并`,
+      `模型「${modelId}」已声明为${exclusive === 'decision' ? '决策模型' : '实时语音模型'}，不能与「${capability}」能力合并`,
     );
   }
   const input = [...new Set<ModelInput>([...model.input, ...defaults.input])];
   const output: ModelOutput[] =
     capability === 'decision'
       ? ['decision']
-      : [...new Set<ModelOutput>([...model.output, ...defaults.output])];
+      : capability === 'realtime'
+        ? ['realtime']
+        : [...new Set<ModelOutput>([...model.output, ...defaults.output])];
   const merged: ProviderModel = {
     id: modelId,
     ...(model.name !== undefined ? { name: model.name } : {}),
