@@ -112,7 +112,7 @@
                 ></span>
               {/if}
             </Tooltip.Trigger>
-            <Tooltip.Content side="right" class="flex max-w-64 flex-col items-stretch gap-0.5">
+            <Tooltip.Content side="right" class="sidebar-no-select flex max-w-64 flex-col items-stretch gap-0.5">
               <span class="truncate text-sm">{pairTitle(item.conversation)}</span>
               <span class="truncate text-xs opacity-80">{previewOf(item.conversation)}</span>
             </Tooltip.Content>

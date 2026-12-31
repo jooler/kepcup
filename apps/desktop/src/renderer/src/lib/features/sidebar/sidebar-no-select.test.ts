@@ -54,6 +54,15 @@ describe('左栏禁止选中：接线', () => {
     for (const cls of overlays) expect(cls).toContain('sidebar-no-select');
   });
 
+  it('Bot 对话分组的悬停提示（BotPairsSection 的 Tooltip.Content）也挂类', () => {
+    const botPairs = read('../bot-pairs/BotPairsSection.svelte');
+    const tooltipTags = [...botPairs.matchAll(/<Tooltip\.Content\b[\s\S]*?>/g)].map((m) => m[0]);
+    expect(tooltipTags.length).toBeGreaterThan(0);
+    for (const tag of tooltipTags) {
+      expect(tag, `Bot 对话分组悬停提示未挂 sidebar-no-select：${tag}`).toContain('sidebar-no-select');
+    }
+  });
+
   it('组件 portal 浮层（DropdownMenu.Content / Tooltip.Content）逐个挂类', () => {
     // 这两类浮层走 portal 渲染到 body，根类的 user-select 继承够不到，只能逐个挂类。
     const tags = [
