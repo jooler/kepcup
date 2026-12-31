@@ -139,6 +139,17 @@ let widgetPreviewHost: WidgetPreviewHost | null = null;
 let widgetWindows: WidgetWindowHost | null = null;
 /** Composer「+ → 截图」：截屏 + 全屏框选 overlay 的宿主。 */
 let screenshotHost: ScreenshotHost | null = null;
+/** 主窗口首屏就绪后的空闲预热定时器（截图 overlay / 抓屏子系统常驻预热）。 */
+let screenshotPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleScreenshotPrewarm(): void {
+  if (screenshotPrewarmTimer !== null) return;
+  screenshotPrewarmTimer = setTimeout(() => {
+    screenshotPrewarmTimer = null;
+    void screenshotHost?.prewarm().catch(() => undefined);
+  }, 1500);
+  screenshotPrewarmTimer.unref?.();
+}
 /** 左栏 Bot 双击摘出的独立对话窗口（按 botId 去重）。 */
 let botChatWindows: BotChatWindowHost | null = null;
 /** D105 / P-B2: computer-use orchestration host (CuaDriver daemon / sidecar lifecycle). */
@@ -244,6 +255,10 @@ function beginQuit(): void {
   renderBridge = null;
   widgetPreviewHost?.dispose();
   // 截图框选 overlay：退出即关闭（在途 capture 以取消收口）。
+  if (screenshotPrewarmTimer !== null) {
+    clearTimeout(screenshotPrewarmTimer);
+    screenshotPrewarmTimer = null;
+  }
   screenshotHost?.dispose();
   // 组件窗口（widget-window.md §4.2）：退出即全部关闭（Runtime 卸载即停，无后台遗留）。
   widgetWindows?.closeAll();
@@ -335,6 +350,10 @@ function ensureWindow(): BrowserWindow {
           quitOnClose: true,
         }
       : {}),
+  });
+  // 主窗口首屏显示完成且空闲后预热截图服务（不拖慢启动；失败静默降级为按需创建）。
+  window.once('ready-to-show', () => {
+    scheduleScreenshotPrewarm();
   });
   window.on('focus', () => {
     windowFocused = true;

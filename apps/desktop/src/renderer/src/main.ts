@@ -4,9 +4,11 @@ import App from './App.svelte';
 import WidgetWindowApp from '$lib/features/widgets/WidgetWindowApp.svelte';
 import BotChatWindowApp from '$lib/features/chats/BotChatWindowApp.svelte';
 import ScreenshotOverlayApp from '$lib/features/screenshot/ScreenshotOverlayApp.svelte';
+import ScreenshotPinApp from '$lib/features/screenshot/ScreenshotPinApp.svelte';
 import { isWidgetWindowLocation } from '$lib/features/widgets/widget-window-mode';
 import { isBotChatWindowLocation } from '$lib/features/chats/bot-chat-window-mode';
 import { isScreenshotOverlayLocation } from '$lib/features/screenshot/screenshot-overlay-mode';
+import { isScreenshotPinLocation } from '$lib/features/screenshot/screenshot-pin-mode';
 import { core } from '$lib/rpc/client.svelte';
 import { setupWindowControlsOverlay } from '$lib/features/shell/window-controls-overlay';
 import { CHAT_DISPLAY_TOGGLE_KEYS } from '$lib/features/chats/chat-display';
@@ -19,6 +21,7 @@ import { chatDisplay } from '$lib/features/chats/chat-display.svelte';
 if (
   !isBotChatWindowLocation() &&
   !isScreenshotOverlayLocation() &&
+  !isScreenshotPinLocation() &&
   /Mac/i.test(navigator.platform)
 ) {
   document.documentElement.classList.add('platform-mac');
@@ -35,7 +38,7 @@ if (window.kepcup.windowMaterial === 'acrylic') {
 // Windows / Linux 原生 caption 三键（titleBarOverlay，window-controls-overlay.ts）：
 // 同样在 mount 前发布几何（--wco-inset-end / html.wco），首帧顶栏就让位。
 // 截图框选 overlay 是无边框全屏窗口，不参与让位。
-if (!isScreenshotOverlayLocation()) setupWindowControlsOverlay();
+if (!isScreenshotOverlayLocation() && !isScreenshotPinLocation()) setupWindowControlsOverlay();
 
 // e2e seam (dead-code-eliminated from packaged builds, like the dev status bar): lets a spec
 // drive core RPC from the page, e.g. to register a fake MCP server without clicking through settings.
@@ -63,14 +66,17 @@ if (__KEPCUP_TEST_HOOKS__) {
 // Bot 对话独立窗口（`?kcWindow=bot&botId=…`）同理分流到 BotChatWindowApp：只挂
 // 该 Bot 的对话组件，无左栏 / 右栏 / 全局浮层。
 // 截图框选 overlay（`?kcWindow=screenshot`）同样分流：不挂主壳 / store，只渲染
-// 全屏选区层（ScreenshotOverlayApp）。
+// 全屏选区层（ScreenshotOverlayApp）；钉图窗口（`?kcWindow=screenshot-pin`）只渲染
+// 置顶图像（ScreenshotPinApp）。
 const rootComponent = isScreenshotOverlayLocation()
   ? ScreenshotOverlayApp
-  : isWidgetWindowLocation()
-    ? WidgetWindowApp
-    : isBotChatWindowLocation()
-      ? BotChatWindowApp
-      : App;
+  : isScreenshotPinLocation()
+    ? ScreenshotPinApp
+    : isWidgetWindowLocation()
+      ? WidgetWindowApp
+      : isBotChatWindowLocation()
+        ? BotChatWindowApp
+        : App;
 const app = mount(rootComponent, {
   target: document.getElementById('app')!,
 });

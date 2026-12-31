@@ -8,8 +8,13 @@ import type {
 import { hasE2eArgv } from '../e2e-argv';
 import type {
   ScreenshotCaptureResult,
-  ScreenshotOverlayConfig,
   ScreenshotOverlayDone,
+  ScreenshotOverlaySessionConfig,
+  ScreenshotPinConfig,
+  ScreenshotPinResult,
+  ScreenshotPngPayload,
+  ScreenshotSaveResult,
+  ScreenshotWindowCandidate,
 } from '../main/screenshot-capture';
 
 // The renderer asks for the core MessagePort through this bridge; the port
@@ -636,12 +641,52 @@ const api = {
    */
   captureScreenshot: (): Promise<ScreenshotCaptureResult> =>
     ipcRenderer.invoke('screenshot:capture'),
-  /** 截图框选 overlay 窗口：取本窗口的屏幕截图配置（非 overlay 窗口返回 null）。 */
-  screenshotOverlayInit: (): Promise<ScreenshotOverlayConfig | null> =>
+  /** 截图框选 overlay 窗口：取本窗口的当前会话配置（预热复用窗口 / 按需创建都靠它补齐）。 */
+  screenshotOverlayInit: (): Promise<ScreenshotOverlaySessionConfig | null> =>
     ipcRenderer.invoke('screenshot-overlay:init'),
+  /** 截图框选 overlay 窗口：主进程推送新会话（屏幕截图 + 显示器信息）。 */
+  onScreenshotOverlayBegin: (
+    callback: (config: ScreenshotOverlaySessionConfig) => void,
+  ): (() => void) => {
+    const listener = (_event: unknown, config: ScreenshotOverlaySessionConfig) => callback(config);
+    ipcRenderer.on('screenshot-overlay:begin', listener);
+    return () => {
+      ipcRenderer.removeListener('screenshot-overlay:begin', listener);
+    };
+  },
+  /** 截图框选 overlay 窗口：主进程通知会话结束（复位并释放旧图）。 */
+  onScreenshotOverlayEnd: (callback: () => void): (() => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('screenshot-overlay:end', listener);
+    return () => {
+      ipcRenderer.removeListener('screenshot-overlay:end', listener);
+    };
+  },
+  /** 截图框选 overlay 窗口：截图已渲染首帧，通知主进程显示窗口。 */
+  screenshotOverlayReady: (): void => {
+    ipcRenderer.send('screenshot-overlay:ready');
+  },
+  /** 截图框选 overlay 窗口：取可悬停吸附的应用窗口列表（全局 DIP 坐标）。 */
+  screenshotOverlayWindows: (): Promise<ScreenshotWindowCandidate[]> =>
+    ipcRenderer.invoke('screenshot-overlay:windows'),
+  /** 截图框选 overlay 窗口：保存合成后的选区 PNG（主进程弹原生保存对话框）。 */
+  screenshotOverlaySave: (payload: ScreenshotPngPayload): Promise<ScreenshotSaveResult> =>
+    ipcRenderer.invoke('screenshot-overlay:save', payload),
+  /** 截图框选 overlay 窗口：把选区画面钉在桌面最上层。 */
+  screenshotOverlayPin: (payload: ScreenshotPngPayload): Promise<ScreenshotPinResult> =>
+    ipcRenderer.invoke('screenshot-overlay:pin', payload),
   /** 截图框选 overlay 窗口：提交选区裁剪结果或取消。 */
   screenshotOverlayDone: (result: ScreenshotOverlayDone): void => {
     ipcRenderer.send('screenshot-overlay:done', result);
+  },
+  /** 钉图窗口：取要显示的图像配置（非钉图窗口返回 null）。 */
+  screenshotPinInit: (): Promise<ScreenshotPinConfig | null> =>
+    ipcRenderer.invoke('screenshot-pin:init'),
+  /** 钉图窗口：关闭自己。 */
+  screenshotPinClose: (): Promise<void> => ipcRenderer.invoke('screenshot-pin:close'),
+  /** 钉图窗口：首帧图像已就绪，通知主进程显示窗口（避免先露背景）。 */
+  screenshotPinReady: (): void => {
+    ipcRenderer.send('screenshot-pin:ready');
   },
   /**
    * 传感器系统权限（docs/design/31-sensors.md，D76；由 26 号的 mic* 泛化）：

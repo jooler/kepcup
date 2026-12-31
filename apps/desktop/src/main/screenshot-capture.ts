@@ -12,9 +12,28 @@
 export const SCREENSHOT_CHANNEL_CAPTURE = 'screenshot:capture';
 export const SCREENSHOT_CHANNEL_OVERLAY_INIT = 'screenshot-overlay:init';
 export const SCREENSHOT_CHANNEL_OVERLAY_DONE = 'screenshot-overlay:done';
+/** 主进程 → 预热复用 overlay：新会话开始（携带屏幕截图与显示器信息）。 */
+export const SCREENSHOT_CHANNEL_OVERLAY_BEGIN = 'screenshot-overlay:begin';
+/** overlay → 主进程：截图已渲染首帧，可以显示窗口（避免 show 出旧画面/空白）。 */
+export const SCREENSHOT_CHANNEL_OVERLAY_READY = 'screenshot-overlay:ready';
+/** 主进程 → 预热复用 overlay：会话结束，隐藏并复位（不销毁窗口）。 */
+export const SCREENSHOT_CHANNEL_OVERLAY_END = 'screenshot-overlay:end';
+/** overlay → 主进程：取可悬停吸附的应用窗口列表（全局 DIP 坐标）。 */
+export const SCREENSHOT_CHANNEL_OVERLAY_WINDOWS = 'screenshot-overlay:windows';
+/** overlay → 主进程：保存选区 PNG（原生保存对话框）。 */
+export const SCREENSHOT_CHANNEL_OVERLAY_SAVE = 'screenshot-overlay:save';
+/** overlay → 主进程：把选区画面钉在桌面最上层。 */
+export const SCREENSHOT_CHANNEL_OVERLAY_PIN = 'screenshot-overlay:pin';
+/** 钉图窗口 → 主进程：取本窗口要显示的图像配置。 */
+export const SCREENSHOT_CHANNEL_PIN_INIT = 'screenshot-pin:init';
+/** 钉图窗口 → 主进程：关闭自己（Esc / 关闭按钮）。 */
+export const SCREENSHOT_CHANNEL_PIN_CLOSE = 'screenshot-pin:close';
+/** 钉图窗口 → 主进程：首帧图像已就绪，可以显示窗口（避免先露背景再出图）。 */
+export const SCREENSHOT_CHANNEL_PIN_READY = 'screenshot-pin:ready';
 
 export const SCREENSHOT_OVERLAY_QUERY_KEY = 'kcWindow';
 export const SCREENSHOT_OVERLAY_QUERY_VALUE = 'screenshot';
+export const SCREENSHOT_PIN_QUERY_VALUE = 'screenshot-pin';
 
 /** 裁剪结果尺寸上限（防止伪造超大画布 / 数字）。 */
 export const MAX_SCREENSHOT_DIMENSION = 100_000;
@@ -23,6 +42,10 @@ export const MAX_SCREENSHOT_DATA_URL_LENGTH = 64 * 1024 * 1024;
 export const SCREENSHOT_PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 /** 单次截图会话（抓屏 → 框选）最长等待时长；超时按 overlay-failed 收口，释放 busy。 */
 export const SCREENSHOT_SESSION_TIMEOUT_MS = 60_000;
+/** 同时存在的钉图窗口上限（每张图常驻内存，防止无限增长）。 */
+export const SCREENSHOT_MAX_PINS = 16;
+/** 钉图窗渲染层超过该时间仍未回 ready 时的显示兜底（避免窗口永不出现）。 */
+export const SCREENSHOT_PIN_SHOW_FALLBACK_MS = 1500;
 
 export type ScreenshotErrorCode =
   'permission-denied' | 'capture-failed' | 'unsupported' | 'busy' | 'overlay-failed';
@@ -49,6 +72,43 @@ export interface ScreenshotOverlayConfig {
   dataUrl: string;
   imageWidth: number;
   imageHeight: number;
+}
+
+/** 预热 overlay 收到的新会话配置：屏幕截图 + 所在显示器信息（窗口坐标换算用）。 */
+export interface ScreenshotOverlaySessionConfig extends ScreenshotOverlayConfig {
+  displayId: number;
+  /** 显示器在全局 DIP 坐标系里的矩形（与 Electron screen / CGWindowList 同空间）。 */
+  displayBounds: ScreenshotRect;
+  displayScaleFactor: number;
+}
+
+/** 悬停吸附的候选窗口（全局 DIP 坐标，按 z 序由前到后）。 */
+export interface ScreenshotWindowCandidate {
+  ownerName: string;
+  title: string;
+  bounds: ScreenshotRect;
+}
+
+/** 选区合成后的 PNG 载荷（保存 / 钉图用；主进程重验）。 */
+export interface ScreenshotPngPayload {
+  pngDataUrl: string;
+  width: number;
+  height: number;
+}
+
+export type ScreenshotSaveResult =
+  | { ok: true; path: string }
+  | { ok: false; canceled: true }
+  | { ok: false; canceled: false; error: string };
+
+export type ScreenshotPinResult = { ok: true } | { ok: false; error: string };
+
+export interface ScreenshotPinConfig {
+  dataUrl: string;
+  width: number;
+  height: number;
+  /** 截图所在显示器缩放比：DIP 显示尺寸 = 物理像素 / scaleFactor。 */
+  scaleFactor: number;
 }
 
 export interface ScreenshotOverlaySelection {
@@ -135,17 +195,23 @@ export function buildScreenshotOverlayTarget(input: {
   isPackaged: boolean;
   devRendererUrl?: string;
   rendererIndexPath: string;
+  /** 渲染窗口类型：框选 overlay（默认）或钉图窗口。 */
+  windowKind?: 'screenshot' | 'screenshot-pin';
 }): ScreenshotOverlayTarget {
+  const queryValue =
+    input.windowKind === 'screenshot-pin'
+      ? SCREENSHOT_PIN_QUERY_VALUE
+      : SCREENSHOT_OVERLAY_QUERY_VALUE;
   if (!input.isPackaged && input.devRendererUrl) {
     const url = new URL(input.devRendererUrl);
     if (!url.pathname.endsWith('/')) url.pathname = `${url.pathname}/`;
-    url.searchParams.set(SCREENSHOT_OVERLAY_QUERY_KEY, SCREENSHOT_OVERLAY_QUERY_VALUE);
+    url.searchParams.set(SCREENSHOT_OVERLAY_QUERY_KEY, queryValue);
     return { kind: 'url', url: url.toString() };
   }
   return {
     kind: 'file',
     path: input.rendererIndexPath,
-    query: { [SCREENSHOT_OVERLAY_QUERY_KEY]: SCREENSHOT_OVERLAY_QUERY_VALUE },
+    query: { [SCREENSHOT_OVERLAY_QUERY_KEY]: queryValue },
   };
 }
 
@@ -206,6 +272,94 @@ function parsePngHeaderFromBase64(base64: string): { width: number; height: numb
   return { width, height };
 }
 
+/** 校验 PNG data URL：前缀、长度上限、base64 字符集、PNG 签名与 IHDR 尺寸。 */
+export function parsePngDataUrlDimensions(
+  pngDataUrl: unknown,
+): { width: number; height: number } | null {
+  if (typeof pngDataUrl !== 'string') return null;
+  if (!pngDataUrl.startsWith(SCREENSHOT_PNG_DATA_URL_PREFIX)) return null;
+  if (pngDataUrl.length <= SCREENSHOT_PNG_DATA_URL_PREFIX.length) return null;
+  if (pngDataUrl.length > MAX_SCREENSHOT_DATA_URL_LENGTH) return null;
+  const header = parsePngHeaderFromBase64(pngDataUrl.slice(SCREENSHOT_PNG_DATA_URL_PREFIX.length));
+  if (header === null) return null;
+  if (
+    !isPositiveInt(header.width, MAX_SCREENSHOT_DIMENSION) ||
+    !isPositiveInt(header.height, MAX_SCREENSHOT_DIMENSION)
+  ) {
+    return null;
+  }
+  return header;
+}
+
+/**
+ * 校验选区合成结果载荷（保存 / 钉图）：合法 PNG data URL 且声明尺寸与 PNG 文件头一致。
+ */
+export function parseScreenshotPngPayload(raw: unknown): ScreenshotPngPayload | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const candidate = raw as Record<string, unknown>;
+  const dimensions = parsePngDataUrlDimensions(candidate.pngDataUrl);
+  if (dimensions === null) return null;
+  const width = candidate.width;
+  const height = candidate.height;
+  if (!isPositiveInt(width, MAX_SCREENSHOT_DIMENSION)) return null;
+  if (!isPositiveInt(height, MAX_SCREENSHOT_DIMENSION)) return null;
+  if (dimensions.width !== width || dimensions.height !== height) return null;
+  return { pngDataUrl: candidate.pngDataUrl as string, width, height };
+}
+
+/** PNG data URL → 二进制字节（已通过 parsePngDataUrlDimensions 校验后调用）。 */
+export function pngDataUrlToBytes(pngDataUrl: string): Buffer {
+  return Buffer.from(pngDataUrl.slice(SCREENSHOT_PNG_DATA_URL_PREFIX.length), 'base64');
+}
+
+/** 默认保存文件名：`screenshot-YYYYMMDD-HHmmss.png`（本地时间）。 */
+export function screenshotDefaultFileName(now: Date = new Date()): string {
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  const date = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `screenshot-${date}-${time}.png`;
+}
+
+export interface ScreenshotPinWindowSizeInput {
+  widthPx: number;
+  heightPx: number;
+  scaleFactor: number;
+  workArea: ScreenshotRect;
+  cursor: { x: number; y: number };
+  offsetIndex: number;
+}
+
+/**
+ * 钉图窗口的 DIP 尺寸与位置：按截图缩放比换算 DIP，超过工作区 70% 等比缩小；
+ * 居中放在光标附近并夹在工作区内，多张钉图按 offsetIndex 阶梯错开。
+ */
+export function computePinWindowBounds(input: ScreenshotPinWindowSizeInput): ScreenshotRect {
+  const factor =
+    Number.isFinite(input.scaleFactor) && input.scaleFactor > 0 ? input.scaleFactor : 1;
+  const work = input.workArea;
+  const maxWidth = Math.max(1, Math.floor(work.width * 0.7));
+  const maxHeight = Math.max(1, Math.floor(work.height * 0.7));
+  let width = Math.max(1, Math.round(input.widthPx / factor));
+  let height = Math.max(1, Math.round(input.heightPx / factor));
+  const shrink = Math.min(1, maxWidth / width, maxHeight / height);
+  if (shrink < 1) {
+    width = Math.max(1, Math.round(width * shrink));
+    height = Math.max(1, Math.round(height * shrink));
+  }
+  const step = 24;
+  const offset = Math.max(0, Math.floor(input.offsetIndex)) * step;
+  const rawX = Math.round(input.cursor.x - width / 2) + offset - 12;
+  const rawY = Math.round(input.cursor.y - height / 2) + offset - 12;
+  const clamp = (value: number, min: number, max: number): number =>
+    Math.min(Math.max(value, min), Math.max(min, max));
+  return {
+    x: clamp(rawX, work.x, work.x + work.width - width),
+    y: clamp(rawY, work.y, work.y + work.height - height),
+    width,
+    height,
+  };
+}
+
 /**
  * 校验 overlay 回传的框选结果（主进程不信渲染层送来的数据）：
  * - `{ kind: 'cancel' }`；
@@ -224,12 +378,7 @@ export function parseScreenshotOverlayDone(
 
   const pngDataUrl = candidate.pngDataUrl;
   if (typeof pngDataUrl !== 'string') return null;
-  if (!pngDataUrl.startsWith(SCREENSHOT_PNG_DATA_URL_PREFIX)) return null;
-  if (pngDataUrl.length <= SCREENSHOT_PNG_DATA_URL_PREFIX.length) return null;
-  if (pngDataUrl.length > MAX_SCREENSHOT_DATA_URL_LENGTH) return null;
-  const pngHeader = parsePngHeaderFromBase64(
-    pngDataUrl.slice(SCREENSHOT_PNG_DATA_URL_PREFIX.length),
-  );
+  const pngHeader = parsePngDataUrlDimensions(pngDataUrl);
   if (pngHeader === null) return null;
 
   const width = candidate.width;
