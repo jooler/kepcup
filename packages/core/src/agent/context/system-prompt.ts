@@ -5,6 +5,7 @@ import {
   capabilityOfTool,
   HOST_CAPABILITIES,
   PERSONA_TOKEN_BUDGET,
+  SIDEBAR_SECTION_NAME_MAX_CHARS,
   TASK_SOURCE_MESSAGES_MAX,
   botKindLabel,
   isBotKindPresetId,
@@ -80,6 +81,12 @@ export interface SystemPromptInput {
   bot: Bot;
   /** 分组负责人（分组大管家）所在左栏分组名：给出时注入 `<group_leader_rules>`。 */
   groupLeaderGroupName?: string | undefined;
+  /**
+   * 分组负责人所在分组的其他成员摘要（orchestrator 按左栏分组查询后传入）：给出时
+   * 注入 `<group_members>`（空数组 = 明确知道本组暂时没有其他成员，仍注入提醒规则）。
+   * 缺省 = 不注入该段（直接调用方 / 旧夹具保持现状）。
+   */
+  groupLeaderMembers?: readonly GroupLeaderMemberSummary[] | undefined;
   conversation: Conversation;
   /** Local timezone name for <conversation_info>. */
   timeZone: string;
@@ -376,27 +383,274 @@ export function projectMemberRules(leadName: string): string {
 }
 
 /**
+ * 分组负责人看到的组员摘要（orchestrator 按左栏分组查询后传入；不含负责人自己与管家）。
+ * 只放 Profile 的公开名片字段，不含凭据类内容。
+ */
+export interface GroupLeaderMemberSummary {
+  id: string;
+  name: string;
+  bio: string;
+  expertise: string;
+  responsibilities: string;
+  /** 仍在初始化访谈中（暂不能管理，摘要里标注）。 */
+  interviewing?: boolean | undefined;
+}
+
+/** `<group_leader_rules>` / `<group_members>` 的文案门控选项。 */
+export interface GroupLeaderPromptOptions {
+  /** 对话轮（只读）还是任务轮。 */
+  isTurn?: boolean | undefined;
+  /** 后台事务（D153：后台轮 / 后台任务没有用户可见的输出）。 */
+  background?: boolean | undefined;
+  /** 会话类型：`bot_direct`（交换会话没有用户在场）时提醒规则改为「告知对方转达」。 */
+  conversationType?: Conversation['type'] | undefined;
+  /**
+   * 本轮最终工具面（orchestrator 传入 `availableToolNames`）；缺省 = 按 loop / 后台
+   * 推算典型工具面。文案只点名本轮实际有的工具（上一批 `<teamwork_rules>` 的同一原则）。
+   */
+  availableToolNames?: readonly string[] | undefined;
+}
+
+export const GROUP_LEADER_MANAGEMENT_TOOLS = [
+  'create_group_member',
+  'delete_group_member',
+  'set_member_workdir',
+  'set_member_plugins',
+  'enable_member_plugin',
+] as const;
+
+/** 组员摘要上限：最多列出的成员数、名称 / 其余字段字符数、成员列表正文总字符预算。 */
+export const GROUP_LEADER_MEMBERS_MAX = 30;
+export const GROUP_LEADER_MEMBER_NAME_MAX_CHARS = 80;
+export const GROUP_LEADER_MEMBER_FIELD_MAX_CHARS = 120;
+export const GROUP_LEADER_MEMBERS_BODY_MAX_CHARS = 4000;
+
+function defaultGroupLeaderToolNames(isTurn: boolean, background: boolean): readonly string[] {
+  if (isTurn) {
+    return background
+      ? ['list_bots', 'propose_profile_change', 'send_message', 'ask_user']
+      : [
+          'list_bots',
+          'propose_profile_change',
+          'start_task',
+          'settings_read',
+          'settings_change',
+          'ask_user',
+        ];
+  }
+  if (background) return ['list_bots', 'propose_profile_change', 'ask_user'];
+  return [
+    ...GROUP_LEADER_MANAGEMENT_TOOLS,
+    'list_bots',
+    'propose_profile_change',
+    'settings_read',
+    'settings_change',
+  ];
+}
+
+function groupLeaderTools(options: GroupLeaderPromptOptions): ReadonlySet<string> {
+  return new Set(
+    options.availableToolNames ??
+      defaultGroupLeaderToolNames(options.isTurn === true, options.background === true),
+  );
+}
+
+/**
  * 分组负责人（分组大管家）规则：按负责人所在左栏分组名渲染（「分组」= 左栏对话分组，
  * 不是 `bot.kind` 领域分类）。不是管家规则，可以同时是项目组负责人 / 成员；跨成员
  * 写操作都走确认卡，负责人身份变更不在它的能力范围内（只能用户在右栏开关操作）。
+ * 权限与可用工具按本轮实际工具面门控：对话轮没有管理工具就不点名它们，后台任务面同理。
  */
-export function groupLeaderRules(sectionName: string | null): string {
-  const label = sectionName?.trim() || '未分组';
-  return [
+export function groupLeaderRules(
+  sectionName: string | null,
+  options: GroupLeaderPromptOptions = {},
+): string {
+  const label = groupLeaderGroupLabel(sectionName);
+  const tools = groupLeaderTools(options);
+  const isTurn = options.isTurn === true;
+  const background = options.background === true;
+  const lines: string[] = [
     `你是「${label}」分组的负责人（分组大管家）：负责维护本分组，管理同一分组（左栏分组）里的成员。`,
-    '- 成员用 list_bots 按分组查找（同分组的 active 员工，不含管家与自己）。',
-    '- 你可以管理本组成员：',
-    '  · 修改成员 Profile：用 propose_profile_change 带 bot_id（字段白名单不变，需用户确认）；',
-    '  · 指定成员的工作目录：set_member_workdir（先确认再执行）；',
-    '  · 为成员启用 / 调整插件：set_member_plugins / enable_member_plugin（仅已安装插件）；',
-    '  · 新建本组员工：create_group_member（自动归入本分组）；',
-    '  · 删除本组成员：delete_group_member（不能删自己、管家与项目组负责人）。',
-    '- 设置类需求（模型、网络、连接、成员级选项等）用 settings_read / settings_change 并带 botId 指向成员；需要用户确认的仍会出卡，放宽权限 / 安全边界与密钥项永远由用户亲手设置。',
-    '- 你**不能**指定或更换分组负责人（包括自己或把负责人身份让给别人）；负责人只能由用户在右栏「配置 → 详情 → 安全与授权」的开关设置。',
+  ];
+  if (tools.has('list_bots')) {
+    lines.push(
+      '- 成员名册与 bot_id 可用 list_bots 查看（按分组找同分组的 active 员工，不含管家与自己）。',
+    );
+  }
+  const capabilities: string[] = [];
+  if (tools.has('propose_profile_change')) {
+    capabilities.push(
+      '  · 修改成员 Profile：propose_profile_change 带 bot_id（字段与修改自己的 Profile 相同；会出确认卡由用户批准）',
+    );
+  }
+  if (tools.has('settings_read') || tools.has('settings_change')) {
+    const names = [
+      tools.has('settings_read') ? 'settings_read' : '',
+      tools.has('settings_change') ? 'settings_change' : '',
+    ]
+      .filter(Boolean)
+      .join(' / ');
+    capabilities.push(
+      `  · 成员级设置（模型、网络、连接、成员级选项等）：${names} 带 botId 指向成员（至少需用户确认；放宽权限 / 安全边界与密钥项永远由用户亲手设置）`,
+    );
+  }
+  if (tools.has('set_member_workdir')) {
+    capabilities.push(
+      '  · 指定成员的工作目录：set_member_workdir（先确认再执行；成员有进行中任务时会失败）',
+    );
+  }
+  if (tools.has('set_member_plugins') || tools.has('enable_member_plugin')) {
+    const names = [
+      tools.has('set_member_plugins') ? 'set_member_plugins' : '',
+      tools.has('enable_member_plugin') ? 'enable_member_plugin' : '',
+    ]
+      .filter(Boolean)
+      .join(' / ');
+    capabilities.push(`  · 为成员启用 / 调整插件：${names}（仅已安装插件）`);
+  }
+  if (tools.has('create_group_member')) {
+    capabilities.push('  · 新建本组员工：create_group_member（自动归入本分组）');
+  }
+  if (tools.has('delete_group_member')) {
+    capabilities.push('  · 删除本组成员：delete_group_member（不能删自己、管家与项目组负责人）');
+  }
+  if (capabilities.length > 0) {
+    lines.push('- 你可以管理本组成员：', ...capabilities);
+  }
+  const hasManagement = GROUP_LEADER_MANAGEMENT_TOOLS.some((name) => tools.has(name));
+  if (!hasManagement) {
+    if (background) {
+      lines.push(
+        isTurn
+          ? '- 本轮是后台事务，没有成员管理工具：确需调整成员时写进给用户的消息 / 结论，由前台轮次处理。'
+          : '- 本轮是后台任务，成员管理工具（建 / 删成员、指定工作目录、调整插件）不可用：把需要做的调整写进任务结果，由前台轮次发起。',
+      );
+    } else if (isTurn) {
+      lines.push(
+        tools.has('start_task')
+          ? '- 本轮是对话轮（只读），建 / 删成员、指定工作目录、调整插件这些管理操作在任务轮才有对应工具：需要时用 start_task 派一个任务，在任务里调用（同样出确认卡）。'
+          : '- 本轮是对话轮（只读），建 / 删成员、指定工作目录、调整插件这些管理操作在任务轮才有对应工具：本轮没有 start_task，需要时在回复里说明要派任务处理。',
+      );
+    }
+  }
+  lines.push(
+    '- 你**不能**指定或更换分组负责人（包括自己或把负责人身份让给别人）；负责人只能由用户在右栏「配置」里的「设为分组负责人」开关设置。',
     '- 你不能修改成员的分组归属，不能跨组管理；不能创建或删除管家，不能删除项目负责人。',
     '- 所有跨成员写操作都会弹出确认卡由用户确认，批准后才会执行；用户拒绝时不要重复提交同一个操作，先询问用户的意见。',
-    '- 这些管理工具只在任务 loop 里可用（对话轮只读）：需要改动时在对话轮用 start_task 派一个任务，在任务里调用。',
-  ].join('\n');
+  );
+  return lines.join('\n');
+}
+
+/**
+ * 进提示词的单行字段清洗：去掉 `<` `>`（不能借开 / 闭标签伪造段边界，与 D91 `oneLine` 同一口径）、
+ * 压掉控制字符 / 换行并折叠空白，按码点截断（末尾补 `…`）。
+ */
+function compactPromptField(value: string | undefined, max: number): string {
+  const cleaned = (value ?? '')
+    .replace(/[<>]/g, '')
+    // eslint-disable-next-line no-control-regex -- 清洗组成员名片里的控制字符
+    .replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length <= max) return cleaned;
+  const sliced = Array.from(cleaned)
+    .slice(0, max - 1)
+    .join('');
+  return `${sliced}…`;
+}
+
+/** 分组名（左栏分组名是用户输入）同样过单行清洗，空则回落「未分组」。 */
+function groupLeaderGroupLabel(sectionName: string | null): string {
+  return compactPromptField(sectionName ?? '', SIDEBAR_SECTION_NAME_MAX_CHARS) || '未分组';
+}
+
+function groupLeaderMemberLine(member: GroupLeaderMemberSummary): string {
+  const name = compactPromptField(member.name, GROUP_LEADER_MEMBER_NAME_MAX_CHARS) || member.id;
+  const idMeta =
+    member.interviewing === true ? `${member.id}，初始化访谈中，暂不能管理` : member.id;
+  const parts: string[] = [];
+  const bio = compactPromptField(member.bio, GROUP_LEADER_MEMBER_FIELD_MAX_CHARS);
+  if (bio.length > 0) parts.push(bio);
+  const expertise = compactPromptField(member.expertise, GROUP_LEADER_MEMBER_FIELD_MAX_CHARS);
+  if (expertise.length > 0) parts.push(`擅长：${expertise}`);
+  const responsibilities = compactPromptField(
+    member.responsibilities,
+    GROUP_LEADER_MEMBER_FIELD_MAX_CHARS,
+  );
+  if (responsibilities.length > 0) parts.push(`职责：${responsibilities}`);
+  return `- ${name}（${idMeta}）：${parts.length > 0 ? parts.join('；') : '（档案未填写）'}`;
+}
+
+/**
+ * 组员摘要段（`<group_members>`）：列出负责人所在分组的其他成员（名称、bot_id、简介、
+ * 擅长、职责），附克制的主动提醒规则。成员很多 / 摘要很长时按数量与总长度上限截断，
+ * 并注明共 N 名成员与未列出的数量。
+ */
+export function groupLeaderMembersSection(
+  sectionName: string | null,
+  members: readonly GroupLeaderMemberSummary[],
+  options: GroupLeaderPromptOptions = {},
+): string {
+  const label = groupLeaderGroupLabel(sectionName);
+  const tools = groupLeaderTools(options);
+  const hasListBots = tools.has('list_bots');
+  const listHint = hasListBots ? '；最新名册与 bot_id 可用 list_bots 查看' : '';
+  const lines: string[] = [];
+  if (members.length === 0) {
+    lines.push(`本分组「${label}」目前没有其他成员（不含你${listHint}）。`);
+  } else {
+    lines.push(`本分组「${label}」共 ${members.length} 名成员（不含你${listHint}）：`);
+    const shown: string[] = [];
+    let used = 0;
+    for (const member of members) {
+      if (shown.length >= GROUP_LEADER_MEMBERS_MAX) break;
+      const line = groupLeaderMemberLine(member);
+      if (used + line.length + 1 > GROUP_LEADER_MEMBERS_BODY_MAX_CHARS) break;
+      shown.push(line);
+      used += line.length + 1;
+    }
+    lines.push(...shown);
+    const omitted = members.length - shown.length;
+    if (omitted > 0) {
+      lines.push(
+        `- （另有 ${omitted} 名成员未列出${hasListBots ? '，用 list_bots 查看完整名册' : ''}）`,
+      );
+    }
+  }
+  const backgroundNote =
+    options.background === true
+      ? '（后台事务里只在确需用户知道时按 <background_context> 的方式告知）'
+      : '';
+  // 口径与 <teamwork_rules> 对齐：任务轮最终文本不发送（写进任务结果，由对话轮转述 / 决定）；
+  // bot_direct 没有用户在场（在回复里告知对方，由对方转达给用户）。
+  const taskLoop = options.isTurn !== true;
+  const botDirect = !taskLoop && options.conversationType === 'bot_direct';
+  const structurePrefix =
+    '如果发现组员结构存在明显的错误或冲突（例如职责重叠、成员职责与专长明显不匹配、分组缺员或关键职责缺失、成员档案与实际工作不符），';
+  if (taskLoop) {
+    lines.push(
+      `${structurePrefix}把这件事写进任务结果，由对话轮转述或决定是否提醒用户${backgroundNote}。`,
+      '如果认为需要新增组员或调整组员职责，也只在确实必要时写进任务结果，由对话轮决定是否转达；必须克制：同一问题只提一次，用户未回应或已拒绝后不要反复重提（情况有实质变化除外）。',
+    );
+  } else if (botDirect) {
+    lines.push(
+      `${structurePrefix}可以在回复里告知对方，由对方转达给用户${backgroundNote}。`,
+      '如果认为需要新增组员或调整组员职责，也可以在回复里告知对方，但必须克制：只在确实必要时提，同一问题只提一次，对方未回应或已拒绝后不要反复重提（情况有实质变化除外）。',
+    );
+  } else {
+    lines.push(
+      `${structurePrefix}可以主动提醒用户${backgroundNote}。`,
+      '如果认为需要新增组员或调整组员职责，也可以提醒用户，但必须克制：只在确实必要时提，不要频繁打扰；同一问题只提醒一次，用户未回应或已拒绝后不要反复重提（情况有实质变化除外）。',
+    );
+  }
+  if (tools.has('propose_profile_change')) {
+    lines.push(
+      '取得用户同意后再修改组员 Profile：用 propose_profile_change 带 bot_id（会出确认卡等用户批准）；用户同意之前不要声称已经修改。',
+    );
+  } else {
+    lines.push('取得用户同意后再修改组员 Profile；用户同意之前不要声称已经修改。');
+  }
+  return lines.join('\n');
 }
 
 function butlerRules(includeWorkbench: boolean): string {
@@ -1614,6 +1868,22 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
 
   const workdirSection = input.workdir ?? '';
 
+  const groupLeaderLabel =
+    bot.systemRole !== 'butler' &&
+    input.groupLeaderGroupName !== undefined &&
+    input.groupLeaderGroupName.trim().length > 0 &&
+    bot.setupState !== 'interviewing'
+      ? input.groupLeaderGroupName
+      : null;
+  const groupLeaderPromptOptions: GroupLeaderPromptOptions = {
+    isTurn,
+    background: input.background === true,
+    conversationType: input.conversation.type,
+    ...(input.availableToolNames !== undefined
+      ? { availableToolNames: input.availableToolNames }
+      : {}),
+  };
+
   const accessLines: string[] = [];
   if (input.access !== undefined) {
     // A turn runs no commands: the sandbox state is a task's concern.
@@ -1802,11 +2072,16 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     ),
     section(
       'group_leader_rules',
-      !isButler &&
-        input.groupLeaderGroupName !== undefined &&
-        input.groupLeaderGroupName.trim().length > 0 &&
-        bot.setupState !== 'interviewing'
-        ? groupLeaderRules(input.groupLeaderGroupName)
+      groupLeaderLabel !== null ? groupLeaderRules(groupLeaderLabel, groupLeaderPromptOptions) : '',
+    ),
+    section(
+      'group_members',
+      groupLeaderLabel !== null && input.groupLeaderMembers !== undefined
+        ? groupLeaderMembersSection(
+            groupLeaderLabel,
+            input.groupLeaderMembers,
+            groupLeaderPromptOptions,
+          )
         : '',
     ),
     section('setup_interview', setupSection),

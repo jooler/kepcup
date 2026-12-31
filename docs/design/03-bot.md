@@ -95,7 +95,7 @@ runtime:     { model, light_model, network_policy, budget,
   - 确认方式按操作类型分：组员管理（建 / 删成员、指定工作目录、改插件）提交 `group_leader_action` 确认卡（阻塞等待用户决定；`NEVER_AUTO_DECIDED`，永不被无人值守 / 自动档批准），批准后由宿主确定性执行；改 Profile 走 `profile_change` 审批卡（任务里阻塞、对话轮非阻塞，同样 `NEVER_AUTO_DECIDED`；提交前先按目标校验权限，跨成员载荷带目标 `botId` / `botName`，卡片与上下文行显示目标成员）；设置类走设置目录的设置卡（非阻塞，跨 Bot 至少 confirm）。`group_leader_action` 工具面只在分组负责人的**任务** loop 注册；后台任务面不注册这五个工具。
 - **边界**：负责人**不能**指定 / 更换分组负责人（没有任何相关工具或参数）；不能修改成员的分组归属；不能跨组；不能创建 / 删除管家；不能删除项目负责人。负责人身份只能由用户在右栏开关操作。
 - **分组透出（名片）**：`list_bots`、项目组成员名片（`<conversation_info>` 成员名片与 lead-gate 成员名册）、跨实例团队目录（`teamDirectoryBotCardSchema.group`，nullable optional，trim 1~40）与本机名册上报（`teamLocalBotCardSchema.group`，optional strict 兼容旧客户端）都带左栏分组名 `group`；未指定不带（团队契约可 null）。`list_bots` 每行输出 `分组：{名|未指定}`；成员名片 / lead-gate 名册仅在命名分组时拼 `；分组：…`。兼容旧团队端：桌面端名册上报遇 `INVALID_INPUT` 时去掉 `group` 重试一次并记住降级（重连后重置）。
-- **提示词**：`<group_leader_rules>` 按负责人所在左栏分组名注入（非管家，访谈期间不注入）；与 `<project_lead_rules>` 的「不能改其他员工的设置」冲突以 `<group_leader_rules>` 为准。
+- **提示词**：`<group_leader_rules>` 按负责人所在左栏分组名注入（非管家，访谈期间不注入），权限文案按本轮实际工具面门控（对话轮不点名任务面才有的管理工具，后台任务同理）；orchestrator 另行按左栏分组查出其他 member 摘要注入 `<group_members>`（名称 / bot_id / 简介 / 擅长 / 职责，不含负责人自己与管家；上限 30 名、名称 80 字、其余字段 120 字、正文总预算 4000 字，超出注明未列出数量；访谈中成员标「初始化访谈中，暂不能管理」）；分组名与成员字段经单行清洗（去掉 `<` `>`、控制字符与换行）；并附克制的主动提醒规则（发现组员结构错误 / 冲突可提醒用户；建议增员或调整职责须克制、同一问题只提一次；取得用户同意后才用 `propose_profile_change` 带 `bot_id` 修改组员 Profile；提醒口径按循环 / 会话类型分支：任务轮写进任务结果由对话轮转述，`bot_direct` 在回复里告知对方转达）。与 `<project_lead_rules>` 的「不能改其他员工的设置」冲突以 `<group_leader_rules>` 为准。
 - 本机 `sidebar.*` 写入（含 `setBotLeader` / 内部清理）广播 `sidebar.changed`（`{ layout }`，完整投影）。
 
 ### 删除 Bot 时的数据处理

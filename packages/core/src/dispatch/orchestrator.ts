@@ -112,6 +112,7 @@ import {
   buildRunVolatileContext,
   buildSystemPrompt,
   type CardPromptContext,
+  type GroupLeaderMemberSummary,
   type HumanPrincipalLabel,
 } from '../agent/context/system-prompt.js';
 import {
@@ -3753,6 +3754,33 @@ export class Orchestrator {
   }
 
   /**
+   * 分组负责人所在分组的其他成员摘要（`<group_members>`）：同分组 active 员工，
+   * 排除负责人自己与管家；按 `listActive()` 的创建时间顺序。访谈中的成员保留并标注。
+   */
+  async #groupLeaderMemberSummaries(
+    leaderId: string,
+    sectionId: string,
+  ): Promise<GroupLeaderMemberSummary[]> {
+    const active = await this.#deps.bots.listActive();
+    const ids = active.map((bot) => bot.id).filter((id) => id !== leaderId);
+    const groups = await this.#deps.sidebar.botGroupsOf(ids);
+    const members: GroupLeaderMemberSummary[] = [];
+    for (const bot of active) {
+      if (bot.id === leaderId || bot.systemRole === 'butler') continue;
+      if (groups.get(bot.id)?.sectionId !== sectionId) continue;
+      members.push({
+        id: bot.id,
+        name: bot.profile.identity.name || bot.name,
+        bio: bot.bio,
+        expertise: bot.profile.role.expertise,
+        responsibilities: bot.profile.role.responsibilities,
+        ...(bot.setupState === 'interviewing' ? { interviewing: true } : {}),
+      });
+    }
+    return members;
+  }
+
+  /**
    * 62.11 C2：会话里的人类主体标签。项目组 = `conversation_principals` 在册主体
    * 经目录映射；直聊 / 看板卡 = 会话 owner 一行（渲染层只在项目组出人类成员行，
    * 直聊身份走 `<user_identity>`）。缺目录或解析不到的主体跳过（没有可显示的
@@ -7388,6 +7416,12 @@ export class Orchestrator {
           return;
         }
       }
+      // 分组负责人：成员摘要在本 run 首次构建提示词时查一次，run 内复用（不重复查库）。
+      let groupLeaderMembersPromise: Promise<GroupLeaderMemberSummary[]> | null = null;
+      const loadGroupLeaderMembers = (): Promise<GroupLeaderMemberSummary[]> => {
+        groupLeaderMembersPromise ??= this.#groupLeaderMemberSummaries(bot.id, botGroup.sectionId);
+        return groupLeaderMembersPromise;
+      };
       const handle = engine!.startRun({
         identity,
         model: modelRef,
@@ -7482,7 +7516,10 @@ export class Orchestrator {
             language: runSettings.appLanguage,
             bot,
             ...(botIsGroupLeader && botGroup.sectionName !== null
-              ? { groupLeaderGroupName: botGroup.sectionName }
+              ? {
+                  groupLeaderGroupName: botGroup.sectionName,
+                  groupLeaderMembers: await loadGroupLeaderMembers(),
+                }
               : {}),
             conversation: conv,
             timeZone: this.#deps.timeZone,
