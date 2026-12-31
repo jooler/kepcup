@@ -86,6 +86,7 @@ import { openTeamSocket } from './team-bridge';
 import { installProductionAppMenu } from './devtools';
 import { WidgetWindowHost } from './widget-window';
 import { ScreenshotHost } from './screenshot-host';
+import { E2E_RUN } from './e2e-run';
 import { createWidgetWindow } from './widget-window-electron';
 import {
   BotChatWindowHost,
@@ -143,6 +144,10 @@ let screenshotHost: ScreenshotHost | null = null;
 let screenshotPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
 
 function scheduleScreenshotPrewarm(): void {
+  // e2e 依赖唯一主窗口（BrowserWindow.getAllWindows()[0] / app.windows() 断言）：
+  // 预热会按屏预创建隐藏 overlay 窗口，多出 page 并打乱窗口顺序；e2e 不预热
+  // （截图改走按需建窗路径，功能不受影响）。
+  if (E2E_RUN) return;
   if (screenshotPrewarmTimer !== null) return;
   screenshotPrewarmTimer = setTimeout(() => {
     screenshotPrewarmTimer = null;
