@@ -854,6 +854,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
             agents: agentsPatch,
             inkcopLocalCollab: inkcopLocalCollabPatch,
             taskLoop: taskLoopPatch,
+            taskConcurrency: taskConcurrencyPatch,
             ...rest
           } = resolve(current);
           // D104：插件登记的 MCP server 只能经插件管线增删改结构。必须在锁内、用最新设置
@@ -898,6 +899,10 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
             // D93 任务 Loop：部分 patch，与已存值合并。
             ...(taskLoopPatch !== undefined
               ? { taskLoop: { ...current.taskLoop, ...taskLoopPatch } }
+              : {}),
+            // 任务并发上限：部分 patch，与已存值合并（只改全局时不丢本对话上限）。
+            ...(taskConcurrencyPatch !== undefined
+              ? { taskConcurrency: { ...current.taskConcurrency, ...taskConcurrencyPatch } }
               : {}),
             // InkCop 同机协作 v0.2：部分 patch。
             ...(inkcopLocalCollabPatch !== undefined
