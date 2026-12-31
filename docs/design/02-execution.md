@@ -169,7 +169,7 @@ D56 的自动续接（30 分钟窗口直接回放 + 24 小时内轻量模型仲�
 
 - 不需要回复时调用 `skip_reply` 结束执行；在任务里等于「没有需要交回的结果」（空结果，不唤醒）。
 - @ 其他 Bot 有两条等价通道：`send_message` 的结构化参数（`mention_bot_ids`）与正文里的 `@成员名`（解析只认本项目组成员、排除自己，代码块 / `>` 引用 / 邮箱里的 `@` 不算）；最终回复里的 `@` 同样算一次投递。
-- 执行记录保留全部过程；Bot 需要知道某次执行做了什么时用 `list_my_runs` / `get_run`（只看自己的执行，可跨全部对话：`list_my_runs` 支持 `conversation_id` / `all`；团队部署按运行主体过滤）。
+- 执行记录保留全部过程；Bot 需要知道某次执行做了什么时用 `list_my_runs` / `get_run`（自己的执行可跨全部对话：`list_my_runs` 支持 `conversation_id` / `all`；团队部署按运行主体过滤。2026-12-30 起 `get_run` / `get_run_steps` / `inspect_task_process` 还可只读查看本 Bot 参与会话内另一名 Bot 的任务执行，见 [27 §结果回读与跨会话读取](27-butler-and-delegation.md#结果回读与跨会话读取)）。
 
 ## 缺设置的中断与重试（inline setup）
 
@@ -438,8 +438,8 @@ buildConversationContext:
 | `get_messages_around` | 获取某条消息前后的上下文（同上；跨读任意本 Bot 参与的对话，含隐藏远端配对 `owner=null`） |
 | `list_my_conversations` | 列出本 Bot 参与的对话（`conversation_id` / 类型 / 标题 / 最近活动），团队部署按当前运行主体过滤；用于发现跨读目标 |
 | `get_attachment` | 获取附件：文本返回内容；其他类型复制到 workspace `.attachments/`（只读 run 也可，宿主代为复制且限定在该目录） |
-| `list_my_runs` / `get_run` | 查询自己的对话轮与任务记录（可跨对话：`list_my_runs` 支持 `conversation_id` / `all`；团队部署按主体过滤） |
-| `inspect_task_process` | **辅助开发（仅对话轮）**：用户明确要求检查任务执行过程 / Harness 反馈 / 优化应用时，读取由本 Bot 拉起的某个任务（可跨对话）的完整 `run_steps`（工具参数 / 结果、assistant 文本与 thinking、progress / steer / system、请求摘要）；分页默认 30 / 最多 80，单次 20k 字符上限；后台轮不注册 |
+| `list_my_runs` / `get_run` | 查询自己的对话轮与任务记录（可跨对话：`list_my_runs` 支持 `conversation_id` / `all`；团队部署按主体过滤）；`get_run` 还可只读查看本 Bot 参与会话内另一名 Bot 的任务执行（仅 task run；团队部署同样按主体可见性 fail-closed） |
+| `inspect_task_process` | **辅助开发（仅对话轮）**：用户明确要求检查任务执行过程 / Harness 反馈 / 优化应用时，读取本 Bot 拉起的某个任务（可跨对话）或本 Bot 参与会话内另一名 Bot 的任务（只读；仅 task run）的完整 `run_steps`（工具参数 / 结果、assistant 文本与 thinking、progress / steer / system、请求摘要）；分页默认 30 / 最多 80，单次 20k 字符上限；后台轮不注册 |
 
 ## 项目组沟通的响应
 

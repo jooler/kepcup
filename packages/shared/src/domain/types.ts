@@ -638,8 +638,8 @@ export function chatModelOptions(providers: readonly ProviderInfo[]): ChatModelO
 
 /** Concurrency limits without a container default (reused by the update patch). */
 export const providerConcurrencySchema = z
-  .object({ default: z.number().int().min(1).max(16).default(4) })
-  .catchall(z.number().int().min(1).max(16));
+  .object({ default: z.number().int().min(1).default(4) })
+  .catchall(z.number().int().min(1));
 
 /**
  * Embedding source configuration (P07, docs/design/14-models-and-browser.md
@@ -2800,6 +2800,9 @@ export const jobTypeSchema = z.enum([
   'memory_vec_rebuild',
   // D71: a cross-bot delegation parked until the target bot's quiet hours end.
   'delegation_delivery',
+  // 委派结果 follow-up outbox 的重试重放（去重键 delegation_followup:{followupId}）。
+  // 结算时同事务写入 outbox，投递失败（会话缺失 / 只读、Bot 非 active）按退避重试。
+  'delegation_followup',
   // W7 (D79): a watch alert (dedupe key watch:{id}:{seq}:{hash}) — the card +
   // the bot's wake are posted by the job, so a crash after the edge was
   // committed never loses the alert.
@@ -3552,6 +3555,24 @@ export const approvalDecisionSchema = z.object({
 });
 export type ApprovalDecision = z.infer<typeof approvalDecisionSchema>;
 
+/** 审批来源对话里的参与者（Bot 间对话：双方 Bot；name 读取时解析，缺失时渲染端回退）。 */
+export const approvalSourceParticipantSchema = z.object({
+  botId: z.string(),
+  name: z.string().optional(),
+});
+export type ApprovalSourceParticipant = z.infer<typeof approvalSourceParticipantSchema>;
+
+/**
+ * 审批来源对话（Bot 间配对会话 / 委派交换会话）：读取时计算、不落库。
+ * 仅当审批来自 Bot 间对话（受众按配对会话 / 委派关系扩到双方）时出现；
+ * 普通审批 / 旧 core 缺失。渲染端据此在卡片上标注「来自 A 和 B 的对话」。
+ */
+export const approvalSourceConversationSchema = z.object({
+  conversationId: z.string(),
+  participants: z.array(approvalSourceParticipantSchema).min(2),
+});
+export type ApprovalSourceConversation = z.infer<typeof approvalSourceConversationSchema>;
+
 export const approvalSchema = z.object({
   id: z.string(),
   kind: approvalKindSchema,
@@ -3580,6 +3601,11 @@ export const approvalSchema = z.object({
    * 普通审批为空 / 缺失。渲染端据此让三个界面显示同一张卡、同一次决定。
    */
   visibleConversationIds: z.array(z.string()).optional(),
+  /**
+   * 读取时计算、不落库：Bot 间对话（配对会话 / 委派交换会话）里执行的审批
+   * 所来自的对话与参与者；普通审批 / 旧数据缺失，渲染端不展示来源标注。
+   */
+  sourceConversation: approvalSourceConversationSchema.optional(),
 });
 export type Approval = z.infer<typeof approvalSchema>;
 
@@ -4850,6 +4876,13 @@ export const taskViewSchema = z.object({
   applyState: taskApplyStateSchema.optional(),
   /** Why a submitted task waits (等写入租约 / 等并发额度 / 等智能体并发额度 …). */
   queueReason: z.string().nullable(),
+  /**
+   * 排队原因的结构化分类（与 `queueReason` 同一判定，只在有分类时给出）：
+   * `quota_exhausted` = 上一次执行因模型额度 / 余额耗尽失败，正处于失败自动
+   * 重试的退避等待。渲染层据此弹不自动关闭的红色通知；其余排队原因 / 非排队
+   * 为 null 或缺省。
+   */
+  queueCode: z.enum(['quota_exhausted']).nullable().optional(),
   awaitingInput: z.boolean(),
   /** The visible question card the task waits on (§2.4.6), if any. */
   questionMessageId: z.string().nullable(),
@@ -4865,6 +4898,13 @@ export const taskViewSchema = z.object({
    * completes successfully; kept on cancel / fail / interrupt.
    */
   lastProgress: z.string().nullable(),
+  /**
+   * Full task status text (up to `INTERIM_TEXT_MAX_CHARS`) for the card's
+   * hover tooltip; `lastProgress` keeps the 120-char `NARRATION_MAX_CHARS`
+   * clipped line. Optional: older cores do not send it (fall back to
+   * `lastProgress`).
+   */
+  lastProgressFull: z.string().nullable().optional(),
   changes: taskChangesSchema.nullable(),
   /** Structured setup a failed task needs (D58 §7.5: complete it, then retry). */
   setup: setupRequirementSchema.nullable(),

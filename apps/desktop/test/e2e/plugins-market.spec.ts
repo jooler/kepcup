@@ -217,8 +217,8 @@ test('plugins market: without a published index the market shows a failed-sync b
     // 市场是第一个页签。
     const tabs = dialog.locator('[data-testid^="extension-center-tab-"]');
     await expect(tabs.first()).toHaveAttribute('data-testid', 'extension-center-tab-market');
-    // D105 P4 收敛后加「待安装」「更新」「本机技能」与「设置」页签，共六个（settings 在行右端）。
-    await expect(tabs).toHaveCount(6);
+    // D105 P4 收敛后加「待安装」「更新」「本机技能」「我的」与「设置」页签，共七个（mine / settings 在行右端）。
+    await expect(tabs).toHaveCount(7);
     await dialog.locator('[data-testid="extension-center-tab-market"]').click();
 
     const status = dialog.locator('[data-testid="plugins-market-status"]');
@@ -315,9 +315,14 @@ test('plugins market: install from the marketplace, then the market card is inst
     const dialog = await openMarket(page);
     await refreshMarket(dialog);
 
+    // 新版市场：卡片先进入插件详情页，安装按钮在详情页标题区。
     await card(dialog, VERIFIED_ID)
-      .locator(`[data-testid="plugins-market-install-${VERIFIED_ID}"]`)
+      .locator(`[data-testid="plugins-market-open-${VERIFIED_ID}"]`)
       .click();
+    await expect(
+      dialog.locator(`[data-testid="plugins-market-detail-${VERIFIED_ID}"]`),
+    ).toBeVisible({ timeout: 30_000 });
+    await dialog.locator(`[data-testid="plugins-market-install-${VERIFIED_ID}"]`).click();
     const install = page.locator('[data-testid="plugins-install-dialog"]');
     await expect(install).toBeVisible();
     // 市场模式打开即检视；认证来源没有 developer 警示。
@@ -334,12 +339,12 @@ test('plugins market: install from the marketplace, then the market card is inst
     await hint.locator('[data-testid="plugins-install-hint-done"]').click();
     await expect(hint).toBeHidden({ timeout: 15_000 });
 
-    // 市场卡变成「已安装」，按钮禁用。
-    const installedButton = card(dialog, VERIFIED_ID).locator(
-      `[data-testid="plugins-market-installed-${VERIFIED_ID}"]`,
-    );
+    // 详情页动作按钮变为「已安装」且禁用；返回市场首页后卡片也显示已安装状态。
+    const installedButton = dialog.locator(`[data-testid="plugins-market-installed-${VERIFIED_ID}"]`);
     await expect(installedButton).toContainText('已安装 · v1.0.0', { timeout: 30_000 });
     await expect(installedButton).toBeDisabled();
+    await dialog.locator('[data-testid="plugins-market-crumb-0"]').click();
+    await expect(card(dialog, VERIFIED_ID)).toContainText('已安装 · v1.0.0', { timeout: 30_000 });
 
     // 「已安装」页签里出现，分级为已认证。
     await dialog.locator('[data-testid="extension-center-tab-installed"]').click();
@@ -481,13 +486,14 @@ test('plugins market: a revoked version is flagged and the plugin is disabled', 
     await expect(page.locator(`[data-testid="plugins-toggle-${VERIFIED_ID}"]`)).toHaveCount(0);
     await expect(installed).toBeVisible();
 
-    // 市场卡也带撤销徽标，且安装 / 更新按钮禁用（同版本已装、无更新 → installed 态）。
+    // 市场卡也带撤销徽标；进入详情页后安装 / 更新按钮禁用（同版本已装、无更新 → installed 态）。
     await installed.locator('[data-testid="extension-center-tab-market"]').click();
     const marketCard = card(installed, VERIFIED_ID);
     await expect(marketCard).toBeVisible({ timeout: 30_000 });
     await expect(marketCard).toContainText('已被撤销并停用');
+    await marketCard.locator(`[data-testid="plugins-market-open-${VERIFIED_ID}"]`).click();
     await expect(
-      marketCard.locator(`[data-testid="plugins-market-installed-${VERIFIED_ID}"]`),
+      installed.locator(`[data-testid="plugins-market-installed-${VERIFIED_ID}"]`),
     ).toBeDisabled();
   } finally {
     await app?.close();

@@ -5,6 +5,7 @@ import {
   migrateLegacyModelProviders,
   nextProviderInstanceId,
   PROVIDER_TEMPLATES,
+  providerConcurrencySchema,
   settingsSchema,
 } from '../../src/index.js';
 
@@ -216,5 +217,24 @@ describe('PROVIDER_TEMPLATES / createInstanceFromTemplate', () => {
     });
     expect(settings.modelProviders[0]!.models.length).toBeGreaterThan(0);
     expect(settings.modelProviders[1]!.builtinCatalog).toBe(true);
+  });
+});
+
+describe('providerConcurrencySchema', () => {
+  it('允许任意 ≥1 的整数（不封顶 16），拒绝 0 / 负数 / 小数', () => {
+    expect(providerConcurrencySchema.parse({ default: 64, openai: 100 })).toEqual({
+      default: 64,
+      openai: 100,
+    });
+    expect(providerConcurrencySchema.parse({})).toEqual({ default: 4 });
+    for (const bad of [0, -1, 1.5]) {
+      expect(providerConcurrencySchema.safeParse({ default: bad }).success, String(bad)).toBe(
+        false,
+      );
+      expect(
+        providerConcurrencySchema.safeParse({ default: 4, openai: bad }).success,
+        String(bad),
+      ).toBe(false);
+    }
   });
 });

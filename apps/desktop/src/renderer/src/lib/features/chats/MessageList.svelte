@@ -129,7 +129,7 @@
       now: Date.now(),
     };
   });
-  const messages = $derived(
+  const persistedMessages = $derived(
     (session.view?.messages ?? [])
       // 任务只发附件、没有正文的进度消息：同一任务的文件卡已经落在更晚的
       // 回答里时整条隐藏（ChatMessageRow 用同一份覆盖关系过滤附件行）。
@@ -140,6 +140,12 @@
       })
       .filter((m) => isVisibleInTranscript(m, permissions.approvals, display)),
   );
+  /**
+   * 乐观发送的待发消息（尚未落库）尾随在已落库消息之后渲染：独立于
+   * `view.messages`，不参与已读 / 预览 / seq 逻辑；落库成功后同一 messageId 的
+   * 真实消息事件会把待发条目移除并无缝替换。
+   */
+  const messages = $derived([...persistedMessages, ...session.pendingMessages]);
   // 状态行签名：出现/让位/工具名切换都会改变列表末尾的排版。只用前台 run
   // （D153）：后台事务不渲染状态行，它的进度变化也不该触发贴底滚动。
   const statusSignature = $derived(

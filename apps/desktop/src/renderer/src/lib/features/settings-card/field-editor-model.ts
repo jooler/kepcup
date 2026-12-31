@@ -108,6 +108,15 @@ export function valuesFromState(item: SettingItem, state: SettingValues): Settin
   return out;
 }
 
+/**
+ * `models.concurrency` 的并发上限（limit）提交值：输入框清空 / 非有限数不回落字段默认
+ * （`min: 1` 的默认值会把空输入静默保存成 1），返回 NaN 让 `values` 形状校验拒绝并提示；
+ * 其余数值原样提交，由适配器再校验「≥1 的整数」。
+ */
+export function concurrencyLimitSubmission(raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : Number.NaN;
+}
+
 /** 卡片能否完整渲染这个条目：所有非敏感字段都有通用控件或专用分支。 */
 export function supportsItem(item: SettingItem): boolean {
   const SPECIAL = new Set([

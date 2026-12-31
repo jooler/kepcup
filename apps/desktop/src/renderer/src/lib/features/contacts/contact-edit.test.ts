@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CONTACT_REMARK_AVATAR_MAX_BYTES,
+  contactAvatarUrl,
   contactDisplayName,
+  contactDisplayNameForUser,
+  contactInitial,
   contactMetaDraftOf,
+  contactRemarkNameForUser,
   formatContactTagsInput,
+  isValidRemarkAvatarDataUrl,
   normalizeContactRemarkInput,
   parseContactRemarkInput,
   parseContactTagsInput,
+  remarkAvatarBase64DecodedBytes,
   resolveContactTagsDraft,
 } from './contact-edit';
 
@@ -27,10 +34,52 @@ describe('contact-edit：备注名 / 标签输入处理', () => {
     expect(parseContactTagsInput(tooMany)).toEqual({ tags: [], error: 'tooMany' });
   });
 
-  it('显示名：备注名优先，否则对方显示名，再退回 userId', () => {
+  it('显示名：备注名优先，否则对方显示名，再退回 userId；自己条目忽略备注', () => {
     expect(contactDisplayName({ remark: '老张', displayName: '张三', userId: 'u1' })).toBe('老张');
     expect(contactDisplayName({ remark: '  ', displayName: '张三', userId: 'u1' })).toBe('张三');
     expect(contactDisplayName({ remark: '', displayName: '', userId: 'u1' })).toBe('u1');
+    expect(
+      contactDisplayName({ remark: '老张', displayName: '张三', userId: 'u1', isSelf: true }),
+    ).toBe('张三');
+  });
+
+  it('按 userId 解析显示名：备注名贯穿（忽略自己 / 空备注 / 未在通讯录）', () => {
+    const base = {
+      displayName: '张三',
+      avatarUrl: null,
+      remark: '',
+      remarkAvatar: null,
+      tags: [],
+      blocked: false,
+      isSelf: false,
+      updatedAt: null,
+    };
+    const contacts = [
+      { ...base, userId: 'u_peer', remark: '老张' },
+      { ...base, userId: 'u_plain', remark: '   ' },
+      { ...base, userId: 'u_me', displayName: '我', remark: '不能对自己生效', isSelf: true },
+    ];
+    expect(contactRemarkNameForUser(contacts, 'u_peer')).toBe('老张');
+    expect(contactRemarkNameForUser(contacts, 'u_plain')).toBeNull();
+    expect(contactRemarkNameForUser(contacts, 'u_me', 'u_me')).toBeNull();
+    expect(contactRemarkNameForUser(contacts, null)).toBeNull();
+
+    expect(contactDisplayNameForUser(contacts, 'u_peer', '张三')).toBe('老张');
+    expect(contactDisplayNameForUser(contacts, 'u_plain', '张三')).toBe('张三');
+    expect(contactDisplayNameForUser(contacts, 'u_unknown', '外部')).toBe('外部');
+    // 自己永远不用备注名。
+    expect(contactDisplayNameForUser(contacts, 'u_me', '我', 'u_me')).toBe('我');
+    // 无 fallback 时用通讯录里的 displayName，再退回 userId。
+    expect(contactDisplayNameForUser(contacts, 'u_plain', '')).toBe('张三');
+    expect(contactDisplayNameForUser(contacts, 'u_missing', '')).toBe('u_missing');
+  });
+
+  it('首字符占位：中文 / 英文 / emoji 按码点取首字符', () => {
+    expect(contactInitial('张三')).toBe('张');
+    expect(contactInitial('alice')).toBe('A');
+    expect(contactInitial('😀 smile')).toBe('😀');
+    expect(contactInitial('  ')).toBe('?');
+    expect(contactInitial('')).toBe('?');
   });
 
   it('草稿：自己的条目不带备注 / 标签', () => {
@@ -39,6 +88,7 @@ describe('contact-edit：备注名 / 标签输入处理', () => {
       displayName: '我自己',
       avatarUrl: null,
       remark: 'x',
+      remarkAvatar: null,
       tags: ['t'],
       blocked: false,
       isSelf: true,
@@ -66,6 +116,40 @@ describe('contact-edit：备注名 / 标签输入处理', () => {
     expect(parseContactRemarkInput('😀'.repeat(65)).error).toBe('tooLong');
     // trim 后再计数。
     expect(parseContactRemarkInput(`  ${'张'.repeat(64)}  `).error).toBeNull();
+  });
+
+  it('备注头像：严格 base64 与 128 KiB 上限校验', () => {
+    expect(isValidRemarkAvatarDataUrl('data:image/png;base64,YQ==')).toBe(true);
+    expect(isValidRemarkAvatarDataUrl('data:image/jpeg;base64,YWI=')).toBe(true);
+    expect(isValidRemarkAvatarDataUrl('data:image/webp;base64,YWJj')).toBe(true);
+    // 前缀 / 字符 / 长度 / 非规范填充都拒绝（与服务端 Strict base64 同口径）。
+    expect(isValidRemarkAvatarDataUrl('data:image/gif;base64,YQ==')).toBe(false);
+    expect(isValidRemarkAvatarDataUrl('data:image/png;base64,YQ=')).toBe(false);
+    expect(isValidRemarkAvatarDataUrl('data:image/png;base64,not-base64!')).toBe(false);
+    expect(isValidRemarkAvatarDataUrl('data:image/png;base64,YR==')).toBe(false);
+    expect(isValidRemarkAvatarDataUrl('data:image/png;base64,')).toBe(false);
+    expect(isValidRemarkAvatarDataUrl(null)).toBe(false);
+    // 128 KiB 边界：恰好上限通过，多 1 字节拒绝。
+    const maxPayload = `${'A'.repeat(174760 + 3)}=`;
+    expect(remarkAvatarBase64DecodedBytes(maxPayload)).toBe(CONTACT_REMARK_AVATAR_MAX_BYTES);
+    expect(isValidRemarkAvatarDataUrl(`data:image/png;base64,${maxPayload}`)).toBe(true);
+    const tooLarge = 'A'.repeat(174764);
+    expect(remarkAvatarBase64DecodedBytes(tooLarge)).toBe(CONTACT_REMARK_AVATAR_MAX_BYTES + 1);
+    expect(isValidRemarkAvatarDataUrl(`data:image/png;base64,${tooLarge}`)).toBe(false);
+  });
+
+  it('头像显示值：备注头像（仅自己可见）优先，其次公开头像，再回落兜底；自己条目忽略备注头像', () => {
+    const remark = 'data:image/png;base64,YQ==';
+    const pub = 'https://example.test/a.png';
+    expect(contactAvatarUrl({ avatarUrl: pub, remarkAvatar: remark, isSelf: false })).toBe(remark);
+    expect(contactAvatarUrl({ avatarUrl: pub, remarkAvatar: null, isSelf: false })).toBe(pub);
+    expect(contactAvatarUrl({ avatarUrl: null, remarkAvatar: null, isSelf: false })).toBeNull();
+    expect(
+      contactAvatarUrl({ avatarUrl: null, remarkAvatar: null, isSelf: false }, 'blob:fallback'),
+    ).toBe('blob:fallback');
+    // 自己条目不受备注头像影响（服务端也恒为 null，双保险）。
+    expect(contactAvatarUrl({ avatarUrl: pub, remarkAvatar: remark, isSelf: true })).toBe(pub);
+    expect(contactAvatarUrl({ avatarUrl: '  ', remarkAvatar: '  ', isSelf: false }, 'x')).toBe('x');
   });
 
   it('标签草稿未改动时保留服务端原标签（含逗号的标签不被拆分）；改动后才重新拆分', () => {

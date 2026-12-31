@@ -195,13 +195,15 @@ export interface UpdateSelfProfileInput {
 
 /**
  * 当前用户通讯录联系人条目（OpenAPI `ImContact`）：公开资料 + 仅本人可见的
- * 备注 / 标签 / 拉黑状态。`isSelf=true` 是通讯录第一项（当前用户自己）。
+ * 备注 / 备注头像 / 标签 / 拉黑状态。`isSelf=true` 是通讯录第一项（当前用户自己）。
  */
 export interface ImContact {
   userId: string;
   displayName: string;
   avatarUrl: string | null;
   remark: string;
+  /** 仅本人可见的备注头像 data URL（未设置 / 自己条目为 null）。 */
+  remarkAvatar: string | null;
   tags: string[];
   blocked: boolean;
   isSelf: boolean;
@@ -251,6 +253,8 @@ export interface CreateImFriendRequestInput {
 /** PUT 全量替换：省略的字段视为清空（不清空时显式传原值）。 */
 export interface UpdateImContactMetaInput {
   remark?: string;
+  /** 备注头像 data URL；`null` / 空串 / 省略均视为清空。 */
+  remarkAvatar?: string | null;
   tags?: string[];
 }
 
@@ -515,16 +519,33 @@ export interface SendOutboxResult {
   retried: number;
 }
 
+/** flushOutbox 的增量回执：附带本次实际变动的消息（状态流转 / 服务端回执合并）。 */
+export interface SendOutboxChangesResult extends SendOutboxResult {
+  messages: MessageRecord[];
+}
+
 export interface ProcessActionsResult {
   done: number;
   retried: number;
   dropped: number;
 }
 
+/** processPendingActions 的增量回执：附带本次撤回等动作实际改动的消息。 */
+export interface ProcessActionsChangesResult extends ProcessActionsResult {
+  messages: MessageRecord[];
+}
+
 export interface SyncOnceResult {
   appliedEvents: number;
   resynced: boolean;
   cursor: number;
+}
+
+/** syncOnce 的增量回执：附带本次事件应用新增 / 改动的消息（resynced 时为空）。 */
+export interface SyncOnceChangesResult extends SyncOnceResult {
+  messages: MessageRecord[];
+  /** 本次事件是否改动了会话元数据（新建会话 / 群信息 / 成员 / 已读等），渲染层据此刷新会话列表。 */
+  metadataChanged: boolean;
 }
 
 export interface DownloadAttachmentResult {

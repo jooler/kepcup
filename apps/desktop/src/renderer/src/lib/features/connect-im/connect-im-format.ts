@@ -1,4 +1,10 @@
-import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
+import type {
+  ConversationRecord,
+  ImContact,
+  MemberRecord,
+  MessageRecord,
+} from '@kepcup/chat-store';
+import { contactDisplayNameForUser } from '../contacts/contact-edit';
 import { formatVoiceDuration, voiceDurationMs } from './connect-im-media';
 // 相对导入：本模块被纯逻辑单测（desktop 项目）直接引入，那边没有 $lib 别名。
 import { t } from '../../i18n';
@@ -9,11 +15,29 @@ export function isOwnMessage(message: MessageRecord, selfUserId: string | null):
   );
 }
 
+/**
+ * 1:1 会话对端成员（active 优先，其次任意非本人成员）；非 1:1（群聊 / 自我 / 官方）
+ * 或无对端时返回 null。聊天头药丸、右栏联系人资料与 1:1 建群共用同一口径。
+ */
+export function directPeerOf(
+  conversation: ConversationRecord | null,
+  members: readonly MemberRecord[],
+  selfUserId: string | null,
+): MemberRecord | null {
+  if (conversation === null || conversation.type !== 'direct') return null;
+  return (
+    members.find((member) => member.status === 'active' && member.userId !== selfUserId) ??
+    members.find((member) => member.userId !== selfUserId) ??
+    null
+  );
+}
+
 export function conversationTitle(
   conversation: ConversationRecord,
   members: readonly MemberRecord[],
   selfUserId: string | null,
   selfDisplayName: string | null = null,
+  contacts: readonly ImContact[] = [],
 ): string {
   const trimmed = conversation.title.trim();
   if (trimmed !== '') return trimmed;
@@ -22,7 +46,13 @@ export function conversationTitle(
       members.find((member) => member.userId !== selfUserId && member.status === 'active') ??
       members.find((member) => member.userId !== selfUserId);
     if (peer !== undefined) {
-      return peer.displayName?.trim() || peer.userId.slice(0, 8);
+      // 备注名优先（仅当前用户可见），其次成员快照显示名，最后 userId 截断。
+      return contactDisplayNameForUser(
+        contacts,
+        peer.userId,
+        peer.displayName?.trim() || peer.userId.slice(0, 8),
+        selfUserId,
+      );
     }
     return t('connectIm.directFallback');
   }
@@ -46,11 +76,17 @@ export function memberDisplayName(
   members: readonly MemberRecord[],
   userId: string | null,
   selfUserId: string | null,
+  contacts: readonly ImContact[] = [],
 ): string {
   if (userId === null) return t('connectIm.systemLabel');
   if (userId === selfUserId) return t('connectIm.selfLabel');
   const member = members.find((item) => item.userId === userId);
-  return member?.displayName?.trim() || userId.slice(0, 8);
+  return contactDisplayNameForUser(
+    contacts,
+    userId,
+    member?.displayName?.trim() || userId.slice(0, 8),
+    selfUserId,
+  );
 }
 
 /**
@@ -221,6 +257,18 @@ export function formatClock(ms: number | null, now = Date.now()): string {
 export function lastMessageTime(message: MessageRecord | null): number | null {
   if (message === null) return null;
   return message.createdAtServer ?? message.createdAtClient;
+}
+
+/**
+ * 失败消息是否可重试：官方会话只读（未来官方服务消息通道），隐藏重试入口；
+ * 状态层 `retryMessage` 同样拒绝，两层同一口径（`#assertConversationWritable`）。
+ */
+export function canRetryMessage(
+  message: MessageRecord,
+  conversation: ConversationRecord | null,
+): boolean {
+  if (conversation?.type === 'official') return false;
+  return message.status === 'failed';
 }
 
 export function canRecallMessage(

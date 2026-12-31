@@ -83,8 +83,11 @@ export const PLUGIN_INDEX_SIG_MAX_BYTES = 1024;
 export const PLUGIN_INDEX_MAX_ENTRIES = 5000;
 /** 撤销名单上限。 */
 export const PLUGIN_INDEX_MAX_REVOKED = 1000;
-/** 单个插件包的体积上限（= `@kepcup/package-guard` 的 ZIP_MAX_FILE_BYTES）。 */
-export const PLUGIN_PACKAGE_MAX_BYTES = 512 * 1024 * 1024;
+/**
+ * 单个插件包的体积上限：200MiB（209715200 字节，设计 72 §4.3 / 用户拍板）。
+ * 与服务端 `pluginmarket.MaxPackageBytes` 一致；投稿直传预签名 PUT 也用它做上限。
+ */
+export const PLUGIN_PACKAGE_MAX_BYTES = 209_715_200;
 
 /**
  * 生产公钥列表。**空 = 市场关闭**。这是编译进应用的
@@ -111,12 +114,27 @@ export const PLUGIN_INDEX_STALE_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
 
 const pluginSha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
 
-const httpsUrl = (max: number) =>
+/**
+ * 包下载地址：https 绝对 URL，或 Connect 下发的同源根相对路径（设计 72 §2.2 第 5 条，
+ * 例如 `/api/v1/plugins/{id}/versions/{version}/package`）。相对路径由核心同步层按索引
+ * 端点 origin 解析成绝对 URL，渲染层 / 下载层拿到的都是绝对地址。
+ */
+const packageDownloadUrl = (max: number) =>
   z
     .string()
-    .url()
     .max(max)
-    .refine((value) => value.startsWith('https://'), { message: 'must be an https URL' });
+    .refine(
+      (value) => {
+        if (value.startsWith('/') && !value.startsWith('//')) return true;
+        try {
+          const parsed = new URL(value);
+          return parsed.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      { message: 'must be an https URL or a root-relative path' },
+    );
 
 /** One marketplace entry; per-entry validation happens in core so a bad entry skips alone. */
 export const pluginIndexEntrySchema = z.object({
@@ -126,8 +144,17 @@ export const pluginIndexEntrySchema = z.object({
   /** 整包 `.kepcup` 字节的 sha256（下载后强校验）。 */
   sha256: pluginSha256Schema,
   size: z.number().int().min(1).max(PLUGIN_PACKAGE_MAX_BYTES),
-  /** 内容寻址的包下载地址（CI 写 `{download-base}/{sha256}.kepcup`）。 */
-  downloadUrl: httpsUrl(500),
+  /**
+   * 包下载地址：官方索引指向 Connect 的
+   * `/api/v1/plugins/{id}/versions/{version}/package`（绝对 URL 或同源相对路径），
+   * 旧 / 自建端点仍可为内容寻址的 https URL（CI 写 `{download-base}/{sha256}.kepcup`）。
+   */
+  downloadUrl: packageDownloadUrl(500),
+  /**
+   * 加密插件包（外层 AES-256-GCM 分块容器，设计 72 §5）：下载前需先 unlock。
+   * 旧索引 / 未加密条目缺省 false，按未加密处理（§2.2 第 3 条）。
+   */
+  encrypted: z.boolean().default(false),
   engines: z.object({ kepcup: z.string().min(1).max(100) }).optional(),
   platforms: z
     .array(z.enum(['darwin', 'win32', 'linux']))
@@ -182,7 +209,11 @@ export type PluginIndexRevoked = z.infer<typeof pluginIndexRevokedSchema>;
 export const pluginIndexSchema = z.object({
   version: z.literal(1),
   generatedAt: generatedAtSchema,
-  keyId: indexKeyIdSchema,
+  /**
+   * 设计 72 §2.2：Connect 直接下发索引（固定 `connect-direct`），客户端不再用它验签；
+   * 兼容旧解析器仍可带，但改为可选并忽略（自定义签名端点仍按需读取）。
+   */
+  keyId: indexKeyIdSchema.optional(),
   entries: z.array(z.unknown()).max(PLUGIN_INDEX_MAX_ENTRIES),
   revoked: z.array(pluginIndexRevokedSchema).max(PLUGIN_INDEX_MAX_REVOKED).default([]),
 });

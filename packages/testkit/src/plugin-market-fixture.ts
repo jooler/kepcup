@@ -106,6 +106,7 @@ export function pluginIndexEntryFor(
       : {}),
     summary: summary as PluginIndexEntry['summary'],
     updatedAt: 0,
+    encrypted: false,
   };
 }
 

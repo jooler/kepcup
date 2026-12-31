@@ -309,7 +309,10 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     scope: 'global',
     fields: [
       field('provider', '厂商', 'select', { options: 'providers' }),
-      field('limit', '并发上限', 'number'),
+      field('limit', '并发上限', 'number', {
+        min: 1,
+        hint: '任意 ≥1 的整数（不设上限）；触发厂商限流时会弹出错误通知',
+      }),
     ],
     write: write('confirm'),
     card: 'field-editor',
@@ -882,8 +885,13 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     id: 'browser.real-driver',
     group: 'browser',
     title: '真实浏览器（可选）',
-    summary: '通过 Chrome 扩展驱动本机真实浏览器（复用登录态）；默认关闭，开启后替换内置浏览器',
-    enables: ['复用真实浏览器的登录态', '在真实 Chromium 浏览器中执行 browser_* 工具'],
+    summary:
+      '通过 Chrome 扩展驱动本机真实浏览器（复用登录态）；开启后自动发现连接、重启免配对，默认关闭，开启后替换内置浏览器',
+    enables: [
+      '复用真实浏览器的登录态',
+      '在真实 Chromium 浏览器中执行 browser_* 工具',
+      '无需每次配对，重启后自动重连',
+    ],
     keywords: ['真实浏览器', 'Chrome', 'Edge', '扩展', 'relay', 'CDP'],
     scope: 'global',
     fields: [field('enabled', '启用真实浏览器', 'toggle', { path: 'browserRealEnabled' })],
@@ -1596,6 +1604,19 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     write: write('link'),
     card: null,
     deepLink: { surface: 'settings', section: 'usage' },
+    store: { kind: 'none' },
+  }),
+  item({
+    id: 'diagnostics.storage',
+    group: 'diagnostics',
+    title: '存储管理',
+    summary: '查看应用数据目录占用并安全清理旧文件',
+    keywords: ['存储', '存储管理', '磁盘', '清理', '空间', '旧文件', 'storage'],
+    scope: 'global',
+    readOnly: true,
+    write: write('link'),
+    card: null,
+    deepLink: { surface: 'settings', section: 'storage', anchor: 'storage' },
     store: { kind: 'none' },
   }),
 

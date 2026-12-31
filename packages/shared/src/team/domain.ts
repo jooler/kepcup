@@ -176,6 +176,7 @@ export const TEAM_SURFACE_IDS = [
   'remote',
   'environment',
   'usage',
+  'storage',
   'diagnostics',
   'about',
   // Legacy deep-link section ids (open the extension center; kept for parity).

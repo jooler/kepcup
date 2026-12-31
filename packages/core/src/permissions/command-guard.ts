@@ -880,7 +880,9 @@ function resolveTarget(
 ): { value: string; wildcard: boolean } | null {
   if (raw.length === 0 || raw === '-') return null;
   let text = raw.replace(/^['"]|['"]$/g, '');
-  // Shell grouping punctuation can stick to a path token (`(rm -rf /)`).
+  // Shell grouping punctuation can stick to a path token (`(rm -rf /)`,
+  // `{ rm -rf /; }`). Trailing `}` is stripped after variable expansion so a
+  // braced expansion like `${HOME}` is not truncated before it is resolved.
   while (text.startsWith('(') || text.startsWith('{')) text = text.slice(1);
   while (text.endsWith(')')) text = text.slice(0, -1);
   if (text.length === 0) return null;
@@ -893,6 +895,8 @@ function resolveTarget(
   } else if (/^~[^/\\]/.test(text)) {
     return null; // another user's home: not ours to judge
   }
+  while (text.endsWith('}')) text = text.slice(0, -1);
+  if (text.length === 0) return null;
   let wildcard = false;
   if (/(?:^|[/\\])\*\*?$/.test(text)) {
     wildcard = true;
@@ -984,7 +988,13 @@ function stripHeredocBodies(command: string): string {
 
 /** `2>/dev/null`, `/dev/stdout`, `/dev/fd/2`, `2>&1`, `>&-` are not writes. */
 function isSafeRedirectTarget(raw: string): boolean {
-  const target = raw.replace(/^['"]|['"]$/g, '').replace(/\/+$/, '');
+  let target = raw.replace(/^['"]|['"]$/g, '');
+  // Shell grouping punctuation can stick to a redirect target (`(cmd >/dev/null)`,
+  // `x=$(cmd 2>/dev/null)`): strip it exactly like resolveTarget() does before
+  // matching the safe device sinks.
+  while (target.startsWith('(') || target.startsWith('{')) target = target.slice(1);
+  while (target.endsWith(')') || target.endsWith('}')) target = target.slice(0, -1);
+  target = target.replace(/^['"]|['"]$/g, '').replace(/\/+$/, '');
   return SAFE_DEVICE_SINK.test(target) || SAFE_FD_REDIRECT.test(target);
 }
 

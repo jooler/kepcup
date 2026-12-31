@@ -388,6 +388,13 @@ function intIn(value: unknown, min: number, max: number): number | undefined {
     : undefined;
 }
 
+/** An integer ≥ min with no upper bound (Number.isSafeInteger rejects huge floats). */
+function intAtLeast(value: unknown, min: number): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min
+    ? value
+    : undefined;
+}
+
 const NETWORK_RANK: Readonly<Record<string, number>> = { none: 0, allowlist: 1, open: 2 };
 const PERMISSION_RANK: Readonly<Record<string, number>> = { read_only: 0, ask: 1, workspace: 2 };
 
@@ -1215,11 +1222,9 @@ export function unattendedAdapter(deps: AdapterDeps, kind: 'enable' | 'disable')
 
 // --- P1：模型并发、本地向量、Bot 配置片段 -------------------------------------------
 
-/** 每家厂商并发上限的取值范围上界（与设置页一致）。 */
-const CONCURRENCY_MAX = 16;
-
 export function concurrencyAdapter(deps: AdapterDeps): ItemAdapter {
-  // 键空间与 `providerConcurrency` 一致：default、已接入的厂商 id、外部智能体（`agent:{id}`）。
+  // 每家厂商并发上限：任意 ≥1 的整数（不设上界）；键空间与 `providerConcurrency` 一致：
+  // default、已接入的厂商 id、外部智能体（`agent:{id}`）。
   const knownConcurrencyProvider = async (provider: string): Promise<boolean> =>
     provider.length === 0 ||
     provider === 'default' ||
@@ -1243,8 +1248,8 @@ export function concurrencyAdapter(deps: AdapterDeps): ItemAdapter {
           ]
         : staticOptions(field),
     normalize: async (_item, values) => {
-      if ('limit' in values && intIn(values.limit, 1, CONCURRENCY_MAX) === undefined) {
-        return { ok: false, message: `limit 应为 1 到 ${CONCURRENCY_MAX} 的整数` };
+      if ('limit' in values && intAtLeast(values.limit, 1) === undefined) {
+        return { ok: false, message: 'limit 应为 ≥1 的整数' };
       }
       if ('provider' in values) {
         const provider = str(values.provider) ?? '';
@@ -1259,9 +1264,9 @@ export function concurrencyAdapter(deps: AdapterDeps): ItemAdapter {
       return { ok: true, values };
     },
     write: async (_item, { next }) => {
-      const limit = intIn(next.limit, 1, CONCURRENCY_MAX);
+      const limit = intAtLeast(next.limit, 1);
       if (limit === undefined) {
-        throw new AppError('INVALID_INPUT', `limit 应为 1 到 ${CONCURRENCY_MAX} 的整数`);
+        throw new AppError('INVALID_INPUT', 'limit 应为 ≥1 的整数');
       }
       const provider = str(next.provider) ?? 'default';
       // 写锁里再核对一次：只给已接入的厂商写上限，不让任意字符串进 providerConcurrency。

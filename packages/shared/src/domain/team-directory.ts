@@ -54,6 +54,23 @@ export const LOCAL_BOTS_FIELD_MAX_CHARS = 1000;
 export const REMOTE_BOT_ID_MAX_CHARS = 200;
 /** 跨实例消息 / 委派的来源 Bot 名称上限（Bot 名本身 ≤ 50，留余量）。 */
 export const REMOTE_BOT_NAME_MAX_CHARS = 100;
+/**
+ * 跨实例委派的错误说明上限（`errorText`）。
+ *
+ * 2026-12-30：从 500 字放宽到 16000 字——委托任务的失败说明不能被截断（用户
+ * 要求 Bot 间协作不设人为内容障碍）；仍保留合理上限与跨实例帧上限
+ * `MEMBER_RPC_MAX_FRAME_BYTES`（6MB）兜底，不无限放大单条载荷。
+ */
+export const TEAM_REMOTE_ERROR_MAX_CHARS = 16_000;
+/**
+ * 跨实例自由对话载荷的字符上限（`message`）。
+ *
+ * 工具入参 `message_bot` 仍是 4000 字（`DELEGATION_TASK_MAX_CHARS`，显式报错
+ * 而非截断）；这里放宽传输上限是为了让跨实例回传的「普通最终回复」不必被
+ * 截断（最终回复长度由模型输出 / 运行上下文决定）。帧上限仍是
+ * `MEMBER_RPC_MAX_FRAME_BYTES`。
+ */
+export const REMOTE_MESSAGE_MAX_CHARS = 100_000;
 /** `team.bots.localBots.report` 请求帧上限（字节）。 */
 export const LOCAL_BOTS_REPORT_MAX_FRAME_BYTES = 256 * 1024;
 
@@ -140,7 +157,8 @@ export const teamRemoteDelegationStatusItemSchema = z.strictObject({
   botName: z.string().optional(),
   /** 完整结果原文（不截断；跨实例帧上限 MEMBER_RPC_MAX_FRAME_BYTES 兜底）。 */
   resultExcerpt: z.string().optional(),
-  errorText: z.string().max(500).optional(),
+  /** 失败说明（上限 TEAM_REMOTE_ERROR_MAX_CHARS；不再压到 500 字）。 */
+  errorText: z.string().max(TEAM_REMOTE_ERROR_MAX_CHARS).optional(),
 });
 export type TeamRemoteDelegationStatusItem = z.infer<typeof teamRemoteDelegationStatusItemSchema>;
 
@@ -166,7 +184,7 @@ export const teamDelegationUpdateInputSchema = z.strictObject({
   remoteRecordId: z.string().min(1).optional(),
   /** 完整结果原文（不截断；跨实例帧上限 MEMBER_RPC_MAX_FRAME_BYTES 兜底）。 */
   resultExcerpt: z.string().optional(),
-  errorText: z.string().max(500).optional(),
+  errorText: z.string().max(TEAM_REMOTE_ERROR_MAX_CHARS).optional(),
 });
 export type TeamDelegationUpdateInput = z.infer<typeof teamDelegationUpdateInputSchema>;
 
@@ -294,7 +312,7 @@ export const teamLocalDelegationReportInputSchema = z.strictObject({
   status: remoteDelegationStatusSchema,
   /** 完整结果原文（不截断；跨实例帧上限 MEMBER_RPC_MAX_FRAME_BYTES 兜底）。 */
   resultExcerpt: z.string().optional(),
-  errorText: z.string().max(500).optional(),
+  errorText: z.string().max(TEAM_REMOTE_ERROR_MAX_CHARS).optional(),
   localDelegationId: z.string().min(1).optional(),
 });
 export type TeamLocalDelegationReportInput = z.infer<typeof teamLocalDelegationReportInputSchema>;
@@ -339,7 +357,7 @@ export const teamDirectoryMessageBotInputSchema = z.strictObject({
   /** 目标团队服务器的 serverHash。 */
   server: z.string().min(1),
   botId: z.string().min(1),
-  message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
+  message: z.string().min(1).max(REMOTE_MESSAGE_MAX_CHARS),
   from: z.strictObject({
     botId: z.string().min(1).max(REMOTE_BOT_ID_MAX_CHARS),
     name: z.string().min(1).max(REMOTE_BOT_NAME_MAX_CHARS),
@@ -356,7 +374,7 @@ export type TeamDirectoryMessageBotOutput = z.infer<typeof teamDirectoryMessageB
 /** `team.bots.remoteMessage` 入参（成员 RPC 不接收 memberId，身份只取连接 token）。 */
 export const teamRemoteMessageInputSchema = z.strictObject({
   botId: z.string().min(1),
-  message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
+  message: z.string().min(1).max(REMOTE_MESSAGE_MAX_CHARS),
   from: z.strictObject({
     botId: z.string().min(1).max(REMOTE_BOT_ID_MAX_CHARS),
     name: z.string().min(1).max(REMOTE_BOT_NAME_MAX_CHARS),
@@ -380,7 +398,7 @@ export const teamMessageInboundInputSchema = z.strictObject({
   targetBotId: z.string().min(1),
   fromBotId: z.string().min(1).max(REMOTE_BOT_ID_MAX_CHARS),
   fromBotName: z.string().min(1).max(REMOTE_BOT_NAME_MAX_CHARS),
-  message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
+  message: z.string().min(1).max(REMOTE_MESSAGE_MAX_CHARS),
 });
 export type TeamMessageInboundInput = z.infer<typeof teamMessageInboundInputSchema>;
 

@@ -40,6 +40,7 @@ const state = {
   conversationMetadata: {} as Record<string, { lastSeq?: number }>,
   delayGet: null as Promise<void> | null,
   messagesListHandler: null as ((params: unknown) => Message[] | Promise<Message[]>) | null,
+  messagesSendHandler: null as ((params: unknown) => Promise<unknown> | unknown) | null,
 };
 
 function textMessage(
@@ -128,6 +129,8 @@ vi.mock('$lib/rpc/client.svelte', () => ({
               ? await state.messagesListHandler(params)
               : state.messages,
           };
+        case 'messages.send':
+          return state.messagesSendHandler ? state.messagesSendHandler(params) : {};
         case 'runs.list':
           return { runs: state.runs };
         case 'tasks.active':
@@ -186,6 +189,7 @@ beforeEach(() => {
   state.conversationMetadata = {};
   state.delayGet = null;
   state.messagesListHandler = null;
+  state.messagesSendHandler = null;
   toastMock.error.mockClear();
   // Hidden-overlay state is process-global: clear every conversation these tests
   // touch so an early assertion failure cannot leak a mask into later tests.
@@ -1407,5 +1411,82 @@ describe('ChatSession', () => {
       'not-found',
     );
     await expect(chat.jumpToMessage(conversationId, 'missing', { seq: 40 })).resolves.toBe(false);
+  });
+  it('pendingMessages：乐观发送条目先上屏，message.created 按预生成消息 id 对账移除', async () => {
+    const conversationId = 'session-pending-ok';
+    let releaseSend!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    state.messagesSendHandler = async () => {
+      await gate;
+      return {};
+    };
+    const session = new ChatSession();
+    await session.open(conversationId);
+    const localId = session.enqueueOptimisticSend({
+      source: 'local',
+      conversationId,
+      text: '乐观消息',
+      mentions: [],
+      replyTo: null,
+      client: { id: 'client_local', name: '设备' },
+      uploads: [],
+      restore: { doc: EMPTY_COMPOSER_DOC, mentions: [], reply: null },
+    });
+    const pending = session.pendingMessages;
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.content).toMatchObject({ text: '乐观消息' });
+    expect(pending[0]?.pending).toMatchObject({ localId, state: 'sending' });
+    const messageId = pending[0]!.id;
+
+    // 真实消息落库事件（同 messageId）到达：待发条目立即让位给真实消息。
+    emit('message.created', {
+      conversationId,
+      message: textMessage({
+        id: messageId,
+        conversationId,
+        seq: 1,
+        content: { text: '乐观消息' },
+        mentions: [],
+        batchId: null,
+        ownerBotId: null,
+        taskId: null,
+      }),
+    });
+    expect(session.pendingMessages).toEqual([]);
+    expect(session.messages.map((message) => message.id)).toEqual([messageId]);
+    releaseSend();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    session.dispose();
+  });
+
+  it('失败待发消息可请求撤回并取出恢复信息（只允许当前视图的失败条目）', async () => {
+    const conversationId = 'session-pending-failed';
+    state.messagesSendHandler = () => {
+      throw Object.assign(new Error('offline'), { code: 'INTERNAL' });
+    };
+    const session = new ChatSession();
+    await session.open(conversationId);
+    const localId = session.enqueueOptimisticSend({
+      source: 'local',
+      conversationId,
+      text: '会失败',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [],
+      restore: { doc: EMPTY_COMPOSER_DOC, mentions: ['bot_1'], reply: null },
+    });
+    await vi.waitFor(() => expect(session.pendingMessages[0]?.pending?.state).toBe('failed'));
+    expect(session.retryPending('unknown')).toBe(false);
+    session.requestPendingWithdraw(localId);
+    expect(session.pendingWithdrawRequest?.localId).toBe(localId);
+    const withdrawn = session.withdrawPending(localId);
+    expect(withdrawn?.pending.localId).toBe(localId);
+    expect(withdrawn?.pending.restore.mentions).toEqual(['bot_1']);
+    expect(session.pendingMessages).toEqual([]);
+    expect(session.withdrawPending(localId)).toBeNull();
+    session.dispose();
   });
 });

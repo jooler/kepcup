@@ -1,5 +1,8 @@
 name: CI
 
+# 触发：PR 跑 5 job 快速门（quality + 双 OS test/e2e）；合并到 main 后
+# push 只跑 quality 兜底，不再重复跑 test/e2e（避免 PR + main 两轮全矩阵）。
+# macOS 单测 / E2E 移入 release.yml 的 verify-macos 与构建并行，失败不发布。
 on:
   push:
     branches: [main]
@@ -49,14 +52,22 @@ jobs:
 
   test:
     name: Tests (${{ matrix.os }})
+    # 只在 PR 上跑快速门（Ubuntu + Windows）；合并到 main 后不再重复跑
+    # （push main 只留 quality 兜底）。macOS 单测 / E2E 在 release.yml 的
+    # verify-macos，与发版构建并行、失败不发布。
+    if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
-        # PR 阶段不跑 macOS 列：GitHub 托管 macOS runner 容量不足时常被取消，
-        # 拖慢 PR 迭代；push 到 main 时仍跑三 OS 全矩阵兜底。job 级 if 在 matrix
-        # 展开前求值、不能引用 matrix.os，所以这里按事件直接给出 os 列表。
-        os: "${{ github.event_name == 'pull_request' && fromJSON('[\"ubuntu-24.04\",\"windows-latest\"]') || fromJSON('[\"macos-latest\",\"ubuntu-24.04\",\"windows-latest\"]') }}"
+        # 不带 macOS 列是刻意的：托管 macOS runner 容量不足时常被取消，
+        # 合并后 main 重跑也与 PR 门重复；macOS 验证放 release.yml。
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # 渲染层默认语言按时区推断（locale-detect.ts：中国时区 → zh-CN）。
+      # runner 默认 UTC 会落到 en-US，断言中文文案的测试因此失败；与 e2e
+      # 一样固定为 Asia/Shanghai（新测试仍应显式 i18n.setLocale）。
+      TZ: Asia/Shanghai
     steps:
       - uses: actions/checkout@v5
         with:
@@ -104,11 +115,12 @@ jobs:
 
   e2e:
     name: E2E (${{ matrix.os }})
+    # 同 test job：只在 PR 上跑 Ubuntu + Windows；macOS e2e 在 release.yml。
+    if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
-        # 同 test job：PR 阶段去掉 macOS 列，main 上保留三 OS 全矩阵。
-        os: "${{ github.event_name == 'pull_request' && fromJSON('[\"ubuntu-24.04\",\"windows-latest\"]') || fromJSON('[\"macos-latest\",\"ubuntu-24.04\",\"windows-latest\"]') }}"
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       TZ: Asia/Shanghai

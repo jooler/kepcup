@@ -16,6 +16,21 @@ describe('个人资料 → KepCup Connect（静态守卫）', () => {
     expect(profile).toContain('data-testid="profile-back"');
   });
 
+  it('KepCup Connect 单独成一组：列在画像菜单（profile-menu）下方，与现有条目留小 gap', () => {
+    // 入口不再混进画像菜单列表，而是独立的卡片列表分组。
+    expect(profile).toContain('data-testid="profile-connect-group"');
+    expect(profile).toContain('data-testid="profile-connect-menu"');
+    expect(profile).not.toContain("entries.push({ view: 'connect'");
+    const menuIdx = profile.indexOf('data-testid="profile-menu"');
+    const groupIdx = profile.indexOf('data-testid="profile-connect-group"');
+    expect(menuIdx).toBeGreaterThan(-1);
+    expect(groupIdx).toBeGreaterThan(menuIdx);
+    // 分组容器用 space-y-3 留间距（上方身份块与画像菜单是 space-y-4）
+    expect(profile).toMatch(
+      /<div class="space-y-3">\s*<div class="space-y-2" data-settings-anchor="profile-persona"/,
+    );
+  });
+
   it('面板提供手机号 / 验证码 / 倒计时 / 登录 / 退出交互', () => {
     for (const testId of [
       'profile-connect-loading',
@@ -62,8 +77,61 @@ describe('个人资料 → KepCup Connect（静态守卫）', () => {
     expect(panel).toContain('api.logout');
     expect(panel).toContain('api.updateProfile');
     expect(panel).toContain('api.uploadAvatar');
+    expect(panel).toContain('api.listOAuthProviders');
+    expect(panel).toContain('api.oauthLogin');
+    expect(panel).toContain('api.cancelOAuth');
     // 资料更新成功后同步到常驻 Connect 状态（左栏 / 对话 / 本地成员快照立即刷新）。
     expect(panel).toContain('connectIm.applyAccountProfile');
+  });
+
+  it('第三方登录：只在 enabled=true 时渲染按钮，region_restricted 按服务端字段提示，不改手机验证码入口', () => {
+    expect(panel).toContain('oauthEnabledProviders');
+    expect(panel).toContain('provider.enabled');
+    expect(panel).toContain("provider.reason === 'region_restricted'");
+    expect(panel).toContain('connectOAuthProviderLabel');
+    expect(panel).toContain('profile-connect-oauth');
+    expect(panel).toContain('profile-connect-oauth-cancel');
+    expect(panel).toContain('profile-connect-oauth-region-hint');
+    expect(panel).toContain('profile-connect-oauth-divider');
+    // 第三方登录失败 / 边界错误码映射到本地化文案
+    for (const code of [
+      'PROVIDER_NOT_AVAILABLE',
+      'OAUTH_RATE_LIMITED',
+      'OAUTH_EXCHANGE_FAILED',
+      'INVALID_STATE',
+      'OAUTH_STATE_MISMATCH',
+      'OAUTH_TIMEOUT',
+      'OAUTH_CANCELLED',
+      'OAUTH_PORT_IN_USE',
+      'OAUTH_IN_PROGRESS',
+      'INVALID_EXCHANGE_CODE',
+      'EXCHANGE_CODE_EXPIRED',
+      'PKCE_VERIFICATION_FAILED',
+    ]) {
+      expect(panel, code).toContain(`case '${code}'`);
+    }
+    // 登录面板仍在「个人资料 → KepCup Connect」二级视图内，不另开入口
+    expect(profile).toContain('<ConnectAccountPanel />');
+    // 新 i18n key 双向都有
+    for (const key of [
+      'settings.profileConnectOrPhone',
+      'settings.profileConnectOAuthButton',
+      'settings.profileConnectOAuthWaiting',
+      'settings.profileConnectOAuthCancel',
+      'settings.profileConnectOAuthRegionRestricted',
+      'settings.profileConnectErrorProviderUnavailable',
+      'settings.profileConnectErrorOAuthRateLimited',
+      'settings.profileConnectErrorOAuthExchangeFailed',
+      'settings.profileConnectErrorOAuthState',
+      'settings.profileConnectErrorOAuthTimeout',
+      'settings.profileConnectErrorOAuthCancelled',
+      'settings.profileConnectErrorOAuthPortInUse',
+      'settings.profileConnectErrorOAuthInProgress',
+      'settings.profileConnectErrorOAuthExchangeExpired',
+    ]) {
+      expect(Object.keys(zhCN), `zh-CN missing ${key}`).toContain(key);
+      expect(Object.keys(enUS), `en-US missing ${key}`).toContain(key);
+    }
   });
 
   it('登录后复用 AvatarCropper 裁切头像再上传，展示头像 / 昵称 / 简介编辑', () => {

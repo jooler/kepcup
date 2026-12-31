@@ -77,12 +77,14 @@
        必须重建，同时把上一个任务的草稿缓存留在 `task:<旧 id>` 里。 -->
   {#key taskId}
     <Composer
+      scene="task-inject"
       injectTaskId={taskId}
       injectConversationId={conversationId}
       injectModelRef={modelRef}
       injectSource={source}
       placeholderText={t('task.run.injectPlaceholder')}
-      onRequestAttachSetup={() => (attachSetup = { kind: 'capability-model', capability: 'multimodal' })}
+      onRequestAttachSetup={() =>
+        (attachSetup = { kind: 'capability-model', capability: 'multimodal' })}
     />
   {/key}
 </div>

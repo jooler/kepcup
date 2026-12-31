@@ -12,6 +12,7 @@
  */
 import type {
   ConversationRecord,
+  ImContact,
   ImMessageSearchHit,
   ImMessageSearchResult,
   ImUserSummary,
@@ -19,6 +20,11 @@ import type {
 } from '@kepcup/chat-store';
 import type { ConnectImStatus } from '../connect-im/connect-im.svelte';
 import { conversationTitle } from '../connect-im/connect-im-format';
+import {
+  contactAvatarUrl,
+  contactDisplayNameForUser,
+  contactRemarkNameForUser,
+} from '../contacts/contact-edit';
 import { MAX_USER_SEARCH_LENGTH, MIN_USER_SEARCH_LENGTH } from '../connect-im/connect-im-users';
 
 /** 远程用户搜索防抖窗口（ms）。 */
@@ -70,6 +76,8 @@ export interface ConnectLocalSearchInput {
   selfUserId: string | null;
   selfDisplayName: string | null;
   selfAvatarUrl?: string | null;
+  /** 通讯录（用于备注名 / 备注头像优先展示与匹配）。 */
+  contacts?: readonly ImContact[];
   query: string;
 }
 
@@ -149,17 +157,35 @@ export function matchConnectLocals(input: ConnectLocalSearchInput): ConnectLocal
   }
 
   // 其余成员：来自所有会话的成员表（跳过自己，已单独处理），按 userId 去重。
+  // 展示名与头像：通讯录备注名 / 备注头像优先；备注名和原始 displayName 都参与匹配。
+  const contacts = input.contacts ?? [];
   for (const conversation of input.conversations) {
     const list = input.membersByConversation[conversation.conversationId] ?? [];
     for (const member of list) {
       if (member.userId === input.selfUserId) continue;
-      const name = (member.displayName ?? '').trim();
-      if (name === '' || !name.toLowerCase().includes(q)) continue;
+      const originalName = (member.displayName ?? '').trim();
+      // 成员快照显示名为空但有备注名时仍参与搜索（备注名优先展示与匹配）。
+      if (
+        originalName === '' &&
+        contactRemarkNameForUser(contacts, member.userId, input.selfUserId) === null
+      ) {
+        continue;
+      }
+      const displayName = contactDisplayNameForUser(
+        contacts,
+        member.userId,
+        originalName,
+        input.selfUserId,
+      );
+      const matchedName =
+        originalName.toLowerCase().includes(q) || displayName.toLowerCase().includes(q);
+      if (!matchedName) continue;
       if (members.has(member.userId)) continue;
+      const contact = contacts.find((item) => item.userId === member.userId);
       members.set(member.userId, {
         userId: member.userId,
-        displayName: name,
-        avatarUrl: member.avatarUrl ?? null,
+        displayName,
+        avatarUrl: contactAvatarUrl(contact, member.avatarUrl ?? null),
         conversationId: directByUser.get(member.userId) ?? null,
         isSelf: false,
       });
@@ -175,6 +201,7 @@ export function matchConnectLocals(input: ConnectLocalSearchInput): ConnectLocal
       list,
       input.selfUserId,
       input.selfDisplayName,
+      contacts,
     ).trim();
     if (title === '' || !title.toLowerCase().includes(q)) continue;
     groups.push({
@@ -198,16 +225,19 @@ export function mergeConnectUserHits(
   local: readonly ConnectMemberHit[],
   users: readonly ImUserSummary[],
   directByUser?: ReadonlyMap<string, string> | null,
+  contacts: readonly ImContact[] = [],
+  selfUserId: string | null = null,
 ): ConnectMemberHit[] {
   const out = [...local];
   const seen = new Set(local.map((member) => member.userId));
   for (const user of users) {
     if (seen.has(user.userId)) continue;
     seen.add(user.userId);
+    const contact = contacts.find((item) => item.userId === user.userId);
     out.push({
       userId: user.userId,
-      displayName: user.displayName,
-      avatarUrl: user.avatarUrl ?? null,
+      displayName: contactDisplayNameForUser(contacts, user.userId, user.displayName, selfUserId),
+      avatarUrl: contactAvatarUrl(contact, user.avatarUrl ?? null),
       conversationId: directByUser?.get(user.userId) ?? null,
       isSelf: false,
     });

@@ -46,6 +46,17 @@ export function containsUnsafeText(text: string): boolean {
 }
 
 /**
+ * 按长度上限截断并加省略标记（省略号计入上限）：已有截断必须显式可辨，
+ * 不做静默 `slice`。`max` 按字符串长度（UTF-16 码元）计，与 zod `.max()` /
+ * 各传输 schema 的长度校验口径一致。
+ */
+export function truncateWithEllipsis(text: string, max: number): string {
+  if (max <= 0) return '';
+  if (text.length <= max) return text;
+  return max === 1 ? '…' : `${text.slice(0, max - 1)}…`;
+}
+
+/**
  * 清洗不可信的展示文本；结果可能为空串。`max` 按码点计。
  */
 export function sanitizeDisplayText(text: string, max: number): string {

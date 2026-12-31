@@ -30,6 +30,7 @@
     resolveAccentColor,
   } from '$lib/avatars/presets';
   import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
+  import type { AvatarPayload } from '$lib/avatars/upload-image';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import BotPresetAvatar from '$lib/avatars/BotPresetAvatar.svelte';
   import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
@@ -211,7 +212,7 @@
     cropFile = file;
   }
 
-  async function onCropConfirm(payload: { mime: 'image/png'; bytesBase64: string }): Promise<void> {
+  async function onCropConfirm(payload: AvatarPayload): Promise<void> {
     if (!canEdit) return;
     uploading = true;
     try {

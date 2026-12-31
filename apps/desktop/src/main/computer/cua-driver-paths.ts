@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 //   bundle 内 Info.plist，findings「架构级新发现 1」）。
 // - win32/linux：上游 release 是「运行时目录」——主二进制与同级 helper / SDK
 //   库必须放在一起（win: cua-driver.exe + cua-driver-uia.exe + cua_driver_sdk.dll；
-//   linux: cua-driver + cua-cursor-theme + wayland-helper/ 等）。没有 bundle 形态
+//   linux: cua-driver + wayland-helper/ 等）。没有 bundle 形态
 //   要求，pack/fetch 校验主二进制 + 关键文件的 sha256。
 //
 // 路径解析（三平台同构）：

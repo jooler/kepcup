@@ -3,8 +3,10 @@ import './app.css';
 import App from './App.svelte';
 import WidgetWindowApp from '$lib/features/widgets/WidgetWindowApp.svelte';
 import BotChatWindowApp from '$lib/features/chats/BotChatWindowApp.svelte';
+import ScreenshotOverlayApp from '$lib/features/screenshot/ScreenshotOverlayApp.svelte';
 import { isWidgetWindowLocation } from '$lib/features/widgets/widget-window-mode';
 import { isBotChatWindowLocation } from '$lib/features/chats/bot-chat-window-mode';
+import { isScreenshotOverlayLocation } from '$lib/features/screenshot/screenshot-overlay-mode';
 import { core } from '$lib/rpc/client.svelte';
 import { setupWindowControlsOverlay } from '$lib/features/shell/window-controls-overlay';
 import { CHAT_DISPLAY_TOGGLE_KEYS } from '$lib/features/chats/chat-display';
@@ -14,7 +16,11 @@ import { chatDisplay } from '$lib/features/chats/chat-display.svelte';
 // 渲染层据此把 html/body 透明、侧栏改半透明。必须在 mount 前打标，首帧即生效。
 // Bot 对话独立窗口没有 vibrancy（无侧栏），不能把 html/body 打成透明——否则
 // 不透明内容之外会透出窗口默认底色。
-if (!isBotChatWindowLocation() && /Mac/i.test(navigator.platform)) {
+if (
+  !isBotChatWindowLocation() &&
+  !isScreenshotOverlayLocation() &&
+  /Mac/i.test(navigator.platform)
+) {
   document.documentElement.classList.add('platform-mac');
 }
 
@@ -28,7 +34,8 @@ if (window.kepcup.windowMaterial === 'acrylic') {
 
 // Windows / Linux 原生 caption 三键（titleBarOverlay，window-controls-overlay.ts）：
 // 同样在 mount 前发布几何（--wco-inset-end / html.wco），首帧顶栏就让位。
-setupWindowControlsOverlay();
+// 截图框选 overlay 是无边框全屏窗口，不参与让位。
+if (!isScreenshotOverlayLocation()) setupWindowControlsOverlay();
 
 // e2e seam (dead-code-eliminated from packaged builds, like the dev status bar): lets a spec
 // drive core RPC from the page, e.g. to register a fake MCP server without clicking through settings.
@@ -55,11 +62,15 @@ if (__KEPCUP_TEST_HOOKS__) {
 // 全局浮层）整段不加载，组件窗口只有 MicroAppChrome + WidgetRuntime。
 // Bot 对话独立窗口（`?kcWindow=bot&botId=…`）同理分流到 BotChatWindowApp：只挂
 // 该 Bot 的对话组件，无左栏 / 右栏 / 全局浮层。
-const rootComponent = isWidgetWindowLocation()
-  ? WidgetWindowApp
-  : isBotChatWindowLocation()
-    ? BotChatWindowApp
-    : App;
+// 截图框选 overlay（`?kcWindow=screenshot`）同样分流：不挂主壳 / store，只渲染
+// 全屏选区层（ScreenshotOverlayApp）。
+const rootComponent = isScreenshotOverlayLocation()
+  ? ScreenshotOverlayApp
+  : isWidgetWindowLocation()
+    ? WidgetWindowApp
+    : isBotChatWindowLocation()
+      ? BotChatWindowApp
+      : App;
 const app = mount(rootComponent, {
   target: document.getElementById('app')!,
 });

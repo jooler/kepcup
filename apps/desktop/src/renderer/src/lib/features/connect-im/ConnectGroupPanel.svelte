@@ -5,6 +5,8 @@
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
+  import { connectContacts } from '../contacts/connect-contacts.svelte';
+  import { contactDisplayNameForUser, contactInitial } from '../contacts/contact-edit';
   import { connectIm } from './connect-im.svelte';
   import ConnectUserSearch from './ConnectUserSearch.svelte';
   import { GroupPanelController } from './connect-im-group-panel.svelte';
@@ -81,9 +83,16 @@
   });
 
   function memberName(member: MemberRecord): string {
-    if (member.displayName !== null && member.displayName.trim() !== '') return member.displayName;
-    if (selfUserId !== null && member.userId === selfUserId) return t('connectIm.selfLabel');
-    return member.userId;
+    if (selfUserId !== null && member.userId === selfUserId) {
+      if (member.displayName !== null && member.displayName.trim() !== '')
+        return member.displayName;
+      return t('connectIm.selfLabel');
+    }
+    const fallback =
+      member.displayName !== null && member.displayName.trim() !== ''
+        ? member.displayName
+        : member.userId;
+    return contactDisplayNameForUser(connectContacts.contacts, member.userId, fallback, selfUserId);
   }
 
   function roleLabel(role: string): string {
@@ -196,10 +205,10 @@
           >
             <div class="flex items-center gap-2">
               <span
-                class="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-medium text-muted-foreground"
+                class="flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-[11px] font-medium text-background"
                 aria-hidden="true"
               >
-                {memberName(member).slice(0, 1).toUpperCase()}
+                {contactInitial(memberName(member))}
               </span>
               <span class="min-w-0 flex-1 truncate text-xs font-medium">
                 {memberName(member)}
@@ -280,11 +289,23 @@
               <span
                 class="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px]"
               >
-                {user.displayName}
+                {contactDisplayNameForUser(
+                  connectContacts.contacts,
+                  user.userId,
+                  user.displayName,
+                  selfUserId,
+                )}
                 <button
                   type="button"
                   class="rounded-full p-0.5 hover:bg-accent"
-                  aria-label={t('connectIm.removeSelectedUser', { name: user.displayName })}
+                  aria-label={t('connectIm.removeSelectedUser', {
+                    name: contactDisplayNameForUser(
+                      connectContacts.contacts,
+                      user.userId,
+                      user.displayName,
+                      selfUserId,
+                    ),
+                  })}
                   onclick={() => controller.removeInvite(user.userId)}
                 >
                   <X class="size-3" aria-hidden="true" />

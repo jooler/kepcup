@@ -21,6 +21,40 @@ const addDialog = read('ConnectAddMembersDialog.svelte');
 const escapeLayers = read('connect-im-escape.ts');
 // 输入区复用数字员工对话的 Composer（connect 模式）：相关接线在 Composer.svelte 里。
 const composerSource = readFileSync(new URL('../chats/Composer.svelte', import.meta.url), 'utf8');
+const composerEmojiPickerSource = readFileSync(
+  new URL('../chats/ComposerEmojiPicker.svelte', import.meta.url),
+  'utf8',
+);
+// 消息气泡外壳 + Markdown 正文：数字员工对话与 Connect 真人对话共用。
+const textBubbleSource = readFileSync(
+  new URL('../chats/MessageTextBubble.svelte', import.meta.url),
+  'utf8',
+);
+const rightPanel = read('ConnectRightPanel.svelte');
+const contactPanel = read('ConnectContactPanel.svelte');
+
+/**
+ * 从 `{#if …}` 起始取出完整分支（按嵌套 `{#if}` / `{/if}` 配平），避免
+ * `indexOf('{/if}')` 遇到嵌套分支时切错边界。
+ */
+function extractIfBranch(source: string, startToken: string): string {
+  const start = source.indexOf(startToken);
+  expect(start, startToken).toBeGreaterThan(-1);
+  const token = /\{#if\b|\{:else[^}]*\}|\{\/if\}/g;
+  token.lastIndex = start;
+  let depth = 0;
+  let match: RegExpExecArray | null;
+  while ((match = token.exec(source)) !== null) {
+    const text = match[0];
+    if (text.startsWith('{#if')) {
+      depth += 1;
+    } else if (text === '{/if}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, token.lastIndex);
+    }
+  }
+  throw new Error(`未闭合的分支：${startToken}`);
+}
 
 describe('Connect IM UI（静态守卫）', () => {
   it('全部经 platform.chat.* 访问仓储，不直连 SQLite / Connect API', () => {
@@ -59,8 +93,10 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(chatWindow).toContain('Composer');
     expect(chatWindow).toContain('startVoiceRecording');
     expect(chatWindow).toContain('connectIm.sendVoice');
-    expect(chatWindow).toContain('BASIC_EMOJIS');
-    expect(chatWindow).toContain('composer?.insertText(emoji)');
+    // emoji 选择统一收进公用 Composer 的「+」下拉菜单（不再由 ConnectChatWindow 自建面板）。
+    expect(chatWindow).not.toContain('BASIC_EMOJIS');
+    expect(chatWindow).not.toContain('connect-im-emoji-button');
+    expect(composerSource).toContain('composer-emoji-row');
     expect(composerSource).toContain('media.transcribeSpeech');
     expect(attachment).toContain('ensureVariantPreview');
     expect(attachment).toContain('resolveAttachmentUrl');
@@ -69,20 +105,106 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(messageItem).toContain("'voice'");
   });
 
-  it('输入区复用数字员工 Composer（connect 模式）：默认两行、右侧语音输入 + 发送、左侧其它按钮', () => {
+  it('输入区复用数字员工 Composer（connect 模式）：标准两态布局，单行 / 沉底按内容切换，两侧按钮都渲染且不重复', () => {
     // 不再另写一套 textarea 输入区；底部发送区整块由 Composer 渲染。
     expect(chatWindow).toContain("import Composer from '../chats/Composer.svelte'");
     expect(chatWindow).toContain('connect={composerAdapter}');
     expect(chatWindow).toContain('{#snippet leadingTools()}');
     expect(chatWindow).not.toContain('<textarea');
-    // Composer 的 connect 模式：默认两行布局（stacked 恒真）；右侧语音输入 + 发送；左侧附件 + 宿主附加按钮。
+    // Composer 的 connect 模式：与数字员工对话同一条 stacked 判定（不再恒真），
+    // 内容换行才沉底；measureMultiline 不再对 connect 短路（单行↔沉底按内容自动切换）。
     expect(composerSource).toContain('const connectMode = $derived(');
     expect(composerSource).toContain(
-      'const stacked = $derived(connectMode || multiline || pendingUploads.length > 0);',
+      'const stacked = $derived(multiline || pendingUploads.length > 0);',
     );
-    expect(composerSource).toContain('{#if connectMode}{@render leadingTools?.()}{/if}');
-    expect(composerSource).toContain('data-testid="connect-im-voice-input-button"');
-    expect(composerSource).toContain('data-testid="connect-im-send"');
+    expect(composerSource).not.toContain('connectMode || multiline');
+    expect(composerSource).not.toContain('stacked = $derived(connectMode');
+    const measureStart = composerSource.indexOf('function measureMultiline(): void {');
+    expect(measureStart).toBeGreaterThan(-1);
+    const measureEnd = composerSource.indexOf('\n  }', measureStart);
+    expect(measureEnd).toBeGreaterThan(measureStart);
+    expect(composerSource.slice(measureStart, measureEnd)).not.toContain('connectMode');
+    // 左侧工具组只有附件键；宿主经 leadingTools 传入的发语音键在右侧组最前，
+    // 单行 / 沉底两种布局经两个互斥分支各渲染一次同一份 snippet。
+    const leftToolsSnippetStart = composerSource.indexOf('{#snippet leftTools()}');
+    expect(leftToolsSnippetStart).toBeGreaterThan(-1);
+    const leftToolsSnippetEnd = composerSource.indexOf('{/snippet}', leftToolsSnippetStart);
+    const leftToolsSnippet = composerSource.slice(leftToolsSnippetStart, leftToolsSnippetEnd);
+    expect(leftToolsSnippet).toContain('{@render attachButton()}');
+    expect(leftToolsSnippet).not.toContain('leadingTools');
+    // 附件键与 leadingTools 只经 snippet 渲染一次（不会在单行 / 沉底两边各写一遍）。
+    expect(composerSource.split('{@render attachButton()}').length - 1).toBe(1);
+    expect(composerSource.split('{@render leadingTools?.()}').length - 1).toBe(1);
+    expect(composerSource.split('{@render leftTools()}').length - 1).toBe(2);
+    const singleBranchStart = composerSource.indexOf('{#if !stacked}');
+    expect(singleBranchStart).toBeGreaterThan(-1);
+    const singleBranch = extractIfBranch(composerSource, '{#if !stacked}');
+    const singleBranchEnd = singleBranchStart + singleBranch.length;
+    expect(singleBranch).toContain('{@render leftTools()}');
+    // 切片内不能有多余的 {#if}（花括号配平切出来的才是单个分支）。
+    expect(singleBranch.match(/\{#if\b/g)?.length).toBe(1);
+    const stackedBranchStart = composerSource.indexOf('{#if stacked}', singleBranchEnd);
+    expect(stackedBranchStart).toBeGreaterThan(singleBranchEnd);
+    const stackedBranch = extractIfBranch(composerSource, '{#if stacked}');
+    const stackedBranchEnd = stackedBranchStart + stackedBranch.length;
+    expect(stackedBranch).toContain('{@render leftTools()}');
+    expect(stackedBranch.match(/\{#if\b/g)?.length).toBe(1);
+    // 单行时左侧工具组在输入框之前；右侧（宿主发语音键 / 语音对话入口 / 语音输入 /
+    // 录音胶囊 / 发送）在输入框之后、两态共用同一份标准右侧渲染（没有 connect 专属
+    // 分支，各 testid 的 connect 变体只在三元里出现一次）。
+    const editorHostIdx = composerSource.indexOf('bind:this={editorHostEl}');
+    expect(singleBranchEnd).toBeLessThan(editorHostIdx);
+    expect(composerSource.indexOf("'connect-im-voice-input-button'")).toBeGreaterThan(
+      stackedBranchEnd,
+    );
+    // leadingTools（发语音）渲染在右侧组最前：输入区之后、语音对话入口 / 语音输入键 / 发送键之前。
+    const leadingToolsRenderIdx = composerSource.indexOf('{@render leadingTools?.()}');
+    const voiceModeEntryRenderIdx = composerSource.indexOf('{@render voiceModeEntry()}');
+    const sendButtonRenderIdx = composerSource.indexOf('{@render sendButton()}');
+    expect(leadingToolsRenderIdx).toBeGreaterThan(editorHostIdx);
+    expect(leadingToolsRenderIdx).toBeLessThan(voiceModeEntryRenderIdx);
+    expect(voiceModeEntryRenderIdx).toBeLessThan(sendButtonRenderIdx);
+    // 「发语音」键与 Composer 语音对话入口同款（Speech 幽灵描边圆，不再用 AudioLines）。
+    expect(chatWindow).not.toContain('<AudioLines');
+    expect(chatWindow).toContain('<Speech class="size-4" aria-hidden="true" />');
+    expect(chatWindow).toContain(
+      "'size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground'",
+    );
+    expect(composerSource.split("'connect-im-voice-input-button'").length - 1).toBe(1);
+    expect(composerSource.split("'connect-im-voice-recording'").length - 1).toBe(1);
+    expect(composerSource.split("'connect-im-send'").length - 1).toBe(1);
+    // 右侧走数字员工对话同一份标准渲染（发送键经 sendButton snippet，只有一个）。
+    expect(composerSource.split('{@render sendButton()}').length - 1).toBe(1);
+    expect(composerSource.split('{@render voiceModeEntry()}').length - 1).toBe(1);
+    // 三处 data-testid 的 connectMode 三元保持完整（connect / 非 connect 两支都在）。
+    const normalizedComposer = composerSource.replace(/\s+/g, ' ');
+    expect(normalizedComposer).toContain(
+      "data-testid={connectMode ? 'connect-im-voice-input-button' : 'composer-voice-start'}",
+    );
+    expect(normalizedComposer).toContain(
+      "data-testid={connectMode ? 'connect-im-voice-recording' : 'composer-recording'}",
+    );
+    expect(normalizedComposer).toContain(
+      "data-testid={connectMode ? 'connect-im-send' : 'composer-send'}",
+    );
+    // 语音键禁用态有视觉反馈（裸 button 不再经 Button 基类拿 disabled 样式）。
+    expect(normalizedComposer).toContain(
+      "rounded-full transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:cursor-default disabled:opacity-50 {botAccentPaint ? '' : 'bg-foreground text-background'}",
+    );
+    // connect 发送在途占住发送键位：hasContent 计入 connectSendBusy、发送键条件兜底
+    // （录音中 rightAction 让位给胶囊时也不会把在途转圈挤掉）。
+    expect(composerSource).toContain('hasContent: hasContent || (connectMode && connectSendBusy)');
+    expect(composerSource).toContain('{#if connectMode && connectSendBusy}');
+    expect(normalizedComposer).toContain(
+      "{#if composerButtons.send.visible && (hasContent || rightAction === 'send' || (connectMode && connectSendBusy))}",
+    );
+    // 发送键 tooltip 回落到通用文案（connectIm.send 死 key 已删）。
+    expect(normalizedComposer).toContain("title={composerButtons.send.hint ?? t('composer.send')}");
+    expect(composerSource).not.toContain("t('connectIm.send')");
+    expect('connectIm.send' in zhCN).toBe(false);
+    expect('connectIm.send' in enUS).toBe(false);
+    expect(composerSource).not.toContain('<Mic');
+    expect(composerSource).toContain("connectMode ? 'connect-im-send' : 'composer-send'");
     expect(composerSource).toContain('sendConnectText');
     expect(composerSource).toContain('sendConnectFiles');
   });
@@ -103,10 +225,13 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(composerSource).toContain(
       'shouldRestoreConnectDraft(sendConversationId, connect?.conversationId ?? null)',
     );
-    expect(composerSource).toContain('disabled={readOnly || !hasContent || connectSendBusy}');
+    expect(composerSource).toContain(
+      '(connectMode ? connectSendBusy : injectMode ? injectSending : false)',
+    );
+    expect(composerSource).toContain('disabled={composerButtons.send.disabled}');
   });
 
-  it('Connect 两路录音互斥（M4 + 异步启动窗口）：发语音状态传给 Composer 禁 Mic，语音输入占用禁用发语音', () => {
+  it('Connect 两路录音互斥（M4 + 异步启动窗口）：发语音状态传给 Composer 禁用语音输入键，语音输入占用禁用发语音', () => {
     expect(chatWindow).toContain(
       'connectHostVoiceBusy={recording || voiceStarting || recordingBusy}',
     );
@@ -154,7 +279,7 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(chatWindow).not.toContain('realtimePolling');
   });
 
-  it('消息容器与数字员工对话对齐、输入区上方无分割线、气泡复用 uiConfig', () => {
+  it('消息容器与数字员工对话对齐、输入区上方无分割线、气泡复用共用组件', () => {
     // 消息列表容器：滚动条槽 / 滚动锚定 / 内缩与数字员工 MessageList 同款。
     expect(chatWindow).toContain('chat-column-width mx-auto flex w-full min-w-0 flex-col');
     expect(chatWindow).toContain(
@@ -165,21 +290,188 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(composerIdx).toBeGreaterThan(-1);
     const footerTag = chatWindow.slice(chatWindow.lastIndexOf('<footer', composerIdx), composerIdx);
     expect(footerTag).not.toContain('border-t');
-    // 消息气泡：与数字员工对话同源（uiConfig.messageBubble + messageBubbleStyle），列宽 chat-flow-width。
-    expect(messageItem).toContain("import { messageBubbleStyle, uiConfig } from '$lib/uiConfig';");
-    expect(messageItem).toContain('messageBubbleStyle(metrics, merge, own ?');
+    // 消息组件复用：气泡外壳 + Markdown 正文走与数字员工对话共用的 MessageTextBubble
+    // （MessageBody 同样使用它），不再自绘气泡 / 纯文本 <p>。
+    expect(messageItem).toContain(
+      "import MessageTextBubble from '../chats/MessageTextBubble.svelte'",
+    );
+    expect(messageItem).toContain(
+      "import { composerTextToMarkdown } from '../chats/user-markdown'",
+    );
+    expect(messageItem).toContain('<MessageTextBubble');
+    expect(messageItem).toContain('composerTextToMarkdown(message.body, [])');
+    expect(messageItem).toContain('tableFullscreen="app"');
+    // 文本气泡保留旧 testid（connect-im-message-text），避免定位断言漂移。
+    expect(messageItem.match(/testId="connect-im-message-text"/g)?.length).toBe(2);
+    expect(messageItem).not.toContain("from '$lib/uiConfig'");
+    expect(messageItem).not.toContain('messageBubbleStyle(');
+    expect(messageItem).not.toContain('whitespace-pre-wrap');
+    // 共用的 MessageTextBubble：uiConfig.messageBubble + messageBubbleStyle，用户 / 对方气泡。
+    expect(textBubbleSource).toContain(
+      "import { messageBubbleStyle, uiConfig } from '$lib/uiConfig'",
+    );
+    expect(textBubbleSource).toContain('messageBubbleStyle(uiConfig.messageBubble.user, merge,');
+    expect(textBubbleSource).toContain('messageBubbleStyle(uiConfig.messageBubble.bot, merge,');
+    expect(textBubbleSource).toContain('bg-primary text-primary-foreground');
+    expect(textBubbleSource).toContain('data-user-markdown');
+    expect(textBubbleSource).toContain("import Markdown from './Markdown.svelte'");
+    expect(textBubbleSource).toContain('lazyMarkdown.start()');
+    // 数字员工对话（MessageBody）也用同一个组件（单一事实来源，不各自一套）。
+    const messageBody = readFileSync(
+      new URL('../chats/MessageBody.svelte', import.meta.url),
+      'utf8',
+    );
+    expect(messageBody).toContain("import MessageTextBubble from './MessageTextBubble.svelte'");
+    expect(messageBody).toContain('<MessageTextBubble');
+    expect(messageBody).not.toContain('<Markdown');
+    // 行布局与数字员工对话同构：gap-2、chat-flow-width、手机形态 max-w-[calc(100%-48px)]。
+    // 双方头像复用 MemberAvatar（己方右侧 / 对方左侧，单聊与群聊都显示）。
+    expect(messageItem).toContain('flex w-full gap-2');
+    // 行容器补回 py-0.5（与 ChatMessageRow 外层同款），消息之间保留 4px 间距
+    // （去掉时间行后不能变成 0 间距）。
+    expect(messageItem).toContain("'flex w-full gap-2 py-0.5'");
     expect(messageItem).toContain("'chat-flow-width'");
     expect(messageItem).toContain('max-w-[calc(100%-48px)]');
-    expect(messageItem).toContain('bg-primary text-primary-foreground');
-    expect(messageItem).toContain('bg-muted text-foreground');
-    expect(messageItem).toContain("own ? 'text-primary-foreground/70' : 'text-muted-foreground'");
+    expect(messageItem).toContain("import MemberAvatar from '../team/MemberAvatar.svelte'");
+    expect(messageItem).toContain('<MemberAvatar');
+    // 附件在气泡上方（与数字员工对话 MessageAttachments 同位），不再塞进气泡里。
+    expect(messageItem).toContain('data-testid="connect-im-attachments"');
     expect(messageItem).not.toContain('rounded-2xl');
     expect(messageItem).not.toContain('border-primary/20');
+    // 已撤回 / 未知类型与数字员工对话一样用灰色斜体小字（text-muted-foreground italic）。
+    expect(messageItem).toContain('text-xs text-muted-foreground italic');
     expect(chatWindow).toContain('merge = {');
     // 已撤回的文本消息不参与连排（与数字员工 MessageList 口径一致）。
     expect(chatWindow).toContain(
       "if (message.messageType !== 'text' || message.recalledAt !== null) return null;",
     );
+  });
+
+  it('真人对话消息不显示时间，双方消息都显示头像', () => {
+    // 时间：不再渲染消息时间（formatClock / visibleAt 已移除），状态行只保留 Connect 特有状态。
+    expect(messageItem).not.toContain('formatClock');
+    expect(messageItem).not.toContain('visibleAt');
+    expect(messageItem).not.toContain('createdAtServer ?? message.createdAtClient');
+    for (const id of [
+      'connect-im-message-status',
+      'connect-im-message-failed',
+      'connect-im-message-read',
+      'connect-im-recall',
+    ]) {
+      expect(messageItem, id).toContain(`data-testid="${id}"`);
+    }
+    // 头像：不再限定 `showSender && !own`（仅群聊对方）——自己 / 对方两侧都渲染 MemberAvatar，
+    // 己方走账号资料（回落成员快照），对方走联系人资料（回落会话成员快照）。
+    expect(messageItem).toContain(
+      "testId={own ? 'connect-im-self-avatar' : 'connect-im-sender-avatar'}",
+    );
+    // 头像在消息行外层无条件渲染（不再挂在 `showSender && !own` 分支里）。
+    expect(messageItem.indexOf('<MemberAvatar')).toBeLessThan(
+      messageItem.indexOf('{#if showSender && !own && !merge.above}'),
+    );
+    expect(messageItem).toContain(
+      "import { connectContacts } from '../contacts/connect-contacts.svelte'",
+    );
+    expect(messageItem).toContain('connectContacts.contactOf(message.senderUserId)');
+    expect(messageItem).toContain('connectIm.account?.avatarUrl');
+    expect(messageItem).toContain('selfMember?.avatarUrl');
+    expect(messageItem).toContain('contactAvatarUrl(peerContact, senderMember?.avatarUrl ?? null)');
+    // 群聊发送者名仍只在对方消息上方显示（showSender && !own，连排后续条不重复）。
+    expect(messageItem).toContain('{#if showSender && !own && !merge.above}');
+    // 连排（merge.above）不重复渲染头像，给等宽占位与首条对齐（与 ChatMessageRow 一致）。
+    expect(messageItem).toContain('{#if merge.above}');
+    expect(messageItem).toContain('mt-0.5 size-7 shrink-0');
+  });
+
+  it('顶栏拖拽 + 真人名称药丸：app-drag、按钮 no-drag、药丸开合右栏', () => {
+    // 顶部工具栏挂 app-drag（整条可拖窗口），交互元素 app-no-drag 不吞点击。
+    expect(chatWindow).toMatch(/<header[^>]*class="app-drag /);
+    expect(chatWindow).toContain('data-testid="connect-im-chat-header"');
+    expect(chatWindow).toContain('app-no-drag flex shrink-0 items-center gap-1');
+    // 1:1 / 自我会话显示真人名称药丸（与 ChatView dm-header 同款 Button 样式）：
+    // 对端 / 自己头像 + 显示名（1:1 优先备注名），点击 toggleRightPanel。
+    expect(chatWindow).toContain('data-testid="connect-im-contact-pill"');
+    expect(chatWindow).toContain('shell.toggleRightPanel()');
+    expect(chatWindow).toContain('aria-expanded={!panelCollapsed}');
+    expect(chatWindow).toContain('showContactPill');
+    expect(chatWindow).toContain('pillContact');
+    expect(chatWindow).toContain('contactAvatarUrl(pillContact, directPeer?.avatarUrl ?? null)');
+    expect(chatWindow).toContain('connectContacts.contactOf(');
+    expect(chatWindow).toContain('MemberAvatar');
+    // 群聊 / 官方 / 无会话仍显示标题文字（不变更原有群聊入口）。
+    expect(chatWindow).toContain("{t('connectIm.title')}");
+    // 药丸内标题沿用原 testid，避免现有定位失效。
+    expect(chatWindow).toContain('data-testid="connect-im-chat-title"');
+    // 1:1 对端解析走共用程度函数。
+    expect(chatWindow).toContain('directPeerOf(');
+  });
+
+  it('真人对话右栏：与数字员工对话同一套并排 / 抽屉 / 宽度持久化，内容按会话类型分派', () => {
+    // ConnectImView 承载右栏布局（与 ChatsArea 同一套 pane 机制，状态共用 shell.rightPanelCollapsed）。
+    expect(view).toContain("import ConnectRightPanel from './ConnectRightPanel.svelte'");
+    expect(view).toContain('<Resizable.PaneGroup');
+    expect(view).toContain('<Resizable.Handle');
+    expect(view).toContain('shell.rightPanelCollapsed');
+    expect(view).toContain('sidebarLayout.panelAsDrawer');
+    expect(view).toContain('loadRightPanelSize(');
+    expect(view).toContain('saveRightPanelSize(');
+    expect(view).toContain('wideRightPanelDefaultResizePercent(');
+    expect(view).toContain('WIDE_RIGHT_PANEL_MIN_SIZE_PERCENT');
+    expect(view).toContain('PANEL_DRAWER_WIDTH');
+    expect(view).toContain('registerEscapeLayer');
+    expect(view).toContain('data-testid="connect-right-panel-backdrop"');
+    // 群聊 / 官方 / 无会话没有右栏内容（群聊沿用聊天窗内的群管理面板）。
+    expect(view).toContain('panelSupported');
+    expect(view).toContain("conversation.type === 'direct' || conversation.type === 'self'");
+    // 右栏外壳：关闭按钮走 shell.rightPanelCollapsed = true（与 RightPanel 同款拖拽区顶栏）。
+    expect(rightPanel).toContain('data-testid="connect-right-panel"');
+    expect(rightPanel).toContain('data-testid="connect-right-panel-hide"');
+    expect(rightPanel).toContain('shell.rightPanelCollapsed = true');
+    expect(rightPanel).toContain('<ConnectContactPanel');
+    // win/linux 的 caption 三键让位：顶栏挂 wco-inset-end（与 ProjectHeader 同款），
+    // 右栏关闭钮在非 mac 移到左侧（与 RightPanel 同款 isMac 分支）。
+    expect(chatWindow).toContain('app-drag wco-inset-end flex h-12');
+    expect(rightPanel).toContain('IS_MAC_DESKTOP');
+    expect(rightPanel).toMatch(/isMac\s*\?\s*'justify-end'\s*:\s*'justify-start'/);
+    // 内容：1:1 → 联系人资料与备注编辑（connectContacts.saveMeta，走现有 Connect 通讯录 API）；
+    // 自我会话 → 复用设置里的 ConnectAccountPanel（KepCup Connect 账号资料，非 KepCup 个人资料）。
+    // 自我会话展示自己在 KepCup Connect 上的账号资料（不是 KepCup 应用的 ProfileSection）。
+    expect(contactPanel).not.toContain('ProfileSection');
+    expect(contactPanel).toContain(
+      "import ConnectAccountPanel from '$lib/features/settings/ConnectAccountPanel.svelte'",
+    );
+    expect(contactPanel).toContain("conversation.type === 'self'");
+    expect(contactPanel).toContain('<ConnectAccountPanel />');
+    expect(contactPanel).toContain('connectContacts.saveMeta(');
+    expect(contactPanel).toContain('connectContacts.load(');
+    expect(contactPanel).toContain('parseContactRemarkInput(');
+    expect(contactPanel).toContain('resolveContactTagsDraft(');
+    expect(contactPanel).toContain('data-testid="connect-contact-remark-input"');
+    expect(contactPanel).toContain('data-testid="connect-contact-tags-input"');
+    expect(contactPanel).toContain('data-testid="connect-contact-save"');
+    expect(contactPanel).toContain('data-testid="connect-contact-self-profile"');
+    // 备注头像（remarkAvatar）：展示优先于公开头像；点头像复用公用 AvatarEditButton（裁切 + 128 KiB 压缩），
+    // 保存走 saveRemarkAvatar（PUT 全量替换带 remarkAvatar），可移除（传 null）。
+    expect(contactPanel).toContain(
+      "import AvatarEditButton from '$lib/avatars/AvatarEditButton.svelte'",
+    );
+    expect(contactPanel).toContain('<AvatarEditButton');
+    expect(contactPanel).not.toContain('AvatarCropper');
+    expect(contactPanel).toContain('contactAvatarUrl(contact, peer?.avatarUrl ?? null)');
+    expect(contactPanel).toContain('maxBytes={CONTACT_REMARK_AVATAR_MAX_BYTES}');
+    expect(contactPanel).toContain('connectContacts.saveRemarkAvatar(id, dataUrl)');
+    expect(contactPanel).toContain('connectContacts.saveRemarkAvatar(id, null)');
+    expect(contactPanel).toContain('remarkAvatar: contact?.remarkAvatar ?? null');
+    expect(contactPanel).toContain('data-testid="connect-contact-remark-avatar-remove"');
+    expect(contactPanel).toContain("t('contacts.remarkAvatarHint')");
+    // 边界态：未登录显示提示 + 去设置入口；canAct 不成立时不弹残留 lastError。
+    expect(contactPanel).toContain('data-testid="connect-contact-unauthenticated"');
+    expect(contactPanel).toContain("connectContacts.status === 'unauthenticated'");
+    expect(contactPanel).toContain('connectContacts.canAct(id)');
+    expect(contactPanel).toContain("shell.openSettings('profile')");
+    // 不直连 Connect API（全部走 chat-store IPC / connectContacts）。
+    expect(contactPanel).not.toMatch(/fetch\(/);
+    expect(rightPanel).not.toMatch(/fetch\(/);
   });
 
   it('右上角「+」建群 / 拉人：按钮、选择真人对话框与处理接线齐全', () => {
@@ -273,9 +565,6 @@ describe('Connect IM UI（静态守卫）', () => {
       'connect-im-return-latest',
       'connect-im-composer',
       'connect-im-empty-chat',
-      'connect-im-emoji-button',
-      'connect-im-emoji-panel',
-      'connect-im-emoji-item',
       'connect-im-voice-send-button',
       'connect-im-recording-bar',
       'connect-im-recording-cancel',
@@ -284,14 +573,25 @@ describe('Connect IM UI（静态守卫）', () => {
     ]) {
       expect(chatWindow, id).toContain(`data-testid="${id}"`);
     }
-    // 输入框 / 附件 / 语音输入 / 发送按钮由复用的 Composer（connect 模式）渲染。
+    // 输入框 / 附件 / 语音输入 / 发送按钮由复用的 Composer（connect 模式）渲染；
+    // connect-im-voice-input-button / connect-im-send 经 connectMode 三元切换 testid。
     for (const id of [
       'composer-attach',
       'composer-file-input',
+      'composer-plus-menu',
+      'composer-pick-file',
+      'composer-emoji-row',
+      'composer-emoji-more',
+      'composer-emoji-picker',
+    ]) {
+      expect(composerSource + composerEmojiPickerSource, id).toContain(`data-testid="${id}"`);
+    }
+    for (const id of [
       'connect-im-voice-input-button',
+      'connect-im-voice-recording',
       'connect-im-send',
     ]) {
-      expect(composerSource, id).toContain(`data-testid="${id}"`);
+      expect(composerSource, id).toContain(`'${id}'`);
     }
     expect(composerSource).toContain("'data-testid': 'composer-input'");
     for (const suffix of [
@@ -490,6 +790,27 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(indexHtml).toContain("img-src 'self' data: blob:");
     expect(indexHtml).toContain('kepcup-chat:');
     expect(indexHtml).not.toMatch(/media-src[^;]*https:/);
+  });
+
+  it('官方会话只读：消息输入组件整块隐藏（不留空占位），发送入口与重试在状态层拒绝', () => {
+    expect(chatWindow).toContain(
+      "const officialReadOnly = $derived(conversation !== null && conversation.type === 'official')",
+    );
+    const guardBranch = extractIfBranch(chatWindow, '{#if !officialReadOnly}');
+    expect(guardBranch).toContain('data-testid="connect-im-composer"');
+    expect(guardBranch).toContain('<Composer');
+    expect(guardBranch).toContain('connect-im-voice-send-button');
+    expect(guardBranch.match(/<footer/g)?.length).toBe(1);
+    // 1:1 / 群聊 / 自我会话仍渲染输入区（分条件只在 official 上隐藏）。
+    expect(chatWindow).toContain('{#if !officialReadOnly}');
+    expect(state).toContain('#assertConversationWritable');
+    expect(state).toContain("if (conversation.type === 'official')");
+    expect(state).toContain("t('connectIm.officialReadOnly')");
+    // 无法确认可写性（会话找不到）同样 fail-closed 拒绝。
+    expect(state).toContain("t('connectIm.errConversationNotFound')");
+    // 官方会话的历史失败消息也不显示重试入口（判定在 canRetryMessage 纯函数，单测见 format）。
+    expect(messageItem).toContain('canRetryMessage(message, conversation)');
+    expect(messageItem).toContain('{#if retryable}');
   });
 
   it('组件用到的文案 key 在 zh-CN / en-US 都存在', () => {

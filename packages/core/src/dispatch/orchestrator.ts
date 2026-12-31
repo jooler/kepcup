@@ -6,6 +6,7 @@ import {
   BOT_SETUP_PATH_QUESTION_EVENT,
   CONVERSATION_QUESTION_EVENT,
   COMPACTION_SAFETY_RATIO,
+  INTERIM_TEXT_MAX_CHARS,
   NARRATION_MAX_CHARS,
   MUST_REPLY_REASONS,
   PRESENT_CARD_TYPE,
@@ -181,7 +182,7 @@ import type { UsageService, RunUsageTotals } from '../domain/usage.js';
 import type { SettingsService } from '../domain/settings.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { ApprovalsService } from '../permissions/approvals.js';
-import { approvalAudienceOf } from '../permissions/approval-audience.js';
+import { approvalAudienceProjectionOf } from '../permissions/approval-audience.js';
 import type { GrantsService } from '../permissions/grants.js';
 import type { TaintService } from '../apps/taint.js';
 import type { WorkdirRuntime } from '../workdir/service.js';
@@ -411,6 +412,38 @@ export interface OrchestratorTodoFacade {
 }
 
 /** A todo run that did not deliver because its executor's turn failed / was cancelled. */
+/** 乐观发送随新消息一并提交的先前失败消息（与 shared `PrecedingMessageInput` 同形）。 */
+export interface PrecedingUserMessageInput {
+  text: string;
+  mentions?: string[];
+  replyTo?: string | null;
+  attachmentIds?: string[];
+  voiceMode?: boolean;
+  client?: CollabClientRef;
+  messageId?: string;
+}
+
+/** 一批用户消息里的一条（先前失败消息与主消息共用）。 */
+interface UserBatchItemInput {
+  text: string;
+  mentions?: string[];
+  replyTo?: string | null;
+  attachmentIds?: string[];
+  voiceMode?: boolean;
+  client?: CollabClientRef;
+  messageId?: string;
+  widgetOrigin?: { widgetId: string; version: number };
+  shareIntakeId?: string;
+  origin?: 'avatar';
+  avatar?: { botName: string };
+}
+
+interface PreparedUserBatch {
+  conversation: Conversation;
+  messages: Message[];
+  batchId: string;
+}
+
 export type TodoRunFailure = { kind: 'failed'; error: string | null } | { kind: 'cancelled' };
 
 interface TodoRef {
@@ -1336,8 +1369,9 @@ export class Orchestrator {
         await this.#deliverDirectThroughGate(conversation, botId, [message], 'direct');
         await this.#publishConversation(conversationId);
       },
-      deliverEvent: async (botId, conversationId, event, text, options) =>
-        this.deliverEventToBot(botId, conversationId, event, text, options),
+      deliverEvent: async (botId, conversationId, event, text, options) => {
+        await this.deliverEventToBot(botId, conversationId, event, text, options);
+      },
     });
     this.#groupLeaderHost = new GroupLeaderHost({
       bots: deps.bots,
@@ -1461,8 +1495,13 @@ export class Orchestrator {
     // 三个界面共用同一条记录 / 同一个 decide 入口。
     void deps.approvals
       .setConversationAudienceResolver(async (input) =>
-        approvalAudienceOf(
-          { runs: deps.runs, delegations: deps.delegations, conversations: deps.conversations },
+        approvalAudienceProjectionOf(
+          {
+            runs: deps.runs,
+            delegations: deps.delegations,
+            conversations: deps.conversations,
+            bots: deps.bots,
+          },
           input,
         ),
       )
@@ -1627,6 +1666,11 @@ export class Orchestrator {
    * 发送一条用户消息（直发，无待发送队列）：消息落库（独立 batch id，附件
    * 同事务转正）后立即投递。投递发生在事务提交之后：投递失败从不回滚消息
    * （docs/dev/phases/P01-direct-chat.md 注意事项）。
+   *
+   * 乐观发送（2026-12）：`messageId` 是渲染层预生成的消息 id（`msg_` + ULID），
+   * 落库时直接采用以减少待发条目与 `message.created` 事件的对账；`precedingMessages`
+   * 是用户没有重试/撤回、又发新消息时一并提交的先前失败消息——按顺序先落库，
+   * 与本条同一批次、同一事务，随后一起路由。
    */
   async sendMessage(
     conversationId: string,
@@ -1648,14 +1692,18 @@ export class Orchestrator {
       /** 62.06 / 62.04 §3：分身代回（content 记 origin:'avatar' + avatar.botName）。 */
       origin?: 'avatar';
       avatar?: { botName: string };
+      /** 乐观发送：客户端预生成的本条消息 id（缺省由 core 生成）。 */
+      messageId?: string;
+      /** 乐观发送：随本条新消息一并提交的先前失败消息（按顺序先落库，同一批次）。 */
+      precedingMessages?: PrecedingUserMessageInput[];
       /** 草稿发送：在消息落库事务内清理草稿（D120 原子性修复）。 */
       onPersisted?: () => void;
     },
   ): Promise<{ message: Message; runId: string | null }> {
-    const prepared = await this.#prepareUserMessage(conversationId, input);
+    const prepared = await this.#prepareUserMessages(conversationId, input);
     let runId: string | null = null;
     try {
-      runId = (await this.#publishAndRouteUserMessage(prepared)).runId;
+      runId = (await this.#publishAndRouteUserMessages(prepared)).runId;
     } catch (error) {
       // 草稿发送：onPersisted 已在消息事务内执行，消息与草稿清理都已提交。
       // 路由失败若继续向外抛，客户端会重试并发出重复消息——记录并返回成功
@@ -1666,7 +1714,7 @@ export class Orchestrator {
         'draft send routing failed after message persisted',
       );
     }
-    return { message: prepared.message, runId };
+    return { message: prepared.messages.at(-1)!, runId };
   }
 
   /**
@@ -1691,26 +1739,22 @@ export class Orchestrator {
     conversation: Conversation;
     wake: () => Promise<{ runId: string | null }>;
   }> {
-    const prepared = await this.#prepareUserMessage(conversationId, {
+    const prepared = await this.#prepareUserMessages(conversationId, {
       text: input.text,
       attachmentIds: input.attachmentIds,
       shareIntakeId: input.shareIntakeId,
       ...(input.principal !== undefined ? { principal: input.principal } : {}),
     });
     return {
-      message: prepared.message,
+      message: prepared.messages.at(-1)!,
       batchId: prepared.batchId,
       conversation: prepared.conversation,
-      wake: async () => this.#publishAndRouteUserMessage(prepared),
+      wake: async () => this.#publishAndRouteUserMessages(prepared),
     };
   }
 
   /**
-   * 消息落库（事务内）：写消息 + 认领附件 + 生成 batch id。返回值交给
-   * {@link #publishAndRouteUserMessage} 在提交后发布事件与唤醒路由。
-   */
-  /**
-   * 发送主体的清洗（62.11 C4）：对齐 {@link #prepareUserMessage} 对 client 字段
+   * 发送主体的清洗（62.11 C4）：对齐 {@link #prepareUserMessages} 对 client 字段
    * 的处理——id 原样（不透明），name 过控制字符、trim、截断。调用方（绑定层 /
    * 草稿发送 / 工作台派发）不给名时经主体目录（C2）取显示名快照落库——D18
    * 「历史保留、名称可辨」：成员禁用 / 删除后消息仍显示发送时的名字。
@@ -1729,7 +1773,12 @@ export class Orchestrator {
     return { id: principal.id, name };
   }
 
-  async #prepareUserMessage(
+  /**
+   * 一批用户消息（可选的先前失败消息 + 本次主消息）在同一事务里落库：
+   * 写消息 + 认领附件 + 同一 batch id；开放提问卡只由主消息作答。返回值交给
+   * {@link #publishAndRouteUserMessages} 在提交后发布事件与唤醒路由。
+   */
+  async #prepareUserMessages(
     conversationId: string,
     input: {
       text: string;
@@ -1746,10 +1795,14 @@ export class Orchestrator {
       /** 62.06 / 62.04 §3：分身代回标记（origin:'avatar'，avatar 对象可缺省）。 */
       origin?: 'avatar';
       avatar?: { botName: string };
+      /** 乐观发送：主消息的预生成 id。 */
+      messageId?: string;
+      /** 乐观发送：随主消息一并提交的先前失败消息。 */
+      precedingMessages?: PrecedingUserMessageInput[];
       /** 草稿发送：在消息落库事务内清理草稿。 */
       onPersisted?: () => void;
     },
-  ): Promise<{ conversation: Conversation; message: Message; batchId: string }> {
+  ): Promise<PreparedUserBatch> {
     const conv = await this.#deps.conversations.getOrThrow(conversationId);
     if (conv.readOnly) {
       throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
@@ -1758,14 +1811,38 @@ export class Orchestrator {
       // D113：委派交换会话只在两个 Bot 之间（宿主写入），用户不可发言。
       throw new AppError('EXCHANGE_READ_ONLY', '这是员工之间的委托对话，不能在这里发言');
     }
-    if (input.text.trim().length === 0 && (input.attachmentIds?.length ?? 0) === 0) {
-      throw new AppError('INVALID_INPUT', '消息内容与附件不能同时为空');
+    const precedingItems: UserBatchItemInput[] = (input.precedingMessages ?? []).map(
+      (preceding) => ({
+        text: preceding.text,
+        ...(preceding.mentions !== undefined ? { mentions: preceding.mentions } : {}),
+        ...(preceding.replyTo !== undefined ? { replyTo: preceding.replyTo } : {}),
+        ...(preceding.attachmentIds !== undefined
+          ? { attachmentIds: preceding.attachmentIds }
+          : {}),
+        ...(preceding.voiceMode !== undefined ? { voiceMode: preceding.voiceMode } : {}),
+        ...(preceding.client !== undefined ? { client: preceding.client } : {}),
+        ...(preceding.messageId !== undefined ? { messageId: preceding.messageId } : {}),
+      }),
+    );
+    const mainItem: UserBatchItemInput = {
+      text: input.text,
+      ...(input.mentions !== undefined ? { mentions: input.mentions } : {}),
+      ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
+      ...(input.attachmentIds !== undefined ? { attachmentIds: input.attachmentIds } : {}),
+      ...(input.voiceMode !== undefined ? { voiceMode: input.voiceMode } : {}),
+      ...(input.client !== undefined ? { client: input.client } : {}),
+      ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+      ...(input.widgetOrigin !== undefined ? { widgetOrigin: input.widgetOrigin } : {}),
+      ...(input.shareIntakeId !== undefined ? { shareIntakeId: input.shareIntakeId } : {}),
+      ...(input.origin !== undefined ? { origin: input.origin } : {}),
+      ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+    };
+    for (const item of [...precedingItems, mainItem]) {
+      if (item.text.trim().length === 0 && (item.attachmentIds?.length ?? 0) === 0) {
+        throw new AppError('INVALID_INPUT', '消息内容与附件不能同时为空');
+      }
     }
     const batchId = `batch_${this.#deps.clock.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const attributedClient =
-      input.client === undefined
-        ? undefined
-        : { ...input.client, name: sanitizeClientName(input.client.name) };
     const attributedPrincipal = this.#cleanPrincipal(input.principal);
     // 普通对话的自由文本回答：同一条消息在落库时关联到唯一未答的提问卡，和
     // 卡片点击走同一份 `answer` 状态（不靠 UI 猜「下一条用户文本」）。多于
@@ -1779,38 +1856,55 @@ export class Orchestrator {
         ? await this.#deps.messages.unansweredConversationQuestions(conversationId, 2)
         : [];
     const openQuestion = openQuestions.length === 1 ? openQuestions[0]! : null;
-    const replyTo = input.replyTo ?? openQuestion?.id ?? null;
-    let message: Message;
+    const mainReplyTo = input.replyTo ?? openQuestion?.id ?? null;
+    const items = [...precedingItems, mainItem];
+    const appended: Message[] = [];
     await this.#deps.db.transaction(
       async (tx) => {
-        message = await this.#deps.messages.append(
-          {
-            conversationId,
-            senderType: 'user',
-            kind: 'text',
-            text: input.text,
-            mentions: input.mentions ?? [],
-            replyTo,
-            batchId,
-            ...(input.widgetOrigin !== undefined ? { widgetOrigin: input.widgetOrigin } : {}),
-            ...(input.shareIntakeId !== undefined ? { shareIntakeId: input.shareIntakeId } : {}),
-            ...(input.voiceMode === true ? { voiceMode: true } : {}),
-            ...(input.origin !== undefined ? { origin: input.origin } : {}),
-            ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
-            ...(attributedClient !== undefined ? { client: attributedClient } : {}),
-            ...(attributedPrincipal !== undefined
-              ? { senderPrincipalId: attributedPrincipal.id, senderName: attributedPrincipal.name }
-              : {}),
-          },
-          tx,
-        );
-        if ((input.attachmentIds?.length ?? 0) > 0) {
-          await this.#deps.attachments.claimForMessage(
-            input.attachmentIds!,
-            conversationId,
-            message.id,
+        for (const [index, item] of items.entries()) {
+          const isMain = index === items.length - 1;
+          const attributedClient =
+            item.client === undefined
+              ? undefined
+              : { ...item.client, name: sanitizeClientName(item.client.name) };
+          const message = await this.#deps.messages.append(
+            {
+              ...(item.messageId !== undefined ? { id: item.messageId } : {}),
+              conversationId,
+              senderType: 'user',
+              kind: 'text',
+              text: item.text,
+              mentions: item.mentions ?? [],
+              replyTo: isMain ? mainReplyTo : (item.replyTo ?? null),
+              batchId,
+              ...(isMain && item.widgetOrigin !== undefined
+                ? { widgetOrigin: item.widgetOrigin }
+                : {}),
+              ...(isMain && item.shareIntakeId !== undefined
+                ? { shareIntakeId: item.shareIntakeId }
+                : {}),
+              ...(item.voiceMode === true ? { voiceMode: true } : {}),
+              ...(isMain && item.origin !== undefined ? { origin: item.origin } : {}),
+              ...(isMain && item.avatar !== undefined ? { avatar: item.avatar } : {}),
+              ...(attributedClient !== undefined ? { client: attributedClient } : {}),
+              ...(attributedPrincipal !== undefined
+                ? {
+                    senderPrincipalId: attributedPrincipal.id,
+                    senderName: attributedPrincipal.name,
+                  }
+                : {}),
+            },
             tx,
           );
+          if ((item.attachmentIds?.length ?? 0) > 0) {
+            await this.#deps.attachments.claimForMessage(
+              item.attachmentIds!,
+              conversationId,
+              message.id,
+              tx,
+            );
+          }
+          appended.push(message);
         }
         if (openQuestion !== null) {
           await this.#deps.messages.setSystemEventAnswer(openQuestion.id, input.text.trim(), tx);
@@ -1830,37 +1924,40 @@ export class Orchestrator {
         });
       }
     }
-    const full: Message = {
-      ...message!,
-      attachments: await this.#deps.messages.attachmentsFor(message!.id),
-    };
-    return { conversation: conv, message: full, batchId };
+    const messages: Message[] = [];
+    for (const message of appended) {
+      messages.push({
+        ...message,
+        attachments: await this.#deps.messages.attachmentsFor(message.id),
+      });
+    }
+    return { conversation: conv, messages, batchId };
   }
 
-  /** 提交后：发布消息事件、按既有路由唤醒（项目组走 D92 路由，私聊走目录闸门）。 */
-  async #publishAndRouteUserMessage(prepared: {
-    conversation: Conversation;
-    message: Message;
-    batchId: string;
-  }): Promise<{ runId: string | null }> {
+  /** 提交后：按序发布消息事件、按既有路由唤醒（项目组走 D92 路由，私聊走目录闸门）。 */
+  async #publishAndRouteUserMessages(
+    prepared: PreparedUserBatch,
+  ): Promise<{ runId: string | null }> {
     const conv = prepared.conversation;
     const conversationId = conv.id;
-    const full = prepared.message;
+    const messages = prepared.messages;
     const batchId = prepared.batchId;
 
-    this.#deps.publish('message.created', { conversationId, message: full });
+    for (const full of messages) {
+      this.#deps.publish('message.created', { conversationId, message: full });
+    }
     await this.#publishConversation(conversationId);
 
     if (conv.type === 'project') {
       // Project dispatch (D92 T1a): explicit targets or silent routing, then
       // ordered turns. The runs (if any) are chosen asynchronously; no single
       // run id to report.
-      await this.#projectTurns.onUserBatch(conversationId, batchId, [full]);
+      await this.#projectTurns.onUserBatch(conversationId, batchId, messages);
       return { runId: null };
     }
     if (conv.directBotId !== null) {
       // 目录闸门（19/D59）：访谈中的自由输入同样只落库，等目录卡作答。
-      await this.#deliverDirectThroughGate(conv, conv.directBotId, [full], 'direct');
+      await this.#deliverDirectThroughGate(conv, conv.directBotId, messages, 'direct');
     }
     return { runId: await this.#latestRunId(conversationId, conv.directBotId) };
   }
@@ -2782,32 +2879,33 @@ export class Orchestrator {
       /** D153: the event starts a background transaction (silent towards the user). */
       background?: boolean;
     } = {},
-  ): Promise<void> {
+  ): Promise<boolean> {
     const conversation = await this.#deps.conversations.get(conversationId);
     const bot = await this.#deps.bots.get(botId);
     const background = options.background === true;
     // 拒投不留痕会让「结算了但用户永远看不到」这类断链无从排查（委派结果
-    // follow-up 走的就是这条管道），所以每个拒投分支都留 warn。
+    // follow-up 走的就是这条管道），所以每个拒投分支都留 warn。返回 false 交
+    // 委派 follow-up outbox 保留 pending 行重试（不再静默丢弃）。
     if (!conversation || conversation.readOnly) {
       this.#deps.logger.warn(
         { botId, conversationId, event, background, readOnly: conversation?.readOnly ?? null },
         'event delivery refused: conversation missing or read-only',
       );
-      return;
+      return false;
     }
     if (!bot || bot.status !== 'active') {
       this.#deps.logger.warn(
         { botId, conversationId, event, background, botStatus: bot?.status ?? null },
         'event delivery refused: bot missing or inactive',
       );
-      return;
+      return false;
     }
     if (!(await this.#deps.conversations.memberBotIds(conversationId)).includes(botId)) {
       this.#deps.logger.warn(
         { botId, conversationId, event, background },
         'event delivery refused: bot is not a member',
       );
-      return;
+      return false;
     }
     const message = await this.#appendSystemMessage(conversationId, event, text, {
       ...(options.internal ? { internal: true } : {}),
@@ -2842,11 +2940,12 @@ export class Orchestrator {
         { botId, conversationId, event, endAt },
         'event delivery parked to quiet hours end',
       );
-      return;
+      return true;
     }
     await this.#deliverEventMessage(botId, conversationId, event, message, {
       ...(background ? { background: true } : {}),
     });
+    return true;
   }
 
   /**
@@ -3504,6 +3603,16 @@ export class Orchestrator {
   /** jobs-runner `delegation_delivery`: B's quiet hours ended — re-run the delivery gate. */
   async deliverParkedDelegation(job: JobRow): Promise<void> {
     await this.#delegationHost.deliverParked(job);
+  }
+
+  /** jobs-runner `delegation_followup`: retry one pending follow-up outbox row. */
+  async deliverDelegationFollowup(job: JobRow): Promise<void> {
+    const payload = JSON.parse(job.payload_json) as { followupId?: unknown };
+    if (typeof payload.followupId !== 'string' || payload.followupId.length === 0) {
+      this.#deps.logger.warn({ jobId: job.id }, 'delegation_followup job with malformed payload');
+      return;
+    }
+    await this.#delegationHost.deliverFollowupById(payload.followupId);
   }
 
   /** Lifecycle: a conversation is being deleted — delegations on either side end. */
@@ -6664,6 +6773,7 @@ export class Orchestrator {
                     : {}),
                   deps: {
                     runs,
+                    conversations: this.#deps.conversations,
                     gateway: this.#deps.gateway,
                     workspacePath,
                     // D140-4: a worktree task's research sub run resolves its
@@ -7443,6 +7553,10 @@ export class Orchestrator {
             // （拼接宿主工具 + 过滤策略之后的 finalToolNames），被策略拒绝的工具
             // 不会再被任何静态规则点名。未提供策略 / 宿主工具时每个推导结果与
             // 旧「按 facade 是否存在」的判定逐一等价（工具注册与 facade 同源）。
+            // 协作渠道按实际工具面门控：把最终工具名集合交给 <teamwork_rules>，
+            // 被委派 / 被代发（无 delegation facade）、后台裁剪或策略拒绝的工具
+            // 都不会被点名。
+            availableToolNames: [...finalToolNames],
             // D91：mail_request_setup 有 mail 就注册（有无绑定都一样，与工具注册同源）；其余读写工具另按绑定门控（D144 起含邮箱内部写操作）。
             ...(finalToolNames.has('mail_request_setup') ? { hasMailSetup: true } : {}),
             // D152：`<ssh_hosts>` 与 SSH 规则只在 ssh_hosts 确实注册、清单非空时注入
@@ -9011,8 +9125,11 @@ export class Orchestrator {
    * - 任务轮：仍走 `recordStatus`（任务卡）+ `run.progress.text`。
    * - D153 后台 run：整轮静默（后台轮连 `last_progress` 都不写；后台任务只写
    *   `recordStatus`，不推 `run.progress`）。
-   * 两轮的正文口径一致（`formatNarrationText`：去 Markdown 记号、折叠空白、脱敏、
+   * 两轮的正文口径一致（`formatNarrationText`：去 Markdown 记号、折叠空白、脱敏，
    * 截到 `NARRATION_MAX_CHARS`）——卡片上不再露出反引号 / `**`。
+   * 任务轮例外：`recordStatus` 还拿到一份截到 `INTERIM_TEXT_MAX_CHARS` 的完整文本，
+   * 存在 `runs.last_progress` 里供任务卡 tooltip 展示；卡片行 / `run.progress.text`
+   * 仍是 120 字截断口径。
    * 开场白先出，消息结束用全文覆盖；出错 / 中止 / 最终回复不刷新。
    */
   async #deliverInterimTexts(
@@ -9029,14 +9146,18 @@ export class Orchestrator {
     background = false,
   ): Promise<() => void> {
     const texts = createInterimTexts();
-    const format = (raw: string): string =>
-      formatNarrationText(raw, (value) => this.#deps.secrets.redact(value), NARRATION_MAX_CHARS);
+    const redact = (value: string): string => this.#deps.secrets.redact(value);
+    const format = (raw: string): string => formatNarrationText(raw, redact, NARRATION_MAX_CHARS);
+    // 任务状态另存一份完整文本（同上口径、上限 INTERIM_TEXT_MAX_CHARS），
+    // 供任务卡悬停 tooltip；卡片行本身仍只展示 120 字截断口径。
+    const formatFull = (raw: string): string =>
+      formatNarrationText(raw, redact, INTERIM_TEXT_MAX_CHARS);
     const deliverStatus = async (raw: string): Promise<void> => {
       const text = format(raw);
       if (text.length === 0) return;
       // A background task's status stays visible on its detail page (D153-10,
       // transparency), but it never reaches the conversation's status line.
-      await this.#taskHost.recordStatus(taskId!, text);
+      await this.#taskHost.recordStatus(taskId!, text, formatFull(raw));
       if (background) return;
       this.#deps.publish('run.progress', {
         runId,

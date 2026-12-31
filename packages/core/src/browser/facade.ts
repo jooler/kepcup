@@ -9,6 +9,7 @@ import {
   browserSnapshotOutputSchema,
   okOutputSchema,
   realBrowserCreatePairingOutputSchema,
+  realBrowserEnsureStartedOutputSchema,
   realBrowserRelayStatusOutputSchema,
   realBrowserResetPairingOutputSchema,
   type BrowserActionOutput,
@@ -17,6 +18,7 @@ import {
   type BrowserScreenshotOutput,
   type BrowserSnapshotOutput,
   type RealBrowserCreatePairingOutput,
+  type RealBrowserEnsureStartedOutput,
   type RealBrowserRelayStatus,
 } from '@kepcup/shared';
 
@@ -100,6 +102,8 @@ export interface BrowserHostRpc {
   browserRealCreatePairing?(): Promise<RealBrowserCreatePairingOutput>;
   /** 重置真实浏览器配对（断开扩展并要求重新配对）。 */
   browserRealResetPairing?(): Promise<{ ok: true }>;
+  /** 启动本地 relay（已配对 / 开关开启时启动监听）；返回实际端口。 */
+  browserRealEnsureStarted?(): Promise<RealBrowserEnsureStartedOutput>;
 }
 
 /** 驱动配置：每次调用实时读设置（用户切换后下一次工具调用立即生效）。 */
@@ -279,6 +283,9 @@ class DeferredRpc implements BrowserHostRpc {
       if (method === 'realBrowser.resetPairing' && facade.browserRealResetPairing !== undefined) {
         return facade.browserRealResetPairing().then((value) => output.parse(value));
       }
+      if (method === 'realBrowser.ensureStarted' && facade.browserRealEnsureStarted !== undefined) {
+        return facade.browserRealEnsureStarted().then((value) => output.parse(value));
+      }
       return Promise.reject(unavailable());
     }
     const client = this.#client;
@@ -374,6 +381,10 @@ class DeferredRpc implements BrowserHostRpc {
   browserRealResetPairing(): Promise<{ ok: true }> {
     return this.#relayCall('realBrowser.resetPairing', realBrowserResetPairingOutputSchema);
   }
+
+  browserRealEnsureStarted(): Promise<RealBrowserEnsureStartedOutput> {
+    return this.#relayCall('realBrowser.ensureStarted', realBrowserEnsureStartedOutputSchema);
+  }
 }
 
 export type DeferredBrowserHostRpc = BrowserHostRpc & {
@@ -386,6 +397,7 @@ export type DeferredBrowserHostRpc = BrowserHostRpc & {
   browserRealRelayStatus(): Promise<RealBrowserRelayStatus>;
   browserRealCreatePairing(): Promise<RealBrowserCreatePairingOutput>;
   browserRealResetPairing(): Promise<{ ok: true }>;
+  browserRealEnsureStarted(): Promise<RealBrowserEnsureStartedOutput>;
   /**
    * W7: called whenever a host gets bound (port B arrived / re-bound, or a
    * test fake) — work deferred while the host was unavailable resumes.

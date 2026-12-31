@@ -10,6 +10,8 @@ import type { ZodType } from 'zod';
 import {
   LOCAL_BOTS_FIELD_MAX_CHARS,
   LOCAL_BOTS_REPORT_MAX_BOTS,
+  TEAM_REMOTE_ERROR_MAX_CHARS,
+  truncateWithEllipsis,
   botsListOutputSchema,
   okOutputSchema,
   platformTeamServersAddInputSchema,
@@ -249,7 +251,8 @@ const OUTBOX_PERMANENT_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_INPUT',
   'NOT_FOUND',
 ]);
-const REPORT_ERROR_MAX_CHARS = 500;
+/** 跨实例委派 errorText 上限（与 shared 的 report / status schema 对齐；2026-12-30 起 16000 字）。 */
+const REPORT_ERROR_MAX_CHARS = TEAM_REMOTE_ERROR_MAX_CHARS;
 
 /** 每服务器的跨实例委派运行态（名册 revision / 去重指纹 / 串行链 / 连接代次）。 */
 interface ServerRemoteState {
@@ -603,7 +606,7 @@ export class TeamServers {
           : {}),
         ...(payload.resultExcerpt !== undefined ? { resultExcerpt: payload.resultExcerpt } : {}),
         ...(payload.errorText !== undefined
-          ? { errorText: payload.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
+          ? { errorText: truncateWithEllipsis(payload.errorText, REPORT_ERROR_MAX_CHARS) }
           : {}),
       },
       sourceMemberId,
@@ -1416,7 +1419,7 @@ export class TeamServers {
               status: hit.status,
               ...(hit.resultExcerpt !== undefined ? { resultExcerpt: hit.resultExcerpt } : {}),
               ...(hit.errorText !== undefined
-                ? { errorText: hit.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
+                ? { errorText: truncateWithEllipsis(hit.errorText, REPORT_ERROR_MAX_CHARS) }
                 : {}),
             });
           }
@@ -1492,7 +1495,7 @@ export class TeamServers {
       ...(event.remoteRecordId !== undefined ? { remoteRecordId: event.remoteRecordId } : {}),
       ...(event.resultExcerpt !== undefined ? { resultExcerpt: event.resultExcerpt } : {}),
       ...(event.errorText !== undefined
-        ? { errorText: event.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
+        ? { errorText: truncateWithEllipsis(event.errorText, REPORT_ERROR_MAX_CHARS) }
         : {}),
     });
     if (!input.success) {
@@ -1661,7 +1664,7 @@ export class TeamServers {
         {
           requestId: request.requestId,
           status: 'failed',
-          errorText: message.slice(0, REPORT_ERROR_MAX_CHARS),
+          errorText: truncateWithEllipsis(message, REPORT_ERROR_MAX_CHARS),
         },
         activeMemberId,
       );
@@ -1688,7 +1691,7 @@ export class TeamServers {
         localDelegationId: delegationId,
         ...(status === 'completed' && resultExcerpt !== undefined ? { resultExcerpt } : {}),
         ...(errorText !== undefined
-          ? { errorText: errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
+          ? { errorText: truncateWithEllipsis(errorText, REPORT_ERROR_MAX_CHARS) }
           : {}),
       },
       activeMemberId,
@@ -1705,7 +1708,7 @@ export class TeamServers {
     if (this.#deps.callPlatform === undefined) return;
     const trimmedReason =
       reason !== undefined && reason.length > 0
-        ? reason.slice(0, REPORT_ERROR_MAX_CHARS)
+        ? truncateWithEllipsis(reason, REPORT_ERROR_MAX_CHARS)
         : undefined;
     const input = teamDelegationInboundCancelInputSchema.safeParse({
       serverHash,

@@ -304,8 +304,8 @@ export const agentsConfigureInputSchema = z.object({
   loadUserConfig: z.boolean().optional(),
   /** 「复用本机登录」（默认关；凭据策略第一级：本地直读 → OAuth → API key）。 */
   reuseLocalAuth: z.boolean().optional(),
-  /** 并发上限（`settings.providerConcurrency['agent:{id}']`）。 */
-  concurrency: z.number().int().min(1).max(16).optional(),
+  /** 并发上限（`settings.providerConcurrency['agent:{id}']`，任意 ≥1 的整数）。 */
+  concurrency: z.number().int().min(1).optional(),
   /** 默认模型（'' = 智能体自己的默认）。 */
   model: z.string().max(500).optional(),
 });

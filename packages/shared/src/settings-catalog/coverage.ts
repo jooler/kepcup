@@ -27,6 +27,12 @@ export interface ExcludedSettingLocation {
  */
 export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   {
+    kind: 'extension-tab',
+    id: 'mine',
+    reason:
+      '设计 72 §7：扩展中心「我的」页签是本人插件投稿与对象管理（状态 / 编辑 / 下架），不是设置项',
+  },
+  {
     kind: 'anchor',
     id: 'agent-*',
     reason: 'AgentCard 按智能体生成的动态锚点；由 agents.external 经分区锚点 agents 覆盖',
@@ -93,6 +99,12 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
     reason: '网页监看是对话级自动化配置与数据，不是设置；入口在员工详情的监看详情',
   },
   { kind: 'action', id: 'bots.delete', reason: '删除员工：破坏性动作，沿用原入口与二次确认' },
+  {
+    kind: 'anchor',
+    id: 'profile-connect',
+    reason:
+      '设置「个人资料」里的 KepCup Connect 入口分组：Connect 登录 / 账号中心导航，不是可由对话读写的设置项（Connect 账号状态属远程账号与本机会话，在个人资料页管理）',
+  },
   {
     kind: 'anchor',
     id: 'team-server-connection',

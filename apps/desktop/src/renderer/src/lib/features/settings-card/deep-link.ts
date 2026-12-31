@@ -32,6 +32,7 @@ const SETTINGS_SECTIONS: ReadonlySet<string> = new Set<SettingsSectionId>([
   'remote',
   'environment',
   'usage',
+  'storage',
   'diagnostics',
   'about',
   'developer',

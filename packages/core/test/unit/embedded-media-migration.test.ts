@@ -8,6 +8,7 @@ import {
   statSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { gunzipSync } from 'node:zlib';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { closeDatabase, openDatabase } from '../../src/infra/db.js';
@@ -24,6 +25,11 @@ import { resolvePaths, runStepMediaDir, runStepRequestPayloadDir } from '../../s
 import { migrationsUrl } from '../../src/start.js';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'embedded-media-migration-'));
+
+function readStoredText(file: string): string {
+  const raw = readFileSync(file);
+  return file.endsWith('.gz') ? gunzipSync(raw).toString('utf8') : raw.toString('utf8');
+}
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
@@ -149,16 +155,16 @@ describe('startup embedded media migration', () => {
       const readStep = (id: string): Record<string, unknown> => {
         const ref = readRawStep(id);
         expect(ref.localPayload.path).toMatch(
-          /^media\/run-steps\/requests\/[a-f0-9]{2}\/[a-f0-9]{64}\.json$/,
+          /^media\/run-steps\/requests\/[a-f0-9]{2}\/[a-f0-9]{64}\.json(?:\.gz)?$/,
         );
         const file = path.join(paths.home, ref.localPayload.path);
-        return JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+        return JSON.parse(readStoredText(file)) as Record<string, unknown>;
       };
       expect(
-        readFileSync(path.join(paths.home, readRawStep('stp_1').localPayload.path), 'utf8'),
+        readStoredText(path.join(paths.home, readRawStep('stp_1').localPayload.path)),
       ).not.toContain(b64One.slice(0, 100));
       expect(
-        readFileSync(path.join(paths.home, readRawStep('stp_3').localPayload.path), 'utf8'),
+        readStoredText(path.join(paths.home, readRawStep('stp_3').localPayload.path)),
       ).not.toContain(b64One.slice(0, 100));
       expect(readdirSync(runStepRequestPayloadDir(paths)).length).toBeGreaterThan(0);
       const step1 = readStep('stp_1') as {
@@ -261,7 +267,7 @@ describe('startup embedded media migration', () => {
       const ref = JSON.parse(raw.payload_json) as { localPayload: { path: string } };
       expect(ref.localPayload.path).toMatch(/^media\/run-steps\/requests\//);
       expect(raw.payload_json).not.toContain('hello');
-      expect(readFileSync(path.join(paths.home, ref.localPayload.path), 'utf8')).toContain('hello');
+      expect(readStoredText(path.join(paths.home, ref.localPayload.path))).toContain('hello');
       expect((await service.stepsFor(run.id))[0]?.payload).toEqual(payload);
       expect(await service.stepsFor(run.id, { includeRequest: false })).toEqual([]);
       expect((await service.stepsPage(run.id, 0, 10)).steps[0]?.payload).toEqual(payload);
@@ -356,7 +362,7 @@ describe('startup embedded media migration', () => {
         ).payload_json,
       ) as { localPayload: { path: string } };
       const stored = JSON.parse(
-        readFileSync(path.join(paths.home, ref.localPayload.path), 'utf8'),
+        readStoredText(path.join(paths.home, ref.localPayload.path)),
       ) as { messages: Array<{ content: Array<Record<string, unknown>> }> };
       const image = stored.messages[0]!.content[0]!;
       expect(image['type']).toBe('image');

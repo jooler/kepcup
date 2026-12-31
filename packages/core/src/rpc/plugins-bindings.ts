@@ -19,6 +19,10 @@ import {
   pluginsListOutputSchema,
   pluginsMarketplaceListOutputSchema,
   pluginsMarketplaceRefreshOutputSchema,
+  pluginsMarketplaceDetailInputSchema,
+  pluginsMarketplaceDetailOutputSchema,
+  pluginsSubmissionPrecheckInputSchema,
+  pluginsSubmissionPrecheckOutputSchema,
   pluginsRuntimeListOutputSchema,
   pluginsRuntimeRestartInputSchema,
   pluginsSetBotCapabilityEntriesInputSchema,
@@ -39,6 +43,7 @@ import {
 import { MEDIA_ENGINES } from '../media/engines.js';
 import { pluginServerId } from '../plugins/ids.js';
 import { runInstanceLoginAction } from '../plugins/instance-login.js';
+import { precheckPluginPackage } from '../plugins/submission-precheck.js';
 import type { CoreServices } from '../start.js';
 import { currentRemoteSource } from '../remote/audit.js';
 import { SSH_OPS_PLUGIN_ID } from '../ssh/fence.js';
@@ -184,6 +189,7 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
         plugin: await registry().update({
           id: input.id,
           ...(input.version !== undefined ? { version: input.version } : {}),
+          ...(input.password !== undefined ? { password: input.password } : {}),
           sha256: input.sha256,
           userConfig: input.userConfig,
           acknowledgeDiff: input.acknowledgeDiff,
@@ -220,6 +226,32 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
         if (sync === null) return { status: await market.status() };
         await sync.sync();
         return { status: await market.status() };
+      },
+    ),
+    /**
+     * 设计 72 §3.1 / §7：插件详情（README markdown / 截图媒体 / 版本列表）。只有官方
+     * Connect 端点提供；自建静态市场或拉取失败返回 null（页面退回索引字段）。
+     */
+    'plugins.marketplace.detail': method(
+      pluginsMarketplaceDetailInputSchema,
+      pluginsMarketplaceDetailOutputSchema,
+      async (input) => {
+        const market = marketplace();
+        return { detail: await market.detail(input.id) };
+      },
+    ),
+    /**
+     * 设计 72 §4.3 / §7 第 5 条：投稿前本地预审（体积 / ZIP / manifest / 单文件
+     * ≤500 行）并计算 sha256 与大小。file / folder 本地路径在远程端点一律拒绝。
+     */
+    'plugins.submission.precheck': method(
+      pluginsSubmissionPrecheckInputSchema,
+      pluginsSubmissionPrecheckOutputSchema,
+      async (input) => {
+        if (currentRemoteSource() !== null) {
+          throw new AppError('INVALID_INPUT', '远程端点不能读取主机本地路径');
+        }
+        return precheckPluginPackage(input.path);
       },
     ),
     // D105 P1：插件配置与实例。值里有敏感项时只进 secrets，出参 / 审计都不带值。

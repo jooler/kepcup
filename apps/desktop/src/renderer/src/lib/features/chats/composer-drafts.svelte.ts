@@ -23,10 +23,7 @@ import {
   type LegacyDraftsStorage,
   type PersistedComposerDraft,
 } from './composer-draft-persist';
-import {
-  createBrowserIdbKvFactory,
-  type IdbKvDatabase,
-} from '$lib/persist/idb-kv';
+import { createBrowserIdbKvFactory, type IdbKvDatabase } from '$lib/persist/idb-kv';
 import { messageVisibility } from '$lib/stores/message-visibility.svelte';
 
 /**
@@ -52,6 +49,11 @@ export interface PendingUpload {
   /** previewUrl 是否为本地上传时自建（可 revoke）；重启水合的预览来自
    * attachments.svelte.ts 的共享 LRU，所有权在那里，不能替它 revoke。 */
   ownsPreviewUrl: boolean;
+  /**
+   * 原始文件（runtime only，不落盘）：乐观发送接管后上传失败时，重试 / 撤回
+   * 恢复可凭它重传；水合 / 远端草稿条目没有原文件。
+   */
+  file?: File | null;
 }
 
 interface ComposerRuntimeDraft {
@@ -185,6 +187,9 @@ export class ComposerDraftsState {
   // 上传任务管道：key → 完成后的 attachmentId（失败为 null）；没有界面从它派生。
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   #uploadTasks = new Map<string, Promise<string | null>>();
+  // 已移交待发消息的上传 key：上传失败时由失败消息承载提示，不再重复弹 toast。
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  #handedOffUploads = new Set<string>();
   #persistTimer: ReturnType<typeof setTimeout> | null = null;
   /** 在途落盘（防抖触发的 put/delete）；flush() 等它结束，避免关进程砍掉未提交的 IDB 写。 */
   #persistChain: Promise<void> = Promise.resolve();
@@ -524,9 +529,11 @@ export class ComposerDraftsState {
     key: string,
     attachmentIds: readonly string[],
     conversationId?: string,
+    source?: SourceId,
   ): Promise<AttachmentIssue> {
     if (attachmentIds.length === 0) return { missing: [], sent: [] };
-    const result = (await this.#rpc().call('attachments.status', {
+    const rpc = source !== undefined ? connections.get(source) : this.#rpc();
+    const result = (await rpc.call('attachments.status', {
       conversationId: conversationId ?? this.#ownerOf(key),
       ids: [...attachmentIds],
     })) as { statuses: AttachmentStatusLike[] };
@@ -605,6 +612,7 @@ export class ComposerDraftsState {
         attachmentId: null,
         previewUrl: mime.startsWith('image/') ? URL.createObjectURL(file) : null,
         ownsPreviewUrl: true,
+        file,
       };
       const runtimeEntry = this.#ensureEntry(key);
       runtimeEntry.uploads = [...runtimeEntry.uploads, entry];
@@ -624,13 +632,17 @@ export class ComposerDraftsState {
           return result.attachment.id;
         } catch {
           this.patchUpload(key, entry.key, { state: 'error' });
-          toast.error(t('composer.attachmentUploadFailed', { name: entry.fileName }));
+          // chip 已移交待发消息：失败由消息上的失败态承载，不再弹重复 toast。
+          if (!this.#handedOffUploads.has(entry.key)) {
+            toast.error(t('composer.attachmentUploadFailed', { name: entry.fileName }));
+          }
           return null;
         }
       })();
       this.#uploadTasks.set(entry.key, task);
       void task.finally(() => {
         if (this.#uploadTasks.get(entry.key) === task) this.#uploadTasks.delete(entry.key);
+        this.#handedOffUploads.delete(entry.key);
       });
     }
   }
@@ -668,6 +680,83 @@ export class ComposerDraftsState {
     if (gone.length === 0) return;
     for (const upload of gone) this.#revokePreview(upload);
     entry.uploads = entry.uploads.filter((upload) => !gone.includes(upload));
+    this.#schedulePersist();
+  }
+
+  /**
+   * 乐观发送：把当前会话草稿里的附件 chip 从输入框摘下，连同在途上传任务的
+   * 结果一并交给待发消息持有（`pending-sends.svelte.ts`）。预览 URL 所有权随
+   * 之转移（成功由待发消息 revoke，撤回再转回输入框）；不 detach——附件已
+   * 上传到 core，后续随消息转正。
+   */
+  takeUploadsForSend(conversationId: string): Array<{
+    upload: {
+      key: string;
+      fileName: string;
+      mime: string;
+      size: number;
+      attachmentId: string | null;
+      uploadState: 'uploading' | 'ready' | 'error';
+      previewUrl: string | null;
+      ownsPreviewUrl: boolean;
+    };
+    wait: Promise<string | null>;
+    file: File | null;
+  }> {
+    const entry = this.#runtime[conversationId];
+    if (entry === undefined || entry.uploads.length === 0) return [];
+    const taken = entry.uploads.map((upload) => ({ ...upload }));
+    // 只登记仍在途的上传：已就绪 / 已失败的任务已经结束，finally 的清理已跑过，
+    // 再 add 这些 key 会永远留在集合里（长会话里持续增长）。
+    for (const upload of taken) {
+      if (upload.state === 'uploading') this.#handedOffUploads.add(upload.key);
+    }
+    entry.uploads = [];
+    this.#schedulePersist();
+    return taken.map((upload) => {
+      const task = this.#uploadTasks.get(upload.key);
+      const wait =
+        upload.state === 'uploading'
+          ? (task ?? Promise.resolve(upload.attachmentId))
+          : Promise.resolve(upload.state === 'ready' ? upload.attachmentId : null);
+      return {
+        upload: {
+          key: upload.key,
+          fileName: upload.fileName,
+          mime: upload.mime,
+          size: upload.size,
+          attachmentId: upload.attachmentId,
+          uploadState: upload.state,
+          previewUrl: upload.previewUrl,
+          ownsPreviewUrl: upload.ownsPreviewUrl,
+        },
+        wait,
+        file: upload.file ?? null,
+      };
+    });
+  }
+
+  /** 撤回失败待发消息：把随消息带走的附件 chip 原样放回输入框草稿（去重）。 */
+  restoreUploads(conversationId: string, uploads: readonly PendingUpload[]): void {
+    if (uploads.length === 0) return;
+    this.hydrate(conversationId);
+    const entry = this.#ensureEntry(conversationId);
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 行内临时去重集合。
+    const existingIds = new Set(
+      entry.uploads.map((upload) => upload.attachmentId).filter((id): id is string => id !== null),
+    );
+    const next = [...entry.uploads];
+    for (const upload of uploads) {
+      if (upload.attachmentId !== null && existingIds.has(upload.attachmentId)) {
+        if (upload.ownsPreviewUrl && upload.previewUrl !== null) {
+          URL.revokeObjectURL(upload.previewUrl);
+        }
+        continue;
+      }
+      if (upload.attachmentId !== null) existingIds.add(upload.attachmentId);
+      next.push(upload);
+    }
+    entry.uploads = next;
     this.#schedulePersist();
   }
 

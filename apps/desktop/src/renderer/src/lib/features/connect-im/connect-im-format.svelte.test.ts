@@ -1,14 +1,22 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
+import type {
+  ConversationRecord,
+  ImContact,
+  MemberRecord,
+  MessageRecord,
+} from '@kepcup/chat-store';
 import { i18n } from '../../i18n';
 import {
   canRecallMessage,
+  canRetryMessage,
   conversationTitle,
   defaultGroupTitle,
+  directPeerOf,
   formatClock,
   increasedSelfJoinedSeq,
   isDirectPeerRead,
   isOwnMessage,
+  memberDisplayName,
   memberSetChanged,
   messageSummary,
   parseSystemPayload,
@@ -90,7 +98,46 @@ beforeEach(() => {
   i18n.setLocale('zh-CN');
 });
 
+function contact(userId: string, overrides: Partial<ImContact> = {}): ImContact {
+  return {
+    userId,
+    displayName: '原始名',
+    avatarUrl: null,
+    remark: '',
+    remarkAvatar: null,
+    tags: [],
+    blocked: false,
+    isSelf: false,
+    updatedAt: null,
+    ...overrides,
+  };
+}
+
 describe('connect-im 展示格式化', () => {
+  it('显示名贯穿备注名：1:1 会话标题 / 群聊发送者成员名 / 自己条目忽略备注', () => {
+    const members = [member('me', '我'), member('peer', '张三'), member('other', '李四')];
+    const contacts = [
+      contact('peer', { remark: '老张' }),
+      contact('other', { remark: '  ' }),
+      contact('me', { remark: '不该生效', isSelf: true }),
+    ];
+    expect(conversationTitle(conversation(), members, 'me', null, contacts)).toBe('老张');
+    // 无备注 / 空白备注回落成员快照显示名。
+    expect(memberDisplayName(members, 'other', 'me', contacts)).toBe('李四');
+    expect(memberDisplayName(members, 'peer', 'me', contacts)).toBe('老张');
+    // 自己条目永远是「我」，不用备注行。
+    expect(memberDisplayName(members, 'me', 'me', contacts)).toBe('我');
+    expect(
+      conversationTitle(
+        conversation({ type: 'self' }),
+        [member('me', '彭飞')],
+        'me',
+        null,
+        contacts,
+      ),
+    ).toBe('彭飞');
+  });
+
   it('直接会话用对端成员名，群聊用标题，官方账号有兜底', () => {
     const members = [member('me', '我'), member('peer', '对方')];
     expect(conversationTitle(conversation(), members, 'me')).toBe('对方');
@@ -210,6 +257,16 @@ describe('connect-im 展示格式化', () => {
     expect(canRecallMessage(message(), 'me', Date.parse('2026-12-29T00:02:01Z'))).toBe(false);
   });
 
+  it('可重试判定：失败消息可重试，官方会话只读一律不提供重试入口', () => {
+    const failed = message({ status: 'failed' });
+    expect(canRetryMessage(failed, conversation())).toBe(true);
+    expect(canRetryMessage(failed, conversation({ type: 'group' }))).toBe(true);
+    expect(canRetryMessage(failed, null)).toBe(true);
+    expect(canRetryMessage(failed, conversation({ type: 'official' }))).toBe(false);
+    // 非失败状态本身不提供重试入口。
+    expect(canRetryMessage(message(), conversation())).toBe(false);
+  });
+
   it('1:1 对端已读与自身消息判定', () => {
     const conv = conversation();
     const members = [member('me', '我'), member('peer', '对方', { lastReadSeq: 2 })];
@@ -290,5 +347,21 @@ describe('入群历史过滤（joinedSeq）与默认群名', () => {
     expect(
       memberSetChanged(base, [member('me', '我'), member('peer', '对方', { status: 'left' })]),
     ).toBe(true);
+  });
+});
+
+describe('directPeerOf', () => {
+  it('1:1 优先返回 active 的非本人成员（其次任意非本人），其余会话类型返回 null', () => {
+    const left = member('old', '已退出', { status: 'left' });
+    const peer = member('peer', '对方');
+    expect(directPeerOf(conversation(), [member('me', '我'), left, peer], 'me')).toBe(peer);
+    expect(directPeerOf(conversation(), [member('me', '我'), left], 'me')).toBe(left);
+    expect(directPeerOf(conversation(), [member('me', '我')], 'me')).toBeNull();
+    expect(directPeerOf(conversation(), [], 'me')).toBeNull();
+    // 自我会话 / 群聊 / 官方 / 已解散 / 无会话都不是 1:1 对端场景。
+    for (const type of ['self', 'group', 'official']) {
+      expect(directPeerOf(conversation({ type }), [member('me', '我'), peer], 'me')).toBeNull();
+    }
+    expect(directPeerOf(null, [member('me', '我'), peer], 'me')).toBeNull();
   });
 });

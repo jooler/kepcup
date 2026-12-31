@@ -803,4 +803,59 @@ describe('shared draft store', () => {
     expect(calls('collab.draft.get')).toHaveLength(1);
     expect(sharedDraft.state).toBe('offline');
   });
+
+  it('共享草稿退回直发成功后清理服务端残留草稿行（claim → update 空草稿 → release）', async () => {
+    h.draft = {
+      ...h.draft,
+      version: 2,
+      doc: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '已经发出的正文' }] }],
+      },
+    };
+    h.lease = null;
+    await sharedDraft.clearAfterDirectSend('conv-1', 'local');
+    expect(calls('collab.draft.get')).toHaveLength(1);
+    expect(calls('collab.draft.claim')).toHaveLength(1);
+    expect(calls('collab.draft.update')).toHaveLength(1);
+    expect(calls('collab.draft.update')[0]?.input).toMatchObject({ baseVersion: 2 });
+    expect(JSON.stringify(h.draft.doc)).not.toContain('已经发出的正文');
+    expect(calls('collab.draft.release')).toHaveLength(1);
+  });
+
+  it('另一客户端持有草稿租约时退回直发后不抢租约、不清他人草稿', async () => {
+    h.draft = {
+      ...h.draft,
+      version: 3,
+      doc: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: '他人的草稿' }] }],
+      },
+    };
+    h.lease = {
+      ownerClientId: 'other',
+      ownerConnectionId: 'conn-other',
+      ownerName: 'Other',
+      expiresAt: 99,
+    };
+    await sharedDraft.clearAfterDirectSend('conv-1', 'local');
+    expect(calls('collab.draft.get')).toHaveLength(1);
+    expect(calls('collab.draft.claim')).toHaveLength(0);
+    expect(calls('collab.draft.update')).toHaveLength(0);
+    expect(calls('collab.draft.release')).toHaveLength(0);
+    expect(JSON.stringify(h.draft.doc)).toContain('他人的草稿');
+  });
+
+  it('服务端草稿已空时只释放本端遗留租约，不发空 update', async () => {
+    h.draft = { ...h.draft, version: 0, doc: { type: 'doc', content: [] } };
+    h.lease = {
+      ownerClientId: 'self',
+      ownerConnectionId: 'conn-self',
+      ownerName: 'Me',
+      expiresAt: 99,
+    };
+    await sharedDraft.clearAfterDirectSend('conv-1', 'local');
+    expect(calls('collab.draft.update')).toHaveLength(0);
+    expect(calls('collab.draft.release')).toHaveLength(1);
+  });
 });

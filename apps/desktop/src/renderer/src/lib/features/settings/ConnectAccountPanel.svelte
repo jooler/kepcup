@@ -13,11 +13,14 @@
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
+  import type { AvatarPayload } from '$lib/avatars/upload-image';
   import {
+    connectOAuthProviderLabel,
     getConnectAccountApi,
     parseConnectAccountError,
     type ConnectAccountStatus,
     type ConnectAccountUser,
+    type ConnectOAuthProviderInfo,
   } from '$lib/features/connect-account/platform-connect-account';
   import { isValidE164Phone, normalizePhoneInput } from '$lib/features/connect-account/phone';
   import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
@@ -40,6 +43,9 @@
   let sending = $state(false);
   let loggingIn = $state(false);
   let loggingOut = $state(false);
+  let oauthProviders = $state<ConnectOAuthProviderInfo[]>([]);
+  let oauthLoggingIn = $state(false);
+  let oauthPendingProvider = $state<string | null>(null);
   let resendRemaining = $state(0);
   let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -55,6 +61,17 @@
 
   const account = $derived(
     status !== null && status.authenticated ? (status.user as ConnectAccountUser) : null,
+  );
+
+  /** 仅服务端 enabled=true 的第三方登录方式渲染登录按钮；region_restricted 用服务端字段给出提示。 */
+  const oauthEnabledProviders = $derived(oauthProviders.filter((provider) => provider.enabled));
+  const oauthRegionRestricted = $derived(
+    oauthProviders.filter(
+      (provider) => !provider.enabled && provider.reason === 'region_restricted',
+    ),
+  );
+  const oauthRegionRestrictedLabels = $derived(
+    oauthRegionRestricted.map((provider) => connectOAuthProviderLabel(provider)).join('、'),
   );
 
   const hasAvatar = $derived(
@@ -99,6 +116,7 @@
 
   onMount(() => {
     void loadStatus();
+    void loadOAuthProviders();
   });
 
   function stopCountdown(): void {
@@ -131,12 +149,44 @@
         return t('settings.profileConnectErrorTooManyAttempts');
       case 'ACCOUNT_SUSPENDED':
         return t('settings.profileConnectErrorAccountSuspended');
+      case 'ACCOUNT_UNAVAILABLE':
+        return t('settings.profileConnectErrorAccountUnavailable');
       case 'SMS_RESEND_TOO_SOON':
         return info.retryAfterSec !== null
           ? t('settings.profileConnectErrorResendTooSoon', { seconds: info.retryAfterSec })
           : t('settings.profileConnectErrorRateLimited');
       case 'SMS_RATE_LIMITED':
         return t('settings.profileConnectErrorRateLimited');
+      case 'PROVIDER_NOT_AVAILABLE':
+        return t('settings.profileConnectErrorProviderUnavailable');
+      case 'OAUTH_RATE_LIMITED':
+        return info.retryAfterSec !== null
+          ? t('settings.profileConnectErrorOAuthRateLimited', { seconds: info.retryAfterSec })
+          : t('settings.profileConnectErrorRateLimited');
+      case 'OAUTH_EXCHANGE_FAILED':
+      case 'OAUTH_ID_TOKEN_INVALID':
+        return t('settings.profileConnectErrorOAuthExchangeFailed');
+      case 'OAUTH_STATE_MISMATCH':
+      case 'INVALID_STATE':
+        return t('settings.profileConnectErrorOAuthState');
+      case 'OAUTH_TIMEOUT':
+        return t('settings.profileConnectErrorOAuthTimeout');
+      case 'OAUTH_CANCELLED':
+        return t('settings.profileConnectErrorOAuthCancelled');
+      case 'OAUTH_PORT_IN_USE':
+        return t('settings.profileConnectErrorOAuthPortInUse');
+      case 'OAUTH_IN_PROGRESS':
+        return t('settings.profileConnectErrorOAuthInProgress');
+      case 'INVALID_EXCHANGE_CODE':
+      case 'EXCHANGE_CODE_EXPIRED':
+      case 'PKCE_VERIFICATION_FAILED':
+        return t('settings.profileConnectErrorOAuthExchangeExpired');
+      case 'SERVICE_UNAVAILABLE':
+        return t('settings.profileConnectErrorServiceUnavailable');
+      case 'OAUTH_OPEN_BROWSER_FAILED':
+        return t('settings.profileConnectErrorOAuthOpenBrowser');
+      case 'OAUTH_BLOCKED_URL':
+        return t('settings.profileConnectErrorOAuthBlockedUrl');
       case 'AVATAR_TOO_LARGE':
         return t('settings.profileConnectErrorAvatarTooLarge');
       case 'AVATAR_TYPE_NOT_ALLOWED':
@@ -164,6 +214,21 @@
       status = null;
     } finally {
       loading = false;
+    }
+  }
+
+  /** 拉取可用的第三方登录方式；失败时静默降级为空列表，不影响手机验证码登录。 */
+  async function loadOAuthProviders(): Promise<void> {
+    // preload 未热更（旧窗口）时没有 listOAuthProviders：直接跳过，不渲染 OAuth 按钮。
+    if (api === null || typeof api.listOAuthProviders !== 'function') {
+      oauthProviders = [];
+      return;
+    }
+    try {
+      const result = await api.listOAuthProviders();
+      oauthProviders = result.providers;
+    } catch {
+      oauthProviders = [];
     }
   }
 
@@ -198,7 +263,7 @@
   }
 
   async function login(): Promise<void> {
-    if (api === null || loggingIn) return;
+    if (api === null || loggingIn || oauthLoggingIn) return;
     const normalized = validatePhone();
     if (normalized === null) return;
     const trimmedCode = code.trim();
@@ -255,6 +320,41 @@
     }
   }
 
+  async function oauthLogin(provider: ConnectOAuthProviderInfo): Promise<void> {
+    if (api === null || typeof api.oauthLogin !== 'function' || oauthLoggingIn || loggingIn) return;
+    oauthLoggingIn = true;
+    oauthPendingProvider = provider.provider;
+    try {
+      const result = await api.oauthLogin({ provider: provider.provider });
+      status = { authenticated: true, user: result.user };
+      requestId = null;
+      code = '';
+      stopCountdown();
+      resendRemaining = 0;
+      // 登录后让常驻的 Connect 状态（左栏混排 / 聊天页）切到新账号。
+      void connectIm.restart();
+      toast.success(
+        result.isNewUser
+          ? t('settings.profileConnectNewUser')
+          : t('settings.profileConnectLoggedIn'),
+      );
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      oauthLoggingIn = false;
+      oauthPendingProvider = null;
+    }
+  }
+
+  async function cancelOAuth(): Promise<void> {
+    if (api === null || typeof api.cancelOAuth !== 'function' || !oauthLoggingIn) return;
+    try {
+      await api.cancelOAuth();
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  }
+
   function validateProfile(): { displayName: string; bio: string } | null {
     const displayName = displayNameDraft.trim();
     const nameLength = Array.from(displayName).length;
@@ -305,7 +405,7 @@
     cropFile = file;
   }
 
-  async function onCropConfirm(payload: { mime: 'image/png'; bytesBase64: string }): Promise<void> {
+  async function onCropConfirm(payload: AvatarPayload): Promise<void> {
     if (api === null) return;
     avatarUploading = true;
     try {
@@ -483,6 +583,49 @@
       </Button>
     </div>
   {:else}
+    {#if oauthEnabledProviders.length > 0}
+      <div class="space-y-2" data-testid="profile-connect-oauth">
+        {#each oauthEnabledProviders as provider (provider.provider)}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            class="w-full"
+            disabled={loggingIn || oauthLoggingIn}
+            onclick={() => void oauthLogin(provider)}
+            data-testid={`profile-connect-oauth-${provider.provider}`}
+          >
+            {oauthLoggingIn && oauthPendingProvider === provider.provider
+              ? t('settings.profileConnectOAuthWaiting')
+              : t('settings.profileConnectOAuthButton', {
+                  provider: connectOAuthProviderLabel(provider),
+                })}
+          </Button>
+        {/each}
+        {#if oauthLoggingIn}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            class="w-full"
+            onclick={() => void cancelOAuth()}
+            data-testid="profile-connect-oauth-cancel"
+          >
+            {t('settings.profileConnectOAuthCancel')}
+          </Button>
+        {/if}
+        {#if oauthRegionRestricted.length > 0}
+          <p class="text-xs text-muted-foreground" data-testid="profile-connect-oauth-region-hint">
+            {t('settings.profileConnectOAuthRegionRestricted', {
+              providers: oauthRegionRestrictedLabels,
+            })}
+          </p>
+        {/if}
+        <p class="text-xs text-muted-foreground" data-testid="profile-connect-oauth-divider">
+          {t('settings.profileConnectOrPhone')}
+        </p>
+      </div>
+    {/if}
     <p class="text-xs text-muted-foreground">{t('settings.profileConnectHint')}</p>
     <form
       class="space-y-3"
@@ -539,7 +682,7 @@
             size="sm"
             variant="outline"
             class="h-9 shrink-0"
-            disabled={sending || resendRemaining > 0}
+            disabled={sending || resendRemaining > 0 || oauthLoggingIn}
             onclick={() => void sendCode()}
             data-testid="profile-connect-send-code"
           >
@@ -560,7 +703,7 @@
         type="submit"
         size="sm"
         class="w-full"
-        disabled={loggingIn}
+        disabled={loggingIn || oauthLoggingIn}
         data-testid="profile-connect-submit"
       >
         {loggingIn ? t('settings.profileConnectSubmitting') : t('settings.profileConnectSubmit')}

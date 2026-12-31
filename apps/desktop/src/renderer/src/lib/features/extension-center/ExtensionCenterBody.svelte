@@ -4,15 +4,21 @@
   import { plugins } from '../plugins/plugins.svelte';
   import ExtensionInstalled from './ExtensionInstalled.svelte';
   import ExtensionLocalSkills from './ExtensionLocalSkills.svelte';
+  import ExtensionMine from './ExtensionMine.svelte';
   import ExtensionMarket from './ExtensionMarket.svelte';
   import ExtensionPending from './ExtensionPending.svelte';
   import ExtensionUpdates from './ExtensionUpdates.svelte';
   import PluginsSection from '../settings/PluginsSection.svelte';
-  import { EXTENSION_CENTER_TABS, extensionTabForKey, type ExtensionCenterTab } from './tabs';
+  import {
+    EXTENSION_CENTER_TABS,
+    extensionTabForKey,
+    isExtensionCenterRightGroupLead,
+    type ExtensionCenterTab,
+  } from './tabs';
   import { updatablePlugins } from './updates-view';
 
   /**
-   * 扩展中心的分组 tab 条 + 内容（市场 / 待安装 / 已安装 / 更新 / 本机技能 / 设置）：
+   * 扩展中心的分组 tab 条 + 内容（市场 / 待安装 / 已安装 / 更新 / 本机技能 / 我的 / 设置）：
    * 宽屏设置页（设置 → 扩展中心分类）与窄屏「扩展」tab 页共用，当前分组都在
    * shell store 里，两边切换状态互通。
    *
@@ -45,6 +51,7 @@
     installed: 'extensionCenter.tabs.installed',
     updates: 'extensionCenter.tabs.updates',
     local: 'extensionCenter.tabs.local',
+    mine: 'extensionCenter.tabs.mine',
     settings: 'extensionCenter.tabs.settings',
   } as const;
 
@@ -90,8 +97,10 @@
   data-testid="extension-center-tabs"
 >
   {#each EXTENSION_CENTER_TABS as item (item)}
-    <!-- 「设置」是管理动作、不是内容分组：ml-auto 推到行右端，与市场 / 已安装隔开
-         （DOM 顺序不变，方向键按 market → pending → installed → updates → local → settings 循环）。 -->
+    <!-- 「我的」「设置」是右侧管理组：组首（我的）加自适应左边距推到行右端，
+         「设置」紧跟其后成一组；组内不能两条都加，否则会平分左侧空隙而被撑开。
+         窄屏横向溢出（ml-auto 失效）时组首的 pl-4 保留与左侧内容的分隔。
+         （DOM 顺序不变，方向键按 market → pending → installed → updates → local → mine → settings 循环）。 -->
     <button
       type="button"
       role="tab"
@@ -100,7 +109,7 @@
       aria-controls={panelId(item)}
       tabindex={tab === item ? 0 : -1}
       class="-mb-px shrink-0 border-b-2 px-3 py-1.5 text-sm whitespace-nowrap transition-colors
-        {item === 'settings' ? 'ml-auto pl-4' : ''}
+        {isExtensionCenterRightGroupLead(item) ? 'ml-auto pl-4' : ''}
         {tab === item
         ? 'border-foreground font-medium text-foreground'
         : 'border-transparent text-muted-foreground hover:text-foreground'}"
@@ -145,6 +154,9 @@
   {:else if tab === 'local'}
     <!-- 本机技能：~/.agents/skills 等的静态扫描结果（启用后才物化进技能库）。 -->
     <ExtensionLocalSkills {bleed} />
+  {:else if tab === 'mine'}
+    <!-- 我的插件（设计 72 §7）：投稿 / 编辑 / 撤回投稿 / 自主下架 / 投稿新版本。 -->
+    <ExtensionMine {bleed} />
   {:else if tab === 'settings'}
     <!-- 与市场 / 已安装同构：内容自己滚动。宽屏设置页里扩展中心撑满剩余高度后
          在此收敛出内层滚动；高度不受限的嵌入场景（如窄屏设置详情页）自然撑开，

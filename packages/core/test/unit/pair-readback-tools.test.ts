@@ -195,12 +195,12 @@ describe('D157: get_messages_around cross-conversation readback', () => {
         loopType,
       };
       const tool = await getMessagesAroundTool(identity, rig);
-      // 显式传当前配对会话的 conversation_id: 读到最近共享消息（双方都看得到），不泄露 A 的私有行。
+      // 显式传当前配对会话的 conversation_id: 读到共享消息 + 自己的私有行（B 拥有该行）。
       const recent = await tool.execute({ conversation_id: rig.pair.id, n: 10 }, {} as never);
       expect(recent.ok).toBe(true);
       expect(recent.content).toContain('第一条共享消息');
       expect(recent.content).toContain('第二条共享消息');
-      expect(recent.content).not.toContain('只有乙能看的私有行');
+      expect(recent.content).toContain('只有乙能看的私有行');
       expect(recent.content).toContain('<untrusted>');
       // 按消息 id 回读周边。
       const around = await tool.execute(

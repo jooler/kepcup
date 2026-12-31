@@ -6,6 +6,11 @@ import type {
   SensorKind,
 } from '@kepcup/shared';
 import { hasE2eArgv } from '../e2e-argv';
+import type {
+  ScreenshotCaptureResult,
+  ScreenshotOverlayConfig,
+  ScreenshotOverlayDone,
+} from '../main/screenshot-capture';
 
 // The renderer asks for the core MessagePort through this bridge; the port
 // itself is forwarded via window.postMessage because contextBridge cannot
@@ -233,6 +238,70 @@ const api = {
         bio: string | null;
         phoneMasked: string | null;
       }> => ipcRenderer.invoke('platform:connectAccount:uploadAvatar', input),
+      listOAuthProviders: (): Promise<{
+        providers: Array<{
+          provider: string;
+          enabled: boolean;
+          displayName: string | null;
+          reason: string | null;
+        }>;
+        smsEnabled: boolean;
+      }> => ipcRenderer.invoke('platform:connectAccount:listOAuthProviders'),
+      oauthLogin: (input: { provider: string }): Promise<{
+        authenticated: true;
+        user: {
+          userId: string;
+          displayName: string;
+          avatarUrl: string | null;
+          bio: string | null;
+          phoneMasked: string | null;
+        };
+        isNewUser: boolean;
+      }> => ipcRenderer.invoke('platform:connectAccount:oauthLogin', input),
+      cancelOAuth: (): Promise<{ cancelled: boolean }> =>
+        ipcRenderer.invoke('platform:connectAccount:cancelOAuth'),
+    },
+    /**
+     * 扩展中心「我的」tab（设计 72 §3.2）：Connect 插件投稿 / 管理端点。token 永不出
+     * 主进程；投稿直传由主进程读本地文件计算 sha256 并 PUT 预签名 OSS 地址。
+     * 错误约定同 connectAccount：reject 的 Error.message 是 `JSON.stringify({code,message})`。
+     */
+    connectPlugins: {
+      listMyPlugins: (): Promise<{ items: unknown[] }> =>
+        ipcRenderer.invoke('platform:connectPlugins:listMyPlugins'),
+      updateMyPlugin: (input: {
+        pluginId: string;
+        name?: string;
+        description?: string;
+        readmeMarkdown?: string;
+      }): Promise<unknown> => ipcRenderer.invoke('platform:connectPlugins:updateMyPlugin', input),
+      withdrawPlugin: (input: { pluginId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:connectPlugins:withdrawPlugin', input),
+      unpublishPlugin: (input: { pluginId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:connectPlugins:unpublishPlugin', input),
+      submitPlugin: (input: {
+        filePath: string;
+        pluginId: string;
+        version: string;
+        sha256: string;
+        sizeBytes: number;
+        encrypted: boolean;
+        password?: string;
+        readmeMarkdown?: string;
+      }): Promise<unknown> => ipcRenderer.invoke('platform:connectPlugins:submitPlugin', input),
+      submitPluginVersion: (input: {
+        pluginId: string;
+        version: string;
+        filePath: string;
+        sha256: string;
+        sizeBytes: number;
+        encrypted: boolean;
+        password?: string;
+        releaseNotes?: string;
+      }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:connectPlugins:submitPluginVersion', input),
+      transferReadmeMedia: (input: { markdown: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:connectPlugins:transferReadmeMedia', input),
     },
     /**
      * T8 客户端本地缓存（platform.teamCache.*，主进程 team-cache/ 实现）：分区整库
@@ -355,6 +424,7 @@ const api = {
       updateImContactMeta: (input: {
         userId: string;
         remark?: string;
+        remarkAvatar?: string | null;
         tags?: string[];
       }): Promise<unknown> => ipcRenderer.invoke('platform:chat:updateImContactMeta', input),
       clearImContactMeta: (input: { userId: string }): Promise<{ ok: true }> =>
@@ -427,6 +497,7 @@ const api = {
         conversationId: string;
         text: string;
         replyToId?: string;
+        clientMessageId?: string;
       }): Promise<{ message: unknown }> => ipcRenderer.invoke('platform:chat:sendText', input),
       sendAttachment: (input: {
         conversationId: string;
@@ -435,15 +506,25 @@ const api = {
         caption?: string;
         durationMs?: number;
         replyToId?: string;
+        clientMessageId?: string;
         bytesBase64?: string;
       }): Promise<{ message: unknown; attachment: unknown }> =>
         ipcRenderer.invoke('platform:chat:sendAttachment', input),
       retryMessage: (input: { localId: string }): Promise<{ ok: boolean }> =>
         ipcRenderer.invoke('platform:chat:retryMessage', input),
-      flushOutbox: (): Promise<{ sent: number; failed: number; retried: number }> =>
-        ipcRenderer.invoke('platform:chat:flushOutbox'),
-      sync: (): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }> =>
-        ipcRenderer.invoke('platform:chat:sync'),
+      flushOutbox: (): Promise<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages?: unknown[];
+      }> => ipcRenderer.invoke('platform:chat:flushOutbox'),
+      sync: (): Promise<{
+        appliedEvents: number;
+        resynced: boolean;
+        cursor: number;
+        messages?: unknown[];
+        metadataChanged?: boolean;
+      }> => ipcRenderer.invoke('platform:chat:sync'),
       loadOlderMessages: (input: {
         conversationId: string;
         beforeSeq?: number;
@@ -473,8 +554,12 @@ const api = {
         conversationId?: string;
         payload?: Record<string, unknown>;
       }): Promise<{ id: string }> => ipcRenderer.invoke('platform:chat:queuePendingAction', input),
-      flushPendingActions: (): Promise<{ done: number; retried: number; dropped: number }> =>
-        ipcRenderer.invoke('platform:chat:flushPendingActions'),
+      flushPendingActions: (): Promise<{
+        done: number;
+        retried: number;
+        dropped: number;
+        messages?: unknown[];
+      }> => ipcRenderer.invoke('platform:chat:flushPendingActions'),
       clearConversation: (input: {
         conversationId: string;
       }): Promise<{ removedMessages: number; removedAttachments: number }> =>
@@ -545,6 +630,19 @@ const api = {
   /** P13 任务 4 引导步骤 3: posts a test notification (macOS permission prompt). */
   sendTestNotification: (title: string, body: string): Promise<void> =>
     ipcRenderer.invoke('notify:test', title, body),
+  /**
+   * 输入组件「+ → 截图」：主进程抓每块屏幕并弹全屏框选 overlay，选完返回裁剪后的
+   * PNG data URL；取消返回 `{ ok: false, canceled: true }`，失败带 errorCode。
+   */
+  captureScreenshot: (): Promise<ScreenshotCaptureResult> =>
+    ipcRenderer.invoke('screenshot:capture'),
+  /** 截图框选 overlay 窗口：取本窗口的屏幕截图配置（非 overlay 窗口返回 null）。 */
+  screenshotOverlayInit: (): Promise<ScreenshotOverlayConfig | null> =>
+    ipcRenderer.invoke('screenshot-overlay:init'),
+  /** 截图框选 overlay 窗口：提交选区裁剪结果或取消。 */
+  screenshotOverlayDone: (result: ScreenshotOverlayDone): void => {
+    ipcRenderer.send('screenshot-overlay:done', result);
+  },
   /**
    * 传感器系统权限（docs/design/31-sensors.md，D76；由 26 号的 mic* 泛化）：
    * 状态查询、主动拉起系统授权弹框（仅 macOS not-determined 时有系统反馈）、

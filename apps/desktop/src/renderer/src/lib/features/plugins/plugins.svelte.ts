@@ -341,6 +341,11 @@ class PluginsState {
     let skipped = 0;
     for (const plugin of this.plugins.filter((item) => item.updateAvailable !== null)) {
       try {
+        // 加密插件的更新需要用户逐个输入解锁密码，不参与无交互的「全部更新」。
+        if (this.market.find((entry) => entry.id === plugin.id)?.encrypted === true) {
+          skipped += 1;
+          continue;
+        }
         const info = (await core.call('plugins.inspect', {
           source: { kind: 'marketplace', id: plugin.id },
         })) as PluginInspectOutput;

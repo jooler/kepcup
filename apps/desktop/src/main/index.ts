@@ -72,15 +72,20 @@ import { resolveRemoteMode, type RemoteModeTarget } from './remote-mode';
 import { TeamServers, writeTeamServersState } from './team-servers';
 import {
   ConnectAccount,
+  inferConnectRegion,
   mapConnectDevicePlatform,
   removeConnectAccountState,
   writeConnectAccountState,
 } from './connect-account';
 import { ConnectRealtime } from './connect-realtime';
+import { ConnectPluginMarket } from './connect-plugin-market';
+import { createReadmeMediaDownloader } from './readme-media-download';
+import { ReadmeMediaTransferService } from './readme-media-transfer';
 import { TeamCacheService } from './team-cache/service';
 import { openTeamSocket } from './team-bridge';
 import { installProductionAppMenu } from './devtools';
 import { WidgetWindowHost } from './widget-window';
+import { ScreenshotHost } from './screenshot-host';
 import { createWidgetWindow } from './widget-window-electron';
 import {
   BotChatWindowHost,
@@ -132,6 +137,8 @@ let renderBridge: RenderBridge | null = null;
 let widgetPreviewHost: WidgetPreviewHost | null = null;
 /** 组件「在新窗口打开」（widget-window.md）：独立 Electron 窗口注册表。 */
 let widgetWindows: WidgetWindowHost | null = null;
+/** Composer「+ → 截图」：截屏 + 全屏框选 overlay 的宿主。 */
+let screenshotHost: ScreenshotHost | null = null;
 /** 左栏 Bot 双击摘出的独立对话窗口（按 botId 去重）。 */
 let botChatWindows: BotChatWindowHost | null = null;
 /** D105 / P-B2: computer-use orchestration host (CuaDriver daemon / sidecar lifecycle). */
@@ -236,6 +243,8 @@ function beginQuit(): void {
   void renderBridge?.close().catch(() => {});
   renderBridge = null;
   widgetPreviewHost?.dispose();
+  // 截图框选 overlay：退出即关闭（在途 capture 以取消收口）。
+  screenshotHost?.dispose();
   // 组件窗口（widget-window.md §4.2）：退出即全部关闭（Runtime 卸载即停，无后台遗留）。
   widgetWindows?.closeAll();
   // Bot 对话独立窗口：退出即全部关闭（普通查看面，无后台遗留）。
@@ -580,9 +589,15 @@ function bootstrap(): void {
     void bridge.close().catch(() => {});
   });
 
-  // 真实浏览器可选驱动：只创建对象（不监听）；首次 ensurePage / 配对 / 状态查询
-  // 才在 127.0.0.1 随机端口启动本地 relay。
+  // 真实浏览器可选驱动：已配对时启动即监听（扩展可免配对自动重连）；未配对时
+  // 等 core 按「真实浏览器」开关调用 realBrowser.ensureStarted，或首次配对 / ensurePage。
   realBrowserHost = new RealBrowserHost({ dataDir: sessionDataRoot(process.env) });
+  void realBrowserHost.startIfPaired().catch((error: unknown) => {
+    console.warn(
+      '[real-browser-relay] auto start failed:',
+      error instanceof Error ? error.message : String(error),
+    );
+  });
   browserHost = new BrowserHost(process.env, {
     // W8 自动接管 · 交还: the core tells the page's running tasks to snapshot
     // before going on. Best effort — a core restart window just drops it.
@@ -691,10 +706,12 @@ function bootstrap(): void {
     ipcMain.handle(channel, handler);
   });
 
-  // KepCup Connect 账号（设置 → 个人资料 → KepCup Connect）：手机验证码登录，令牌
-  // 经 safeStorage 加密落 <userData>/connect-account.json，永不出主进程（返回值只有
-  // userId / displayName / phoneMasked 等展示信息）。API base URL 默认
-  // https://connect.yihu.team，可用 KEPCUP_CONNECT_API_URL 覆盖（非法值在调用时报错）。
+  // KepCup Connect 账号（设置 → 个人资料 → KepCup Connect）：手机验证码 + 第三方
+  // OAuth 登录，令牌经 safeStorage 加密落 <userData>/connect-account.json，永不出
+  // 主进程（返回值只有 userId / displayName / phoneMasked 等展示信息）。API base
+  // URL 默认 https://connect.yihu.team，可用 KEPCUP_CONNECT_API_URL 覆盖（非法值
+  // 在调用时报错）。第三方登录的 authorizeUrl 走系统浏览器（已按外部 URL 白名单
+  // 校验，见 shell-methods.ts），本地 loopback 固定 127.0.0.1:53682/callback。
   const connectAccountHost = new ConnectAccount({
     statePath: () => join(app.getPath('userData'), 'connect-account.json'),
     readFile: async (path) => {
@@ -715,12 +732,51 @@ function bootstrap(): void {
       osVersion: release(),
       appVersion: app.getVersion(),
     }),
+    openExternal: (url) => shell.openExternal(url),
+    region: () => {
+      try {
+        return inferConnectRegion(app.getLocale());
+      } catch {
+        return undefined;
+      }
+    },
     log: (message, error) => {
       const detail = error instanceof Error ? ` — ${error.message}` : (error ?? '');
       console.warn(`[connect-account] ${message}${detail}`);
     },
   });
   connectAccountHost.registerIpc((channel, handler) => {
+    ipcMain.handle(channel, handler);
+  });
+
+  // 扩展中心「我的」tab：Connect 插件投稿 / 管理端点（Bearer 复用 ConnectAccount 令牌，
+  // token 仍只在主进程；投稿直传在主进程流式计算 sha256 并 PUT OSS）。
+  const connectPluginMarketHost = new ConnectPluginMarket({
+    fetch,
+    apiBaseUrl: () => connectAccountHost.mainProcessApiBaseUrl(),
+    accessToken: () => connectAccountHost.mainProcessAccessToken(),
+    refreshAccessToken: () => connectAccountHost.mainProcessRefreshAccessToken(),
+    log: (message, error) => {
+      const detail = error instanceof Error ? ` — ${error.message}` : (error ?? '');
+      console.warn(`[connect-plugins] ${message}${detail}`);
+    },
+  });
+  connectPluginMarketHost.registerIpc((channel, handler) => {
+    ipcMain.handle(channel, handler);
+  });
+
+  // 扩展中心 README 图片转存：渲染层把 readmeMarkdown 交给主进程扫描 → 下载校验
+  // （拒私网 / 逐跳重定向校验 / ≤10MiB / 10s 超时）→ 上传 Connect 媒体端点 → 替换为
+  // kepcup-media://{mediaKey}；单张失败或超 20 张保留原外链并返回 warnings。
+  const readmeMediaTransferHost = new ReadmeMediaTransferService({
+    download: createReadmeMediaDownloader(),
+    upload: (input) => connectPluginMarketHost.uploadReadmeMedia(input),
+    log: (message, error) => {
+      const detail = error instanceof Error ? ` — ${error.message}` : (error ?? '');
+      console.warn(`[readme-media] ${message}${detail}`);
+    },
+  });
+  readmeMediaTransferHost.registerIpc((channel, handler) => {
     ipcMain.handle(channel, handler);
   });
 
@@ -1151,6 +1207,16 @@ function bootstrap(): void {
   widgetPreviewHost = new WidgetPreviewHost();
   // 组件「在新窗口打开」（widget-window.md §4.2）：与主窗口同款装配（preload /
   // sandbox），渲染入口带 `?kcWindow=widget`。入参校验与同 messageId 去重在 host 内。
+  // Composer「+ → 截图」（2026-12-31）：desktopCapturer 按物理像素抓每块屏幕，
+  // 每屏起全屏框选 overlay（`?kcWindow=screenshot`），裁剪结果经 IPC 回传。
+  screenshotHost = new ScreenshotHost({
+    preloadPath: join(__dirname, '../preload/index.cjs'),
+    rendererIndexPath: join(__dirname, '../renderer/index.html'),
+    devRendererUrl: !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined,
+    isPackaged: app.isPackaged,
+    getParentWindow: () => (window !== null && !window.isDestroyed() ? window : null),
+  });
+  screenshotHost.registerIpc();
   widgetWindows = new WidgetWindowHost({
     isPackaged: app.isPackaged,
     preloadPath: join(__dirname, '../preload/index.cjs'),

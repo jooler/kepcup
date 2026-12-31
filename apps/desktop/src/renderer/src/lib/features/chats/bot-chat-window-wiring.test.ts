@@ -91,7 +91,9 @@ describe('渲染端接线', () => {
     );
     expect(main).toContain('isBotChatWindowLocation()');
     expect(main).toContain('BotChatWindowApp');
-    expect(main).toContain('if (!isBotChatWindowLocation() && /Mac/i.test(navigator.platform))');
+    expect(main).toContain(
+      "if (\n  !isBotChatWindowLocation() &&\n  !isScreenshotOverlayLocation() &&\n  /Mac/i.test(navigator.platform)\n) {",
+    );
   });
 
   test('ChatView detached：自绘标题栏 + 药丸去点击 + 权限按钮右侧', () => {

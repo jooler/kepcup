@@ -11,7 +11,6 @@ import {
   MAIL_POLL_MIN_SEC,
   PLUGIN_INDEX_BASE_URL,
   PLUGIN_INDEX_MAX_BYTES,
-  PLUGIN_INDEX_PUBLIC_KEYS,
   SETTING_CARD_RESOLVED_EVENT,
   TASK_CONCURRENCY_GLOBAL,
   TASK_SETTLE_SWEEP_MS,
@@ -38,6 +37,7 @@ import {
   teamMessageInboundInputSchema,
   teamMessageInboundOutputSchema,
   LOCAL_BOTS_FIELD_MAX_CHARS,
+  STORAGE_MAINTENANCE_SWEEP_INTERVAL_MS,
   LOCAL_BOTS_REPORT_MAX_BOTS,
   browserControlReturnedInputSchema,
   browserControlReturnedOutputSchema,
@@ -126,6 +126,7 @@ import { DelegationsService } from './domain/delegations.js';
 import { RemoteDelegationsService } from './domain/remote-delegations.js';
 import { ProvidersService } from './domain/providers.js';
 import { AuditService } from './domain/audit.js';
+import { StorageMaintenanceService } from './domain/storage-maintenance.js';
 import { BotHomeService } from './domain/bot-home.js';
 import { GrantsService } from './permissions/grants.js';
 import { PermissionRevocations } from './permissions/revocations.js';
@@ -171,6 +172,7 @@ import { PiEngine } from './agent/pi-engine.js';
 import { ToolEffectsStore } from './agent/effects/store.js';
 import { createEffectRecorder } from './agent/effects/recorder.js';
 import { modelRetryPolicyFromEnv } from './agent/model-retry.js';
+import { ModelRateLimitNotifier } from './agent/model-rate-limit-notice.js';
 import { ExternalAgentEngine } from './agent/external/engine.js';
 import { LlmRouter } from './agent/llm-router.js';
 import { AgentPermissionBridge } from './agent/external/permission-bridge.js';
@@ -579,10 +581,10 @@ export interface CoreServicesOptions {
    * D73 P3 §7.1 test hook (NODE_ENV=test in a test-hooks build only): the signed-directory
    * public key list (production list lives in shared `PLUGIN_INDEX_PUBLIC_KEYS`, empty
   /**
-   * D104 P1-1 test hook (NODE_ENV=test in a test-hooks build only): the marketplace public
-   * key list (production list lives in shared `PLUGIN_INDEX_PUBLIC_KEYS`, empty until the
-   * real key exists), the index base URL (a loopback fake) and in-memory fetches for both
-   * the index and the package downloads, plus the timer cadence.
+   * D104 P1-1 test hook (NODE_ENV=test in a test-hooks build only): the marketplace index
+   * base URL (a loopback fake) and in-memory fetches for both the index and the package
+   * downloads, plus the timer cadence. `keys` is legacy (official Connect market now uses
+   * the direct unsigned index — design 72 §2.2).
    */
   pluginMarketplace?: {
     keys?: IndexPublicKey[];
@@ -790,6 +792,8 @@ export interface CoreServices {
   keystoreKind: 'system' | 'memory' | 'file' | 'unavailable';
   /** Null while locked / errored (no business services are constructed). */
   domain: CoreDomainServices | null;
+  /** 存储扫描 / 清理 / 自动维护（设置「存储」分区，storage.* RPC）。 */
+  storage: StorageMaintenanceService | null;
   orchestrator: Orchestrator | null;
   /**
    * 62.11 C15 宿主写入口（`principal/ops.ts`）：加人 / 系统消息 / 卡片 / 唤醒
@@ -1052,6 +1056,18 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
   // 查询函数返回 Promise（总线层负责 await 与保序）。
   let lookupDirectBot: ((botId: string) => Bot | null | Promise<Bot | null>) | null = null;
   const events = withDirectConversationBots(createEventBus<CoreEventsMap>(), () => lookupDirectBot);
+  // 应用状态提示（邮件连接中断、监看被暂停…）：推给界面弹一条轻量提示，不落库。
+  // 需要用户处理的错误级提示在窗口不在前台时还发一条系统通知。
+  const publishAppNotice = (notice: AppNoticePayload): void => {
+    events.emit('app.notice', notice);
+    if (notice.level === 'error' && notice.dismiss !== true) {
+      events.emit('platform.notify', {
+        conversationId: null,
+        title: 'KepCup',
+        body: notice.text,
+      });
+    }
+  };
   // 多客户端在线状态（D119）：纯内存，宿主连接关闭时调用 leave，TTL 兜底。
   const collabPresence = new PresenceService({
     clock,
@@ -1222,6 +1238,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
   let taskSweepTimer: NodeJS.Timeout | null = null;
   /** D140-4: daily orphan worktree reaper (cleared by close()). */
   let worktreeReaperTimer: NodeJS.Timeout | null = null;
+  /** 存储自动维护（启动 + 每日孤儿/超期请求存档/未引用媒体，cleared by close()). */
+  let storageSweepTimer: NodeJS.Timeout | null = null;
 
   /** Never logs after close: pino's sync write throw would reject unhandled. */
   const warnQuietly = (message: string, error: unknown) => {
@@ -1271,6 +1289,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     dbProvider: null,
     keystoreKind: 'unavailable',
     domain: null,
+    storage: null,
     orchestrator: null,
     principalOps: null,
     share: null,
@@ -1406,6 +1425,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       taskSweepTimer = null;
       if (worktreeReaperTimer !== null) clearInterval(worktreeReaperTimer);
       worktreeReaperTimer = null;
+      if (storageSweepTimer !== null) clearInterval(storageSweepTimer);
+      storageSweepTimer = null;
       // Environment installs and doctor rechecks are fire-and-forget (approval
       // callback / settings download / startup + daily check). Drain them
       // (including the post-install publish and the embedding-model rebuild
@@ -1603,6 +1624,29 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     services.browserRpc.configureDriver({
       isRealEnabled: async () => (await settings.get()).browserRealEnabled === true,
     });
+    // 真实浏览器开关开启时自动启动本地 relay（固定端口段）；已配对时主进程启动
+    // 也会自行监听。设置变更后立即补起监听，不等用户点「生成配对码」。
+    const ensureRealBrowserRelay = async (): Promise<void> => {
+      try {
+        if ((await settings.get()).browserRealEnabled !== true) return;
+        await services.browserRpc.browserRealEnsureStarted();
+      } catch (error) {
+        // 端口 B 尚未绑定（process-entry 随后才 bind）：onBound 会再试，不告警。
+        if (error instanceof AppError && error.code === 'BROWSER_UNAVAILABLE') return;
+        logger.warn(
+          { error: error instanceof Error ? error.message : String(error) },
+          'real browser relay auto start skipped',
+        );
+      }
+    };
+    void ensureRealBrowserRelay();
+    events.on('settings.changed', ({ itemIds }) => {
+      if (!itemIds.includes('browser.real-driver')) return;
+      void ensureRealBrowserRelay();
+    });
+    services.browserRpc.onBound(() => {
+      void ensureRealBrowserRelay();
+    });
     // D154 补充 2「Bot Home 信任模式」：网关 / 审批 / ACP 权限桥共用同一个读取
     // 口（全局设置，默认开启）；每次现读，用户在设置里改完即刻生效。
     const botHomeTrusted = async () => (await settings.get()).botHomeTrusted === true;
@@ -1760,6 +1804,20 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     });
     const providers = new ProvidersService({ settings, secrets, logger, media });
     const audit = new AuditService({ db: mainDb, clock });
+    // 存储维护只对本机 SQLite 数据目录有意义：team-server 走 PostgreSQL、
+    // 没有本机请求存档，扫 run_steps 全表毫无收益，因此非 SQLite 宿主不构造。
+    const storage =
+      mainDb.dialect === 'sqlite' && runsDb.dialect === 'sqlite'
+        ? new StorageMaintenanceService({
+            paths,
+            mainDb,
+            runsDb,
+            audit,
+            clock,
+            logger,
+          })
+        : null;
+    services.storage = storage;
     // D154 Bot Home: filesystem owner of `bots/{botId}/home/`. Constructed as
     // soon as runs / audit exist (gateway + approvals + Phase-4 RPC consume it).
     const botHome = new BotHomeService({ paths, runs, audit, clock });
@@ -2503,12 +2561,23 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 运行期改 env 即生效。
     env.PI_CODEMODE_MAX_WORKERS ??= String(TASK_CONCURRENCY_GLOBAL);
     process.env.PI_CODEMODE_MAX_WORKERS ??= env.PI_CODEMODE_MAX_WORKERS;
+    // 厂商限流 / 并发上限错误通知：模型请求最终失败（重试耗尽 / fail-fast）时弹
+    // app.notice（level=error），同一厂商 60 秒内只弹一条。
+    const rateLimitNotifier = new ModelRateLimitNotifier({
+      publish: publishAppNotice,
+      resolveProviderName: async (providerId) =>
+        (await settings.get()).modelProviders.find((provider) => provider.id === providerId)
+          ?.name ?? providerId,
+    });
     const engine = new PiEngine({
       settings,
       secrets,
       logger,
       modelRetry: modelRetryPolicyFromEnv(env),
       effects: effectRecorder,
+      notifyRateLimit: (event) => {
+        rateLimitNotifier.notify(event);
+      },
     });
     // D72 外部智能体引擎：进程懒启动，未被 Bot 选用时不产生任何子进程。
     const agentCatalog = effectiveAgentCatalog(extraAgentEntries);
@@ -2918,6 +2987,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       emitStream: (event) => events.emit('micro-app.stream', event),
       clock,
       logger,
+      notifyRateLimit: (event) => {
+        rateLimitNotifier.notify(event);
+      },
     });
 
     // 对话内应用设置（todo/conversational-app-setup.md）：目录适配器 + 三个工具 + 设置卡的宿主。
@@ -3189,7 +3261,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       ...(resolvedMarketOptions?.keys !== undefined || resolvedMarketOptions?.baseUrl !== undefined
         ? {
             official: {
-              keys: resolvedMarketOptions.keys ?? PLUGIN_INDEX_PUBLIC_KEYS,
+              ...(resolvedMarketOptions.keys !== undefined
+                ? { keys: resolvedMarketOptions.keys }
+                : {}),
               baseUrl: resolvedMarketOptions.baseUrl ?? PLUGIN_INDEX_BASE_URL,
             },
           }
@@ -3704,18 +3778,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         warnQuietly('todo reconcile after schedules.changed failed', error);
       });
     });
-    // 应用状态提示（邮件连接中断、监看被暂停…）：推给界面弹一条轻量提示，不落库。
-    // 需要用户处理的错误级提示在窗口不在前台时还发一条系统通知。
-    const publishAppNotice = (notice: AppNoticePayload): void => {
-      events.emit('app.notice', notice);
-      if (notice.level === 'error' && notice.dismiss !== true) {
-        events.emit('platform.notify', {
-          conversationId: null,
-          title: 'KepCup',
-          body: notice.text,
-        });
-      }
-    };
     // W7 确定性监看：一个进程内 worker 按 next_check_at 检查；后台页经端口 B
     // （browser.fetchText），用 Bot 的生效浏览器资料（W8）；本机地址只在对话
     // 绑定了 workdir 时可访问（与浏览器工具同一规则）。
@@ -4477,8 +4539,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         widgets: (await widgetService.listForBot(botId)).length,
       }),
       publish: (event, payload) => events.emit(event as never, payload as never),
-      deliverEvent: async (botId, conversationId, event, text, opts) =>
-        orchestrator.deliverEventToBot(botId, conversationId, event, text, opts),
+      deliverEvent: async (botId, conversationId, event, text, opts) => {
+        await orchestrator.deliverEventToBot(botId, conversationId, event, text, opts);
+      },
     });
     handoverHost = handover;
     // Commitment linkage (docs/design/04-memory.md): a due-dated commitment
@@ -4991,6 +5054,46 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     worktreeReaperTimer = setInterval(reapWorktrees, WORKTREE_REAPER_INTERVAL_MS);
     worktreeReaperTimer.unref?.();
 
+    // 存储自动维护（设置「存储」分区的后台部分）：仅本机 SQLite 宿主，启动 + 每日，
+    // 只做 auto-safe 动作（孤儿/超期请求存档、未引用海报）；失败只 warn，不阻塞启动。
+    if (storage !== null) {
+      const runStorageMaintenance = (): void => {
+        if (servicesClosed.closed) return;
+        void storage
+          .sweep()
+          .then((results) => {
+            if (results === null) return;
+            const changed = results.filter(
+              (item) =>
+                item.freedBytes > 0 ||
+                item.deletedFiles > 0 ||
+                item.compressedFiles > 0 ||
+                item.failures.length > 0,
+            );
+            if (changed.length > 0) {
+              logger.info(
+                {
+                  results: changed.map((item) => ({
+                    id: item.id,
+                    freedBytes: item.freedBytes,
+                    deletedFiles: item.deletedFiles,
+                    compressedFiles: item.compressedFiles,
+                    failures: item.failures.length,
+                  })),
+                },
+                'storage maintenance sweep finished',
+              );
+            }
+          })
+          .catch((error) => {
+            warnQuietly('storage maintenance sweep failed', error);
+          });
+      };
+      runStorageMaintenance();
+      storageSweepTimer = setInterval(runStorageMaintenance, STORAGE_MAINTENANCE_SWEEP_INTERVAL_MS);
+      storageSweepTimer.unref?.();
+    }
+
     // Exposed for diagnostics and tests; the provider opened them and closes
     // them in `close()`.
     services.mainDb = mainDb;
@@ -5077,6 +5180,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           ...(input.attachmentIds !== undefined ? { attachmentIds: input.attachmentIds } : {}),
           ...(input.voiceMode !== undefined ? { voiceMode: input.voiceMode } : {}),
           ...(input.client !== undefined ? { client: input.client } : {}),
+          ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+          ...(input.precedingMessages !== undefined
+            ? { precedingMessages: input.precedingMessages }
+            : {}),
           // 62.11 C4：草稿桶即发送主体（绑定层以 callerPrincipal 作 key）——
           // 草稿发出的消息同样归属该主体；单用户桶（''）不带。
           ...(input.principalKey !== undefined && input.principalKey.length > 0

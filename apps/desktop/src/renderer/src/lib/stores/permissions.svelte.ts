@@ -568,7 +568,13 @@ class PermissionsState {
       merged.visibleConversationIds === undefined && prev?.visibleConversationIds !== undefined
         ? { visibleConversationIds: prev.visibleConversationIds }
         : {};
-    const stored = { ...merged, ...keptVisible };
+    // 来源对话同理：decide 返回值 / 旧 core 事件可能不带，保留已知的一份，
+    // 避免卡片上的「来自 X 和 Y 的对话」标注闪烁或消失。
+    const keptSource =
+      merged.sourceConversation === undefined && prev?.sourceConversation !== undefined
+        ? { sourceConversation: prev.sourceConversation }
+        : {};
+    const stored = { ...merged, ...keptVisible, ...keptSource };
     this.approvals = {
       ...this.approvals,
       [approval.id]: stored,

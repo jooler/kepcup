@@ -6,12 +6,12 @@
 # 不存在时才构建并发布；0.0.0 与预发布版本（带 -）永不发布。
 #
 # 流程：prepare（判定版本）→ rootfs（Windows 私有 WSL2 发行版的 rootfs；Linux 包不带）→ build（五个平台 job，
-# 一律 --publish never，见 BR-P13-003）→ linux-rpm（AlmaLinux 9 容器，RHEL 9/10
+# 一律 --publish never，见 BR-P13-003）→ verify-macos（macOS 单测 + E2E，与 build 并行；publish 依赖它，失败不发布）→ linux-rpm（AlmaLinux 9 容器，RHEL 9/10
 # x86_64+aarch64）→ linux-rpm-verify（RHEL 9/10 + Fedora 实装验证）→ linux-flatpak /
 # linux-snap（x64+arm64）→ publish（合并
 # mac 双架构与 Linux rpm 更新清单，草稿 Release 上传全部产物后再转正式，用户端
 # electron-updater 不会看到缺文件的半成品）→ store（MSSTORE_AUTO_PUBLISH=true 时
-# 自动提交 Microsoft Store 更新）。任一平台构建失败则整个版本不发布；
+# 自动提交 Microsoft Store 更新）。任一平台构建或 verify-macos 失败则整个版本不发布；
 # 修好后重新推送或手动重跑本工作流即可。
 #
 # 机密（Settings → Secrets → Actions；用 scripts/release/sync-github-secrets.mjs 从
@@ -415,6 +415,54 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+  # macOS 单测 + E2E（原 ci.yml 的 push main 矩阵）。PR 快速门只跑 Ubuntu +
+  # Windows；macOS runner 容量紧张时常被取消，把它放到发版流水线里与 build
+  # 并行执行：publish 依赖本 job，macOS 测试不过则整个版本不发布。
+  verify-macos:
+    name: Verify macOS (tests + e2e)
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: macos-latest
+    env:
+      # 渲染层默认语言按时区推断；固定为 Asia/Shanghai 与 PR CI / e2e 一致。
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: true
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Prune lockfile importers for absent workspace dirs
+        run: node scripts/prune-lockfile-importers.mjs
+      - run: pnpm install --frozen-lockfile
+      # sign-connector-index / sign-plugin-index need shared + package-guard dist.
+      - run: pnpm --filter @kepcup/shared run build
+      - run: pnpm --filter @kepcup/package-guard run build
+      - run: pnpm test
+      - name: Plugin tests
+        run: pnpm test:plugins
+      - name: Release skill tests
+        run: pnpm test:skills
+      - run: pnpm build
+        env:
+          # macOS runner 上 electron-vite 渲染进程构建会在约 2GB 堆上限 OOM。
+          NODE_OPTIONS: --max-old-space-size=8192
+      - name: Run e2e (macOS)
+        run: pnpm test:e2e
+      # playwright failure snapshots (error-context.md) are written to
+      # test-results; without them a failing runner's page state is invisible.
+      - name: Upload e2e failure snapshots
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: e2e-test-results-macos
+          path: apps/desktop/test-results
+          retention-days: 7
+          if-no-files-found: ignore
+
   # Linux RPM（RHEL 9 / RHEL 10 / Fedora）：在 AlmaLinux 9 容器里构建一份 rpm，同时支持
   # RHEL 9 / 10 与 Fedora。选 9 作基线：glibc 向后兼容（RHEL 10 能跑 2.34 构建的
   # 二进制），同时避免在 Ubuntu 24.04（glibc 2.39）上构建导致 RHEL 9 缺符号。
@@ -746,7 +794,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [prepare, build, linux-rpm, linux-rpm-verify, linux-flatpak, linux-snap]
+    needs: [prepare, build, verify-macos, linux-rpm, linux-rpm-verify, linux-flatpak, linux-snap]
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}

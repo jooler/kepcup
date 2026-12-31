@@ -197,6 +197,8 @@ function nextErrorJson(
   }
   const message = (patch.error !== undefined ? patch.error : existing.error) ?? '';
   const setup = patch.setup ?? existing.setup ?? null;
+  // 显式清空（error: null / ''）且无 setup：整段移除，不留 `{"message":""}` 空壳。
+  if (message === '' && setup === null) return null;
   return withMeta(setup !== null ? { message, setup } : { message });
 }
 

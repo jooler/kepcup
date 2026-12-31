@@ -136,6 +136,11 @@ export interface paths {
          *     Google 等支持 PKCE 的服务商发送 `code_challenge` / `code_verifier`，Apple 与微信不发送），
          *     并在 Apple 流程附加 nonce。
          *
+         *     `provider=apple` 时，服务端 ↔ Apple 之间固定使用配置的 https 中转地址
+         *     （`KEPCUP_CONNECT_OAUTH_APPLE_REDIRECT_URI`，默认 `https://connect.yihu.team/api/v1/auth/oauth/apple/relay`）
+         *     作为 `redirect_uri`（Apple 不接受 http loopback 回调）；客户端传入的 `redirectUri` 只作为中转 302 回的地址
+         *     （落库 `auth_flows.redirect_uri`）。
+         *
          *     `intent=link`（需带有效 Bearer access token）用于登录态下把第三方身份绑定到当前账号：流程在
          *     callback 完成绑定，不签发 `exchangeCode`（`exchangeAuthCode` 不适用）。`intent=login`（默认）时
          *     即使携带无效 / 过期的 Bearer 也按匿名处理。
@@ -169,7 +174,8 @@ export interface paths {
          * 提交第三方授权回调（桌面 loopback / Web SPA 共用）
          * @description 客户端把第三方跳转回来的 `code` + `state` 提交给服务端；服务端换取第三方主体、校验 state
          *     与 PKCE 绑定后，返回一次性 `exchangeCode`，再由 `/api/v1/auth/exchange` 换取令牌。
-         *     `state` 一次性消费（成功 / 失败后即不可重放）。
+         *     `state` 一次性消费（成功 / 失败后即不可重放）。`provider=apple` 时向 Apple 换取令牌使用的
+         *     `redirect_uri` 是 start 时落库的中转地址（与授权时一致），不是客户端回调地址。
          *
          *     错误约定：
          *     - 400 `INVALID_STATE`：state 不存在 / 已过期 / 已使用 / 与提供方不匹配。
@@ -210,6 +216,48 @@ export interface paths {
          *     - 429 `OAUTH_RATE_LIMITED`：该 IP 的 exchange 频次超限（带 `Retry-After`）。
          */
         post: operations["exchangeAuthCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/oauth/apple/relay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Apple 登录回调中转（GET，浏览器直接跳转）
+         * @description Apple 授权完成后以 `form_post`（POST）回调到本端点（配置项 `KEPCUP_CONNECT_OAUTH_APPLE_REDIRECT_URI`，
+         *     默认 `https://connect.yihu.team/api/v1/auth/oauth/apple/relay`，须与 Apple 控制台 Services ID 的 Return URL 一致）。
+         *     Apple 不接受 http loopback 回调，所以 `startOAuth`（provider=apple）的授权与换取令牌都使用该地址，
+         *     客户端在 start 时仍登记自己的 loopback / 自定义 scheme 回调（落库 `redirect_uri`）；本端点校验 `state`
+         *     属于 provider=apple 的 pending 未过期流程后，302 回该客户端回调地址并附 `code` + `state`（Apple 返回
+         *     `error` 时附 `error` + `error_description`，并把流程置 failed），之后客户端照常把 `{state, code}` 提交给
+         *     `POST /api/v1/auth/oauth/apple/callback`。
+         *
+         *     非 JSON 契约端点（响应是 302 重定向或 400 HTML 错误页），由服务端原始 handler 处理；GET 与 POST 等价
+         *     （参数可来自 query 或 form）。只跳回流程里落库并通过白名单校验的地址（不接受请求参数里的地址，防开放重定向），
+         *     不消费 state（一次性消费由 callback 完成）；按 IP 小时限流与 callback 共用同一计数（`OAUTH_RATE_LIMITED`）。
+         *
+         *     错误约定（HTML 错误页）：400 `INVALID_STATE`（state 不存在 / 已使用 / 已过期 / 非 Apple 流程）、
+         *     400 `INVALID_REQUEST`（缺 code）、404 `PROVIDER_NOT_AVAILABLE`（Apple 未配置）、
+         *     429 `OAUTH_RATE_LIMITED`（带 `Retry-After`）、503 `SERVICE_UNAVAILABLE`。
+         */
+        get: operations["appleOAuthRelayGet"];
+        put?: never;
+        /**
+         * Apple 登录回调中转（POST form_post）
+         * @description 与 `GET /api/v1/auth/oauth/apple/relay` 等价：Apple 以 `application/x-www-form-urlencoded`（`response_mode=form_post`）
+         *     POST 回调 `code` / `state`（及 `id_token` / `user`，服务端忽略）；校验 `state` 后 302 回客户端登记的
+         *     loopback / 自定义 scheme 回调（附 `code` + `state`，或 `error` + `error_description`）。
+         *     请求体 ≤64KiB；错误约定同 GET（HTML 错误页）。请求体是 form 表单（非 JSON，故契约不声明 requestBody，
+         *     由服务端 raw handler 直接解析）。
+         */
+        post: operations["appleOAuthRelay"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1611,7 +1659,8 @@ export interface paths {
          *     - 第一项恒为当前用户自己（`isSelf=true`，`remark=""`、`tags=[]`、`blocked=false`，`updatedAt=null`），客户端可据此直接进入自我会话；
          *     - 其后为 `deletedAt IS NULL` 的联系人（活跃 1:1 会话对端自动成为联系人，也可通过设置备注 / 标签、拉黑加入），
          *       按 `lower(displayName) ASC, userId ASC` 排序；
-         *     - `remark` / `tags` / `blocked` 仅当前用户可见，不影响对方公开资料；`tags` 恒为数组（无标签时为 `[]`）。
+         *     - `remark` / `remarkAvatar` / `tags` / `blocked` 仅当前用户可见，不影响对方公开资料；`tags` 恒为数组（无标签时为 `[]`）；
+         *     - `remarkAvatar` 为联系人私有备注头像 data URL（`data:image/(png|jpeg|webp);base64,...`），未设置 / 自己条目为 `null`。
          *     错误：401 `UNAUTHORIZED`、503 `IM_DISABLED`。
          */
         get: operations["listImContacts"];
@@ -1634,8 +1683,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * 删除联系人（软删，清空备注 / 标签 / 拉黑）
-         * @description 从当前用户通讯录删除目标用户：软删联系人关系并清空 remark / tags / blocked 状态；目标为当前用户自己时
+         * 删除联系人（软删，清空备注 / 备注头像 / 标签 / 拉黑）
+         * @description 从当前用户通讯录删除目标用户：软删联系人关系并清空 remark / remarkAvatar / tags / blocked 状态；目标为当前用户自己时
          *     返回 400 `INVALID_REQUEST`（不能删除自己）。幂等：目标不存在有效联系人关系也返回 204。
          *     目标用户不存在（UUID 不存在或已删除）返回 404 `USER_NOT_FOUND`；已有 1:1 会话与历史消息保留不受影响，
          *     重新发起 1:1 会话或再次设置备注 / 拉黑可恢复联系人。
@@ -1656,20 +1705,22 @@ export interface paths {
         };
         get?: never;
         /**
-         * 设置 / 更新联系人备注与标签（PUT 全量替换）
-         * @description 设置当前用户视角下对目标联系人的备注 `remark` 与标签 `tags`（仅本人可见，不改对方公开资料）：
+         * 设置 / 更新联系人备注、备注头像与标签（PUT 全量替换）
+         * @description 设置当前用户视角下对目标联系人的备注 `remark`、备注头像 `remarkAvatar` 与标签 `tags`（仅本人可见，不改对方公开资料）：
          *     - `remark` 去首尾空白，最长 64 字符；空串（或省略）视为清除；
+         *     - `remarkAvatar` 为便于自己识别的联系人私有头像 data URL（`data:image/png|jpeg|webp;base64,<data>`）；省略 / 空串 / `null` 视为清除；
+         *       格式不合法或 base64 解码后超过 128 KiB 返回 400 `INVALID_REQUEST` 带 `details.field=remarkAvatar`；
          *     - `tags` 字符串数组，逐项 trim、去重，最多 20 个、单个 1–20 字符（空项 / 超限返回 400 `INVALID_REQUEST` 带 `details.field=tags`）；
-         *     - 全量替换语义：省略的字段视为清空；`remark` 与 `tags` 均为空时只清除备注 / 标签，不新建联系人关系；
+         *     - 全量替换语义：省略的字段视为清空；`remark` / `remarkAvatar` / `tags` 均为空时只清除已有备注，不新建联系人关系；
          *     - 目标为当前用户自己（`userId` = 当前登录用户）返回 400 `INVALID_REQUEST`；目标用户不存在 / 已删除返回 404 `USER_NOT_FOUND`。
-         *     成功 200 返回最新的联系人条目（含 `displayName` / `avatarUrl` / `remark` / `tags` / `blocked`）。
+         *     成功 200 返回最新的联系人条目（含 `displayName` / `avatarUrl` / `remark` / `remarkAvatar` / `tags` / `blocked`）。
          *     错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、404 `USER_NOT_FOUND`、503 `IM_DISABLED`。
          */
         put: operations["updateImContactMeta"];
         post?: never;
         /**
-         * 清空联系人备注与标签
-         * @description 清空当前用户对目标联系人的 remark 与 tags（保留联系人关系与拉黑状态）；幂等（无联系人关系也返回 204）。
+         * 清空联系人备注、备注头像与标签
+         * @description 清空当前用户对目标联系人的 remark / remarkAvatar 与 tags（保留联系人关系与拉黑状态）；幂等（无联系人关系也返回 204）。
          *     目标为当前用户自己返回 400 `INVALID_REQUEST`；目标用户不存在返回 404 `USER_NOT_FOUND`。
          *     错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、404 `USER_NOT_FOUND`、503 `IM_DISABLED`。
          */
@@ -1819,6 +1870,522 @@ export interface paths {
          */
         put: operations["updatePushToken"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/index": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 插件市场索引（Connect 直接下发，不再使用 Ed25519 签名）
+         * @description 返回 JSON 索引 `{version, generatedAt, keyId, entries, revoked}`，`Cache-Control: public, max-age=300`。
+         *     信任根改为 Connect 直接下发：不再提供 `index.json.sig`；客户端官方端点跳过验签，但**必须保留**
+         *     `generatedAt` 严格递增棘轮。`keyId` 固定 `connect-direct`，仅用于兼容旧解析器。
+         *     条目字段对齐现有 `PluginIndexEntry`，新增 `encrypted`（加密包为 true，需要先 unlock 再下载）。
+         *     错误：503 `PLUGIN_SERVICE_UNAVAILABLE`。
+         */
+        get: operations["getPluginIndex"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/{pluginId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 插件详情（README、版本、媒体）
+         * @description 只返回已上架（`published`）插件；不存在 / 未上架返回 404 `PLUGIN_NOT_FOUND`。
+         *     加密插件在 `latestVersion` 与对应 version 项标注 `encrypted=true`；`versions[].downloadUrl`
+         *     指向 package 端点（非加密包 302 到 OSS 预签名；加密包需要 unlockToken）。
+         *     `readmeMarkdown` 中的 `kepcup-media://{mediaKey}` 引用由服务端重写为带媒体临时令牌的
+         *     `/api/v1/plugins/{pluginId}/media/{mediaKey}?token=…` URL（仅重写已绑定到该插件的图片；
+         *     未绑定 / 非本人上传 / 已被其他插件占用的引用直接剔除，不留坏链；围栏代码块内的引用原样保留）。
+         *     `media[].url` 与 `readmeMarkdown` 内的媒体 URL 均带媒体临时令牌（默认有效期 1 小时），可直接供客户端 `<img>` / 富文本展示。
+         */
+        get: operations["getPluginDetail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/{pluginId}/media/{mediaKey}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 插件媒体（截图 / 图标）临时令牌访问
+         * @description 校验 `token`（详情接口下发的短时效 HMAC 临时令牌，默认有效期 1 小时）后 302 到 OSS 预签名 GET URL；
+         *     同时支持插件媒体（screenshot / icon）与 README 转存图片（`kepcup-media://{mediaKey}` 重写所得）。
+         *     令牌缺失 / 无效 / 过期返回 403 `PLUGIN_MEDIA_TOKEN_INVALID`；媒体不存在 404 `PLUGIN_MEDIA_NOT_FOUND`。
+         */
+        get: operations["getPluginMedia"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/{pluginId}/versions/{version}/package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 下载插件包（非加密包 302 到 OSS 预签名；加密包需 unlockToken）
+         * @description 非加密包直接 302 到 OSS 预签名 GET URL（短时效）。加密包必须携带 unlock 接口返回的
+         *     `unlockToken`（query 参数），缺失或失效返回 403 `PLUGIN_UNLOCK_REQUIRED`；未购买 / 已过期
+         *     托管年费时 unlock 本身返回 403 `PLUGIN_HOSTING_REQUIRED`。
+         *     插件 / 版本不存在分别返回 404 `PLUGIN_NOT_FOUND` / `PLUGIN_VERSION_NOT_FOUND`。
+         */
+        get: operations["downloadPluginPackage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/{pluginId}/versions/{version}/unlock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 解锁加密插件包（校验密码，限流）
+         * @description 请求 `{password}`（8-128 字节）；服务端按容器 header 的 salt / scrypt 参数派生 key 并与保存的
+         *     `password_verifier` 常量时间比对。成功后返回短时效下载 URL（`url`，带 unlockToken，TTL 默认 300s）
+         *     与 `token` / `expiresAt`。按 IP + 插件版本限流，超限 429 `PLUGIN_RATE_LIMITED`（带 Retry-After）。
+         *     错误：403 `PLUGIN_PASSWORD_INVALID`、403 `PLUGIN_HOSTING_REQUIRED`（未购买/年费过期）、
+         *     404 `PLUGIN_NOT_FOUND` / `PLUGIN_VERSION_NOT_FOUND`。
+         */
+        post: operations["unlockPluginVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/plugins/media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 上传 README 图片（multipart，服务端转存 OSS，返回 mediaKey）
+         * @description multipart/form-data 字段 `file`；仅接受 PNG / JPEG / WebP / GIF（按内容嗅探校验，且与声明的
+         *     Content-Type 一致；拒绝 SVG），单文件 ≤10MiB，按用户限流（每小时 60 次）。
+         *     对象存 OSS（`plugins/readme-media/{userId}/{mediaKey}`），不落库二进制。
+         *     同用户同 sha256 内容幂等：首次上传 201，重复上传 200，响应体相同
+         *     `{mediaKey, mime, sizeBytes, sha256, width?, height?}`；`mediaKey` 匹配 `^[a-z0-9][a-z0-9._-]{0,63}$`。
+         *     返回的 mediaKey 以 `kepcup-media://{mediaKey}` 写入 README（投稿 / 编辑时由服务端校验归属并绑定到插件，
+         *     每个插件最多 20 张）。错误：400 `INVALID_REQUEST`（声明类型与内容不一致 / 非法图片）、
+         *     401 `UNAUTHORIZED`、413 `PAYLOAD_TOO_LARGE`、415 `PLUGIN_MEDIA_TYPE_NOT_ALLOWED`、
+         *     429 `PLUGIN_RATE_LIMITED`、503 `PLUGIN_SERVICE_UNAVAILABLE`。
+         */
+        post: operations["uploadPluginMedia"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 我的插件列表（投稿 / 已上架 / 已下架 / 被拒绝）
+         * @description 返回当前用户作为投稿人（`owner_user_id`）的全部插件，含最新状态、待审版本、托管年费到期时间。
+         */
+        get: operations["listMyPlugins"];
+        put?: never;
+        /**
+         * 提交新插件投稿（用 uploadId，可选加密 + 密码）
+         * @description 使用 `POST /api/v1/me/plugins/uploads` 得到的 `uploadId` 提交投稿，进入 `pending_review`。
+         *     服务端校验暂存对象 sha256 / size、合法 `.kepcup` ZIP、manifest 与「单文件 ≤500 行」；
+         *     `encrypted=true` 时必须带 `password`（8-128 字节），服务端流式加密后写入最终对象并只保存
+         *     `password_verifier`。`readmeMarkdown` 中的 `kepcup-media://{mediaKey}` 引用会校验归属（必须是当前用户上传的
+         *     README 图片）并绑定到该插件（每插件最多 20 张）；非本人 / 不存在 / 已被其他插件占用的引用不绑定，
+         *     超出上限 / 无效引用在响应 `readmeMediaWarnings` 中提示。错误：400 `PLUGIN_PACKAGE_INVALID` / `PLUGIN_PACKAGE_LINE_LIMIT`、
+         *     404 `PLUGIN_UPLOAD_NOT_FOUND`、409 `PLUGIN_VERSION_EXISTS`、413 `PLUGIN_PACKAGE_TOO_LARGE`、
+         *     429 `PLUGIN_RATE_LIMITED`。
+         */
+        post: operations["submitPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/plugins/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 申请插件包直传（预签名 PUT，≤200MiB）
+         * @description 校验 `pluginId` / `version` / `fileName` / `sizeBytes`（1..209715200）/ `sha256`（64 位小写 hex），
+         *     创建 24h 有效的直传会话并返回 OSS 预签名 PUT URL（客户端直传，不经 Connect 中转）。
+         *     `uploadHeaders` 需原样带到 PUT 请求头。错误：413 `PLUGIN_PACKAGE_TOO_LARGE`、
+         *     429 `PLUGIN_RATE_LIMITED`、503 `PLUGIN_SERVICE_UNAVAILABLE`。
+         */
+        post: operations["createPluginUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/plugins/{pluginId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * 修改我的插件信息（名称 / 简介 / README）
+         * @description 仅投稿人本人可改；待审核或已上架状态均可修改。传 `readmeMarkdown` 时按 `kepcup-media://{mediaKey}` 引用
+         *     重新同步 README 图片绑定：仍被引用的旧图片保持绑定，不再被引用的旧图片解绑（释放后不可再被其他插件绑定），
+         *     无效 / 超出 20 张的引用不绑定并在响应 `readmeMediaWarnings` 中提示。
+         *     非本人 403 `PLUGIN_FORBIDDEN`，不存在 404 `PLUGIN_NOT_FOUND`。
+         */
+        patch: operations["updateMyPlugin"];
+        trace?: never;
+    };
+    "/api/v1/me/plugins/{pluginId}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 撤回投稿（仅待审核状态）
+         * @description 仅 `pending_review` 的投稿可撤回，审核单置 `withdrawn`；否则 409 `PLUGIN_STATE_CONFLICT`。
+         *     非本人 403 `PLUGIN_FORBIDDEN`。
+         */
+        post: operations["withdrawPluginSubmission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/plugins/{pluginId}/unpublish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 自主下架我的插件（加密插件不退托管年费）
+         * @description 仅已上架插件可自主下架；状态置 `unpublished`，索引移除该插件。加密插件已交年费不退，
+         *     订阅保留到期时间（见设计 72 §6.5）。非本人 403 `PLUGIN_FORBIDDEN`；
+         *     当前状态不允许 409 `PLUGIN_STATE_CONFLICT`。
+         */
+        post: operations["unpublishMyPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/plugins/{pluginId}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 投稿新版本（用 uploadId，可选加密 + 密码）
+         * @description 已有插件投稿新版本：版本号必须大于当前 latest（禁止回滚），同版本已存在 409 `PLUGIN_VERSION_EXISTS`。
+         *     新版本先进入 `pending_review`，当前已发布版本继续有效；通过审核后切换 latest 并推进索引 `generatedAt`。
+         */
+        post: operations["submitPluginVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugins/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：插件审核单列表
+         * @description 过滤 `status` / `kind`；按 `created_at DESC, id DESC` 键集游标分页（`limit` 默认 20，1–100）。
+         */
+        get: operations["adminListPluginReviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugins/reviews/{reviewId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：插件审核单详情
+         * @description 含包元数据（sha256 / size / encrypted）、manifest、预审结果与提交者摘要（手机号脱敏）。
+         */
+        get: operations["adminGetPluginReview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugins/reviews/{reviewId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：通过审核并上架
+         * @description 审核单 `pending → approved`，发布插件 / 新版本，推进索引 `generatedAt`，写审计 `admin.plugin_review_approved`。
+         */
+        post: operations["adminApprovePluginReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugins/reviews/{reviewId}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：拒绝审核
+         * @description 审核单 `pending → rejected`，写入 `reason` 并通知投稿人（状态可见），写审计 `admin.plugin_review_rejected`。
+         */
+        post: operations["adminRejectPluginReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：插件列表
+         * @description 过滤 `status` / `tier` / `ownerUserId` / `q`；键集游标分页（`limit` 默认 20，1–100）。
+         */
+        get: operations["adminListPlugins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugins/{pluginId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：插件详情
+         * @description 返回单个插件（结构同 `GET /api/v1/admin/plugins` 的 items 元素 `AdminPlugin`），含待审版本、托管到期时间、
+         *     下架原因与销毁时间（包含已下架 / 已销毁 / 已删除的插件）。插件不存在返回 404 `PLUGIN_NOT_FOUND`。
+         */
+        get: operations["adminGetPlugin"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugins/{pluginId}/unpublish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：强制下架插件
+         * @description 置 `unpublished`、从索引移除并推进 `generatedAt`；加密插件年费不退；写审计 `admin.plugin_unpublished`。
+         */
+        post: operations["adminUnpublishPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugins/{pluginId}/destroy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：销毁插件（不可恢复）
+         * @description 强制下架 + 删除 OSS 上的包与媒体 + 置 `destroyed`（终态）+ 撤销托管订阅（不退费）+ 本条进入索引 `revoked`
+         *     （action=disable），写审计 `admin.plugin_destroyed`。回收站策略不限，操作不可恢复。
+         */
+        post: operations["adminDestroyPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugins/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：托管年费订单列表（占位）
+         * @description 过滤 `status` / `pluginId`；键集游标分页。骨架期返回 501 `NOT_IMPLEMENTED`，Jeepay 实现阶段补齐。
+         */
+        get: operations["adminListPluginHostingOrders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/hosting/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 创建加密插件托管年费订单（300 元/年，Jeepay，占位）
+         * @description 对加密插件创建 300 元/年（`amountFen=30000`，CNY）托管年费支付单，经 Jeepay `/api/pay/unifiedOrder`
+         *     下单并返回支付参数（`wayCode` 生产仅 `ALI_PC` / `WX_NATIVE`）。同一插件未支付订单复用首次下单结果
+         *     （避免重复 `mchOrderNo` 报「商户订单已存在」）。骨架期返回 501 `NOT_IMPLEMENTED`。
+         */
+        post: operations["createPluginHostingOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/hosting/jeepay/notify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Jeepay 支付结果回调（留位，保留 raw body 验签）
+         * @description 仅接受 `application/x-www-form-urlencoded`（必须保留 raw body 验签），body ≤64KB，按 IP 限流。
+         *     验签 → 校验 mchNo/appId → 金额/币种一致 → 状态映射（2→succeeded，3/4/6→failed，0/1→pending）→
+         *     以渠道交易号（channelOrderNo ?? payOrderId）幂等。成功 / 重复 / pending / 已终态失败均 HTTP 200、
+         *     `Content-Type: text/plain`、body 固定 `success`；验签失败、金额或币种不符返回 4xx 并落
+         *     `plugin_hosting_webhook_events`。骨架期返回 501 `NOT_IMPLEMENTED`。
+         */
+        post: operations["pluginHostingJeepayNotify"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2480,7 +3047,7 @@ export interface components {
             /** @description 下一页不透明游标（按 createdAt DESC, messageId DESC）；没有更多结果时为 null */
             nextCursor: string | null;
         };
-        /** @description 当前用户通讯录联系人条目（用户公开字段 + 仅本人可见的备注 / 标签 / 拉黑状态） */
+        /** @description 当前用户通讯录联系人条目（用户公开字段 + 仅本人可见的备注 / 备注头像 / 标签 / 拉黑状态） */
         ImContact: {
             /** Format: uuid */
             userId: string;
@@ -2488,6 +3055,11 @@ export interface components {
             avatarUrl: string | null;
             /** @description 当前用户设置的备注名（trim 后 ≤64 字符；未设置为空串） */
             remark: string;
+            /**
+             * @description 当前用户设置的私有备注头像（仅本人可见、方便自己识别的 data URL：`data:image/(png|jpeg|webp);base64,...`，
+             *     base64 解码后 ≤128 KiB）；未设置 / 自己条目（`isSelf=true`）为 `null`。
+             */
+            remarkAvatar: string | null;
             /** @description 当前用户设置的标签（去重；未设置为空数组） */
             tags: string[];
             /** @description 当前用户是否拉黑该联系人 */
@@ -2551,10 +3123,15 @@ export interface components {
             /** @description 可选验证消息（服务端 trim；最长 200 字符） */
             message?: string;
         };
-        /** @description PUT 全量替换：remark 去首尾空白后不得超过 64 字符（空串 / 省略视为清除）；tags 去重后最多 20 个、单个 1–20 字符（省略视为清空）。 */
+        /** @description PUT 全量替换：remark 去首尾空白后不得超过 64 字符（空串 / 省略视为清除）；remarkAvatar 仅接受 data:image/(png|jpeg|webp);base64,<data> 且 base64 解码后 ≤128 KiB（空串 / null / 省略视为清除）；tags 去重后最多 20 个、单个 1–20 字符（省略视为清空）。 */
         UpdateImContactMetaRequest: {
             /** @description 备注名（服务端 trim；空串视为清除；最长 64 字符） */
             remark?: string;
+            /**
+             * @description 仅本人可见的备注头像 data URL：`data:image/(png|jpeg|webp);base64,<data>`，base64 解码后 ≤128 KiB；
+             *     省略 / 空串 / `null` 视为清除。
+             */
+            remarkAvatar?: string | null;
             /** @description 标签（服务端逐项 trim 并去重；最多 20 个、单个 1–20 字符） */
             tags?: string[];
         };
@@ -2937,6 +3514,414 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** @enum {string} */
+        PluginTier: "verified" | "community";
+        /** @enum {string} */
+        PluginStatus: "pending_review" | "published" | "rejected" | "unpublished" | "destroyed";
+        /** @enum {string} */
+        PluginVersionStatus: "pending_review" | "published" | "rejected" | "withdrawn" | "unpublished";
+        /** @enum {string} */
+        PluginReviewStatus: "pending" | "approved" | "rejected" | "withdrawn";
+        /** @enum {string} */
+        PluginReviewKind: "new_plugin" | "new_version";
+        /** @enum {string} */
+        PluginMediaKind: "screenshot" | "icon";
+        /** @enum {string} */
+        PluginHostingOrderStatus: "pending" | "succeeded" | "failed" | "closed" | "refunded";
+        /** @enum {string} */
+        PluginPlatform: "darwin" | "win32" | "linux";
+        /** @enum {string} */
+        PluginContributionKind: "skill" | "connector" | "mcp" | "mail" | "im" | "capability-model";
+        PluginIndexSummary: {
+            name: string;
+            description: string;
+            author: string | null;
+            /** @description 内联 data URI（data:image/svg+xml;base64,… 或 data:image/png;base64,…），无图标为 null */
+            icon: string | null;
+        };
+        /** @enum {string} */
+        PluginRuntimeScanStatus: "pass" | "warn";
+        PluginRuntimeScan: {
+            status: components["schemas"]["PluginRuntimeScanStatus"];
+            errors: string[];
+            warnings: string[];
+        };
+        PluginEngines: {
+            kepcup: string;
+        };
+        PluginIndexEntry: {
+            id: string;
+            version: string;
+            tier: components["schemas"]["PluginTier"];
+            sha256: string;
+            /** Format: int64 */
+            size: number;
+            /** @description Connect package 下载端点（非加密包 302 到 OSS 预签名；加密包需 unlockToken） */
+            downloadUrl: string;
+            engines?: components["schemas"]["PluginEngines"];
+            platforms?: components["schemas"]["PluginPlatform"][];
+            categories: components["schemas"]["PluginContributionKind"][];
+            capabilitySummary?: string;
+            runtimeScan?: components["schemas"]["PluginRuntimeScan"];
+            summary: components["schemas"]["PluginIndexSummary"];
+            /**
+             * Format: int64
+             * @description epoch 毫秒
+             */
+            updatedAt: number;
+            /**
+             * @description 加密插件包（外层 AES-256-GCM 分块容器），下载前需先 unlock
+             * @default false
+             */
+            encrypted: boolean;
+        };
+        PluginIndexRevoked: {
+            id: string;
+            version?: string;
+            /** @enum {string} */
+            action: "warn" | "disable";
+            reason: string;
+        };
+        PluginMarketIndex: {
+            /** @enum {integer} */
+            version: 1;
+            /**
+             * Format: int64
+             * @description epoch 毫秒；严格递增棘轮（必须大于客户端已采纳值与线上最后一条）
+             */
+            generatedAt: number;
+            /** @description 固定 `connect-direct`（兼容旧解析器，不再用于验签） */
+            keyId: string;
+            entries: components["schemas"]["PluginIndexEntry"][];
+            revoked: components["schemas"]["PluginIndexRevoked"][];
+        };
+        PluginDetailVersion: {
+            version: string;
+            sha256: string;
+            /** Format: int64 */
+            size: number;
+            encrypted: boolean;
+            /** Format: date-time */
+            publishedAt: string;
+            releaseNotes?: string | null;
+            downloadUrl: string;
+        };
+        PluginMedia: {
+            key: string;
+            kind: components["schemas"]["PluginMediaKind"];
+            mime: string;
+            /** Format: int64 */
+            size?: number;
+            width?: number | null;
+            height?: number | null;
+            /** @description 带临时令牌的媒体访问 URL（/api/v1/plugins/{id}/media/{key}?token=…） */
+            url: string;
+        };
+        PluginDetail: {
+            id: string;
+            tier: components["schemas"]["PluginTier"];
+            name: string;
+            description: string;
+            author: string | null;
+            iconDataUri?: string | null;
+            categories: components["schemas"]["PluginContributionKind"][];
+            capabilitySummary?: string | null;
+            latestVersion: string;
+            encrypted: boolean;
+            readmeMarkdown: string;
+            media: components["schemas"]["PluginMedia"][];
+            versions: components["schemas"]["PluginDetailVersion"][];
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        /** @description README 图片上传结果（同用户同 sha256 内容幂等返回同一 mediaKey） */
+        PluginReadmeMedia: {
+            /** @description 引用 key（客户端以 `kepcup-media://{mediaKey}` 写入 README） */
+            mediaKey: string;
+            /** @description 按内容嗅探判定的 MIME（image/png / image/jpeg / image/webp / image/gif） */
+            mime: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            sha256: string;
+            width?: number;
+            height?: number;
+        };
+        MyPlugin: {
+            id: string;
+            /** Format: uuid */
+            ownerUserId: string | null;
+            tier: components["schemas"]["PluginTier"];
+            status: components["schemas"]["PluginStatus"];
+            name: string;
+            description: string;
+            author: string | null;
+            iconDataUri?: string | null;
+            categories: components["schemas"]["PluginContributionKind"][];
+            capabilitySummary?: string | null;
+            readmeMarkdown?: string | null;
+            /** @description 提交 / 编辑 README 时转存媒体处理的提示（仅提交 / 编辑响应返回；无提示时省略） */
+            readmeMediaWarnings?: string[];
+            latestVersion: string | null;
+            encrypted: boolean;
+            pendingVersion?: string | null;
+            rejectReason?: string | null;
+            /** Format: date-time */
+            hostingExpiresAt?: string | null;
+            /** Format: date-time */
+            publishedAt?: string | null;
+            /** Format: date-time */
+            unpublishedAt?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        MyPluginListResponse: {
+            items: components["schemas"]["MyPlugin"][];
+        };
+        AdminPlugin: {
+            id: string;
+            /** Format: uuid */
+            ownerUserId: string | null;
+            tier: components["schemas"]["PluginTier"];
+            status: components["schemas"]["PluginStatus"];
+            name: string;
+            description: string;
+            author: string | null;
+            iconDataUri?: string | null;
+            categories: components["schemas"]["PluginContributionKind"][];
+            capabilitySummary?: string | null;
+            readmeMarkdown?: string | null;
+            latestVersion: string | null;
+            encrypted: boolean;
+            pendingVersion?: string | null;
+            rejectReason?: string | null;
+            unpublishedReason?: string | null;
+            /** Format: date-time */
+            hostingExpiresAt?: string | null;
+            /** Format: date-time */
+            publishedAt?: string | null;
+            /** Format: date-time */
+            unpublishedAt?: string | null;
+            /** Format: date-time */
+            destroyedAt?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AdminPluginListResponse: {
+            items: components["schemas"]["AdminPlugin"][];
+            nextCursor: string | null;
+        };
+        PluginReview: {
+            /** Format: uuid */
+            id: string;
+            pluginId: string;
+            version?: string | null;
+            kind: components["schemas"]["PluginReviewKind"];
+            status: components["schemas"]["PluginReviewStatus"];
+            /** Format: uuid */
+            submitterUserId?: string;
+            note?: string | null;
+            rejectReason?: string | null;
+            /** Format: uuid */
+            reviewerAdminId?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            decidedAt?: string | null;
+        };
+        AdminPluginReview: {
+            /** Format: uuid */
+            id: string;
+            pluginId: string;
+            version?: string | null;
+            kind: components["schemas"]["PluginReviewKind"];
+            status: components["schemas"]["PluginReviewStatus"];
+            /** Format: uuid */
+            submitterUserId?: string;
+            submitterDisplayName?: string | null;
+            submitterPhoneMasked?: string | null;
+            note?: string | null;
+            rejectReason?: string | null;
+            /** Format: uuid */
+            reviewerAdminId?: string | null;
+            packageSha256?: string | null;
+            /** Format: int64 */
+            packageSize?: number | null;
+            encrypted?: boolean;
+            fileName?: string | null;
+            precheck?: components["schemas"]["AdminPluginReviewPrecheck"];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            decidedAt?: string | null;
+        };
+        AdminPluginReviewListResponse: {
+            items: components["schemas"]["AdminPluginReview"][];
+            nextCursor: string | null;
+        };
+        /** @description 服务端预审结果（包元数据 / manifest 事实 / 单文件行数规则 / README 媒体提示） */
+        AdminPluginReviewPrecheck: {
+            package: components["schemas"]["AdminPluginReviewPrecheckPackage"];
+            manifest?: components["schemas"]["AdminPluginReviewPrecheckManifest"];
+            lineLimit: components["schemas"]["AdminPluginReviewPrecheckLineLimit"];
+            readmeMedia?: components["schemas"]["AdminPluginReviewPrecheckReadmeMedia"];
+        };
+        AdminPluginReviewPrecheckPackage: {
+            encrypted: boolean;
+            fileName?: string;
+            sha256?: string;
+            /** Format: int64 */
+            sizeBytes?: number;
+        };
+        /** @description 插件 / 版本的 manifest 事实（审核单列表接口不带 manifest 时不返回该字段） */
+        AdminPluginReviewPrecheckManifest: {
+            id: string;
+            name: string;
+            version?: string;
+            categories: string[];
+            capabilitySummary?: string;
+            iconEmbedded?: boolean;
+            platforms?: string[];
+            encrypted?: boolean;
+            objectKey?: string;
+            engines?: {
+                [key: string]: string;
+            };
+        };
+        AdminPluginReviewPrecheckLineLimit: {
+            maxLinesPerFile: number;
+            passed: boolean;
+        };
+        /** @description README 媒体预审提示（仅审核单详情返回；列表接口不返回该字段） */
+        AdminPluginReviewPrecheckReadmeMedia: {
+            /** @description 已绑定到该插件的 README 转存图片数量 */
+            boundImages: number;
+            /** @description 检测到的视频引用数量（`<video>` 标签或 .mp4/.webm/.mov 等外链） */
+            videoCount: number;
+            /** @description 视频引用是否原样保留（不转存；客户端不渲染） */
+            videoRetained: boolean;
+            /** @description 面向审核后台 / 投稿人的提示文案 */
+            notices: string[];
+        };
+        AdminApprovePluginReviewRequest: {
+            note?: string;
+        };
+        AdminRejectPluginReviewRequest: {
+            reason: string;
+        };
+        AdminUnpublishPluginRequest: {
+            reason?: string;
+        };
+        AdminDestroyPluginRequest: {
+            reason: string;
+        };
+        CreatePluginUploadRequest: {
+            pluginId: string;
+            version: string;
+            fileName: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            sha256: string;
+            /** @default false */
+            encrypted: boolean;
+        };
+        PluginUploadTicket: {
+            /** Format: uuid */
+            uploadId: string;
+            pluginId: string;
+            version: string;
+            /** @description OSS 预签名 PUT URL（客户端直传，不经 Connect 中转） */
+            uploadUrl: string;
+            /** @enum {string} */
+            uploadMethod: "PUT";
+            /** @description 需原样带入 PUT 请求的请求头 */
+            uploadHeaders?: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            expiresAt: string;
+            encrypted: boolean;
+        };
+        SubmitPluginRequest: {
+            /** Format: uuid */
+            uploadId: string;
+            /** @default false */
+            encrypted: boolean;
+            /** @description 加密包密码（encrypted=true 时必填；服务端不保存密码，只保存 verifier） */
+            password?: string;
+            readmeMarkdown?: string;
+        };
+        SubmitPluginVersionRequest: {
+            /** Format: uuid */
+            uploadId: string;
+            /** @default false */
+            encrypted: boolean;
+            password?: string;
+            releaseNotes?: string;
+        };
+        UpdateMyPluginRequest: {
+            name?: string;
+            description?: string;
+            readmeMarkdown?: string;
+        };
+        UnlockPluginVersionRequest: {
+            password: string;
+        };
+        UnlockPluginVersionResponse: {
+            /** @description 带 unlockToken 的短时效下载 URL */
+            url: string;
+            token: string;
+            /** Format: date-time */
+            expiresAt: string;
+        };
+        CreatePluginHostingOrderRequest: {
+            pluginId: string;
+            /** @enum {string} */
+            wayCode: "ALI_PC" | "WX_NATIVE";
+        };
+        PluginHostingOrder: {
+            /** Format: uuid */
+            id: string;
+            pluginId: string;
+            /** Format: uuid */
+            ownerUserId: string;
+            mchOrderNo: string;
+            /** @enum {string} */
+            provider?: "jeepay";
+            wayCode?: string | null;
+            status: components["schemas"]["PluginHostingOrderStatus"];
+            /** @description 整数分（300 元 = 30000） */
+            amountFen: number;
+            /** @enum {string} */
+            currency: "CNY";
+            subject?: string | null;
+            providerOrderId?: string | null;
+            providerTradeNo?: string | null;
+            payUrl?: string | null;
+            /** Format: date-time */
+            paidAt?: string | null;
+            /** Format: date-time */
+            periodStart?: string | null;
+            /** Format: date-time */
+            periodEnd?: string | null;
+            /** Format: date-time */
+            expiresAt?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AdminPluginHostingOrderListResponse: {
+            items: components["schemas"]["PluginHostingOrder"][];
+            nextCursor: string | null;
+        };
     };
     responses: {
         /** @description 请求参数 / 业务校验失败 */
@@ -3039,6 +4024,15 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /** @description 插件媒体类型不支持（仅 image/png、image/jpeg、image/webp、image/gif；拒绝 SVG；错误码 `PLUGIN_MEDIA_TYPE_NOT_ALLOWED`） */
+        PluginMediaTypeNotAllowed: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description 上游依赖失败（如短信通道发送失败，错误码 `SMS_SEND_FAILED`） */
         BadGateway: {
             headers: {
@@ -3078,6 +4072,17 @@ export interface components {
         AttachmentId: string;
         OfficialAccountId: string;
         FriendRequestId: string;
+        /**
+         * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+         *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+         *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+         */
+        PluginId: string;
+        /** @description 插件 semver 版本 */
+        PluginVersion: string;
+        /** @description 媒体 key（截图 / 图标） */
+        PluginMediaKey: string;
+        PluginReviewId: string;
     };
     requestBodies: never;
     headers: never;
@@ -3303,6 +4308,123 @@ export interface operations {
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    appleOAuthRelayGet: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+                error?: string;
+                error_description?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 校验通过，重定向回客户端登记的 loopback / 自定义 scheme 回调（附 code + state，或 error + error_description） */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description state 无效 / 过期 / 非 Apple 流程，或缺少 code（HTML 错误页） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description Apple 登录未配置（HTML 错误页） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description 该 IP 的回调频次超限（HTML 错误页，带 Retry-After） */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description 认证服务未就绪（HTML 错误页） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+        };
+    };
+    appleOAuthRelay: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 校验通过，重定向回客户端登记的 loopback / 自定义 scheme 回调 */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description state 无效 / 过期 / 非 Apple 流程，或缺少 code（HTML 错误页） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description Apple 登录未配置（HTML 错误页） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description 该 IP 的回调频次超限（HTML 错误页，带 Retry-After） */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description 认证服务未就绪（HTML 错误页） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
         };
     };
     appleRevokeNotification: {
@@ -5798,6 +6920,798 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getPluginIndex: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 插件市场索引 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginMarketIndex"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getPluginDetail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 插件详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginDetail"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getPluginMedia: {
+        parameters: {
+            query?: {
+                /** @description 媒体临时令牌（详情接口下发）；缺失按无效令牌处理，返回 403 `PLUGIN_MEDIA_TOKEN_INVALID` */
+                token?: string;
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+                /** @description 媒体 key（截图 / 图标） */
+                mediaKey: components["parameters"]["PluginMediaKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 重定向到 OSS 预签名 GET URL */
+            302: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    downloadPluginPackage: {
+        parameters: {
+            query?: {
+                /** @description 加密包解锁令牌（unlock 接口返回） */
+                unlockToken?: string;
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+                /** @description 插件 semver 版本 */
+                version: components["parameters"]["PluginVersion"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 重定向到 OSS 预签名 GET URL（加密包为密文容器） */
+            302: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    unlockPluginVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+                /** @description 插件 semver 版本 */
+                version: components["parameters"]["PluginVersion"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnlockPluginVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description 解锁成功，返回短时效下载 URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnlockPluginVersionResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    uploadPluginMedia: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 同用户同内容已上传过（幂等命中，返回同一 mediaKey） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginReadmeMedia"];
+                };
+            };
+            /** @description 上传成功（首次上传，返回新 mediaKey） */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginReadmeMedia"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["PluginMediaTypeNotAllowed"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    listMyPlugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 我的插件列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyPluginListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    submitPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitPluginRequest"];
+            };
+        };
+        responses: {
+            /** @description 投稿已提交，等待审核 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyPlugin"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    createPluginUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePluginUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description 直传票据（预签名 PUT URL） */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginUploadTicket"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    updateMyPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMyPluginRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新后的插件信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyPlugin"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    withdrawPluginSubmission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 撤回后的插件信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyPlugin"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    unpublishMyPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 下架后的插件信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyPlugin"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    submitPluginVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitPluginVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description 新版本投稿已提交 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyPlugin"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListPluginReviews: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["PluginReviewStatus"];
+                kind?: components["schemas"]["PluginReviewKind"];
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 审核单分页 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPluginReviewListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminGetPluginReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reviewId: components["parameters"]["PluginReviewId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 审核单详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPluginReview"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminApprovePluginReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reviewId: components["parameters"]["PluginReviewId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AdminApprovePluginReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description 审核单详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPluginReview"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminRejectPluginReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reviewId: components["parameters"]["PluginReviewId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminRejectPluginReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description 审核单详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPluginReview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListPlugins: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["PluginStatus"];
+                tier?: components["schemas"]["PluginTier"];
+                ownerUserId?: string;
+                q?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 插件分页 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPluginListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminGetPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 插件详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPlugin"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminUnpublishPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AdminUnpublishPluginRequest"];
+            };
+        };
+        responses: {
+            /** @description 下架后的插件 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPlugin"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminDestroyPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
+                 *     （`/api/v1/plugins/io.github.alice%2Fdoc-tools`）；服务端也接受未编码形式
+                 *     （`/api/v1/plugins/io.github.alice/doc-tools`），两种写法等价。
+                 */
+                pluginId: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminDestroyPluginRequest"];
+            };
+        };
+        responses: {
+            /** @description 销毁后的插件 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPlugin"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListPluginHostingOrders: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["PluginHostingOrderStatus"];
+                pluginId?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 订单分页 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPluginHostingOrderListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    createPluginHostingOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePluginHostingOrderRequest"];
+            };
+        };
+        responses: {
+            /** @description 订单与支付参数 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginHostingOrder"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    pluginHostingJeepayNotify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": {
+                    [key: string]: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 处理成功（固定 ack 文本 success） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
+            429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };

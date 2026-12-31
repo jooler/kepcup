@@ -163,7 +163,8 @@ describe('独立主体跨对话读取：Bot 参与的任意对话，团队部署
       expect(result.errorCode).toBe('NOT_FOUND');
     }
 
-    // 团队部署：主体不能读 owner-null 的单用户配对会话。
+    // 团队部署：owner 为空且无委派来源的本地配对会话不再对任意主体放行
+    // （fail-closed；新配对创建时记录发起主体，旧行按来源会话判定）。
     const aliceSingle = (await asAlice.execute(
       { conversation_id: singleUserPair.id },
       {} as never,

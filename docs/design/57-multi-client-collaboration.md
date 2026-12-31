@@ -169,7 +169,7 @@ CREATE TABLE composer_drafts (
 | `collab.draft.claim` | `{conversationId, clientId, clientName, connectionId?, force?}` | `{draft, lease}` | `DRAFT_BUSY{ownerClientId, ownerName, expiresAt}` |
 | `collab.draft.update` | `{conversationId, clientId, connectionId?, baseVersion, doc, mentions?, replyTo?, attachments?}` | `{version, updatedAt}` | 仅持有者（clientId + connectionId）；`baseVersion` 必须等于当前 version，否则 `DRAFT_STALE{version}` |
 | `collab.draft.release` | `{conversationId, clientId, connectionId?}` | `ok` | 幂等；非持有者调用为 no-op |
-| `collab.draft.send` | `{conversationId, clientId, connectionId?, baseVersion, text, mentions?, replyTo?, attachmentIds?, voiceMode?}` | `{message, runId}` | 原子：校验租约与版本 → `orchestrator.sendMessage`（草稿行在消息事务内删除）→ 释放租约 |
+| `collab.draft.send` | `{conversationId, clientId, connectionId?, baseVersion, text, mentions?, replyTo?, attachmentIds?, voiceMode?, messageId?, precedingMessages?}` | `{message, runId}` | 原子：校验租约与版本 → `orchestrator.sendMessage`（草稿行在消息事务内删除）→ 释放租约。`messageId` / `precedingMessages` 为乐观发送的可选透传字段（见 01「输入与发送」） |
 
 - **为什么发送不走 `messages.send`**：发送必须与「清草稿 + 释放租约」在同一个核心调用里完成；草稿行通过 orchestrator 的 `onPersisted` 回调在消息落库事务内删除，避免崩溃/并发留下「消息已发、草稿还在」的重复发送窗口。`collab.draft.send` 同时写入 `client {id, name}` 归属（服务端清洗名字）。
 - `messages.send` 保留给语音、脚本、组件回传等不经过共享输入框的路径，语义不变。

@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Message, Run, TaskEventContent, TaskView } from '@kepcup/shared';
+import {
+  NARRATION_MAX_CHARS,
+  type Message,
+  type Run,
+  type TaskEventContent,
+  type TaskView,
+} from '@kepcup/shared';
 import {
   createTestStack,
   isTaskRequest,
@@ -206,6 +212,65 @@ describe('D75 task cards (W3)', () => {
       ((await core.rpc.call('tasks.active', { conversationId: conv.id })) as { tasks: TaskView[] })
         .tasks,
     ).toEqual([]);
+  }, 60_000);
+
+  it('long task progress keeps the full line for the card tooltip while lastProgress stays clipped', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const views = recordTaskViews(stack);
+    const progressTexts: string[] = [];
+    core.onEvent('run.progress', (payload) => {
+      const text = (payload as { text?: string }).text;
+      if (typeof text === 'string') progressTexts.push(text);
+    });
+    const bot = await makeBot(core, '小长');
+    const conv = await openDirect(core, bot.id);
+
+    const fullText = `进度开始 ${'查'.repeat(NARRATION_MAX_CHARS + 24)} 完整尾部`;
+    const clipped = `${fullText.slice(0, NARRATION_MAX_CHARS)}…`;
+    llm.script('mock-main', [
+      step().inTurn().expect(turnWith('跑长进度')).replyToolCall('start_task', {
+        title: '长进度',
+        instruction: 'TASK-LONG 跑长进度',
+        source_message_ids: [],
+        writes: false,
+      }),
+      step().inTurn().replyText('ACK 长进度'),
+      step().inTask().replyTextAndToolCall(fullText, 'search_messages', { query: '进度' }),
+      step().inTask().hold().replyText('不会走到这里'),
+      step().inTurn().expect(isWake).replyText('长进度已取消'),
+    ]);
+
+    await sendBatch(core, conv.id, ['跑长进度']);
+    const taskId = await waitFor(async () => (await tasksOf(stack, conv.id))[0]?.id ?? null, {
+      label: 'task',
+    });
+    const running = await waitFor(
+      () =>
+        views.find(
+          (view) =>
+            view.taskId === taskId && view.state === 'running' && view.lastProgress !== null,
+        ) ?? null,
+      { label: 'running view with long progress' },
+    );
+    // 卡片 / 状态行仍是 120 字截断口径；完整文本另走 lastProgressFull。
+    expect(running.lastProgress).toBe(clipped);
+    expect(running.lastProgressFull).toBe(fullText);
+    expect(running.lastProgressFull).not.toBe(running.lastProgress);
+    // 实时事件文本仍是截断口径，完整文本只在 TaskView 里。
+    expect(progressTexts).toContain(clipped);
+    expect(progressTexts).not.toContain(fullText);
+    expect((await domain(stack).runs.getOrThrow(taskId)).lastProgress).toBe(fullText);
+
+    // 未完成结算后保留最后一行：截断行与完整文本都不丢。
+    await core.rpc.call('runs.cancel', { runId: taskId });
+    const cancelled = await waitFor(
+      () => views.find((view) => view.taskId === taskId && view.state === 'cancelled') ?? null,
+      { label: 'cancelled view' },
+    );
+    expect(cancelled.lastProgress).toBe(clipped);
+    expect(cancelled.lastProgressFull).toBe(fullText);
+    await waitVisible(stack, conv.id, '长进度已取消');
   }, 60_000);
 
   it('a task asks on a question card bound to it; the picked option goes straight into the task', async () => {

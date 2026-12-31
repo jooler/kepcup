@@ -29,6 +29,7 @@ function contact(overrides: Partial<ImContact> = {}): ImContact {
     displayName: '用户',
     avatarUrl: null,
     remark: '',
+    remarkAvatar: null,
     tags: [],
     blocked: false,
     isSelf: false,
@@ -258,6 +259,20 @@ describe('ConnectFriendsController（真人联系人搜索 / 添加好友 / 请�
     await blocked.controller.acceptRequest(incoming);
     expect(blocked.toast.error).toHaveBeenCalledWith('存在拉黑关系，无法同意好友请求');
     expect(blocked.contacts.load).not.toHaveBeenCalled();
+  });
+
+  it('同意 / 拒绝 toast 的对方名字优先取备注名', async () => {
+    const incoming = request({ id: 'fr-remark' });
+    const { controller, toast, live } = await setup({
+      received: [incoming],
+      contacts: [
+        contact({ userId: 'u-me', displayName: '我自己', isSelf: true }),
+        contact({ userId: 'u-peer', displayName: '张三', remark: '老张' }),
+      ],
+    });
+    live.received = [];
+    await controller.acceptRequest(incoming);
+    expect(toast.success).toHaveBeenCalledWith('已添加 老张 为好友');
   });
 
   it('拒绝好友请求：成功 toast 且不刷新通讯录；失败 toast 兜底文案', async () => {

@@ -12,6 +12,7 @@ import {
   computerSnapshotResultSchema
 } from '@kepcup/shared'
 import { CuaDriverProviderClient } from './cua-driver-provider-client'
+import { parsePressKeyChord } from './cua-driver-actions'
 import { CuaDriverDaemonClient, CuaDriverLineBuffer } from './cua-driver-daemon-client'
 import {
   mapCuaDriverErrorCode,
@@ -611,18 +612,49 @@ describe('CuaDriverProviderClient（伪 daemon）', () => {
     ).rejects.toMatchObject({ code: 'invalid_argument' })
   })
 
-  it('click 多击 → double_click；右键 → right_click', async () => {
+  it('click 多击/右键/中键 → click 的 count/button（0.90.0 移除 double_click / right_click）', async () => {
     const { provider, daemon } = await withProvider(
       standardHandlers({
-        double_click: () => ({ effect: 'unverifiable', route: 'synthetic_events' }),
-        right_click: () => ({ effect: 'unverifiable', route: 'synthetic_events' })
+        click: () => ({ effect: 'unverifiable', route: 'synthetic_events' })
       })
     )
     await provider.snapshot({ app: 'Notes' })
     await provider.action('click', { app: 'Notes', elementIndex: 1, clickCount: 2 })
     await provider.action('click', { app: 'Notes', elementIndex: 1, mouseButton: 'right' })
-    const names = daemon.calls.filter((call) => call.name === 'double_click' || call.name === 'right_click').map((call) => call.name)
-    expect(names).toEqual(['double_click', 'right_click'])
+    await provider.action('click', { app: 'Notes', elementIndex: 1, mouseButton: 'middle' })
+    await provider.action('click', { app: 'Notes', elementIndex: 1, clickCount: 5 })
+    await provider.action('click', { app: 'Notes', elementIndex: 1 })
+    const clickCalls = daemon.calls.filter((call) => call.name === 'click')
+    expect(clickCalls).toHaveLength(5)
+    // 双击：同一 click 工具 + count:2，仍走 element_token（上游 count 覆盖元素寻址）。
+    expect(clickCalls[0]?.args).toMatchObject({
+      element_token: 's00000001:1',
+      count: 2,
+      delivery_mode: 'background'
+    })
+    expect(clickCalls[0]?.args).not.toHaveProperty('button')
+    // 右键 / 中键：button 字段，不带 count（上游 count 只描述左键）。
+    expect(clickCalls[1]?.args).toMatchObject({
+      element_token: 's00000001:1',
+      button: 'right',
+      delivery_mode: 'background'
+    })
+    expect(clickCalls[1]?.args).not.toHaveProperty('count')
+    expect(clickCalls[2]?.args).toMatchObject({
+      element_token: 's00000001:1',
+      button: 'middle'
+    })
+    expect(clickCalls[2]?.args).not.toHaveProperty('count')
+    // 上游 count 上限 3：更大的 clickCount 按 3 次下发。
+    expect(clickCalls[3]?.args).toMatchObject({ element_token: 's00000001:1', count: 3 })
+    // 单击：保持裸 click，不传 count/button。
+    expect(clickCalls[4]?.args).not.toHaveProperty('count')
+    expect(clickCalls[4]?.args).not.toHaveProperty('button')
+    // 0.90.0 已移除的旧工具名不得再出现在请求里。
+    const legacy = daemon.calls
+      .filter((call) => ['double_click', 'right_click', 'hotkey'].includes(call.name))
+      .map((call) => call.name)
+    expect(legacy).toEqual([])
   })
 
   it('click 带 modifiers 显式拒绝（本期无前台投递，不静默丢修饰键）', async () => {
@@ -725,39 +757,75 @@ describe('CuaDriverProviderClient（伪 daemon）', () => {
     expect(typeCall?.args.element_token).toBe('s00000001:2')
   })
 
-  it('pressKey / hotkey：键名与弦的映射，repeat 循环', async () => {
+  it('pressKey / hotkey：press_key 键名与和弦（key + modifiers），repeat 循环', async () => {
     const { provider, daemon } = await withProvider(
       standardHandlers({
-        press_key: () => ({ effect: 'unverifiable', route: 'synthetic_events' }),
-        hotkey: () => ({ effect: 'unverifiable', route: 'synthetic_events' })
+        press_key: () => ({ effect: 'unverifiable', route: 'synthetic_events' })
       })
     )
     await provider.snapshot({ app: 'Notes' })
     await provider.action('pressKey', { app: 'Notes', key: 'return', repeat: 2 })
     await provider.action('hotkey', { app: 'Notes', key: 'cmd+a' })
+    await provider.action('hotkey', { app: 'Notes', key: 'cmd+shift+v', repeat: 2 })
     const pressCalls = daemon.calls.filter((c) => c.name === 'press_key')
-    expect(pressCalls).toHaveLength(2)
-    expect(pressCalls[0]?.args.key).toBe('return')
-    const hotkeyCall = daemon.calls.find((c) => c.name === 'hotkey')
-    expect(hotkeyCall?.args.keys).toEqual(['cmd', 'a'])
+    // 2 次 pressKey + 1 次 cmd+a + 2 次重复的 cmd+shift+v。
+    expect(pressCalls).toHaveLength(5)
+    expect(pressCalls[0]?.args).toMatchObject({ key: 'return' })
+    expect(pressCalls[0]?.args).not.toHaveProperty('modifiers')
+    // hotkey 弦 → press_key：key 单独给、修饰键进 modifiers（0.90.0 移除 hotkey 工具）。
+    expect(pressCalls[2]?.args).toMatchObject({
+      key: 'a',
+      modifiers: ['cmd'],
+      delivery_mode: 'background'
+    })
+    expect(pressCalls[3]?.args).toMatchObject({ key: 'v', modifiers: ['cmd', 'shift'] })
+    expect(pressCalls[4]?.args).toMatchObject({ key: 'v', modifiers: ['cmd', 'shift'] })
+    expect(daemon.calls.some((c) => c.name === 'hotkey')).toBe(false)
   })
 
-  it('pasteText = clipboard_write + 平台粘贴弦 hotkey，验证恒为 unverified/clipboard_paste', async () => {
+  it('hotkey 弦的修饰键别名归一（CmdOrCtrl 按平台、大小写/别名/重复去重）', () => {
+    expect(parsePressKeyChord('cmd+a', 'darwin')).toEqual({ key: 'a', modifiers: ['cmd'] })
+    expect(parsePressKeyChord('CmdOrCtrl+Shift+T', 'darwin')).toEqual({
+      key: 't',
+      modifiers: ['cmd', 'shift']
+    })
+    expect(parsePressKeyChord('CmdOrCtrl+Shift+T', 'win32')).toEqual({
+      key: 't',
+      modifiers: ['ctrl', 'shift']
+    })
+    expect(parsePressKeyChord('Control+Alt+Return', 'linux')).toEqual({
+      key: 'return',
+      modifiers: ['ctrl', 'alt']
+    })
+    expect(parsePressKeyChord('command+option+cmd+ArrowDown', 'darwin')).toEqual({
+      key: 'arrowdown',
+      modifiers: ['cmd', 'option']
+    })
+    expect(parsePressKeyChord('super+shift+k', 'win32')).toEqual({
+      key: 'k',
+      modifiers: ['cmd', 'shift']
+    })
+  })
+
+  it('pasteText = clipboard_write + 平台粘贴键 press_key，验证恒为 unverified/clipboard_paste', async () => {
     const { provider, daemon } = await withProvider(
       standardHandlers({
         clipboard_write: () => ({ supported: true, written_type: 'text', types: ['public.utf8-plain-text'] }),
-        hotkey: () => ({ effect: 'unverifiable', route: 'synthetic_events' })
+        press_key: () => ({ effect: 'unverifiable', route: 'synthetic_events' })
       })
     )
     await provider.snapshot({ app: 'Notes' })
     const result = await provider.action('pasteText', { app: 'Notes', text: 'secret-payload' })
     const names = daemon.calls.map((c) => c.name)
     // 动作后先失效窗口缓存：补观察的 list_windows 会重新取一次（判窗口尺寸是否变化）。
-    expect(names).toEqual(['list_apps', 'list_windows', 'get_window_state', 'clipboard_write', 'hotkey', 'get_window_state', 'list_windows'])
+    expect(names).toEqual(['list_apps', 'list_windows', 'get_window_state', 'clipboard_write', 'press_key', 'get_window_state', 'list_windows'])
     expect(daemon.calls.find((c) => c.name === 'clipboard_write')?.args.text).toBe('secret-payload')
     // darwin 是 cmd+v，win/linux 是 ctrl+v（上游 driver 按 OS 翻译键义）。
-    const pasteKeys = process.platform === 'darwin' ? ['cmd', 'v'] : ['ctrl', 'v']
-    expect(daemon.calls.find((c) => c.name === 'hotkey')?.args.keys).toEqual(pasteKeys)
+    const pasteModifiers = process.platform === 'darwin' ? ['cmd'] : ['ctrl']
+    expect(daemon.calls.find((c) => c.name === 'press_key')?.args).toMatchObject({
+      key: 'v',
+      modifiers: pasteModifiers
+    })
     const parsed = computerActionResultSchema.parse(result)
     expect(parsed.action?.path).toBe('clipboard')
     expect(parsed.action?.verification).toEqual({ state: 'unverified', reason: 'clipboard_paste' })

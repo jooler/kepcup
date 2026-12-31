@@ -360,4 +360,36 @@ describe('microApps.ai（模型平面）', () => {
       },
     ]);
   });
+
+  it('模型限流 429 最终失败时发 error 级 app.notice', async () => {
+    stack.llm.script('mock-light', [step().failWith(429, 'overloaded upstream')]);
+    const app = await createMicroApp(['ai.chat']);
+    const resourceId = await openResource(app.messageId);
+    const notices: Array<{ key: string; level: string; text: string }> = [];
+    const off = core.onEvent('app.notice', (payload) => {
+      notices.push(payload as { key: string; level: string; text: string });
+    });
+    try {
+      await expect(
+        core.rpc.call('microApps.ai.chat', {
+          resourceId,
+          instanceId: 'mai_t_ratelimit',
+          messages: [{ role: 'user', content: 'hi' }],
+          stream: false,
+        }),
+      ).rejects.toMatchObject({ code: 'MICRO_APP_AI_UNAVAILABLE' });
+      const deadline = Date.now() + 3_000;
+      while (!notices.some((notice) => notice.key.startsWith('model-rate-limit:'))) {
+        if (Date.now() > deadline) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally {
+      off();
+    }
+    const notice = notices.find((entry) => entry.key === 'model-rate-limit:custom:mock');
+    expect(notice).toBeDefined();
+    expect(notice!.level).toBe('error');
+    expect(notice!.text).toContain('并发/速率上限');
+    expect(notice!.text).toContain('mock-light');
+  }, 30_000);
 });

@@ -64,6 +64,11 @@ interface MessageRow {
 }
 
 export interface AppendMessageInput {
+  /**
+   * 调用方预生成的消息 id（乐观发送：渲染层生成 `msg_` + ULID，发送 RPC 用
+   * 同一个 id 落库以便对账 `message.created`）。缺省由 core 生成。
+   */
+  id?: string | undefined;
   conversationId: string;
   /**
    * Bot-generated attachments (already uploaded, unbound) to attach to the new
@@ -554,7 +559,7 @@ export class MessagesService {
    */
   async append(input: AppendMessageInput, db: Database = this.db): Promise<Message> {
     const now = input.at ?? this.clock.now();
-    const id = newId('msg');
+    const id = input.id ?? newId('msg');
     if (input.kind === 'task_event' && input.taskEvent === undefined) {
       throw new AppError('INVALID_INPUT', 'task_event messages require a taskEvent payload');
     }

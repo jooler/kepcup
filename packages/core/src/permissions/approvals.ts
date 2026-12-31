@@ -18,6 +18,7 @@ import {
   worktreeApplyApprovalPayloadSchema,
   type Approval,
   type ApprovalDecision,
+  type ApprovalSourceConversation,
   type ApprovalDuration,
   type ApprovalKind,
   type ApprovalStatus,
@@ -136,6 +137,15 @@ export interface ApprovalOutcome {
   duplicate?: 'completed' | 'denied';
   /** The waiting window elapsed (APPROVAL_TTL_MS): cancelled, not user-refused. */
   expired?: true;
+}
+
+/**
+ * 审批读取投影：可见会话 id（委派链路扩出的受众）+ 可选的 Bot 间来源对话
+ * （见 approval-audience.ts 的 approvalAudienceProjectionOf）。
+ */
+export interface ApprovalAudienceResult {
+  conversationIds: string[];
+  sourceConversation?: ApprovalSourceConversation;
 }
 
 export interface ApprovalsDeps {
@@ -328,12 +338,16 @@ export class ApprovalsService {
   #userConversationResolver: ((identity: RunIdentity) => Promise<string | null>) | null = null;
   /**
    * 读取时给审批附上「还应在哪些会话里显示」（委派链路：发起方 A、执行方 B、
-   * 交换会话）。orchestrator 在构建委派宿主后注册；未注册时审批仍只在
-   * `conversation_id` 里出现（既有行为）。
+   * 交换会话）与来源对话（Bot 间对话的双方 + 会话 id）。orchestrator 在构建
+   * 委派宿主后注册；未注册时审批仍只在 `conversation_id` 里出现（既有行为）。
+   * 解析器可返回纯 id 数组（旧接线 / 测试替身）或含来源的结构化投影。
    */
   #conversationAudienceResolver:
-    ((input: { runId: string | null; conversationId: string | null }) => Promise<string[]>) | null =
-    null;
+    | ((input: {
+        runId: string | null;
+        conversationId: string | null;
+      }) => Promise<string[] | ApprovalAudienceResult>)
+    | null = null;
 
   constructor(deps: ApprovalsDeps) {
     this.#deps = deps;
@@ -349,7 +363,10 @@ export class ApprovalsService {
 
   /** Registers the audience resolver (see the field comment). */
   async setConversationAudienceResolver(
-    resolver: (input: { runId: string | null; conversationId: string | null }) => Promise<string[]>,
+    resolver: (input: {
+      runId: string | null;
+      conversationId: string | null;
+    }) => Promise<string[] | ApprovalAudienceResult>,
   ): Promise<void> {
     this.#conversationAudienceResolver = resolver;
   }
@@ -1537,19 +1554,33 @@ export class ApprovalsService {
   /** W4 receipts + v2.3 可见会话投影（读取时计算，不落库）。 */
   async #project(approvals: Approval[]): Promise<Approval[]> {
     const withEffects = await this.#withEffects(approvals);
-    if (this.#conversationAudienceResolver === null) return withEffects;
+    const resolver = this.#conversationAudienceResolver;
+    if (resolver === null) return withEffects;
+    // 同一批读取里多个审批共享同一 run / 会话时复用同一次投影（参与者 Bot 名
+    // 等查询不按审批条数重复调用）；单个失败只记日志并保留原审批。
+    const projectionCache = new Map<string, ReturnType<typeof resolver>>();
     // 投影是读路径；逐个 await（与原来同步 map 的调用顺序一致），单个失败只
     // 记日志并保留原审批。
     return await Promise.all(
       withEffects.map(async (approval) => {
         let visible: string[];
+        let sourceConversation: ApprovalSourceConversation | undefined;
         try {
-          visible = (
-            await this.#conversationAudienceResolver!({
+          const key = `${approval.runId ?? ''}\u0000${approval.conversationId ?? ''}`;
+          let pending = projectionCache.get(key);
+          if (pending === undefined) {
+            pending = resolver({
               runId: approval.runId,
               conversationId: approval.conversationId,
-            })
-          ).filter((id) => id !== approval.conversationId);
+            });
+            projectionCache.set(key, pending);
+          }
+          const projection = await pending;
+          const ids = Array.isArray(projection) ? projection : projection.conversationIds;
+          sourceConversation = Array.isArray(projection)
+            ? undefined
+            : projection.sourceConversation;
+          visible = ids.filter((id) => id !== approval.conversationId);
         } catch (error) {
           this.#deps.logger.warn(
             {
@@ -1560,7 +1591,12 @@ export class ApprovalsService {
           );
           return approval;
         }
-        return visible.length > 0 ? { ...approval, visibleConversationIds: visible } : approval;
+        if (visible.length === 0 && sourceConversation === undefined) return approval;
+        return {
+          ...approval,
+          ...(visible.length > 0 ? { visibleConversationIds: visible } : {}),
+          ...(sourceConversation !== undefined ? { sourceConversation } : {}),
+        };
       }),
     );
   }
@@ -2885,6 +2921,9 @@ function offeredDurations(payload: Record<string, unknown>): ApprovalDuration[] 
 const DURATION_ALLOWED_FOR: Partial<Record<ApprovalKind, ApprovalDuration[]>> = {
   access: ['once', 'task', 'conversation'],
   agent_tool: ['once', 'task', 'conversation'],
+  // 2026-12-30 发版提效：request_unsandboxed 卡可选本任务内 / 本对话内，由网关落
+  // 作用域 grant（同命令或 gh 只读白名单）；必须由用户显式选择，不改变自动决策档。
+  unsandboxed: ['once', 'task', 'conversation'],
   egress: ['once', 'task', 'conversation', 'command'],
   mcp_tool: ['once', 'conversation', 'bot'],
   git_remote: ['once', 'conversation', 'bot'],

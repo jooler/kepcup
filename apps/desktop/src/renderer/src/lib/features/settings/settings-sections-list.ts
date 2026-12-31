@@ -13,6 +13,7 @@ import {
   Compass,
   Cpu,
   Globe,
+  HardDrive,
   Info,
   Mic,
   Monitor,
@@ -58,6 +59,7 @@ const SECTION_ICONS: Record<SettingsViewSection, LucideIcon> = {
   'team-server': Server,
   environment: Monitor,
   usage: BarChart3,
+  storage: HardDrive,
   diagnostics: Activity,
   about: Info,
 };

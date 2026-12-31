@@ -115,11 +115,13 @@ describe('UsageService.compactionTelemetry (D151 P4)', () => {
   it('joins run tokens, resolves context before/after and zero-fills daily hit rate', async () => {
     const db = openMainDb();
     try {
-      const now = new Date(2026, 11, 3, 12, 0, 0).getTime();
-      const since = new Date(2026, 11, 1, 0, 0, 0).getTime();
-      const firstAt = new Date(2026, 11, 1, 10, 0, 0).getTime();
-      const afterAt = new Date(2026, 11, 2, 9, 0, 0).getTime();
-      const secondAt = new Date(2026, 11, 2, 10, 0, 0).getTime();
+      // 用 UTC 正午附近的时间戳：CI 会设 TZ=Asia/Shanghai，而 Windows 上 SQLite 的
+      // localtime 读系统时区（忽略 TZ），取本地零点会让两侧落在不同日期。
+      const now = Date.UTC(2026, 11, 3, 12, 0, 0);
+      const since = Date.UTC(2026, 11, 1, 12, 0, 0);
+      const firstAt = Date.UTC(2026, 11, 1, 14, 0, 0);
+      const afterAt = Date.UTC(2026, 11, 2, 9, 0, 0);
+      const secondAt = Date.UTC(2026, 11, 2, 10, 0, 0);
 
       insertConversation(db, 'conv_a');
       insertConversation(db, 'conv_b');

@@ -114,7 +114,7 @@ export interface SignedIndexLimits {
  * 按 `keyId` 选公钥（未知 / 吊销 / 不在有效期内拒绝）→ Ed25519 验签（对 `bytes` 原样）。
  * 防回滚由调用方（需要 `state.json`）做。
  */
-export function verifySignedIndex<T extends { generatedAt: number; keyId: string }>(
+export function verifySignedIndex<T extends { generatedAt: number; keyId?: string }>(
   bytes: Uint8Array,
   signatureText: string,
   keys: readonly IndexPublicKey[],
@@ -155,12 +155,16 @@ export function verifySignedIndex<T extends { generatedAt: number; keyId: string
     );
   }
   const index = parsed.data;
-  const selection = selectIndexKey(keys, index.keyId, index.generatedAt);
+  if (typeof index.keyId !== 'string' || index.keyId.length === 0) {
+    return fail('schema_invalid', 'signed index is missing keyId');
+  }
+  const keyId = index.keyId;
+  const selection = selectIndexKey(keys, keyId, index.generatedAt);
   if (!selection.ok) {
-    return fail(selection.reason, `${selection.reason} (${shortId(index.keyId)})`);
+    return fail(selection.reason, `${selection.reason} (${shortId(keyId)})`);
   }
   const key = publicKeyObject(selection.key.publicKey);
-  if (key === null) return fail('unknown_key', `key ${shortId(index.keyId)} is malformed`);
+  if (key === null) return fail('unknown_key', `key ${shortId(keyId)} is malformed`);
   let valid: boolean;
   try {
     valid = cryptoVerify(null, bytes, key, signature);
@@ -168,7 +172,57 @@ export function verifySignedIndex<T extends { generatedAt: number; keyId: string
     valid = false;
   }
   if (!valid) return fail('bad_signature', 'signature does not match the index');
-  return { ok: true, index, keyId: index.keyId, sha256: sha256Hex(bytes) };
+  return {
+    ok: true,
+    index,
+    keyId: index.keyId ?? 'unknown',
+    sha256: sha256Hex(bytes),
+  };
+}
+
+/** 直连索引（Connect 直接下发、不验签）的校验结果。 */
+export type DirectIndexResult<T> =
+  | { ok: true; index: T; keyId: string; sha256: string }
+  | { ok: false; reason: 'too_large' | 'invalid_json' | 'schema_invalid'; message: string };
+
+/**
+ * 直连索引校验（设计 72 §2.2）：只校验体积上限 → JSON → 信封 schema，不做签名验证；
+ * `keyId` 可选并被忽略（Connect 下发 `connect-direct`，旧解析器兼容用）。
+ * 防回滚棘轮仍由 `SignedIndexSync` 负责。
+ */
+export function verifyDirectIndex<T extends { generatedAt: number; keyId?: string }>(
+  bytes: Uint8Array,
+  schema: IndexSchemaLike<T>,
+  limits: SignedIndexLimits,
+): DirectIndexResult<T> {
+  const fail = (
+    reason: 'too_large' | 'invalid_json' | 'schema_invalid',
+    message: string,
+  ): DirectIndexResult<T> => ({ ok: false, reason, message });
+  if (bytes.byteLength === 0 || bytes.byteLength > limits.maxBytes) {
+    return fail('too_large', `index size ${bytes.byteLength} is out of range`);
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(Buffer.from(bytes).toString('utf8'));
+  } catch {
+    return fail('invalid_json', 'index is not valid JSON');
+  }
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) {
+    return fail(
+      'schema_invalid',
+      `index failed schema validation: ${parsed.error.issues[0]?.message ?? 'invalid'}`,
+    );
+  }
+  const index = parsed.data;
+  return {
+    ok: true,
+    index,
+    keyId:
+      typeof index.keyId === 'string' && index.keyId.length > 0 ? index.keyId : 'connect-direct',
+    sha256: sha256Hex(bytes),
+  };
 }
 
 // --- 缓存文件 ---------------------------------------------------------------------------
@@ -237,8 +291,14 @@ export interface SignedIndexIntervals {
 export interface SignedIndexSyncDeps<T> {
   /** 缓存目录。 */
   dir: string;
-  /** 编进应用的公钥列表；空 = 同步关闭。 */
+  /** 编进应用的公钥列表；空 = 同步关闭（`unsigned` 模式下不看它）。 */
   keys: readonly IndexPublicKey[];
+  /**
+   * 设计 72 §2.2：直连索引模式（官方 Connect 市场）。跳过 `index.json.sig` 拉取与
+   * Ed25519 验签，但保留 `generatedAt` 严格递增棘轮与未来时间校验；公钥列表不再是
+   * 启用条件。
+   */
+  unsigned?: boolean;
   fetch: IndexFetch;
   clock: Clock;
   logger: Pick<CoreLogger, 'warn' | 'info'>;
@@ -260,7 +320,7 @@ export interface SignedIndexSyncDeps<T> {
   intervals: SignedIndexIntervals;
 }
 
-export class SignedIndexSync<T extends { generatedAt: number; keyId: string }> {
+export class SignedIndexSync<T extends { generatedAt: number; keyId?: string }> {
   readonly #deps: SignedIndexSyncDeps<T>;
   readonly #base: string;
   #index: T | null = null;
@@ -276,7 +336,7 @@ export class SignedIndexSync<T extends { generatedAt: number; keyId: string }> {
   constructor(deps: SignedIndexSyncDeps<T>) {
     this.#deps = deps;
     this.#base = deps.baseUrl.replace(/\/+$/, '');
-    if (deps.keys.length > 0) this.#loadCache();
+    if (this.#signedKeysPresent()) this.#loadCache();
   }
 
   /** 当前已采纳的已验签索引；同步被关闭（设置开关 / 公钥列表为空）时返回 null。 */
@@ -289,8 +349,17 @@ export class SignedIndexSync<T extends { generatedAt: number; keyId: string }> {
     return this.#revision;
   }
 
+  #isUnsigned(): boolean {
+    return this.#deps.unsigned === true;
+  }
+
+  /** 同步通道是否具备信任根（直连索引不需要公钥；签名索引需要非空公钥列表）。 */
+  #signedKeysPresent(): boolean {
+    return this.#isUnsigned() || this.#deps.keys.length > 0;
+  }
+
   #enabledNow(): boolean {
-    return this.#deps.keys.length > 0 && (this.#deps.enabled?.() ?? true);
+    return this.#signedKeysPresent() && (this.#deps.enabled?.() ?? true);
   }
 
   syncState(): SignedIndexStatus {
@@ -301,7 +370,7 @@ export class SignedIndexSync<T extends { generatedAt: number; keyId: string }> {
       keyId: cached?.keyId ?? null,
       error: this.#error,
     };
-    if (this.#deps.keys.length === 0) {
+    if (!this.#isUnsigned() && this.#deps.keys.length === 0) {
       return { ...base, state: 'disabled', disabledReason: 'no_keys', error: null };
     }
     if (!(this.#deps.enabled?.() ?? true)) {
@@ -324,7 +393,7 @@ export class SignedIndexSync<T extends { generatedAt: number; keyId: string }> {
 
   /** 启动定时器：首次延迟后拉取，之后按通道节奏（±抖动）。公钥列表为空 = 不启动。 */
   start(): void {
-    if (this.#deps.keys.length === 0 || this.#timer !== null) return;
+    if (!this.#signedKeysPresent() || this.#timer !== null) return;
     this.#stopped = false;
     const random = this.#deps.random ?? Math.random;
     const initialDelay = this.#deps.intervals.initialDelay;
@@ -373,7 +442,7 @@ export class SignedIndexSync<T extends { generatedAt: number; keyId: string }> {
       const state: unknown = JSON.parse(readFileSync(this.#file('state.json'), 'utf8'));
       if (!isState(state)) throw new Error('state.json malformed');
       const bytes = readFileSync(this.#file(this.#deps.indexFile));
-      const sig = readFileSync(this.#file(this.#deps.sigFile), 'utf8');
+      const sig = this.#isUnsigned() ? null : readFileSync(this.#file(this.#deps.sigFile), 'utf8');
       const verified = this.#verify(bytes, sig);
       if (!verified.ok) throw new Error(`cached index rejected: ${verified.reason}`);
       let accepted = state;
@@ -427,19 +496,30 @@ export class SignedIndexSync<T extends { generatedAt: number; keyId: string }> {
     this.#revision += 1;
   }
 
-  #verify(bytes: Uint8Array, signatureText: string): VerifiedIndexResult<T> {
-    return verifySignedIndex(bytes, signatureText, this.#deps.keys, this.#deps.schema, {
+  #verify(
+    bytes: Uint8Array,
+    signatureText: string | null,
+  ): VerifiedIndexResult<T> | DirectIndexResult<T> {
+    if (this.#isUnsigned()) {
+      return verifyDirectIndex(bytes, this.#deps.schema, {
+        maxBytes: this.#deps.limits.maxBytes,
+        maxSigBytes: this.#deps.limits.maxSigBytes,
+      });
+    }
+    return verifySignedIndex(bytes, signatureText ?? '', this.#deps.keys, this.#deps.schema, {
       maxBytes: this.#deps.limits.maxBytes,
       maxSigBytes: this.#deps.limits.maxSigBytes,
     });
   }
 
   /** 原子写缓存（先索引、再签名、最后状态）；磁盘失败只告警——内存里照常采用已验签的索引。 */
-  #persist(bytes: Uint8Array, signatureText: string, state: IndexState): void {
+  #persist(bytes: Uint8Array, signatureText: string | null, state: IndexState): void {
     try {
       mkdirSync(this.#deps.dir, { recursive: true, mode: 0o700 });
       writeAtomic(this.#file(this.#deps.indexFile), bytes);
-      writeAtomic(this.#file(this.#deps.sigFile), `${signatureText.trim()}\n`);
+      if (signatureText !== null) {
+        writeAtomic(this.#file(this.#deps.sigFile), `${signatureText.trim()}\n`);
+      }
       writeAtomic(this.#file('state.json'), `${JSON.stringify(state)}\n`);
     } catch (error) {
       this.#deps.logger.warn({ error: String(error) }, 'signed index cache not saved');
@@ -510,15 +590,18 @@ export class SignedIndexSync<T extends { generatedAt: number; keyId: string }> {
     if (indexRes.status !== 200) {
       throw new SignedIndexRejection('http', `index responded HTTP ${indexRes.status}`);
     }
-    const sigRes = await this.#fetchBytes(
-      `${this.#base}/${this.#deps.sigFile}`,
-      this.#deps.limits.maxSigBytes,
-      {},
-    );
-    if (sigRes.status !== 200) {
-      throw new SignedIndexRejection('http', `signature responded HTTP ${sigRes.status}`);
+    let signatureText: string | null = null;
+    if (!this.#isUnsigned()) {
+      const sigRes = await this.#fetchBytes(
+        `${this.#base}/${this.#deps.sigFile}`,
+        this.#deps.limits.maxSigBytes,
+        {},
+      );
+      if (sigRes.status !== 200) {
+        throw new SignedIndexRejection('http', `signature responded HTTP ${sigRes.status}`);
+      }
+      signatureText = Buffer.from(sigRes.bytes).toString('utf8');
     }
-    const signatureText = Buffer.from(sigRes.bytes).toString('utf8');
     const verified = this.#verify(indexRes.bytes, signatureText);
     if (!verified.ok) throw new SignedIndexRejection(verified.reason, verified.message);
     const { index } = verified;

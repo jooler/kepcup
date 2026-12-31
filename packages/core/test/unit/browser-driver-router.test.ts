@@ -54,6 +54,9 @@ function outputFor(method: string): unknown {
   if (method === 'realBrowser.createPairing') {
     return { code: 'kepcup-1234-deadbeef', port: 1234, expiresAt: 42 };
   }
+  if (method === 'realBrowser.ensureStarted') {
+    return { ok: true, port: 17420 };
+  }
   return { ok: true };
 }
 
@@ -182,10 +185,12 @@ describe('browser driver routing', () => {
     await expect(rpc.browserRealRelayStatus()).resolves.toMatchObject({ listening: false });
     await expect(rpc.browserRealCreatePairing()).resolves.toMatchObject({ port: 1234 });
     await expect(rpc.browserRealResetPairing()).resolves.toEqual({ ok: true });
+    await expect(rpc.browserRealEnsureStarted()).resolves.toEqual({ ok: true, port: 17420 });
     expect(calls.map((c) => c.method)).toEqual([
       'realBrowser.relayStatus',
       'realBrowser.createPairing',
       'realBrowser.resetPairing',
+      'realBrowser.ensureStarted',
     ]);
   });
 });

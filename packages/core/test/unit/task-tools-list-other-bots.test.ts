@@ -101,6 +101,9 @@ describe('list_tasks include_other_bots', () => {
     expect(props['include_other_bots']).toBeDefined();
     expect(tool.description).toContain('include_other_bots');
     expect(tool.description).toContain('其它 Bot');
+    // 对方任务若位于调用方参与的会话：明确告知可用 inspect_task_process / get_run 查详情。
+    expect(tool.description).toContain('inspect_task_process');
+    expect(tool.description).toContain('get_run');
   });
 
   it('缺省只查自己的任务（Bot 全域视图），本对话任务行保持原样', async () => {

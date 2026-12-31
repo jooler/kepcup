@@ -238,3 +238,12 @@ escalation 只进 `action.fallbackReason`（字符串化），不升级投递（
    AX 树超过 `max_elements`（适配器传 2000）时按顺序截断，窗口尾部的输入框 / 发送按钮可能
    整个不在树里（PARTIAL TREE），`truncated` 标志如实上报。缓解靠模型策略（键盘导航 / 缩小
    内容量）；分页 / 角色过滤式查询是 P-B2 候选，不在本期。
+
+## 0.90.0 契约变化对照（2026-12-31，升版 0.76.2 → 0.90.0）
+
+> 本文件前面的探针记录属于 0.28.2–0.40.1 时代；0.90.0 升版时实测的差异记在这里，不回头改写历史结论。
+
+- **移除工具**：`double_click` / `right_click` / `hotkey`（`call` 报 `Unknown tool: …`）。替代：`click{button: left|right|middle, count: 1–3}`（像素与元素寻址都生效；token 右键走 `AXShowMenu`，双击在元素支持时走 `AXOpen` 否则元素中心）与 `press_key{key, modifiers}`（或单串 `"cmd+c"`）。带修饰键的 click 字段是 `modifier`（数组）且要求 `foreground`——KepCup 仍显式拒绝。
+- **未用参数被删**：`get_window_state` 的 `capture_mode` / `max_dimension`（KepCup 用 `max_image_dimension`，仍支持 `0` 原分辨率，实测返回 `snapshot_id` / `elements` 不变）、`click.from_zoom`。
+- **其它**：`drag` 新增 `path`、四点不再必填；`scroll` / `type_text` / `set_value` / `clipboard_write` / `list_windows` / `list_apps` / `check_permissions` 在用参数不变。
+- **运行时文件集合**：win / linux 归档不再带 `cua-cursor-theme(.exe)`（win 8→7、linux 7→6 个 pin 文件），`THIRD_PARTY_NOTICES.md` 哈希变化，LICENSE 未变。

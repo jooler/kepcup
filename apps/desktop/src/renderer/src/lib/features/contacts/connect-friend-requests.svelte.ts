@@ -11,6 +11,7 @@ import {
   type PlatformChatApi,
 } from '$lib/features/connect-im/platform-chat';
 import { waitForConnectImReady } from './connect-contacts.svelte';
+import { registerConnectAccountReset } from '$lib/features/connect-im/connect-account-reset';
 
 /**
  * 通讯录「真人联系人」tab 的好友请求状态（Connect `/api/v1/im/friend-requests`，
@@ -174,6 +175,8 @@ export class ConnectFriendRequestsState {
 
   readonly #deps: ConnectFriendRequestsDeps;
   #loadSeq = 0;
+  /** 账号代次：reset() 自增；旧代次在途的写操作完成后不得再写回新的账号状态。 */
+  #epoch = 0;
   #markSeenOnLoad = false;
   #refreshInflight: Promise<void> | null = null;
   #lastListsSignature: string | null = null;
@@ -261,6 +264,24 @@ export class ConnectFriendRequestsState {
     this.received = [];
     this.sent = [];
     this.pendingCount = 0;
+  }
+
+  /**
+   * 复位账号级状态（Connect 登出 / 切账号时由 `connectIm.restart()` 统一触发）：
+   * 清空待处理列表并回到可预载的 `idle`，作废在途加载与合并刷新；`seen` 是请求 id
+   * 集合（跨账号 id 不重复），保留不动以免重新登录后已看过的请求再次亮角标。
+   */
+  reset(): void {
+    this.#epoch += 1;
+    this.#loadSeq += 1;
+    this.#refreshInflight = null;
+    this.#markSeenOnLoad = false;
+    this.#lastListsSignature = null;
+    this.status = 'idle';
+    this.error = null;
+    this.lastError = null;
+    this.pending = {};
+    this.#clearLists();
   }
 
   /**
@@ -361,73 +382,83 @@ export class ConnectFriendRequestsState {
 
   /** 发送好友请求（可选验证消息 ≤200 字）。返回服务端响应（status=accepted 表示互发自动同意）。 */
   async sendRequest(targetUserId: string, message?: string): Promise<ImFriendRequest | null> {
+    // 入口清空上一次错误：提前返回（接口缺失 / 在途）时不把陈旧错误带给调用方弹 toast。
+    this.lastError = null;
     const api = this.#deps.api();
     if (api === null || typeof api.createImFriendRequest !== 'function') return null;
     if (this.isPending(targetUserId)) return null;
+    const epoch = this.#epoch;
     const trimmed = (message ?? '').trim();
     if (Array.from(trimmed).length > 200) {
       this.lastError = t('contacts.errInvalidInput');
       return null;
     }
     this.#setPending(targetUserId, 'send');
-    this.lastError = null;
     try {
       const created = await api.createImFriendRequest({
         targetUserId,
         ...(trimmed === '' ? {} : { message: trimmed }),
       });
+      if (epoch !== this.#epoch) return null;
       this.#invalidateInflightLoad();
       await this.refresh();
       return normalizeRequest(created) ?? created;
     } catch (error) {
+      if (epoch !== this.#epoch) return null;
       this.lastError = friendRequestErrorText(error, 'contacts.errFriendRequestFailed');
       return null;
     } finally {
-      this.#setPending(targetUserId, null);
+      if (epoch === this.#epoch) this.#setPending(targetUserId, null);
     }
   }
 
   /** 同意收到的好友请求（成功后双向建立联系人关系）。 */
   async acceptRequest(requestId: string): Promise<boolean> {
+    this.lastError = null;
     const api = this.#deps.api();
     if (api === null || typeof api.acceptImFriendRequest !== 'function') return false;
     if (this.isPending(requestId)) return false;
+    const epoch = this.#epoch;
     this.#setPending(requestId, 'accept');
-    this.lastError = null;
     try {
       await api.acceptImFriendRequest({ requestId });
+      if (epoch !== this.#epoch) return false;
       this.#invalidateInflightLoad();
       this.received = this.received.filter((request) => request.id !== requestId);
       this.pendingCount = this.received.length;
       await this.refresh();
       return true;
     } catch (error) {
+      if (epoch !== this.#epoch) return false;
       this.lastError = friendRequestErrorText(error, 'contacts.errFriendRequestFailed', 'accept');
       return false;
     } finally {
-      this.#setPending(requestId, null);
+      if (epoch === this.#epoch) this.#setPending(requestId, null);
     }
   }
 
   /** 拒绝收到的好友请求（不建立联系人，发起方可重新发送）。 */
   async rejectRequest(requestId: string): Promise<boolean> {
+    this.lastError = null;
     const api = this.#deps.api();
     if (api === null || typeof api.rejectImFriendRequest !== 'function') return false;
     if (this.isPending(requestId)) return false;
+    const epoch = this.#epoch;
     this.#setPending(requestId, 'reject');
-    this.lastError = null;
     try {
       await api.rejectImFriendRequest({ requestId });
+      if (epoch !== this.#epoch) return false;
       this.#invalidateInflightLoad();
       this.received = this.received.filter((request) => request.id !== requestId);
       this.pendingCount = this.received.length;
       await this.refresh();
       return true;
     } catch (error) {
+      if (epoch !== this.#epoch) return false;
       this.lastError = friendRequestErrorText(error, 'contacts.errFriendRequestFailed', 'reject');
       return false;
     } finally {
-      this.#setPending(requestId, null);
+      if (epoch === this.#epoch) this.#setPending(requestId, null);
     }
   }
 }
@@ -475,3 +506,6 @@ export function defaultConnectFriendRequestsDeps(): ConnectFriendRequestsDeps {
 }
 
 export const connectFriendRequests = new ConnectFriendRequestsState();
+
+// Connect 登出 / 切账号（connectIm.restart）时复位，避免旧账号的好友请求残留。
+registerConnectAccountReset(() => connectFriendRequests.reset());

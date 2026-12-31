@@ -253,8 +253,8 @@ linux:
     - from: resources/bin/linux-${arch}
       to: bin/linux-${arch}
     # CuaDriver 是计算机操控的唯一 provider（scripts/fetch-cua-driver.mjs 产物，
-    # gitignored；linux 是运行时目录：cua-driver 与同级 cua-cursor-theme /
-    # libcua_driver_sdk.so / wayland-helper/ 必须同目录部署）。发布包必需，
+    # gitignored；linux 是运行时目录：cua-driver 与同级 libcua_driver_sdk.so /
+    # wayland-helper/ 必须同目录部署）。发布包必需，
     # 缺失时 pack-hooks.cjs 硬校验失败。
     - from: resources/cua-driver/linux-${arch}
       to: cua-driver

@@ -4,6 +4,8 @@
   /**
    * 团队成员头像（T5，62.04 §1 名册）：无头像时用显示名首字母 + 姿态色。
    * 与 BotAvatar 分开——成员没有预置形状 / 遮罩 / 强调色体系，保持朴素圆形。
+   * 无头像占位底色用 bg-foreground text-background：亮色主题深底浅字、暗色主题
+   * 浅底深字，随主题自动反色，避免 bg-muted 占位融入背景而不显眼。
    * `state` 给在线绿点 / 离线灰点（成员卡与 dm 会话头部共用）。
    */
   let {
@@ -22,7 +24,8 @@
     testId?: string;
   } = $props();
 
-  const initial = $derived(name.trim().slice(0, 1).toUpperCase() || '?');
+  // 按 Unicode 码点取首字符（emoji / 中文不会被 UTF-16 截成半个代理对）。
+  const initial = $derived(Array.from(name.trim())[0]?.toUpperCase() ?? '?');
   const away = $derived(state === 'away');
 </script>
 
@@ -39,7 +42,7 @@
     />
   {:else}
     <span
-      class="flex size-full items-center justify-center rounded-full bg-muted text-muted-foreground"
+      class="flex size-full items-center justify-center rounded-full bg-foreground text-background"
       aria-hidden="true"
     >
       {initial}

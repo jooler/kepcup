@@ -87,31 +87,41 @@ describe('D153 background tool surface', () => {
   it('pins the denied tool lists (contract constants)', () => {
     expect([...BACKGROUND_DENIED_TURN_TOOLS].sort()).toEqual(
       [
+        'cancel_delegation',
         'delegate_to_bot',
         'inspect_task_process',
+        'list_delegations',
+        'message_bot',
         'offer_schedule',
         'present',
         'propose_handover',
         'relay_to_bot',
         'schedule',
         'settings_change',
+        'update_delegation',
         'widget_craft',
         'widget_publish',
       ].sort(),
     );
     expect([...BACKGROUND_DENIED_TASK_TOOLS].sort()).toEqual(
       [
+        'cancel_delegation',
         'create_group_member',
+        'delegate_to_bot',
         'delete_group_member',
         'enable_member_plugin',
+        'list_delegations',
+        'message_bot',
         'offer_schedule',
         'present',
         'propose_handover',
+        'relay_to_bot',
         'schedule',
         'send_message',
         'set_member_plugins',
         'set_member_workdir',
         'settings_change',
+        'update_delegation',
         'widget_craft',
         'widget_publish',
       ].sort(),
@@ -160,6 +170,27 @@ describe('D153 background tool surface', () => {
     const send = toolNamed(request, 'send_message');
     expect(send?.function?.description).toContain('唯一能主动告知用户的通道');
     expect(send?.function?.parameters?.properties ?? {}).not.toHaveProperty('mention_bot_ids');
+    // <teamwork_rules> 的渠道与分工文案同源：后台轮既没有跨员工工具，协作段
+    // 也不点名任何跨员工工具，或要求主动发起协作。
+    const messages = JSON.stringify(request.body.messages ?? []);
+    const systemContent = String(
+      (request.body.messages?.[0] as { content?: unknown } | undefined)?.content ?? '',
+    );
+    const teamworkStart = systemContent.indexOf('<teamwork_rules>');
+    const teamworkEnd = systemContent.indexOf('</teamwork_rules>', teamworkStart);
+    expect(teamworkStart).toBeGreaterThan(-1);
+    const teamwork = systemContent.slice(teamworkStart, teamworkEnd);
+    expect(teamwork).not.toContain('主动发起协作或委托');
+    for (const denied of [
+      'message_bot',
+      'delegate_to_bot',
+      'relay_to_bot',
+      'propose_handover',
+      'mention_bot_ids',
+    ]) {
+      expect(teamwork, denied).not.toContain(denied);
+    }
+    expect(messages).toContain('<teamwork_rules>');
   }, 40_000);
 
   it('a background task gets no send_message / present / settings_change / widget_* tools, keeps ask_user and the working set', async () => {

@@ -1127,7 +1127,7 @@ describe('validation and widening fixes (D89 review)', () => {
     expect(settled).toEqual(['settled']);
   });
 
-  it('concurrency: only known providers and 1..16', async () => {
+  it('concurrency: only known providers, any integer >= 1 (no 16 cap)', async () => {
     const rig = harness();
     const entry = item('models.concurrency');
     const adapter = buildItemAdapters({
@@ -1165,11 +1165,48 @@ describe('validation and widening fixes (D89 review)', () => {
     expect(
       await adapter.normalize!(entry, { provider: 'openai', limit: 99 }, rig.target),
     ).toMatchObject({
-      ok: false,
+      ok: true,
     });
+    expect(
+      await adapter.normalize!(entry, { provider: 'openai', limit: 1 }, rig.target),
+    ).toMatchObject({
+      ok: true,
+    });
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '8']) {
+      expect(
+        await adapter.normalize!(entry, { provider: 'openai', limit: bad }, rig.target),
+        String(bad),
+      ).toMatchObject({ ok: false });
+      await expect(
+        adapter.write!(
+          entry,
+          { next: { provider: 'openai', limit: bad }, secrets: {} },
+          rig.target,
+        ),
+        String(bad),
+      ).rejects.toThrow(/limit 应为 ≥1 的整数/);
+    }
     await expect(
       adapter.write!(entry, { next: { provider: 'nobody', limit: 2 }, secrets: {} }, rig.target),
     ).rejects.toThrow(/没有已接入的厂商/);
+  });
+
+  it('concurrency accepts and persists limits above 16', async () => {
+    const rig = harness();
+    const entry = item('models.concurrency');
+    const adapter = rig.adapters(entry);
+    await adapter.write!(
+      entry,
+      { next: { provider: 'default', limit: 64 }, secrets: {} },
+      rig.target,
+    );
+    expect(rig.settings().providerConcurrency).toEqual({ default: 64, openai: 2 });
+    await adapter.write!(
+      entry,
+      { next: { provider: 'default', limit: 100 }, secrets: {} },
+      rig.target,
+    );
+    expect(rig.settings().providerConcurrency).toEqual({ default: 100, openai: 2 });
   });
 
   it('general.task-loop validates ranges and cross-field constraints', async () => {

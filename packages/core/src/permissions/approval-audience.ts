@@ -1,4 +1,4 @@
-import type { Delegation } from '@kepcup/shared';
+import type { ApprovalSourceConversation, Delegation } from '@kepcup/shared';
 import { delegationOfRun } from '../dispatch/delegation-lookup.js';
 
 /**
@@ -57,6 +57,11 @@ interface AudienceConversations {
   listDirectByBot?(botId: string): Promise<AudienceDirectConversation[]>;
 }
 
+/** Read-only bot lookup for the source conversation's participant names. */
+interface AudienceBots {
+  get(id: string): Promise<{ name?: string | null } | null>;
+}
+
 export interface ApprovalAudienceDeps {
   runs: AudienceRuns;
   delegations: AudienceDelegations;
@@ -68,6 +73,29 @@ export interface ApprovalAudienceDeps {
    * bucket).
    */
   conversations?: AudienceConversations;
+  /**
+   * Optional: resolves the display names of the source conversation's two
+   * participant bots (missing / failed lookup falls back to the bot id in the
+   * renderer).
+   */
+  bots?: AudienceBots;
+}
+
+/**
+ * 入站远程委派的远端发起方位置（远端实例的会话 id 由对端提供，不可落入本地
+ * `conversationIds`，否则对端可借它让审批出现在任意本地会话）：仅保留给跨实例
+ * 路由 / 展示，不参与本地 `listVisibleIn`。
+ */
+export interface RemoteApprovalAudience {
+  serverHash: string | null;
+  conversationId: string;
+}
+
+/** Audience projection: visible conversation ids + the Bot↔Bot source, if any. */
+export interface ApprovalAudienceProjection {
+  conversationIds: string[];
+  sourceConversation?: ApprovalSourceConversation;
+  remoteAudience?: RemoteApprovalAudience;
 }
 
 /** Depth guard for nested delegations (delegation depth is capped at 3). */
@@ -77,7 +105,23 @@ export async function approvalAudienceOf(
   deps: ApprovalAudienceDeps,
   input: { runId: string | null; conversationId: string | null },
 ): Promise<string[]> {
+  return (await approvalAudienceProjectionOf(deps, input)).conversationIds;
+}
+
+/**
+ * Same audience walk as {@link approvalAudienceOf}, additionally reporting the
+ * Bot↔Bot conversation the approval came from (nearest conversation on the
+ * run / delegation chain: the run's own pair conversation first, then the
+ * delegation's exchange conversation). Only local `bot_direct` conversations
+ * qualify; remote-scoped pairs / remote delegations keep the safe default and
+ * attach no source. Plain direct-chat approvals attach no source either.
+ */
+export async function approvalAudienceProjectionOf(
+  deps: ApprovalAudienceDeps,
+  input: { runId: string | null; conversationId: string | null },
+): Promise<ApprovalAudienceProjection> {
   const ids = new Set<string>();
+  let remoteAudience: RemoteApprovalAudience | undefined;
   if (input.conversationId !== null) ids.add(input.conversationId);
   const runConversation =
     input.runId !== null ? ((await deps.runs.get(input.runId))?.conversationId ?? null) : null;
@@ -111,10 +155,53 @@ export async function approvalAudienceOf(
   };
   /** Local persistent Bot↔Bot pair conversations reached by the chain. */
   const pairConversations = new Map<string, AudienceConversation>();
-  const notePairCandidate = async (id: string | null | undefined): Promise<void> => {
+  /**
+   * Nearest Bot↔Bot conversation reached by the run / delegation chain. The
+   * first hit wins (run's own conversation first, then each hop's exchange).
+   */
+  let sourceCandidate: { conversationId: string; botIds: [string, string] } | null = null;
+  // Read through a function: the candidate is only assigned inside closures, so
+  // TS would otherwise keep narrowing it to null at the use site below.
+  const currentSourceCandidate = (): { conversationId: string; botIds: [string, string] } | null =>
+    sourceCandidate;
+  const noteSourceConversation = (
+    id: string | null | undefined,
+    conversation: AudienceConversation | null,
+  ): void => {
+    if (sourceCandidate !== null || id === null || id === undefined || conversation === null) {
+      return;
+    }
+    if (conversation.type !== 'bot_direct') return;
+    const pairKey = conversation.pairKey ?? null;
+    // Remote / hidden pair conversations keep the safe default (no widening,
+    // no source label).
+    if (pairKey !== null && pairKey.includes('|remote:')) return;
+    const from = conversation.fromBotId ?? null;
+    const to = conversation.toBotId ?? null;
+    if (from === null || to === null || from === to) return;
+    sourceCandidate = { conversationId: id, botIds: [from, to] };
+  };
+  const noteSourceFromDelegation = (delegation: Delegation): void => {
+    if (sourceCandidate !== null) return;
+    // Cross-instance delegations are handled by their own sync task; keep the
+    // local source label off until then.
+    if (delegation.remoteDirection !== null && delegation.remoteDirection !== undefined) return;
+    if (delegation.exchangeConversationId === null) return;
+    if (delegation.fromBotId === delegation.toBotId) return;
+    sourceCandidate = {
+      conversationId: delegation.exchangeConversationId,
+      botIds: [delegation.fromBotId, delegation.toBotId],
+    };
+  };
+  const notePairCandidate = async (
+    id: string | null | undefined,
+    known?: AudienceConversation | null,
+  ): Promise<void> => {
     if (id === null || id === undefined) return;
-    const conversation = await readConversation(id);
-    if (conversation !== null && isLocalPairConversation(conversation)) {
+    const conversation = known !== undefined ? known : await readConversation(id);
+    if (conversation === null) return;
+    noteSourceConversation(id, conversation);
+    if (isLocalPairConversation(conversation)) {
       pairConversations.set(id, conversation);
     }
   };
@@ -126,6 +213,8 @@ export async function approvalAudienceOf(
     const visitKey = `${current ?? ''}\u0000${runId ?? ''}`;
     if (seen.has(visitKey)) break;
     seen.add(visitKey);
+    const currentConversation = current === null ? null : await readConversation(current);
+    if (current !== null) noteSourceConversation(current, currentConversation);
     let delegation: Delegation | null = await delegationOfRun(delegationLookup, runId);
     if (delegation === null && current !== null) {
       // D157: only a legacy per-delegation exchange conversation still maps
@@ -133,17 +222,25 @@ export async function approvalAudienceOf(
       // many delegations (a run without one is a bot_chat wake): borrowing
       // the newest unrelated delegation would widen the card to chats the
       // user never issued it from.
-      const conversation = await readConversation(current);
-      const isPair = conversation !== null && conversation.pairKey != null;
-      if (isPair) await notePairCandidate(current);
+      const isPair = currentConversation !== null && currentConversation.pairKey != null;
+      if (isPair) await notePairCandidate(current, currentConversation);
       else delegation = await deps.delegations.byExchange(current);
     }
     if (delegation === null) break;
+    noteSourceFromDelegation(delegation);
     if (delegation.remoteDirection === 'inbound') {
-      // 反向入站委派：fromConversationId 是远端会话 id（不属于本地界面），
-      // 不加进可见受众，也不沿它继续上溯；只保留本地执行方 / 交换会话。
+      // 反向入站委派：fromConversationId 是远端（发起方实例）的会话 id，由对端
+      // 提供且不可信，绝不并入本地 visibleConversationIds（本地 listVisibleIn
+      // 只做字符串匹配，对端可借此让审批出现在任意本地会话）；改放独立字段
+      // remoteAudience，仅用于跨实例路由 / 展示。也不沿远端 id 继续上溯。
       if (delegation.toConversationId !== null) ids.add(delegation.toConversationId);
       if (delegation.exchangeConversationId !== null) ids.add(delegation.exchangeConversationId);
+      if (delegation.fromConversationId.length > 0) {
+        remoteAudience = {
+          serverHash: delegation.remoteServerId ?? null,
+          conversationId: delegation.fromConversationId,
+        };
+      }
       await notePairCandidate(delegation.toConversationId);
       await notePairCandidate(delegation.exchangeConversationId);
       break;
@@ -169,7 +266,29 @@ export async function approvalAudienceOf(
   for (const conversation of pairConversations.values()) {
     for (const directId of await pairParticipantDirects(deps, conversation)) ids.add(directId);
   }
-  return [...ids];
+  let sourceConversation: ApprovalSourceConversation | undefined;
+  const candidate = currentSourceCandidate();
+  if (candidate !== null) {
+    const participants = await Promise.all(
+      candidate.botIds.map(async (botId) => {
+        if (deps.bots === undefined) return { botId };
+        try {
+          const bot = await deps.bots.get(botId);
+          const name = bot?.name?.trim();
+          return name !== undefined && name.length > 0 ? { botId, name } : { botId };
+        } catch {
+          // Read path: a failed name lookup falls back to the bot id.
+          return { botId };
+        }
+      }),
+    );
+    sourceConversation = { conversationId: candidate.conversationId, participants };
+  }
+  return {
+    conversationIds: [...ids],
+    ...(sourceConversation !== undefined ? { sourceConversation } : {}),
+    ...(remoteAudience !== undefined ? { remoteAudience } : {}),
+  };
 }
 
 function isLocalPairConversation(conversation: AudienceConversation | null): boolean {

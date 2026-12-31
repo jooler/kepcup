@@ -434,6 +434,10 @@ function makeMarketFake(id: string, endpointId: string) {
         find: () => entry,
         revocationOf: () => null,
         download: async () => downloadPath,
+        downloadPackage: async () => ({
+          filePath: downloadPath,
+          cleanup: async () => undefined,
+        }),
         entries: () => (entry === null ? [] : [entry]),
         incompatibleReason: () => null,
       }),

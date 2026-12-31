@@ -178,6 +178,31 @@ export const collabDraftReleaseInputSchema = z.object({
   connectionId: collabConnectionIdSchema.optional(),
 });
 
+/**
+ * 乐观发送的消息 id：渲染层按下发送时先用 `newId('msg')` 预生成待发消息的
+ * 持久化 id，随后发送 RPC 用同一个 id 落库——`message.created` 事件到达时
+ * 待发条目据此精确对账（不做内容匹配启发式）。格式与 `newId('msg')` 一致：
+ * `msg_` + ULID（26 位 Crockford Base32）。
+ */
+export const clientMessageIdSchema = z
+  .string()
+  .regex(/^msg_[0-9A-HJKMNP-TV-Z]{26}$/, 'message id must be msg_ + ULID');
+
+/**
+ * 乐观发送失败后、随下一条新消息一并提交的先前消息（被撤回的失败消息不进
+ * 这里）。字段与单条用户消息发送一致，另带预生成的 `messageId`。
+ */
+export const precedingMessageSchema = z.object({
+  text: z.string().max(100_000),
+  mentions: z.array(z.string().max(4096)).max(200).optional(),
+  replyTo: z.string().max(128).nullable().optional(),
+  attachmentIds: z.array(z.string().max(128)).max(50).optional(),
+  voiceMode: z.boolean().optional(),
+  client: collabClientRefSchema.optional(),
+  messageId: clientMessageIdSchema.optional(),
+});
+export type PrecedingMessageInput = z.infer<typeof precedingMessageSchema>;
+
 export const collabDraftSendInputSchema = z.object({
   conversationId: z.string().min(1),
   clientId: collabClientIdSchema,
@@ -190,6 +215,10 @@ export const collabDraftSendInputSchema = z.object({
   voiceMode: z.boolean().optional(),
   /** D121：消息归属（渲染层显示「来自 X」）。 */
   client: collabClientRefSchema.optional(),
+  /** 乐观发送：客户端预生成的本条消息 id（缺省由 core 生成）。 */
+  messageId: clientMessageIdSchema.optional(),
+  /** 乐观发送失败、随本条新消息一并提交的先前消息（按顺序先落库，同一批次）。 */
+  precedingMessages: z.array(precedingMessageSchema).max(20).optional(),
 });
 export type CollabDraftSendInput = z.infer<typeof collabDraftSendInputSchema>;
 

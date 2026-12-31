@@ -54,12 +54,14 @@ export interface TeamSourceSlice {
 
 class ContactsState {
   bots = $state<Bot[]>([]);
+  /** Bot 名册是否已成功拉取过（未拉取前通讯录 tab 不显示「员工 0」）。 */
+  botsLoaded = $state(false);
   /**
    * 通讯录名册里的会话（含已从对话列表移除的归档会话）：项目组一栏用它，
    * Bot 一栏用它标出「这个 Bot 的对话已从列表移除」。
    */
   conversations = $state<Conversation[]>([]);
-  /** 名册是否已加载过（首屏之后才有归档会话的名单）。 */
+  /** 名册是否已结算过（成功，或失败按空名册处理；结算后项目组 tab 显示计数）。 */
   rosterLoaded = $state(false);
   #started = false;
 
@@ -372,12 +374,14 @@ class ContactsState {
   async refresh(): Promise<void> {
     const result = (await core.call('bots.list')) as { bots: Bot[] };
     this.bots = result.bots;
+    this.botsLoaded = true;
     try {
       const roster = (await core.call('conversations.all')) as { conversations: Conversation[] };
       this.conversations = roster.conversations;
       this.rosterLoaded = true;
     } catch {
-      // 名册拿不到也不该拖垮通讯录：Bot 一栏照常显示（项目组一栏暂时为空）。
+      // 名册拿不到也不该拖垮通讯录：Bot 一栏照常显示，项目组名册按「暂无项目组」
+      // 结算（rosterLoaded 置真 → 项目组 tab 显示 0，不无限隐藏计数）。
       this.rosterLoaded = true;
     }
   }

@@ -4,6 +4,8 @@
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
+  import { connectContacts } from '../contacts/connect-contacts.svelte';
+  import { contactDisplayNameForUser } from '../contacts/contact-edit';
   import { connectIm } from './connect-im.svelte';
   import ConnectUserSearch from './ConnectUserSearch.svelte';
   import { registerConnectOverlayEscape } from './connect-im-escape';
@@ -31,6 +33,15 @@
   const confirmLabel = $derived(
     mode === 'create-group' ? t('connectIm.create') : t('connectIm.inviteMembers'),
   );
+
+  function userName(user: ImUserSummary): string {
+    return contactDisplayNameForUser(
+      connectContacts.contacts,
+      user.userId,
+      user.displayName,
+      connectIm.selfUserId,
+    );
+  }
 
   function toggle(user: ImUserSummary): void {
     if (selected.some((item) => item.userId === user.userId)) {
@@ -134,11 +145,11 @@
             data-testid="connect-im-add-members-selected-item"
             data-user-id={user.userId}
           >
-            {user.displayName}
+            {userName(user)}
             <button
               type="button"
               class="rounded-full p-0.5 hover:bg-accent"
-              aria-label={t('connectIm.removeSelectedUser', { name: user.displayName })}
+              aria-label={t('connectIm.removeSelectedUser', { name: userName(user) })}
               onclick={() => remove(user.userId)}
               data-testid="connect-im-add-members-selected-remove"
             >

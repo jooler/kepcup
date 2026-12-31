@@ -6,9 +6,14 @@ import {
   type IdbKvDatabase,
   type IdbKvFactory,
 } from '$lib/persist/idb-kv';
+import type { PendingDelivery } from '../features/chats/pending-sends';
 
 /** Renderer-only overlay; core/team caches keep the plain shared Message shape. */
-export type DisplayMessage = Message & { hidden?: boolean };
+export type DisplayMessage = Message & {
+  hidden?: boolean;
+  /** 乐观发送的待发条目（仅渲染层，不落库；见 features/chats/pending-sends.ts）。 */
+  pending?: PendingDelivery;
+};
 
 export type MessageVisibilityScopeResolver = (source: SourceId) => string;
 
@@ -345,7 +350,10 @@ export class MessageVisibilityStore {
         for (const { key, value } of hiddenEntries) {
           const ids = hiddenIdValues(value);
           if (ids === null) continue;
-          hidden[key] = { ...(hidden[key] ?? {}), ...Object.fromEntries(ids.map((id) => [id, true])) };
+          hidden[key] = {
+            ...(hidden[key] ?? {}),
+            ...Object.fromEntries(ids.map((id) => [id, true])),
+          };
         }
         this.#hidden = hidden;
         const previews = { ...this.#previewHidden };

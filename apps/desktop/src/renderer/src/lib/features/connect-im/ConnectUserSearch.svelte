@@ -4,6 +4,8 @@
   import { Check, Loader2, Search } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
+  import { connectContacts } from '../contacts/connect-contacts.svelte';
+  import { contactDisplayNameForUser, contactInitial } from '../contacts/contact-edit';
   import { connectIm } from './connect-im.svelte';
   import { UserSearchController } from './connect-im-user-search.svelte';
   import {
@@ -43,9 +45,17 @@
     preventSearchSubmitOnEnter(event);
   }
 
+  function userName(user: ImUserSummary): string {
+    return contactDisplayNameForUser(
+      connectContacts.contacts,
+      user.userId,
+      user.displayName,
+      connectIm.selfUserId,
+    );
+  }
+
   function userInitial(user: ImUserSummary): string {
-    const name = user.displayName.trim();
-    return name === '' ? '?' : name.slice(0, 1).toUpperCase();
+    return contactInitial(userName(user));
   }
 </script>
 
@@ -138,13 +148,13 @@
             data-selected={isSelected ? 'true' : 'false'}
           >
             <span
-              class="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-medium text-muted-foreground"
+              class="flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-[11px] font-medium text-background"
               aria-hidden="true"
             >
               {userInitial(user)}
             </span>
             <span class="flex min-w-0 flex-1 flex-col">
-              <span class="truncate font-medium">{user.displayName}</span>
+              <span class="truncate font-medium">{userName(user)}</span>
               {#if user.phoneMasked}
                 <span class="truncate text-[10px] text-muted-foreground">{user.phoneMasked}</span>
               {/if}

@@ -20,6 +20,7 @@ import {
   type CollabDraftOwnerChangedPayload,
   type CollabLease,
   type Message,
+  type PrecedingMessageInput,
 } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
 import type { Database } from '../data/types.js';
@@ -53,6 +54,9 @@ export interface DraftSendInput {
   voiceMode?: boolean;
   /** D121：消息归属（渲染层显示「来自 X」）。 */
   client?: CollabClientRef;
+  /** 乐观发送：客户端预生成的消息 id / 随新消息一并提交的失败消息（透传 orchestrator）。 */
+  messageId?: string;
+  precedingMessages?: PrecedingMessageInput[];
   /**
    * 62.11 C5：草稿桶（调用者主体 id；缺省 '' = 单用户桶）。同一会话里不同
    * 主体互不可见、互不抢租约；行按 (conversation_id, principal_key) 存取。
@@ -363,6 +367,9 @@ export class DraftService {
     voiceMode?: boolean;
     /** D121：消息归属（渲染层显示「来自 X」）。 */
     client?: CollabClientRef;
+    /** 乐观发送：客户端预生成的消息 id / 先前失败消息（透传 orchestrator）。 */
+    messageId?: string;
+    precedingMessages?: PrecedingMessageInput[];
     /** 62.11 C5：草稿桶（缺省 '' = 单用户桶）；发送只清本桶草稿。 */
     principalKey?: string;
   }): Promise<{ message: Message; runId: string | null }> {
@@ -385,6 +392,10 @@ export class DraftService {
         ...(input.attachmentIds !== undefined ? { attachmentIds: input.attachmentIds } : {}),
         ...(input.voiceMode === true ? { voiceMode: true } : {}),
         ...(input.client !== undefined ? { client: input.client } : {}),
+        ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+        ...(input.precedingMessages !== undefined
+          ? { precedingMessages: input.precedingMessages }
+          : {}),
         ...(input.principalKey !== undefined && input.principalKey.length > 0
           ? { principalKey: input.principalKey }
           : {}),

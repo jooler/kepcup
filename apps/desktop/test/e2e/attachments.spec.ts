@@ -87,6 +87,7 @@ test.describe('对话附件与媒体', () => {
 
       // 上传（回形针 → 隐藏 file input），chip 出现且为 ready。
       await page.locator('[data-testid="composer-attach"]').click();
+      await page.locator('[data-testid="composer-pick-file"]').click();
       await page.locator('[data-testid="composer-file-input"]').setInputFiles(imagePath);
       await expect(page.locator('[data-testid="composer-pending-attachments"]')).toBeVisible();
       await expect(page.locator('[data-testid="pending-attachment-ready"]')).toBeVisible();

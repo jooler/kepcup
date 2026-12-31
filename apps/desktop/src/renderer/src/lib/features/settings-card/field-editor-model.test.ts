@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { getSettingItem } from '@kepcup/shared';
 import {
+  concurrencyLimitSubmission,
   controlDefault,
   fieldControl,
   readSettingAtPath,
@@ -157,6 +158,23 @@ describe('valuesFromState / controlDefault / supportsItem', () => {
       ],
     };
     expect(supportsItem(withDynamicSelect)).toBe(false);
+  });
+
+  it('concurrency limit: cleared / non-finite input is not backfilled to the field default', () => {
+    // min: 1 的字段默认值不能把空输入静默保存成 1：NaN 交给共享校验拒绝并提示。
+    expect(concurrencyLimitSubmission(64)).toBe(64);
+    expect(concurrencyLimitSubmission(0)).toBe(0);
+    expect(concurrencyLimitSubmission(1.5)).toBe(1.5);
+    for (const bad of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, '']) {
+      expect(Number.isNaN(concurrencyLimitSubmission(bad)), String(bad)).toBe(true);
+    }
+    const source = readFileSync(new URL('./FieldEditorCard.svelte', import.meta.url), 'utf8');
+    expect(source).toContain('concurrencyLimitSubmission(limit)');
+    const limitBlock = source.slice(
+      source.indexOf('data-testid={`${testid}-limit`}'),
+      source.indexOf("{:else if special && field.name === 'agent'}"),
+    );
+    expect(limitBlock).toContain('settingFieldHint(item.id, field.name, field.hint)');
   });
 
   it('uses a pill-style static select for the task view mode and renders it in the card', () => {

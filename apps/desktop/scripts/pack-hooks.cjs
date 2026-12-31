@@ -734,8 +734,8 @@ function ensureWslRootfsSource(wslDir, targetArch, projectDir) {
  * - darwin：完整 CuaDriver.app（Contents/MacOS/cua-driver + Info.plist——AMFI 要求
  *   bundle 形态，裸二进制会被 SIGKILL）+ 上游签名可验（禁止重签）。
  * - win：cua-driver.exe 与同级 cua-driver-uia.exe / cua_driver_sdk.dll。
- * - linux：cua-driver 与同级 cua-cursor-theme，外加 wayland-helper/ 目录（Wayland
- *   窗口矩形定位的 GNOME 扩展，缺目录会在 Wayland 会话降级）。
+ * - linux：cua-driver 与同级 wayland-helper/ 目录（Wayland 窗口矩形定位的 GNOME
+ *   扩展，缺目录会在 Wayland 会话降级）。
  * 三平台都校验：lock 文件随包、随包版本与仓内一致、lock.assets["<platform>-<arch>"].files
  * 的每个 pin 与产物实际 sha256 一致。返回摘要（导出供单测）。
  */

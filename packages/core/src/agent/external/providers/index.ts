@@ -72,7 +72,8 @@ export function parallelSessionsFor(entry: AgentCatalogEntry, provider: AgentPro
  * Effective scheduler concurrency for `agent:{id}` — the single source of
  * truth for the scheduler, the background-routing blocker and the settings
  * view. Agents with parallel sessions: the user's override
- * (`providerConcurrency['agent:{id}']`) or `AGENT_DEFAULT_CONCURRENCY`, 1..16.
+ * (`providerConcurrency['agent:{id}']`) or `AGENT_DEFAULT_CONCURRENCY`, any
+ * integer ≥ 1 (no 16 cap).
  * Agents without (or whose provider is not registered): always 1 — a user
  * override above 1 is clamped (fail-safe: their processes run every session
  * of the agent, and concurrent prompts on two sessions were never verified).
@@ -90,7 +91,10 @@ export function agentConcurrency(
   }
   if (!parallel) return 1;
   const override = providerConcurrency[agentEngineKey(entry.id)];
-  return Math.max(1, Math.min(16, override ?? AGENT_DEFAULT_CONCURRENCY));
+  const raw = override ?? AGENT_DEFAULT_CONCURRENCY;
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.max(1, Math.floor(raw))
+    : AGENT_DEFAULT_CONCURRENCY;
 }
 
 /**

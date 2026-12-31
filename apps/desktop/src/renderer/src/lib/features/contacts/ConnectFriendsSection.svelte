@@ -16,6 +16,9 @@
     MIN_USER_SEARCH_LENGTH,
     preventSearchSubmitOnEnter,
   } from '$lib/features/connect-im/connect-im-users';
+  import { connectContacts } from './connect-contacts.svelte';
+  import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
+  import { contactDisplayNameForUser, contactInitial } from './contact-edit';
   import { connectFriendRequests } from './connect-friend-requests.svelte';
   import { ConnectFriendsController, defaultConnectFriendsDeps } from './connect-friends.svelte';
 
@@ -59,9 +62,13 @@
     search.retry();
   }
 
-  function initialOf(name: string): string {
-    const first = Array.from(name.trim())[0];
-    return first === undefined ? '?' : first.toUpperCase();
+  function displayNameOf(user: { userId: string; displayName: string }): string {
+    return contactDisplayNameForUser(
+      connectContacts.contacts,
+      user.userId,
+      user.displayName,
+      connectIm.selfUserId,
+    );
   }
 
   function timeLabel(iso: string): string {
@@ -130,13 +137,13 @@
             data-testid={`connect-friend-request-${request.id}`}
           >
             <span
-              class="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground"
-              aria-hidden="true">{initialOf(request.requester.displayName)}</span
+              class="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-medium text-background"
+              aria-hidden="true">{contactInitial(displayNameOf(request.requester))}</span
             >
             <div class="min-w-0 flex-1">
               <div class="flex min-w-0 items-center gap-1.5">
                 <p class="truncate text-sm font-medium">
-                  {request.requester.displayName}
+                  {displayNameOf(request.requester)}
                 </p>
                 {#if timeLabel(request.createdAt) !== ''}
                   <span class="shrink-0 text-[11px] text-muted-foreground"
@@ -180,12 +187,12 @@
             data-testid={`connect-friend-request-sent-${request.id}`}
           >
             <span
-              class="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground"
-              aria-hidden="true">{initialOf(request.addressee.displayName)}</span
+              class="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-medium text-background"
+              aria-hidden="true">{contactInitial(displayNameOf(request.addressee))}</span
             >
             <div class="min-w-0 flex-1">
               <p class="truncate text-sm text-muted-foreground">
-                {t('contacts.friendRequestOutgoing', { name: request.addressee.displayName })}
+                {t('contacts.friendRequestOutgoing', { name: displayNameOf(request.addressee) })}
               </p>
               {#if request.message.trim() !== ''}
                 <p class="truncate text-xs text-muted-foreground">{request.message}</p>
@@ -277,11 +284,11 @@
               {@const alreadySent = sentTargetIds.has(user.userId)}
               <li class="flex items-center gap-3 rounded-lg border p-2">
                 <span
-                  class="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground"
-                  aria-hidden="true">{initialOf(user.displayName)}</span
+                  class="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-xs font-medium text-background"
+                  aria-hidden="true">{contactInitial(displayNameOf(user))}</span
                 >
                 <div class="min-w-0 flex-1">
-                  <p class="truncate text-sm">{user.displayName}</p>
+                  <p class="truncate text-sm">{displayNameOf(user)}</p>
                   {#if user.phoneMasked}
                     <p class="truncate text-xs text-muted-foreground">{user.phoneMasked}</p>
                   {/if}
@@ -324,7 +331,7 @@
       <DialogHeader>
         <DialogTitle>
           {t('contacts.friendRequestDialogTitle', {
-            name: controller.addTarget?.displayName ?? '',
+            name: controller.addTarget === null ? '' : displayNameOf(controller.addTarget),
           })}
         </DialogTitle>
       </DialogHeader>

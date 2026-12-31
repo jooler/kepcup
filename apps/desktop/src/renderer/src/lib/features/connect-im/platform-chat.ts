@@ -85,6 +85,7 @@ export interface PlatformChatApi {
   updateImContactMeta?(input: {
     userId: string;
     remark?: string;
+    remarkAvatar?: string | null;
     tags?: string[];
   }): Promise<ImContact>;
   clearImContactMeta?(input: { userId: string }): Promise<{ ok: true }>;
@@ -129,6 +130,7 @@ export interface PlatformChatApi {
     conversationId: string;
     text: string;
     replyToId?: string;
+    clientMessageId?: string;
   }): Promise<{ message: MessageRecord }>;
   sendAttachment(input: {
     conversationId: string;
@@ -137,11 +139,28 @@ export interface PlatformChatApi {
     caption?: string;
     durationMs?: number;
     replyToId?: string;
+    clientMessageId?: string;
     bytesBase64?: string;
   }): Promise<{ message: MessageRecord; attachment: AttachmentRecord }>;
   retryMessage(input: { localId: string }): Promise<{ ok: boolean }>;
-  flushOutbox(): Promise<{ sent: number; failed: number; retried: number }>;
-  sync(): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }>;
+  /** `messages` 为本次实际变动的消息（发送中 / 已确认 / 失败 / 待重试）；旧主进程可能缺省。 */
+  flushOutbox(): Promise<{
+    sent: number;
+    failed: number;
+    retried: number;
+    messages?: MessageRecord[];
+  }>;
+  /**
+   * `messages` 为本次增量同步新增 / 改动的消息（resynced 时为空）；`metadataChanged` 表示
+   * 本次是否改动了会话元数据（新建 / 群信息 / 成员 / 已读）；旧主进程可能都缺省。
+   */
+  sync(): Promise<{
+    appliedEvents: number;
+    resynced: boolean;
+    cursor: number;
+    messages?: MessageRecord[];
+    metadataChanged?: boolean;
+  }>;
   loadOlderMessages(input: {
     conversationId: string;
     beforeSeq?: number;
@@ -172,7 +191,13 @@ export interface PlatformChatApi {
     conversationId?: string;
     payload?: Record<string, unknown>;
   }): Promise<{ id: string }>;
-  flushPendingActions(): Promise<{ done: number; retried: number; dropped: number }>;
+  /** `messages` 为本次动作（如撤回）实际改动的消息；旧主进程可能缺省。 */
+  flushPendingActions(): Promise<{
+    done: number;
+    retried: number;
+    dropped: number;
+    messages?: MessageRecord[];
+  }>;
   clearConversation(input: {
     conversationId: string;
   }): Promise<{ removedMessages: number; removedAttachments: number }>;

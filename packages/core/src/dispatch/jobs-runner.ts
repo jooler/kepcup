@@ -504,6 +504,10 @@ export class JobsRunner {
         // D71：跨 Bot 委派在 B 的免打扰时段内排队，到点重新过投递闸门。
         await this.#deps.orchestrator.deliverParkedDelegation(job);
         return;
+      case 'delegation_followup':
+        // 委派结果 follow-up outbox 退避重试（失败的投递保留 pending 行）。
+        await this.#deps.orchestrator.deliverDelegationFollowup(job);
+        return;
       default:
         // Loop types from later phases are registered by then; unknown types
         // fail so they are visible instead of looping forever.
@@ -603,6 +607,7 @@ const RESPONSE_TRIGGER_JOBS: ReadonlySet<string> = new Set([
   'trigger_fire',
   'event_delivery',
   'delegation_delivery',
+  'delegation_followup',
   'watch_alert',
   'mail_alert',
   // D109：IM 入站唤醒是响应触发（调度优先级 1）；im_forward 只发消息不调模型，

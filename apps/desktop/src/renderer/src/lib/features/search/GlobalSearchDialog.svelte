@@ -15,6 +15,7 @@
     CalendarClock,
     Cpu,
     Database,
+    HardDrive,
     Monitor,
     Moon,
     MoonStar,
@@ -36,7 +37,16 @@
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
-  import { conversationTitle as connectConversationTitle } from '$lib/features/connect-im/connect-im-format';
+  import { connectContacts } from '$lib/features/contacts/connect-contacts.svelte';
+  import {
+    contactDisplayNameForUser,
+    contactInitial,
+    contactRemarkNameForUser,
+  } from '$lib/features/contacts/contact-edit';
+  import {
+    conversationTitle as connectConversationTitle,
+    directPeerOf,
+  } from '$lib/features/connect-im/connect-im-format';
   import {
     buildDirectConversationMap,
     mergeConnectUserHits,
@@ -361,6 +371,14 @@
         section: 'usage',
       },
       {
+        id: 'nav-storage',
+        icon: HardDrive,
+        label: t('settings.navStorage'),
+        subtitle: parent,
+        keywords: 'storage cleanup disk',
+        section: 'storage',
+      },
+      {
         id: 'nav-diagnostics',
         icon: Activity,
         label: t('settings.navDiagnostics'),
@@ -519,21 +537,38 @@
     }
   });
 
-  /** 真人消息命中的会话展示名：服务端 conversationTitle 优先，空串回退本地会话标题 / 类型名。 */
+  /**
+   * 真人消息命中的会话展示名：本地 1:1 会话能解析出对端（备注名优先，其次对端名）时
+   * 优先本地；否则服务端 conversationTitle 优先，空串回退本地会话标题 / 类型名
+   * （成员表未加载时不拿 directFallback 覆盖服务端真实标题）。
+   */
   function connectMessageTitle(hit: ImMessageSearchHit): string {
     const local = connectIm.conversations.find(
       (conversation) => conversation.conversationId === hit.conversationId,
     );
-    const fallback =
+    const members = connectIm.membersByConversation[hit.conversationId] ?? [];
+    const localTitle =
       local === undefined
         ? ''
         : connectConversationTitle(
             local,
-            connectIm.membersByConversation[local.conversationId] ?? [],
+            members,
             connectIm.selfUserId,
             connectIm.account?.displayName ?? null,
+            connectContacts.contacts,
           );
-    return connectMessageHitTitle(hit, fallback);
+    if (local?.type === 'direct') {
+      const peer = directPeerOf(local, members, connectIm.selfUserId);
+      if (peer !== null) {
+        return contactDisplayNameForUser(
+          connectContacts.contacts,
+          peer.userId,
+          peer.displayName?.trim() || peer.userId.slice(0, 8),
+          connectIm.selfUserId,
+        );
+      }
+    }
+    return connectMessageHitTitle(hit, localTitle);
   }
 
   function connectMessageTypeLabel(type: string): string {
@@ -552,6 +587,12 @@
   }
 
   function connectMessageSenderLabel(hit: ImMessageSearchHit): string {
+    const remark = contactRemarkNameForUser(
+      connectContacts.contacts,
+      hit.senderUserId,
+      connectIm.selfUserId,
+    );
+    if (remark !== null) return remark;
     const name = hit.senderDisplayName?.trim() ?? '';
     if (name !== '') return name;
     return hit.senderUserId === null ? '' : t('search.senderUser');
@@ -584,6 +625,7 @@
       selfUserId: connectIm.selfUserId,
       selfDisplayName: connectIm.account?.displayName ?? null,
       selfAvatarUrl: connectIm.account?.avatarUrl ?? null,
+      contacts: connectContacts.contacts,
       query: q,
     });
   });
@@ -631,6 +673,8 @@
       connectLocalMatches.members,
       currentConnectUsers,
       connectDirectByUser,
+      connectContacts.contacts,
+      connectIm.selfUserId,
     ).slice(0, CONNECT_MEMBER_CAP);
     const connectGroups = connectLocalMatches.groups.slice(0, CONNECT_GROUP_CAP);
     const connectMessages = currentConnectMessageHits
@@ -975,9 +1019,10 @@
           </span>
         {:else}
           <span
-            class="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground"
+            class="flex size-10 shrink-0 items-center justify-center rounded-full bg-foreground text-sm font-medium text-background"
+            aria-hidden="true"
           >
-            <UserRound class="size-5" aria-hidden="true" />
+            {contactInitial(row.member.displayName)}
           </span>
         {/if}
         <span class="grid min-w-0 flex-1 gap-0.5">

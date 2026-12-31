@@ -38,6 +38,16 @@
                                               core 消费后清掉；失败批次按 TTL 保留）
 ```
 
+## 存储管理与保留策略
+
+设置页提供「存储」分区（RPC `storage.usage` / `storage.cleanup`，核心服务 `StorageMaintenanceService`，仅本机 SQLite 桌面宿主启用；team-server 走 PostgreSQL 且 method-policy 已拒绝这两条 RPC）。只读扫描按分类给出 `bytes / files / truncated / safety / availableActions`；`bytes` 是分类总量，`reclaimableBytes` 是该分类按默认清理动作**实际可回收**的估算（请求存档只算孤儿 + 超保留期部分；browser 只算缓存白名单；logs 扣掉活跃日志与 decision-model.jsonl；backups 只算超出默认保留份数的部分；cache 只算白名单子目录；widget-posters 只算超 24h 宽限期且未引用的海报；extracted-media / share-inbox / workdir-checkpoints / runs-db 需执行后才能确定，省略该字段）。顶层 `cleanableBytes / autoSafeBytes / confirmBytes` 按 `reclaimableBytes` 汇总，`protectedBytes` 按受保护分类的 `bytes` 汇总。清理动作全部是白名单 action id、路径只从 `AppPaths` 推导、不跟随符号链接（清理入口逐级 lstat 校验从 home 到目标的每一级目录，含 requests 分片目录与 media/工作目录中间层），入参不接受任何路径；重复 action id 被 schema 拒绝。
+
+- **自动维护**（仅本机 SQLite 宿主；启动 + 每日，`setInterval().unref()`，只做 auto-safe）：清理孤儿请求存档（未被任何 `run_steps.request` 引用且 mtime 超过 24h 宽限，顺手删空分片目录）、终态 run 超过 7 天保留期的请求存档（进行中/等待审批/等待租约的 run 永不删）、未被引用且超过 24h 宽限期的组件海报。`clean-unreferenced-media` **不在自动 sweep 内**：它要读取并解压全部剩余请求存档（长期使用后可达数十 GiB），只作为手动动作，执行时按页/按文件让出事件循环；扫描中只要任一请求存档损坏或超过 64MB 上限被跳过，本轮就不进入删除阶段（fail-closed，`deletedFiles=0`），在 `failures` 中说明并提示先执行 `prune-old-requests` / `purge-old-runs` 再重试。行保留，读取降级为 `unavailable`。
+- **请求存档 gzip**：写入侧直接落 `.json.gz`；历史 `.json` 可经手动 `compress-old-requests` 就地压缩（默认只压早于 1 天的 `.json`）。目标 `.json.gz` 已存在时：若 DB 仍引用该 `.json`，用重新压缩的 `.json.gz` 覆盖并删掉旧 `.json`（读取端对 `.json` 引用会回退 `.json.gz`）；否则视为已有较新（脱敏）副本，跳过并计入 `skippedFiles`。压缩节省与删除释放分开上报。
+- **手动清理项**：`clean-orphan-requests`、`prune-old-requests{olderThanDays}`、`compress-old-requests{olderThanDays}`、`clean-unreferenced-media`（同时扫描 DB 内联请求载荷中的媒体引用）、`clean-unreferenced-widget-posters`（24h 宽限）、`clear-logs`（**只删** `kepcup(.N).log` 历史轮转日志，保留最新活跃日志与 `decision-model.jsonl` 等其它文件）、`prune-backups{keep≥1}`（默认保留 2 份 main.db 备份）、`clear-cache`（cache 下 npm/pip/cargo/uv/xdg/pycache/plugins/plugins-market/agent-probe 等可再生成缓存）、`clear-browser-cache`（Chromium Cache/Code Cache/GPUCache 等，保留登录与站点数据）、`clear-expired-share`（目录删除失败时不删 DB 行）、`purge-old-runs{olderThanDays}`（删前先删请求文件，`deletedRows` 同时累计 run_steps 与 runs 删除数，完事 WAL checkpoint）、`vacuum-dbs`（main.db 与 runs.db 都先 checkpoint(TRUNCATE) 再 VACUUM）、`gc-workdir-checkpoints`（`workdirs/*/checkpoints.git` 逐个 `git gc`，超时 10 分钟，合并松散对象不删数据）。
+- **仅展示（protected）**：toolchains、plugins、skills-library、sandbox、projects、plugin-data、agents、bots 的 home/wiki/skills/memory、conversation-workspaces、conversation-attachments、main.db 本体。
+- **互斥与审计**：同一时刻只允许一个 cleanup / sweep（重入报 `STORAGE_CLEANUP_BUSY`）；单个 action 失败只记入 `failures` 不影响其它项；每个 action 结束写 `audit_log` 的 `storage_cleanup`。
+
 ## 数据库引擎
 
 选择 **`better-sqlite3-multiple-ciphers`**，配合内置 FTS5 与 `sqlite-vec`。

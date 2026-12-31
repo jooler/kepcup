@@ -371,6 +371,7 @@ describe('UI coverage (§4.3 测试一 / 测试二 shared 部分)', () => {
       'installed',
       'updates',
       'local',
+      'mine',
       'settings',
     ]);
     expect(scan.botPanelTabs).toEqual(

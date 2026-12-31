@@ -1,8 +1,13 @@
-import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
+import type {
+  AttachmentRecord,
+  ConversationRecord,
+  MemberRecord,
+  MessageRecord,
+} from '@kepcup/chat-store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '$lib/i18n';
 import { groupPermissions } from './connect-im-users';
-import { buildConnectSidebarViews } from '../sidebar/sidebar-connect';
+import { buildConnectSidebarViews, connectUnreadCountFor } from '../sidebar/sidebar-connect';
 
 /**
  * ConnectImState 生命周期并发边界（阶段 D 复审 P3）：
@@ -96,12 +101,47 @@ const mocks = vi.hoisted(() => {
       attachmentCount: 0,
       pendingOutboxCount: 0,
     })),
-    sync: vi.fn(async () => {}),
+    sync: vi.fn(
+      async (): Promise<
+        | {
+            appliedEvents: number;
+            resynced: boolean;
+            cursor: number;
+            messages?: MessageRecord[];
+            metadataChanged?: boolean;
+          }
+        | undefined
+      > => undefined,
+    ),
     markRead: vi.fn(async (input: { conversationId: string; seq: number }) => ({
       lastReadSeq: input.seq,
     })),
-    flushPendingActions: vi.fn(async () => ({ done: 0, dropped: 0, retried: 0 })),
-    flushOutbox: vi.fn(async () => ({ sent: 0, failed: 0, retried: 0 })),
+    flushPendingActions: vi.fn(
+      async (): Promise<{
+        done: number;
+        dropped: number;
+        retried: number;
+        messages?: MessageRecord[];
+      }> => ({ done: 0, dropped: 0, retried: 0 }),
+    ),
+    flushOutbox: vi.fn(
+      async (): Promise<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages?: MessageRecord[];
+      }> => ({ sent: 0, failed: 0, retried: 0 }),
+    ),
+    sendText: vi.fn(async (_input: unknown): Promise<{ message: MessageRecord }> => {
+      throw new Error('sendText not stubbed');
+    }),
+    sendAttachment: vi.fn(
+      async (_input: unknown): Promise<{ message: MessageRecord; attachment: unknown }> => {
+        throw new Error('sendAttachment not stubbed');
+      },
+    ),
+    retryMessage: vi.fn(async (_input: { localId: string }) => ({ ok: true })),
+    queuePendingAction: vi.fn(async (_input: unknown) => ({ id: 'pending-action-1' })),
     searchImUsers: vi.fn(
       async (_input: {
         q: string;
@@ -211,6 +251,25 @@ vi.mock('../connect-account/platform-connect-account', () => ({
 const { ConnectImState } = await import('./connect-im.svelte');
 
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** 纯 node 测试环境下的最小事件目标：用来实测 window / document 监听注册、派发与解绑。 */
+class FakeEventTarget {
+  listeners = new Map<string, Set<() => void>>();
+  addEventListener(type: string, fn: () => void): void {
+    const set = this.listeners.get(type) ?? new Set<() => void>();
+    set.add(fn);
+    this.listeners.set(type, set);
+  }
+  removeEventListener(type: string, fn: () => void): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+  dispatch(type: string): void {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn();
+  }
+  count(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
+  }
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -1568,6 +1627,7 @@ describe('ConnectImState 代次校验与 restart / init 串行（阶段 D 复审
     const state = await readyState();
     try {
       state.selectedConversationId = 'conv-g';
+      state.setViewActive(true);
       const gate = deferred<{ lastReadSeq: number }>();
       mocks.chat.markRead.mockImplementationOnce(() => gate.promise);
       const marking = state.markSelectedRead();
@@ -1588,6 +1648,305 @@ describe('ConnectImState 代次校验与 restart / init 串行（阶段 D 复审
       mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
       mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
       mocks.chat.markRead.mockClear();
+      await cleanupState(state);
+    }
+  });
+
+  it('不在查看（离开 Connect 页 / 未挂载）时同步不标已读，未读计数保留；正在查看时清零', async () => {
+    const conversation = groupConversation({ lastReadSeq: 1, lastSeq: 3, unreadCount: 2 });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members: [] });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-g';
+      mocks.chat.markRead.mockClear();
+      await state.triggerSync();
+      expect(mocks.chat.markRead).not.toHaveBeenCalled();
+      expect(state.conversations[0]?.unreadCount).toBe(2);
+      expect(state.isViewingConversation('conv-g')).toBe(false);
+
+      state.setViewActive(true);
+      expect(state.isViewingConversation('conv-g')).toBe(true);
+      await state.triggerSync();
+      expect(mocks.chat.markRead).toHaveBeenCalledWith({ conversationId: 'conv-g', seq: 3 });
+      expect(state.conversations[0]?.unreadCount).toBe(0);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.markRead.mockClear();
+      await cleanupState(state);
+    }
+  });
+
+  it('未打开的会话收到消息不标已读且未读累积；打开该会话才标已读清零；查看中的其它会话不受影响', async () => {
+    const convA = groupConversation({
+      conversationId: 'conv-a',
+      lastSeq: 1,
+      lastReadSeq: 1,
+      unreadCount: 0,
+    });
+    const convB = groupConversation({
+      conversationId: 'conv-b',
+      lastSeq: 1,
+      lastReadSeq: 1,
+      unreadCount: 0,
+    });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [convA, convB] });
+    mocks.chat.getConversation.mockImplementation(async (input) => {
+      const id = (input as { conversationId: string }).conversationId;
+      return { conversation: id === 'conv-b' ? convB : convA, members: [] };
+    });
+    const incoming = (seq: number): MessageRecord => ({
+      localId: `l-in-${seq}`,
+      messageId: `m-in-${seq}`,
+      clientMessageId: null,
+      conversationId: 'conv-b',
+      seq,
+      senderType: 'user',
+      senderUserId: 'u-peer',
+      senderOfficialAccountId: null,
+      messageType: 'text',
+      body: `新消息 ${seq}`,
+      payloadJson: null,
+      durationMs: null,
+      replyToId: null,
+      attachmentId: null,
+      status: 'sent',
+      errorCode: null,
+      createdAtClient: 10_000 + seq,
+      createdAtServer: 10_000 + seq,
+      recalledAt: null,
+      deletedAt: null,
+      updatedAt: 10_000 + seq,
+    });
+    const state = await readyState();
+    try {
+      // 应用不在 Connect 页（viewActive=false）：收到别的会话消息不标已读，未读显示在左栏。
+      state.selectedConversationId = 'conv-a';
+      mocks.chat.markRead.mockClear();
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 12,
+        messages: [incoming(2)],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(mocks.chat.markRead).not.toHaveBeenCalled();
+      expect(state.viewingConversationId).toBeNull();
+      expect(
+        state.conversations.find((item) => item.conversationId === 'conv-b')?.unreadCount,
+      ).toBe(1);
+
+      // 回到 Connect 页正在看 A：B 的新消息照常累积未读，A 不被误标。
+      state.setViewActive(true);
+      expect(state.viewingConversationId).toBe('conv-a');
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 13,
+        messages: [incoming(3)],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(mocks.chat.markRead).not.toHaveBeenCalled();
+      const bUnread = state.conversations.find((item) => item.conversationId === 'conv-b');
+      expect(bUnread?.unreadCount).toBe(2);
+      expect(
+        connectUnreadCountFor(
+          { conversationId: 'conv-b', unreadCount: bUnread?.unreadCount ?? 0 },
+          state.viewingConversationId,
+        ),
+      ).toBe(2);
+
+      // 切到 B（真正打开）：标已读并清零未读。
+      mocks.chat.markRead.mockClear();
+      await state.selectConversation('conv-b');
+      expect(mocks.chat.markRead).toHaveBeenCalledWith({
+        conversationId: 'conv-b',
+        seq: 3,
+      });
+      expect(
+        state.conversations.find((item) => item.conversationId === 'conv-b')?.unreadCount,
+      ).toBe(0);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.markRead.mockClear();
+      await cleanupState(state);
+    }
+  });
+
+  it('窗口失焦 / 文档隐藏时收到消息不标已读，未读累积；回到前台后才标已读清零', async () => {
+    const conversation = groupConversation({ lastReadSeq: 1, lastSeq: 2, unreadCount: 1 });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members: [] });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-g';
+      state.setViewActive(true);
+      state.windowFocused = false;
+      mocks.chat.markRead.mockClear();
+      await state.triggerSync();
+      expect(state.isViewingConversation('conv-g')).toBe(false);
+      expect(state.viewingConversationId).toBeNull();
+      expect(mocks.chat.markRead).not.toHaveBeenCalled();
+      expect(state.conversations[0]?.unreadCount).toBe(1);
+
+      // 失焦期间收到新消息：不标已读，未读继续累积。
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 14,
+        messages: [
+          {
+            localId: 'l-bg',
+            messageId: 'm-bg',
+            clientMessageId: null,
+            conversationId: 'conv-g',
+            seq: 3,
+            senderType: 'user',
+            senderUserId: 'u-peer',
+            senderOfficialAccountId: null,
+            messageType: 'text',
+            body: '后台消息',
+            payloadJson: null,
+            durationMs: null,
+            replyToId: null,
+            attachmentId: null,
+            status: 'sent',
+            errorCode: null,
+            createdAtClient: 11_000,
+            createdAtServer: 11_000,
+            recalledAt: null,
+            deletedAt: null,
+            updatedAt: 11_000,
+          },
+        ],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(mocks.chat.markRead).not.toHaveBeenCalled();
+      expect(state.conversations[0]?.unreadCount).toBe(2);
+
+      // 文档隐藏时同样不算在查看。
+      state.windowFocused = true;
+      state.documentVisible = false;
+      expect(state.isViewingConversation('conv-g')).toBe(false);
+      expect(state.viewingConversationId).toBeNull();
+      await state.markSelectedRead();
+      expect(mocks.chat.markRead).not.toHaveBeenCalled();
+
+      // 回到前台（可见 + 聚焦）后当前会话标已读并清零。
+      state.documentVisible = true;
+      expect(state.isViewingConversation('conv-g')).toBe(true);
+      await state.markSelectedRead();
+      expect(mocks.chat.markRead).toHaveBeenCalledWith({
+        conversationId: 'conv-g',
+        seq: 3,
+      });
+      expect(state.viewingConversationId).toBe('conv-g');
+      expect(state.conversations[0]?.unreadCount).toBe(0);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.markRead.mockClear();
+      await cleanupState(state);
+    }
+  });
+
+  it('未读事件链：监听注册 / blur 失焦 / focus 回前台标已读 / visibilitychange 隐藏与恢复 / restart 成对解绑', async () => {
+    const fakeWindow = new FakeEventTarget();
+    const fakeDocument: FakeEventTarget & {
+      visibilityState: 'visible' | 'hidden';
+      hasFocus: () => boolean;
+    } = Object.assign(new FakeEventTarget(), {
+      visibilityState: 'visible' as 'visible' | 'hidden',
+      hasFocus: (): boolean => true,
+    });
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', fakeDocument);
+    const conversation = groupConversation({ lastReadSeq: 1, lastSeq: 2, unreadCount: 1 });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members: [] });
+    // 增量 sync：focus 里触发的 resume 只做最小合并，不整表重读覆盖测试中的本地会话。
+    mocks.chat.sync.mockResolvedValue({
+      appliedEvents: 0,
+      resynced: false,
+      cursor: 0,
+      messages: [],
+      metadataChanged: false,
+    });
+    const state = await readyState();
+    try {
+      // 注册时按 document.hasFocus() 初始化聚焦态，window / document 监听成对挂上。
+      expect(state.windowFocused).toBe(true);
+      expect(state.documentVisible).toBe(true);
+      expect(fakeWindow.count('focus')).toBe(1);
+      expect(fakeWindow.count('blur')).toBe(1);
+      expect(fakeWindow.count('online')).toBe(1);
+      expect(fakeWindow.count('offline')).toBe(1);
+      expect(fakeDocument.count('visibilitychange')).toBe(1);
+
+      state.selectedConversationId = 'conv-g';
+      state.setViewActive(true);
+      expect(state.viewingConversationId).toBe('conv-g');
+
+      // blur 失焦：状态字段立即更新，不再算正在查看，也不上报已读。
+      mocks.chat.markRead.mockClear();
+      fakeWindow.dispatch('blur');
+      expect(state.windowFocused).toBe(false);
+      expect(state.isViewingConversation('conv-g')).toBe(false);
+      expect(state.viewingConversationId).toBeNull();
+      await state.markSelectedRead();
+      expect(mocks.chat.markRead).not.toHaveBeenCalled();
+
+      // focus 回前台：恢复聚焦并立即标已读（事件回调异步触发）。
+      fakeDocument.hasFocus = () => true;
+      fakeWindow.dispatch('focus');
+      expect(state.windowFocused).toBe(true);
+      expect(state.isViewingConversation('conv-g')).toBe(true);
+      await vi.waitFor(() => {
+        expect(mocks.chat.markRead).toHaveBeenCalledWith({ conversationId: 'conv-g', seq: 2 });
+      });
+
+      // 文档隐藏（visibilitychange）：失焦定位不再算查看；可见后回到前台并重新标已读。
+      mocks.chat.markRead.mockClear();
+      state.conversations = state.conversations.map((item) =>
+        item.conversationId === 'conv-g'
+          ? { ...item, lastSeq: item.lastSeq + 1, unreadCount: item.unreadCount + 1 }
+          : item,
+      );
+      fakeDocument.visibilityState = 'hidden';
+      fakeDocument.hasFocus = () => false;
+      fakeDocument.dispatch('visibilitychange');
+      expect(state.documentVisible).toBe(false);
+      expect(state.windowFocused).toBe(false);
+      expect(state.viewingConversationId).toBeNull();
+      expect(mocks.chat.markRead).not.toHaveBeenCalled();
+
+      fakeDocument.visibilityState = 'visible';
+      fakeDocument.hasFocus = () => true;
+      fakeDocument.dispatch('visibilitychange');
+      expect(state.documentVisible).toBe(true);
+      expect(state.windowFocused).toBe(true);
+      await vi.waitFor(() => {
+        expect(mocks.chat.markRead).toHaveBeenCalledWith({ conversationId: 'conv-g', seq: 3 });
+      });
+
+      // restart（卸载 / 切账号）：window / document 监听成对解绑，无残留。
+      await cleanupState(state);
+      expect(fakeWindow.count('focus')).toBe(0);
+      expect(fakeWindow.count('blur')).toBe(0);
+      expect(fakeWindow.count('online')).toBe(0);
+      expect(fakeWindow.count('offline')).toBe(0);
+      expect(fakeDocument.count('visibilitychange')).toBe(0);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.sync.mockResolvedValue(undefined);
+      mocks.chat.markRead.mockClear();
+      vi.unstubAllGlobals();
       await cleanupState(state);
     }
   });
@@ -2088,6 +2447,1443 @@ describe('ConnectImState 账号资料更新同步', () => {
       expect(state.account?.bio).toBe('只改简介');
       expect(state.profileRevision).toBe(revision);
       expect(mocks.chat.updateSelfProfile).not.toHaveBeenCalled();
+    } finally {
+      await cleanupState(state);
+    }
+  });
+});
+
+describe('ConnectImState 发送乐观更新与增量合并', () => {
+  function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  function directConversation(overrides: Partial<ConversationRecord> = {}): ConversationRecord {
+    return selfConversation({
+      conversationId: 'conv-1',
+      type: 'direct',
+      lastSeq: 2,
+      lastReadSeq: 2,
+      lastMessageId: 'm-1',
+      lastMessageAt: 1000,
+      updatedAt: 1000,
+      syncedSeq: 2,
+      ...overrides,
+    });
+  }
+
+  function chatMessage(overrides: Partial<MessageRecord> = {}): MessageRecord {
+    return {
+      localId: 'l-1',
+      messageId: 'm-1',
+      clientMessageId: 'c-1',
+      conversationId: 'conv-1',
+      seq: 2,
+      senderType: 'user',
+      senderUserId: 'u2',
+      senderOfficialAccountId: null,
+      messageType: 'text',
+      body: '旧消息',
+      payloadJson: null,
+      durationMs: null,
+      replyToId: null,
+      attachmentId: null,
+      status: 'sent',
+      errorCode: null,
+      createdAtClient: 1000,
+      createdAtServer: 1000,
+      recalledAt: null,
+      deletedAt: null,
+      updatedAt: 1000,
+      attachment: null,
+      ...overrides,
+    };
+  }
+
+  function resetChatMocks(): void {
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+    mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+    mocks.chat.sync.mockResolvedValue(undefined);
+    mocks.chat.flushOutbox.mockResolvedValue({ sent: 0, failed: 0, retried: 0 });
+    mocks.chat.flushPendingActions.mockResolvedValue({ done: 0, dropped: 0, retried: 0 });
+    mocks.chat.sendText.mockReset();
+    mocks.chat.sendText.mockRejectedValue(new Error('sendText not stubbed'));
+    mocks.chat.sendAttachment.mockReset();
+    mocks.chat.sendAttachment.mockRejectedValue(new Error('sendAttachment not stubbed'));
+    mocks.chat.retryMessage.mockReset();
+    mocks.chat.retryMessage.mockResolvedValue({ ok: true });
+    mocks.chat.queuePendingAction.mockReset();
+    mocks.chat.queuePendingAction.mockResolvedValue({ id: 'pending-action-1' });
+  }
+
+  async function selectedState(
+    conv: ConversationRecord,
+    items: MessageRecord[],
+  ): Promise<InstanceType<typeof ConnectImState>> {
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: conv, members: [] });
+    mocks.chat.getMessages.mockResolvedValue({ items, hasMore: false });
+    const state = await readyState();
+    state.selectedConversationId = conv.conversationId;
+    await state.loadCurrentMessages();
+    return state;
+  }
+
+  afterEach(() => {
+    resetChatMocks();
+  });
+
+  it('发送文本：本地落库即乐观上屏（发送中），outbox 确认回执原地替换，不整表重取', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      const firstBeforeSend = state.messages[0];
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.getConversations.mockClear();
+      mocks.chat.getConversation.mockClear();
+
+      const pending = chatMessage({
+        localId: 'l-2',
+        messageId: null,
+        clientMessageId: 'c-2',
+        seq: null,
+        senderUserId: 'u1',
+        body: '第一次发',
+        status: 'pending',
+        createdAtClient: 1100,
+        createdAtServer: null,
+        updatedAt: 1100,
+      });
+      mocks.chat.sendText.mockResolvedValueOnce({ message: pending });
+      const flush = deferred<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: MessageRecord[];
+      }>();
+      mocks.chat.flushOutbox.mockImplementationOnce(() => flush.promise);
+
+      await state.sendText('第一次发');
+
+      // 落库即上屏：只追加这一条，状态为发送中；没有整表重取消息 / 会话。
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+      expect(mocks.chat.getConversation).not.toHaveBeenCalled();
+      expect(state.messages.map((message) => message.localId)).toEqual(['l-1', 'l-2']);
+      expect(state.messages[0]).toBe(firstBeforeSend);
+      expect(state.messages[1]?.status).toBe('sending');
+      expect(state.messages[1]?.body).toBe('第一次发');
+      expect(state.previews['conv-1']?.localId).toBe('l-2');
+
+      const confirmed = {
+        ...pending,
+        messageId: 'm-3',
+        seq: 3,
+        status: 'sent' as const,
+        createdAtServer: 5000,
+        updatedAt: 5000,
+      };
+      flush.resolve({ sent: 1, failed: 0, retried: 0, messages: [confirmed] });
+      await vi.waitFor(() => {
+        expect(state.messages[1]?.status).toBe('sent');
+      });
+
+      // 确认只原地替换该条：位置不变、旧消息对象引用不变、仍不重取。
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+      expect(state.messages.map((message) => message.localId)).toEqual(['l-1', 'l-2']);
+      expect(state.messages[0]).toBe(firstBeforeSend);
+      expect(state.messages[1]?.messageId).toBe('m-3');
+      expect(state.messages[1]?.seq).toBe(3);
+      expect(state.previews['conv-1']?.status).toBe('sent');
+      expect(state.conversations[0]?.lastSeq).toBe(3);
+      expect(state.conversations[0]?.lastReadSeq).toBe(3);
+      expect(state.conversations[0]?.unreadCount).toBe(0);
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('发送失败回执原地标记失败，重试先乐观置发送中再按回执确认（不整表重取）', async () => {
+    const conv = directConversation({
+      lastSeq: 1,
+      lastReadSeq: 1,
+      lastMessageId: 'm-1',
+      syncedSeq: 1,
+    });
+    const existing = chatMessage({ seq: 1 });
+    const state = await selectedState(conv, [existing]);
+    try {
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.getConversations.mockClear();
+
+      const pending = chatMessage({
+        localId: 'l-2',
+        messageId: null,
+        clientMessageId: 'c-2',
+        seq: null,
+        senderUserId: 'u1',
+        body: '失败重试',
+        status: 'pending',
+        createdAtClient: 1100,
+        createdAtServer: null,
+        updatedAt: 1100,
+      });
+      mocks.chat.sendText.mockResolvedValueOnce({ message: pending });
+      const firstFlush = deferred<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: MessageRecord[];
+      }>();
+      mocks.chat.flushOutbox.mockImplementationOnce(() => firstFlush.promise);
+      await state.sendText('失败重试');
+
+      const failed = {
+        ...pending,
+        status: 'failed' as const,
+        errorCode: 'IM_RATE_LIMITED',
+        updatedAt: 1200,
+      };
+      firstFlush.resolve({ sent: 0, failed: 1, retried: 0, messages: [failed] });
+      await vi.waitFor(() => {
+        expect(state.messages[1]?.status).toBe('failed');
+      });
+      expect(state.messages[1]?.errorCode).toBe('IM_RATE_LIMITED');
+      expect(state.previews['conv-1']?.status).toBe('failed');
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+
+      const secondFlush = deferred<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: MessageRecord[];
+      }>();
+      mocks.chat.retryMessage.mockResolvedValueOnce({ ok: true });
+      mocks.chat.flushOutbox.mockImplementationOnce(() => secondFlush.promise);
+      await state.retryMessage('l-2');
+      // 重试：不整表重载，先原地恢复发送中并清错误码（左栏预览同步）。
+      expect(state.messages[1]?.status).toBe('sending');
+      expect(state.messages[1]?.errorCode).toBeNull();
+      expect(state.previews['conv-1']?.status).toBe('sending');
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+
+      const confirmed = {
+        ...pending,
+        messageId: 'm-3',
+        seq: 2,
+        status: 'sent' as const,
+        createdAtServer: 6000,
+        updatedAt: 6000,
+      };
+      secondFlush.resolve({ sent: 1, failed: 0, retried: 0, messages: [confirmed] });
+      await vi.waitFor(() => {
+        expect(state.messages[1]?.status).toBe('sent');
+      });
+      expect(state.messages[1]?.messageId).toBe('m-3');
+      expect(state.conversations[0]?.lastSeq).toBe(2);
+      expect(state.conversations[0]?.lastReadSeq).toBe(2);
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('收到新消息：sync 增量回执只 append 这一条，不整表重取消息列表', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      const firstBeforeSync = state.messages[0];
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.getConversations.mockClear();
+      mocks.chat.getMessages.mockResolvedValue({ items: [existing], hasMore: false });
+
+      const incoming = chatMessage({
+        localId: 'l-2',
+        messageId: 'm-2',
+        clientMessageId: 'c-2',
+        seq: 3,
+        senderUserId: 'u2',
+        body: '新收到的消息',
+        status: 'sent',
+        createdAtServer: 6000,
+        updatedAt: 6000,
+      });
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 9,
+        messages: [incoming],
+      });
+
+      await state.triggerSync();
+
+      expect(state.messages.map((message) => message.localId)).toEqual(['l-1', 'l-2']);
+      expect(state.messages[0]).toBe(firstBeforeSync);
+      expect(state.messages[1]?.body).toBe('新收到的消息');
+      expect(state.previews['conv-1']?.localId).toBe('l-2');
+      expect(state.conversations[0]?.lastSeq).toBe(3);
+      expect(state.conversations[0]?.unreadCount).toBe(1);
+      // 增量同步不再整表 loadLocal：不拉会话列表、不重取预览 / 消息窗口。
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      await cleanupState(state);
+    }
+  });
+
+  it('resynced 全量重建 / 旧主进程无增量回执时仍退回整表加载', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+      const replacement = chatMessage({
+        localId: 'l-resync',
+        messageId: 'm-resync',
+        clientMessageId: 'c-resync',
+        seq: 7,
+        body: '重建后',
+      });
+      mocks.chat.getMessages.mockImplementation(async (input) => {
+        const limit = (input as { limit?: number }).limit;
+        return limit === 1
+          ? { items: [replacement], hasMore: false }
+          : { items: [replacement], hasMore: false };
+      });
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 0,
+        resynced: true,
+        cursor: 1,
+        messages: [],
+      });
+
+      await state.triggerSync();
+
+      expect(state.messages.map((message) => message.localId)).toEqual(['l-resync']);
+      const limits = mocks.chat.getMessages.mock.calls.map(
+        ([input]) => (input as { limit?: number }).limit,
+      );
+      expect(limits.some((limit) => limit !== undefined && limit > 1)).toBe(true);
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      await cleanupState(state);
+    }
+  });
+
+  it('撤回回执只原地标记已撤回（消息与左栏预览同步），不整表重取', async () => {
+    const conv = directConversation();
+    const existing = chatMessage({
+      localId: 'l-2',
+      messageId: 'm-2',
+      clientMessageId: 'c-2',
+      seq: 2,
+      senderUserId: 'u1',
+      body: '要撤回的内容',
+    });
+    const state = await selectedState(conv, [existing]);
+    try {
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.getConversations.mockClear();
+      const recalled = { ...existing, body: '', recalledAt: 9000, updatedAt: 9000 };
+      mocks.chat.queuePendingAction.mockResolvedValueOnce({ id: 'pa-1' });
+      mocks.chat.flushPendingActions.mockResolvedValueOnce({
+        done: 1,
+        retried: 0,
+        dropped: 0,
+        messages: [recalled],
+      });
+
+      const result = await state.recallMessage(existing);
+
+      expect(result).toEqual({ dropped: 0, retried: 0 });
+      expect(state.messages[0]?.recalledAt).toBe(9000);
+      expect(state.messages[0]?.body).toBe('');
+      expect(state.previews['conv-1']?.recalledAt).toBe(9000);
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+    } finally {
+      mocks.chat.flushPendingActions.mockResolvedValue({ done: 0, dropped: 0, retried: 0 });
+      await cleanupState(state);
+    }
+  });
+
+  it('发送附件：本地落库即插入列表并保留本地附件，确认回执原地更新，不整表重取', async () => {
+    const conv = directConversation({
+      lastSeq: 0,
+      lastReadSeq: 0,
+      lastMessageId: null,
+      lastMessageAt: null,
+      syncedSeq: 0,
+      updatedAt: 0,
+    });
+    const state = await selectedState(conv, []);
+    try {
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.getConversations.mockClear();
+      const emptyVariant = {
+        localStatus: 'none' as const,
+        localRelPath: null,
+        downloadedBytes: 0,
+        lastAccessAt: null,
+        localError: null,
+        mime: null,
+        sizeBytes: null,
+        width: null,
+        height: null,
+      };
+      const attachment: AttachmentRecord = {
+        attachmentId: 'att-1',
+        conversationId: 'conv-1',
+        messageId: null,
+        fileName: 'note.txt',
+        mime: 'text/plain',
+        sizeBytes: 5,
+        width: null,
+        height: null,
+        sha256: 'abc',
+        remoteStatus: 'none',
+        localStatus: 'ready',
+        localRelPath: 'attachments/note.txt',
+        downloadedBytes: 5,
+        lastAccessAt: 1200,
+        localError: null,
+        createdAt: 1200,
+        mediaType: 'file',
+        variantStatus: 'none',
+        originalExpiresAt: null,
+        originalDeletedAt: null,
+        thumb: null,
+        preview: null,
+        variantCache: { thumb: emptyVariant, preview: emptyVariant },
+      };
+      const pending = chatMessage({
+        localId: 'l-3',
+        messageId: null,
+        clientMessageId: 'c-3',
+        seq: null,
+        senderUserId: 'u1',
+        messageType: 'file',
+        body: '',
+        attachmentId: 'att-1',
+        status: 'pending',
+        createdAtClient: 1200,
+        createdAtServer: null,
+        updatedAt: 1200,
+        attachment,
+      });
+      mocks.chat.sendAttachment.mockResolvedValueOnce({ message: pending, attachment });
+      const flush = deferred<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: MessageRecord[];
+      }>();
+      mocks.chat.flushOutbox.mockImplementationOnce(() => flush.promise);
+
+      const file = new File(['hello'], 'note.txt', { type: 'text/plain' });
+      await state.sendAttachment(file);
+
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+      expect(state.messages.map((message) => message.localId)).toEqual(['l-3']);
+      expect(state.messages[0]?.status).toBe('sending');
+      expect(state.messages[0]?.attachment?.attachmentId).toBe('att-1');
+      expect(state.findAttachment('att-1')?.localStatus).toBe('ready');
+
+      const confirmed = {
+        ...pending,
+        messageId: 'm-3',
+        seq: 1,
+        status: 'sent' as const,
+        createdAtServer: 7000,
+        updatedAt: 7000,
+      };
+      flush.resolve({ sent: 1, failed: 0, retried: 0, messages: [confirmed] });
+      await vi.waitFor(() => {
+        expect(state.messages[0]?.status).toBe('sent');
+      });
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+      expect(state.messages[0]?.messageId).toBe('m-3');
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('搜索跳转游离窗口中发送文本：退出游离并回到最新窗口，新消息可见', async () => {
+    const conv = directConversation({ lastSeq: 3, lastReadSeq: 3, syncedSeq: 3 });
+    const oldWindow = chatMessage({
+      localId: 'l-1',
+      messageId: 'm-1',
+      clientMessageId: 'c-1',
+      seq: 1,
+    });
+    const latest = chatMessage({
+      localId: 'l-3',
+      messageId: 'm-3',
+      clientMessageId: 'c-3',
+      seq: 3,
+      body: '最新消息',
+      senderUserId: 'u2',
+    });
+    const state = await selectedState(conv, [oldWindow]);
+    try {
+      state.jumpWindowSeq = 1;
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.getConversations.mockClear();
+      mocks.chat.getMessages.mockResolvedValueOnce({ items: [latest], hasMore: false });
+
+      const pending = chatMessage({
+        localId: 'l-4',
+        messageId: null,
+        clientMessageId: 'c-4',
+        seq: null,
+        senderUserId: 'u1',
+        body: '游离窗口里发的',
+        status: 'pending',
+        createdAtClient: 1100,
+        createdAtServer: null,
+        updatedAt: 1100,
+      });
+      mocks.chat.sendText.mockResolvedValueOnce({ message: pending });
+      const flush = deferred<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: MessageRecord[];
+      }>();
+      mocks.chat.flushOutbox.mockImplementationOnce(() => flush.promise);
+
+      await state.sendText('游离窗口里发的');
+
+      expect(state.jumpWindowSeq).toBeNull();
+      expect(state.messagesDetached).toBe(false);
+      expect(mocks.chat.getMessages).toHaveBeenCalledTimes(1);
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-3', 'l-4']);
+      expect(state.messages[1]?.status).toBe('sending');
+      expect(state.previews['conv-1']?.localId).toBe('l-4');
+
+      const confirmed = {
+        ...pending,
+        messageId: 'm-4',
+        seq: 4,
+        status: 'sent' as const,
+        createdAtServer: 8000,
+        updatedAt: 8000,
+      };
+      flush.resolve({ sent: 1, failed: 0, retried: 0, messages: [confirmed] });
+      await vi.waitFor(() => {
+        expect(state.messages[1]?.status).toBe('sent');
+      });
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-3', 'l-4']);
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      await cleanupState(state);
+    }
+  });
+
+  it('在途 loadCurrentMessages 不覆盖期间的乐观插入与增量消息', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      const pending = chatMessage({
+        localId: 'l-2',
+        messageId: null,
+        clientMessageId: 'c-2',
+        seq: null,
+        senderUserId: 'u1',
+        body: '在途发送',
+        status: 'pending',
+        createdAtClient: 1100,
+        createdAtServer: null,
+        updatedAt: 1100,
+      });
+      mocks.chat.sendText.mockResolvedValueOnce({ message: pending });
+      mocks.chat.flushOutbox.mockResolvedValueOnce({
+        sent: 0,
+        failed: 0,
+        retried: 0,
+        messages: [],
+      });
+      let resolveLoad!: (page: { items: MessageRecord[]; hasMore: boolean }) => void;
+      mocks.chat.getMessages.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLoad = resolve;
+          }),
+      );
+      const loading = state.loadCurrentMessages();
+      await state.sendText('在途发送');
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-1', 'l-2']);
+
+      // 在途读取期间又收到一条新消息（增量回执）。
+      const incoming = chatMessage({
+        localId: 'l-3',
+        messageId: 'm-3',
+        clientMessageId: 'c-3',
+        seq: 3,
+        senderUserId: 'u2',
+        body: '在途收到',
+        createdAtServer: 1200,
+        updatedAt: 1200,
+      });
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 10,
+        messages: [incoming],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      // 服务端消息按 seq 插在本地待发（seq=null，末尾）之前。
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-1', 'l-3', 'l-2']);
+
+      // 旧页面（不含在途写入）迟到返回：合并而非覆盖，乐观插入与新消息都保留。
+      resolveLoad({ items: [existing], hasMore: false });
+      await loading;
+      expect(state.loadingMessages).toBe(false);
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-1', 'l-3', 'l-2']);
+      expect(state.messages.find((item) => item.localId === 'l-2')?.status).toBe('sending');
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      await cleanupState(state);
+    }
+  });
+
+  it('旧主进程缺 messages 字段：sync / flushOutbox / flushPendingActions 都回退整表加载', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      const reloaded = chatMessage({
+        localId: 'l-reload',
+        messageId: 'm-reload',
+        clientMessageId: 'c-reload',
+        seq: 2,
+        body: '重载后的消息',
+      });
+      mocks.chat.getMessages.mockReset();
+      mocks.chat.getMessages.mockImplementation(async (input) => {
+        const limit = (input as { limit?: number }).limit;
+        return limit === 1
+          ? { items: [reloaded], hasMore: false }
+          : { items: [reloaded], hasMore: false };
+      });
+      mocks.chat.getConversations.mockClear();
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: conv, members: [] });
+
+      // sync 返回对象没有 messages 字段（旧主进程）。
+      mocks.chat.sync.mockResolvedValueOnce({ appliedEvents: 0, resynced: false, cursor: 1 });
+      await state.triggerSync();
+      expect(mocks.chat.getConversations).toHaveBeenCalled();
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-reload']);
+
+      mocks.chat.getConversations.mockClear();
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.flushOutbox.mockResolvedValueOnce({ sent: 1, failed: 0, retried: 0 });
+      await state.flushOutbox();
+      expect(mocks.chat.getConversations).toHaveBeenCalled();
+      const limits = mocks.chat.getMessages.mock.calls.map(
+        ([input]) => (input as { limit?: number }).limit,
+      );
+      expect(limits.some((limit) => limit !== undefined && limit > 1)).toBe(true);
+
+      mocks.chat.getConversations.mockClear();
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.flushPendingActions.mockResolvedValueOnce({ done: 1, retried: 0, dropped: 0 });
+      await state.flushPendingActions();
+      expect(mocks.chat.getConversations).toHaveBeenCalled();
+      expect(mocks.chat.getMessages).toHaveBeenCalled();
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      await cleanupState(state);
+    }
+  });
+
+  it('发送语音：本地落库即插入（voice），确认回执原地更新，不整表重取', async () => {
+    const conv = directConversation({
+      lastSeq: 0,
+      lastReadSeq: 0,
+      lastMessageId: null,
+      lastMessageAt: null,
+      syncedSeq: 0,
+      updatedAt: 0,
+    });
+    const state = await selectedState(conv, []);
+    try {
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.getConversations.mockClear();
+      const pending = chatMessage({
+        localId: 'l-voice',
+        messageId: null,
+        clientMessageId: 'c-voice',
+        seq: null,
+        senderUserId: 'u1',
+        messageType: 'voice',
+        body: '',
+        durationMs: 1200,
+        status: 'pending',
+        createdAtClient: 1300,
+        createdAtServer: null,
+        updatedAt: 1300,
+      });
+      mocks.chat.sendAttachment.mockResolvedValueOnce({ message: pending, attachment: null });
+      const flush = deferred<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: MessageRecord[];
+      }>();
+      mocks.chat.flushOutbox.mockImplementationOnce(() => flush.promise);
+
+      const blob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'audio/wav' });
+      await state.sendVoice(blob, 1200);
+
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-voice']);
+      expect(state.messages[0]?.status).toBe('sending');
+      expect(state.messages[0]?.messageType).toBe('voice');
+      expect(state.sendingVoice).toBe(false);
+
+      const confirmed = {
+        ...pending,
+        messageId: 'm-voice',
+        seq: 1,
+        status: 'sent' as const,
+        createdAtServer: 9000,
+        updatedAt: 9000,
+      };
+      flush.resolve({ sent: 1, failed: 0, retried: 0, messages: [confirmed] });
+      await vi.waitFor(() => {
+        expect(state.messages[0]?.status).toBe('sent');
+      });
+      expect(state.messages[0]?.messageId).toBe('m-voice');
+      expect(state.previews['conv-1']?.localId).toBe('l-voice');
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('outbox 可重试失败回执（status=pending）原地覆盖乐观 sending，不整表重取', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.getConversations.mockClear();
+      const pending = chatMessage({
+        localId: 'l-2',
+        messageId: null,
+        clientMessageId: 'c-2',
+        seq: null,
+        senderUserId: 'u1',
+        body: '稍后重试',
+        status: 'pending',
+        createdAtClient: 1100,
+        createdAtServer: null,
+        updatedAt: 1100,
+      });
+      mocks.chat.sendText.mockResolvedValueOnce({ message: pending });
+      const flush = deferred<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: MessageRecord[];
+      }>();
+      mocks.chat.flushOutbox.mockImplementationOnce(() => flush.promise);
+      await state.sendText('稍后重试');
+      expect(state.messages[1]?.status).toBe('sending');
+
+      flush.resolve({
+        sent: 0,
+        failed: 0,
+        retried: 1,
+        messages: [{ ...pending, status: 'pending', updatedAt: 1300 }],
+      });
+      await vi.waitFor(() => {
+        expect(state.messages[1]?.status).toBe('pending');
+      });
+      expect(state.messages[1]?.localId).toBe('l-2');
+      expect(state.messages[1]?.errorCode).toBeNull();
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('官方会话只读：sendText / sendAttachment / sendVoice / retryMessage 直接拒绝，不调发送 IPC、不写本地消息', async () => {
+    const official = directConversation({ conversationId: 'conv-official', type: 'official' });
+    const failedInOfficial = chatMessage({
+      localId: 'l-official-failed',
+      messageId: null,
+      clientMessageId: 'c-official',
+      conversationId: 'conv-official',
+      seq: null,
+      senderUserId: 'u1',
+      body: '历史失败',
+      status: 'failed',
+      errorCode: 'NETWORK_ERROR',
+      createdAtClient: 1100,
+      createdAtServer: null,
+      updatedAt: 1100,
+    });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [official] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: official, members: [] });
+    mocks.chat.getMessages.mockResolvedValue({ items: [failedInOfficial], hasMore: false });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-official';
+      await state.loadCurrentMessages();
+      mocks.chat.sendText.mockClear();
+      mocks.chat.retryMessage.mockClear();
+      await expect(state.sendText('回复官方')).rejects.toThrow('官方消息暂不支持回复');
+      expect(mocks.chat.sendText).not.toHaveBeenCalled();
+      const file = new File(['x'], 'a.txt', { type: 'text/plain' });
+      await expect(state.sendAttachment(file)).rejects.toThrow('官方消息暂不支持回复');
+      expect(mocks.chat.sendAttachment).not.toHaveBeenCalled();
+      const blob = new Blob(['x'], { type: 'audio/wav' });
+      await expect(state.sendVoice(blob, 100)).rejects.toThrow('官方消息暂不支持回复');
+      expect(mocks.chat.sendAttachment).not.toHaveBeenCalled();
+      // 历史失败消息的重试同样拒绝：不调 retryMessage IPC，状态保持失败。
+      await expect(state.retryMessage('l-official-failed')).rejects.toThrow('官方消息暂不支持回复');
+      expect(mocks.chat.retryMessage).not.toHaveBeenCalled();
+      expect(state.messages[0]?.status).toBe('failed');
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      await cleanupState(state);
+    }
+  });
+
+  it('未知会话无法确认可写性：发送 fail-closed 拒绝，不调发送 IPC', async () => {
+    // 本地会话列表尚未加载 / 不含该会话：无法判断是否官方只读，不能放行。
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+    mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-missing';
+      mocks.chat.sendText.mockClear();
+      await expect(state.sendText('发给未知会话')).rejects.toThrow('会话不存在');
+      expect(mocks.chat.sendText).not.toHaveBeenCalled();
+      await expect(state.retryMessage('l-unknown')).rejects.toThrow('会话不存在');
+      expect(mocks.chat.retryMessage).not.toHaveBeenCalled();
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      await cleanupState(state);
+    }
+  });
+
+  it('非选中会话的增量消息只更新左栏预览与未读，不动当前消息列表', async () => {
+    const conv1 = directConversation();
+    const conv2 = directConversation({
+      conversationId: 'conv-2',
+      lastSeq: 1,
+      lastReadSeq: 1,
+      lastMessageId: 'm-1',
+      lastMessageAt: 1000,
+      updatedAt: 1000,
+      syncedSeq: 1,
+    });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conv1, conv2] });
+    mocks.chat.getConversation.mockImplementation(async (input) => {
+      const id = (input as { conversationId: string }).conversationId;
+      return { conversation: id === 'conv-2' ? conv2 : conv1, members: [] };
+    });
+    mocks.chat.getMessages.mockImplementation(async (input) => {
+      const obj = input as { conversationId: string; limit?: number };
+      if (obj.conversationId === 'conv-2') {
+        return {
+          items: [
+            chatMessage({
+              localId: 'l-c2',
+              messageId: 'm1',
+              clientMessageId: 'cc2',
+              conversationId: 'conv-2',
+              seq: 1,
+            }),
+          ],
+          hasMore: false,
+        };
+      }
+      return { items: [chatMessage()], hasMore: false };
+    });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-1';
+      await state.loadCurrentMessages();
+      const selectedMessages = state.messages;
+      const conv1Before = state.conversations.find((item) => item.conversationId === 'conv-1');
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.getConversations.mockClear();
+
+      const incoming = chatMessage({
+        localId: 'l-c2-new',
+        messageId: 'm2',
+        clientMessageId: 'cc2-new',
+        conversationId: 'conv-2',
+        seq: 2,
+        senderUserId: 'u2',
+        body: '别的会话的消息',
+        createdAtServer: 5000,
+        updatedAt: 5000,
+      });
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 11,
+        messages: [incoming],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+
+      expect(state.messages).toBe(selectedMessages);
+      expect(state.previews['conv-2']?.localId).toBe('l-c2-new');
+      const conv2After = state.conversations.find((item) => item.conversationId === 'conv-2');
+      expect(conv2After?.lastSeq).toBe(2);
+      expect(conv2After?.unreadCount).toBe(1);
+      expect(state.conversations.find((item) => item.conversationId === 'conv-1')).toBe(
+        conv1Before,
+      );
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('sync 与 outbox 同一条确认消息并发到达：合并成一条、不重复', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      const first = state.messages[0];
+      mocks.chat.getMessages.mockClear();
+      const pending = chatMessage({
+        localId: 'l-2',
+        messageId: null,
+        clientMessageId: 'c-2',
+        seq: null,
+        senderUserId: 'u1',
+        body: '并发确认',
+        status: 'pending',
+        createdAtClient: 1100,
+        createdAtServer: null,
+        updatedAt: 1100,
+      });
+      const confirmed = {
+        ...pending,
+        messageId: 'm-3',
+        seq: 3,
+        status: 'sent' as const,
+        createdAtServer: 5000,
+        updatedAt: 5000,
+      };
+      mocks.chat.sendText.mockResolvedValueOnce({ message: pending });
+      const flush = deferred<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: MessageRecord[];
+      }>();
+      mocks.chat.flushOutbox.mockImplementationOnce(() => flush.promise);
+      await state.sendText('并发确认');
+
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 12,
+        messages: [confirmed],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-1', 'l-2']);
+      expect(state.messages[1]?.status).toBe('sent');
+
+      flush.resolve({ sent: 1, failed: 0, retried: 0, messages: [confirmed] });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-1', 'l-2']);
+      expect(state.messages[0]).toBe(first);
+      expect(state.messages[1]?.status).toBe('sent');
+      expect(state.messages[1]?.seq).toBe(3);
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('发送中切到别的会话再切回：回执只更新原会话预览，不污染当前会话', async () => {
+    const conv1 = directConversation();
+    const conv2 = directConversation({
+      conversationId: 'conv-2',
+      lastSeq: 1,
+      lastReadSeq: 1,
+      lastMessageId: 'm-c2',
+      lastMessageAt: 1000,
+      updatedAt: 1000,
+      syncedSeq: 1,
+    });
+    const existing = chatMessage();
+    const otherMsg = chatMessage({
+      localId: 'l-c2',
+      messageId: 'm-c2',
+      clientMessageId: 'c-c2',
+      conversationId: 'conv-2',
+      seq: 1,
+      body: '另一个会话',
+    });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conv1, conv2] });
+    mocks.chat.getConversation.mockImplementation(async (input) => {
+      const id = (input as { conversationId: string }).conversationId;
+      return { conversation: id === 'conv-2' ? conv2 : conv1, members: [] };
+    });
+    mocks.chat.getMessages.mockImplementation(async (input) => {
+      const obj = input as { conversationId: string; limit?: number };
+      if (obj.limit === 1) return { items: [existing], hasMore: false };
+      return { items: obj.conversationId === 'conv-2' ? [otherMsg] : [existing], hasMore: false };
+    });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-1';
+      await state.loadCurrentMessages();
+
+      const pending = chatMessage({
+        localId: 'l-2',
+        messageId: null,
+        clientMessageId: 'c-2',
+        seq: null,
+        senderUserId: 'u1',
+        body: '发送中切走',
+        status: 'pending',
+        createdAtClient: 1100,
+        createdAtServer: null,
+        updatedAt: 1100,
+      });
+      mocks.chat.sendText.mockResolvedValueOnce({ message: pending });
+      const flush = deferred<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: MessageRecord[];
+      }>();
+      mocks.chat.flushOutbox.mockImplementationOnce(() => flush.promise);
+      await state.sendText('发送中切走');
+
+      await state.selectConversation('conv-2');
+      expect(state.selectedConversationId).toBe('conv-2');
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-c2']);
+
+      const confirmed = {
+        ...pending,
+        messageId: 'm-2',
+        seq: 3,
+        status: 'sent' as const,
+        createdAtServer: 6000,
+        updatedAt: 6000,
+      };
+      mocks.chat.getMessages.mockImplementation(async (input) => {
+        const obj = input as { conversationId: string; limit?: number };
+        if (obj.limit === 1) return { items: [confirmed], hasMore: false };
+        return {
+          items: obj.conversationId === 'conv-2' ? [otherMsg] : [existing, confirmed],
+          hasMore: false,
+        };
+      });
+      flush.resolve({ sent: 1, failed: 0, retried: 0, messages: [confirmed] });
+      await vi.waitFor(() => {
+        expect(state.previews['conv-1']?.status).toBe('sent');
+      });
+      // 当前停留在 conv-2：未被原会话回执污染。
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-c2']);
+
+      await state.selectConversation('conv-1');
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-1', 'l-2']);
+      expect(state.messages[1]?.status).toBe('sent');
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('flushOutbox 单飞期间再次触发会续跑，不丢失本次触发', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      const pending = chatMessage({
+        localId: 'l-2',
+        messageId: null,
+        clientMessageId: 'c-2',
+        seq: null,
+        senderUserId: 'u1',
+        body: '续跑',
+        status: 'pending',
+        createdAtClient: 1100,
+        createdAtServer: null,
+        updatedAt: 1100,
+      });
+      mocks.chat.sendText.mockResolvedValueOnce({ message: pending });
+      const firstFlush = deferred<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: MessageRecord[];
+      }>();
+      const confirmed = {
+        ...pending,
+        messageId: 'm-3',
+        seq: 3,
+        status: 'sent' as const,
+        createdAtServer: 5000,
+        updatedAt: 5000,
+      };
+      mocks.chat.flushOutbox
+        .mockImplementationOnce(() => firstFlush.promise)
+        .mockResolvedValueOnce({ sent: 1, failed: 0, retried: 0, messages: [confirmed] });
+      await state.sendText('续跑');
+
+      // 第一轮仍在进行时再次触发：被记为待续跑，结束后自动补跑一次。
+      await state.flushOutbox();
+      expect(mocks.chat.flushOutbox).toHaveBeenCalledTimes(1);
+      firstFlush.resolve({ sent: 0, failed: 0, retried: 1, messages: [] });
+      await vi.waitFor(() => {
+        expect(state.messages[1]?.status).toBe('sent');
+      });
+      expect(mocks.chat.flushOutbox).toHaveBeenCalledTimes(2);
+      expect(state.messages[1]?.messageId).toBe('m-3');
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('增量同步：metadataChanged / 未知会话 / 系统消息才补会话级刷新', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      mocks.chat.getConversations.mockClear();
+      mocks.chat.getMessages.mockClear();
+      const incoming = chatMessage({
+        localId: 'l-2',
+        messageId: 'm-3',
+        clientMessageId: 'c-3',
+        seq: 3,
+        senderUserId: 'u2',
+        body: '普通消息',
+        createdAtServer: 5000,
+        updatedAt: 5000,
+      });
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 13,
+        messages: [incoming],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+
+      // metadataChanged=true（如已读 / 群信息 / 成员变更事件）。
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+      mocks.chat.getMessages.mockResolvedValue({ items: [existing], hasMore: false });
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 14,
+        messages: [],
+        metadataChanged: true,
+      });
+      await state.triggerSync();
+      expect(mocks.chat.getConversations).toHaveBeenCalled();
+
+      // 未知会话的新消息（别处新建的会话）。
+      mocks.chat.getConversations.mockClear();
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 15,
+        messages: [
+          chatMessage({
+            localId: 'l-x',
+            messageId: 'm-x',
+            clientMessageId: 'c-x',
+            conversationId: 'conv-new',
+            seq: 1,
+            senderUserId: 'u2',
+            body: '新会话',
+            createdAtServer: 6000,
+            updatedAt: 6000,
+          }),
+        ],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(mocks.chat.getConversations).toHaveBeenCalled();
+
+      // 系统消息（成员 / 群名变更需刷新会话详情）。
+      mocks.chat.getConversations.mockClear();
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 16,
+        messages: [
+          chatMessage({
+            localId: 'l-sys',
+            messageId: 'm-sys',
+            clientMessageId: 'c-sys',
+            seq: 4,
+            senderType: 'system',
+            messageType: 'system',
+            body: '群成员变更',
+            createdAtServer: 7000,
+            updatedAt: 7000,
+          }),
+        ],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(mocks.chat.getConversations).toHaveBeenCalled();
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      await cleanupState(state);
+    }
+  });
+
+  it('loadLocal 对未变化的会话 / 预览 / 成员复用引用', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: conv, members: [] });
+    mocks.chat.getMessages.mockResolvedValue({ items: [existing], hasMore: false });
+    const state = await readyState();
+    try {
+      await state.loadLocal();
+      const conversations1 = state.conversations;
+      const previews1 = state.previews;
+      const members1 = state.membersByConversation;
+
+      // 第二次返回等值的新对象：应复用旧引用。
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [{ ...conv }] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: { ...conv }, members: [] });
+      mocks.chat.getMessages.mockResolvedValue({ items: [{ ...existing }], hasMore: false });
+      await state.loadLocal();
+      expect(state.conversations).toBe(conversations1);
+      expect(state.previews).toBe(previews1);
+      expect(state.membersByConversation).toBe(members1);
+
+      // 有实际变化时只替换变化项。
+      mocks.chat.getConversations.mockResolvedValue({
+        conversations: [{ ...conv, unreadCount: 2 }],
+      });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await state.loadLocal();
+      expect(state.conversations).not.toBe(conversations1);
+      expect(state.conversations[0]?.unreadCount).toBe(2);
+      expect(state.previews).toBe(previews1);
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('陈旧 pending 快照不把已确认消息降级，左栏预览也不回退', async () => {
+    const conv = directConversation({
+      lastSeq: 3,
+      lastReadSeq: 3,
+      syncedSeq: 3,
+      lastMessageId: 'm-3',
+      lastMessageAt: 5000,
+      updatedAt: 5000,
+    });
+    const confirmed = chatMessage({
+      localId: 'l-3',
+      messageId: 'm-3',
+      clientMessageId: 'c-3',
+      seq: 3,
+      senderUserId: 'u1',
+      body: '已确认',
+      status: 'sent',
+      createdAtServer: 5000,
+      updatedAt: 5000,
+    });
+    const state = await selectedState(conv, [confirmed]);
+    try {
+      const before = state.messages[0];
+      mocks.chat.getConversations.mockClear();
+      const stalePending = chatMessage({
+        localId: 'l-3',
+        messageId: null,
+        clientMessageId: 'c-3',
+        seq: null,
+        senderUserId: 'u1',
+        body: '已确认',
+        status: 'pending',
+        createdAtServer: null,
+        updatedAt: 1100,
+      });
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 20,
+        messages: [stalePending],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(state.messages[0]).toBe(before);
+      expect(state.messages[0]?.status).toBe('sent');
+      expect(state.messages[0]?.seq).toBe(3);
+      expect(state.previews['conv-1']?.status).toBe('sent');
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('游离窗口中发送但回最新加载失败：保留游离窗口与当前列表', async () => {
+    const conv = directConversation({ lastSeq: 3, lastReadSeq: 3, syncedSeq: 3 });
+    const oldWindow = chatMessage({
+      localId: 'l-1',
+      messageId: 'm-1',
+      clientMessageId: 'c-1',
+      seq: 1,
+    });
+    const state = await selectedState(conv, [oldWindow]);
+    try {
+      state.jumpWindowSeq = 1;
+      mocks.chat.getMessages.mockRejectedValueOnce(new Error('offline'));
+      const pending = chatMessage({
+        localId: 'l-4',
+        messageId: null,
+        clientMessageId: 'c-4',
+        seq: null,
+        senderUserId: 'u1',
+        body: '游离中发',
+        status: 'pending',
+        createdAtClient: 1100,
+        createdAtServer: null,
+        updatedAt: 1100,
+      });
+      mocks.chat.sendText.mockResolvedValueOnce({ message: pending });
+      mocks.chat.flushOutbox.mockResolvedValueOnce({
+        sent: 0,
+        failed: 0,
+        retried: 0,
+        messages: [],
+      });
+      await state.sendText('游离中发');
+      expect(state.jumpWindowSeq).toBe(1);
+      expect(state.messagesDetached).toBe(true);
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-1']);
+      expect(state.lastSyncError).toBeTruthy();
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      await cleanupState(state);
+    }
+  });
+
+  it('loadCurrentMessages 空页只保留待发消息，不复活旧服务端消息', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      expect(state.messages.map((item) => item.localId)).toEqual(['l-1']);
+      mocks.chat.getMessages.mockResolvedValueOnce({ items: [], hasMore: false });
+      await state.loadCurrentMessages();
+      expect(state.messages).toEqual([]);
+    } finally {
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      await cleanupState(state);
+    }
+  });
+
+  it('flushOutbox 失败后复位单飞状态；restart 重置续跑标记与在途状态', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      mocks.chat.flushOutbox.mockRejectedValueOnce(new Error('offline'));
+      await state.flushOutbox();
+      expect(state.lastSyncError).toBeTruthy();
+      mocks.chat.flushOutbox.mockResolvedValueOnce({
+        sent: 0,
+        failed: 0,
+        retried: 0,
+        messages: [],
+      });
+      await state.flushOutbox();
+      expect(mocks.chat.flushOutbox).toHaveBeenCalledTimes(2);
+
+      const inFlight = deferred<{
+        sent: number;
+        failed: number;
+        retried: number;
+        messages: MessageRecord[];
+      }>();
+      mocks.chat.flushOutbox.mockClear();
+      mocks.chat.flushOutbox.mockImplementationOnce(() => inFlight.promise);
+      const firstRun = state.flushOutbox();
+      const queuedRun = state.flushOutbox();
+      expect(mocks.chat.flushOutbox).toHaveBeenCalledTimes(1);
+      mocks.accountApi.status.mockResolvedValue({
+        authenticated: true,
+        user: { userId: 'u1', displayName: '甲' },
+      });
+      const restarting = state.restart();
+      inFlight.resolve({ sent: 0, failed: 0, retried: 0, messages: [] });
+      await Promise.all([firstRun, queuedRun, restarting]);
+      expect(state.status).toBe('ready');
+      expect(mocks.chat.flushOutbox).toHaveBeenCalledTimes(1);
+      mocks.chat.flushOutbox.mockResolvedValueOnce({
+        sent: 0,
+        failed: 0,
+        retried: 0,
+        messages: [],
+      });
+      await state.flushOutbox();
+      expect(mocks.chat.flushOutbox).toHaveBeenCalledTimes(2);
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('增量同步分支仍刷新 usage（不走 loadLocal）', async () => {
+    const conv = directConversation();
+    const existing = chatMessage();
+    const state = await selectedState(conv, [existing]);
+    try {
+      mocks.chat.usage.mockClear();
+      mocks.chat.getConversations.mockClear();
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 0,
+        resynced: false,
+        cursor: 21,
+        messages: [],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(mocks.chat.getConversations).not.toHaveBeenCalled();
+      await vi.waitFor(() => {
+        expect(mocks.chat.usage).toHaveBeenCalled();
+      });
     } finally {
       await cleanupState(state);
     }

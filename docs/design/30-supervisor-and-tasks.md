@@ -98,7 +98,7 @@
 | 对话核心     | `send_message`、`skip_reply`（任务报告不在对话里转发，用户在任务卡查看，§6.1）                                                         |
 | 只读查询     | `search_messages`、`get_messages_around`、`get_attachment`、`list_my_runs`、`get_run`、workspace / workdir / Bot Home 只读读取（read / ls / grep / find）与**只读命令**（`bash` 经 `isReadOnlyCommand` 闸门，非只读命令直接拒绝并提示拉任务）；该 Bot 风险为只读且免审批的 MCP 工具（至多 `TURN_MCP_READ_TOOLS_MAX` 个，D65，见 [23](23-mcp-and-subagent.md)） **D91 修订**：这一项改为只读两件套 `capability_search` / `capability_call`（Bot 的外部能力清单在系统提示的 `<capabilities>` 段，对话轮不再逐个挂 MCP / 应用工具、run 开头不再连服务器），见 [40](40-capability-mounting.md) §3、§5。 |
 | 任务管理     | `start_task`、`inject_task`、`cancel_task`、`list_tasks`                                                                                           |
-| 辅助开发（只读） | `inspect_task_process`：仅在用户明确要求检查任务执行过程 / Harness 反馈 / 优化应用时，读取本对话中本 Bot 拉起的任务的完整 `run_steps`（含工具参数 / 结果、assistant 文本与 thinking、progress / steer / system、请求摘要）；普通对话与后台轮不调用，见 §2.4.1 的 2026-12 增补。 |
+| 辅助开发（只读） | `inspect_task_process`：仅在用户明确要求检查任务执行过程 / Harness 反馈 / 优化应用，或核对本 Bot 参与会话内另一名 Bot 的任务执行时，读取该任务的完整 `run_steps`（含工具参数 / 结果、assistant 文本与 thinking、progress / steer / system、请求摘要；跨 Bot 仅 task run、只读并保留团队主体隔离）；普通对话与后台轮不调用，见 §2.4.1 的 2026-12 增补。 |
 | 异步托管动作   | `delegate_to_bot`、`cancel_delegation`、定时任务、网页监看（`watch_create` / `watch_list` / `watch_stop`，D79）、Wiki 入库请求、应用设置（`settings_search` / `settings_read` / `settings_change`，D89：档位由宿主裁定，写入与出设置卡均由宿主确定性执行，见 [38](38-conversational-settings.md)）、记忆候选（`propose_profile_change` 在对话轮里非阻塞提交）、技能生成请求（`create_skill`，只登记 `skill_authoring` 后台作业，生成、验证、启用都在后台 loop 里完成；见 DEV-013）；管家另有 `propose_bot` / `propose_bots` / `propose_project` / `suggest_route`；`list_bots` |
 | 轻量检索（可选） | `web_search` / `web_fetch`，按 Bot 配置开关；不设步数上限（见 DEV-017）                                                                                       |
 
@@ -192,7 +192,7 @@ UX / GX(X) = 对话中对用户可见的消息（用户发言、Bot 回复、任
 
 **不写入**：任务内部的工具调用与模型往返——那是过程，留在 `run_steps`，需要时经 `get_run` 查；任务的中间说明——它在状态行 / 任务卡上覆盖更新（§6.1），不进消息表。
 
-> **2026-12 增补**：对话轮新增辅助开发工具 `inspect_task_process`（仅在用户明确要求检查任务执行过程 / Harness 反馈 / 优化应用时使用），可按任务 id 读取本对话中本 Bot 拉起的任务的完整 `run_steps`（团队对话按 principal 隔离）；普通对话与后台轮不调用，日常仍用 `get_run` 的步骤概要。
+> **2026-12 增补**：对话轮新增辅助开发工具 `inspect_task_process`（仅在用户明确要求检查任务执行过程 / Harness 反馈 / 优化应用，或核对本 Bot 参与会话内对方 Bot 的任务执行时使用），可按任务 id 读取本 Bot 拉起的任务或本 Bot 参与会话内对方 Bot 的任务（只读；仅 task run）的完整 `run_steps`（团队对话按 principal 隔离，无主体 fail-closed）；普通对话与后台轮不调用，日常仍用 `get_run` 的步骤概要。
 
 #### 2.4.2 数据模型
 
@@ -293,7 +293,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 
 实现次序固定为：**终态条目（main.db）→ 任务终态（runs.db）→ 投递 → 对话轮终态时标记消费**。语义是 at-least-once；重复消费时对话轮从时间线看得到自己已经转述过（上一条回复就在那里），通常只会得到「没有新话要说」。反过来（先标记再投递）会把丢失变成沉默，禁止。
 
-**失败自动重试（先重试、后提示）。** 普通执行失败（`failed` 且无结构化 setup——缺 setup 的失败由设置卡接管续跑，§7.5；`interrupted` / `cancelled` 涉及用户决定或外部副作用，永不自动重试）不立即结算：任务写回 `submitted`（`queued`），按固定退避档位依次重试——第 N 次失败等 `TASK_AUTO_RETRY_DELAYS_MS[N-1]`（1/2/3/5/8/13/21/34 分钟），共 8 次重试、连同首跑 9 次执行；**用尽档位的最后一次失败才按上文正常结算**（failure 条目 + 唤醒），条目注明「此前已自动重试 N 次仍未成功」。等待期对用户静默——不写条目、不唤醒、不弹横幅，只有任务卡状态行显示「第 N 次执行失败，约 X 分钟后自动重试」（走 `queueReason` 通道）。已重试次数与下次重试时刻持久化在 run 行（`task_retry_attempts` / `task_retry_at`，runs/0016），重启后由启动 `resume` 与 reaper 的 `#pump` 按持久化时刻兜底推进（进程内定时器只是加速，不承担正确性）。重试复用同一 run 行与任务卡（不新建卡片）；退避中的任务不到点不启动（`#pump` 闸），不占并发额度；中途被取消 / 中断 / 删除对话即按原语义处理，重试计划作废。
+**失败自动重试（先重试、后提示）。** 普通执行失败（`failed` 且无结构化 setup——缺 setup 的失败由设置卡接管续跑，§7.5；`interrupted` / `cancelled` 涉及用户决定或外部副作用，永不自动重试）不立即结算：任务写回 `submitted`（`queued`），按固定退避档位依次重试——第 N 次失败等 `TASK_AUTO_RETRY_DELAYS_MS[N-1]`（1/2/3/5/8/13/21/34 分钟），共 8 次重试、连同首跑 9 次执行；**用尽档位的最后一次失败才按上文正常结算**（failure 条目 + 唤醒），条目注明「此前已自动重试 N 次仍未成功」。等待期对用户静默——不写条目、不唤醒、不弹横幅，只有任务卡状态行显示「第 N 次执行失败，约 X 分钟后自动重试」（走 `queueReason` 通道）。**唯一的例外是模型额度 / 余额耗尽**：失败文本命中 `isQuotaExhaustedMessage`（Zhipu 1310/1113、OpenAI `insufficient_quota`、OpenCode Go `GoUsageLimitError` / `usage limit reached` 等）时结算把 `errorReason` 记为 `quota_exhausted`，退避排队期间 `TaskView.queueCode = 'quota_exhausted'`；渲染层据此把通知放进独立的固定通知堆叠（右下角、窄屏顶部居中；不占用也不受限于通用 sonner Toaster 的 `visibleToasts` 条数切片，并按堆叠实测高度给通用 Toaster 让位）：每条独立红色卡片（标题「模型额度已用尽，任务排队中」+ 任务标题与原因），无自动关闭计时（只能点 × 手动关）、多条按任务向下叠加（容器封顶可滚动防溢出）、同一 `taskId` 只弹一次且手动关闭后不再弹（桌面前端 `task-quota-notices.svelte.ts` + `TaskQuotaNoticeStack.svelte`）。重试成功 `completed` 时上一轮失败写入的 `error` / `errorReason`（含 `quota_exhausted`）一并清空。已重试次数与下次重试时刻持久化在 run 行（`task_retry_attempts` / `task_retry_at`，runs/0016），重启后由启动 `resume` 与 reaper 的 `#pump` 按持久化时刻兜底推进（进程内定时器只是加速，不承担正确性）。重试复用同一 run 行与任务卡（不新建卡片）；退避中的任务不到点不启动（`#pump` 闸），不占并发额度；中途被取消 / 中断 / 删除对话即按原语义处理，重试计划作废。
 
 ### 3.3 唤醒条件（宿主确定性判断，不是模型判断）
 
@@ -374,7 +374,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 
 | 动作            | 对话中的呈现                                                  |
 | ------------- | ------------------------------------------------------- |
-| `start_task`  | 任务卡（`kind='card'`）：标题、状态、进度行、取消按钮；随 `task.updated` 事件重绘 |
+| `start_task`  | 任务卡（`kind='card'`）：标题、状态、进度行（卡上两行截断，悬停 / 聚焦 tooltip 展示完整进度文本）、取消按钮；随 `task.updated` 事件重绘 |
 | `inject_task` | 卡片上追加一行「已把新指令转给此任务」（含被转的指令摘要）                           |
 | `cancel_task` | 卡片转 `cancelled`；取消不提供改动摘要与整次回退（workdir 的 `run_changes` 在任务详情页查看） |
 | 任务结算          | 卡片转终态；执行报告写入任务详情页（用户自行查看），对话轮按结论口径转述（成功一句；失败 / 风险展开） |
@@ -487,7 +487,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 
 ### 6.3 界面
 
-- 对话内：任务卡（标题、状态、排队原因、等待用户输入、最近进度、注入行〔含「未送达」〕、取消按钮；取消不提供改动摘要与整次回退（home / workspace 无影子检查点；workdir 的 `run_changes` 在任务详情页查看）；失败或中断的任务可重试——中断且续接链有已完成 / 结果未知的外部副作用时为「检查后重试」，§7.4；缺设置的交给对话内设置卡）与任务问题卡（§2.4.6）。点击任务卡（或卡上的「查看执行过程」）打开任务执行过程页，原对话以 `display: none` 隐藏，改看该任务的 `run_steps` 消息列表、工具调用与 metadata，见 [42](42-task-run-view.md)。**已实现**。
+- 对话内：任务卡（标题、状态、排队原因、等待用户输入、最近进度、注入行〔含「未送达」〕、取消按钮；进度行在卡上是两行截断（`TaskView.lastProgress`，120 字口径）；悬停 / 键盘聚焦时始终用块级 tooltip 展示完整进度文本（`TaskView.lastProgressFull`，core 保留至 `INTERIM_TEXT_MAX_CHARS`；旧 core 缺失时回退卡面文本；不判断是否被截断；限宽、限高可纵向滚动、长 URL 折行）；取消不提供改动摘要与整次回退（home / workspace 无影子检查点；workdir 的 `run_changes` 在任务详情页查看）；失败或中断的任务可重试——中断且续接链有已完成 / 结果未知的外部副作用时为「检查后重试」，§7.4；缺设置的交给对话内设置卡）与任务问题卡（§2.4.6）。点击任务卡（或卡上的「查看执行过程」）打开任务执行过程页，原对话以 `display: none` 隐藏，改看该任务的 `run_steps` 消息列表、工具调用与 metadata，见 [42](42-task-run-view.md)。**已实现**。
 - 状态行（D55）：对话轮保留自己的一行；进行中的任务合并为另一行——一个任务显示标题 + 当前活动，多个任务显示条数 + 最近活动、可展开；排队中的写任务在**租约层**等待时保留「强制收回」按钮（任务层排队不给，见 §5.1）。任务过程只保留**一条**状态通知（状态行 / 任务卡 `lastProgress`，覆盖写；成功清空、未完成保留）。**已实现**。
 - Bot 详情栏 / 对话头部：进行中任务数。**未实现**。（D116 部分落实：Bot 详情「任务」tab 触发器显示该 Bot 进行中任务数，见 [56](56-task-steering-and-bot-detail-tabs.md) §2；对话头部仍无。）
 - 执行记录页：任务与对话轮分列（`loop_type` 已有），任务详情显示 `origin_run_id` 与 `continues_task_id` 的链路。**未实现**（任务卡已显示接续关系；D116 落实其任务部分——Bot 详情「任务」tab 为每 Bot 任务的集中列表，跨对话全集、进行中 / 已完成分组，点击开任务详情页；对话轮分列仍无）。

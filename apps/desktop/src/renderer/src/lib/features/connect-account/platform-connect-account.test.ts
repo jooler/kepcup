@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  connectOAuthProviderLabel,
+  connectOAuthSupported,
   getConnectAccountApi,
   parseConnectAccountError,
   type ConnectAccountApi,
@@ -65,6 +67,16 @@ describe('platform.connectAccount 访问口', () => {
         getProfile: async () => user,
         updateProfile: async () => user,
         uploadAvatar: async () => user,
+        listOAuthProviders: async () => ({
+          providers: [{ provider: 'github', enabled: true, displayName: null, reason: null }],
+          smsEnabled: true,
+        }),
+        oauthLogin: async () => ({
+          authenticated: true,
+          user,
+          isNewUser: false,
+        }),
+        cancelOAuth: async () => ({ cancelled: false }),
       };
       scope.window = { kepcup: { platform: { connectAccount: api } } };
       expect(getConnectAccountApi()).toBe(api);
@@ -87,6 +99,28 @@ describe('platform.connectAccount 访问口', () => {
         },
       };
       expect(getConnectAccountApi()).toBeNull();
+
+      // 旧 preload（未带 OAuth 三方法）仍视为可用：入口不能因 OAuth 能力缺失而消失。
+      scope.window = {
+        kepcup: {
+          platform: {
+            connectAccount: {
+              status: api.status,
+              sendCode: api.sendCode,
+              login: api.login,
+              logout: api.logout,
+              getProfile: api.getProfile,
+              updateProfile: api.updateProfile,
+              uploadAvatar: api.uploadAvatar,
+            },
+          },
+        },
+      };
+      const legacy = getConnectAccountApi();
+      expect(legacy).not.toBeNull();
+      expect(connectOAuthSupported(legacy)).toBe(false);
+      expect(connectOAuthSupported(api)).toBe(true);
+      expect(connectOAuthSupported(null)).toBe(false);
     } finally {
       if (previous === undefined) {
         delete scope.window;
@@ -94,5 +128,18 @@ describe('platform.connectAccount 访问口', () => {
         scope.window = previous;
       }
     }
+  });
+
+  it('第三方登录按钮展示名优先用服务端 displayName，缺省用各 provider 标准名', () => {
+    expect(connectOAuthProviderLabel({ provider: 'github', displayName: null })).toBe('GitHub');
+    expect(connectOAuthProviderLabel({ provider: 'microsoft', displayName: 'Microsoft' })).toBe(
+      'Microsoft',
+    );
+    expect(connectOAuthProviderLabel({ provider: 'google' })).toBe('Google');
+    expect(connectOAuthProviderLabel({ provider: 'apple', displayName: '  ' })).toBe('Apple');
+    expect(connectOAuthProviderLabel({ provider: 'wechat' })).toBe('微信');
+    expect(connectOAuthProviderLabel({ provider: 'github', displayName: 'GitHub 登录' })).toBe(
+      'GitHub 登录',
+    );
   });
 });

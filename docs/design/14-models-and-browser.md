@@ -36,6 +36,11 @@
 
 没有 API key、只有 Claude / ChatGPT / Copilot / GLM Coding Plan 等订阅的用户，可在设置页「智能体」目录启用 Claude Agent、Codex、OpenCode 等（按需安装 + 厂商官方登录，KepCup 不接触凭据），再在 Bot 的主模型位置改选该智能体。外部智能体的模型由其自身提供，经 ACP `session/set_config_option` 选择；对话模型以外的能力（图像 / 语音 / 视频生成、图片理解、检索等）以能力包形式按 Bot 选择注入。后台 loop 在没有任何内置模型时改由外部智能体以一次性精简会话完成（更慢、默认降频；续接 L2 仲裁关闭）。详见 [28-external-agents-acp.md](28-external-agents-acp.md)。
 
+### 并发上限与限流通知
+
+- 设置页「并发上限」（`settings.providerConcurrency`）按厂商（`default` 为全局缺省）配置调度器同时进行的模型调用数，**任意 ≥1 的整数**（不封顶 16；`scheduler.concurrencyFor()` 不再上界夹取；非数字 / 非有限值（NaN、±Infinity、缺省）回退缺省值（缺省也非法时 `default` 回退 4、外部智能体回退 1），0 或负数按 1，小数向下取整）。外部智能体 `agent:{id}` 同样接受任意 ≥1 整数覆盖，但未声明 `features.parallelSessions` 的智能体恒为 1（fail-safe，见 28）。
+- 模型请求因厂商限流 / 并发上限**最终失败**（重试耗尽或 fail-fast 终止，且不是额度耗尽）时，core 发一条 `app.notice`（`level: 'error'`，窗口不在前台时另发系统通知）：「厂商「X」触发并发/速率上限（模型 Y），请降低并发上限或稍后重试」；同一厂商 60 秒内只弹一条（`ModelRateLimitNotifier` 去重）。只做提示，不改变重试策略与失败语义；额度 / 余额耗尽仍走任务退避排队的红色通知（见 [30](30-supervisor-and-tasks.md)）。
+
 ### 用量与费用
 
 pi 返回的每次调用用量，结合模型价格元数据，写入用量账本，用于用量展示与预算控制。外部智能体引擎的用量按订阅计（`provider='agent:{id}'`、无费用，只记智能体上报的 token），预算改以 run 级轮数 / 时长上限约束（D72）。

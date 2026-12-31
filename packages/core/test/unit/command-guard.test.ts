@@ -202,6 +202,12 @@ describe('catastrophicCommandVerdict', () => {
     'echo x 1>&2',
     'echo x >&-',
     'dd if=/dev/zero of=/dev/null bs=1 count=1',
+    // 2026-12-30 真实误判：shell 分组 / 命令替换的闭括号粘在重定向目标上。
+    '(ls >/dev/null)',
+    '(ls -la >/dev/null 2>&1)',
+    'x=$(ls 2>/dev/null)',
+    'x=$(ls 2>/dev/null); echo "$x"',
+    '{ ls >/dev/null; }',
     // D155 §4.3：有明确目标的 killall。
     'killall -9 node',
     'killall -KILL node',
@@ -288,6 +294,20 @@ describe('catastrophicCommandVerdict', () => {
     'cd ~ && npm test',
   ])('allows %s', (command) => {
     expect(verdict(command).blocked, command).toBe(false);
+  });
+
+  it('still blocks real /dev removals after stripping redirect grouping punctuation', () => {
+    for (const command of [
+      'rm -rf /dev',
+      'rm -rf /dev/null',
+      'rm /dev/null',
+      'rm -rf /dev)',
+      'rm -rf /}',
+    ]) {
+      const result = verdict(command);
+      expect(result.blocked, command).toBe(true);
+      expect(result.category, command).toBe('catastrophic');
+    }
   });
 
   it('exempts an owned Bot Home write for a home task (D154)', () => {

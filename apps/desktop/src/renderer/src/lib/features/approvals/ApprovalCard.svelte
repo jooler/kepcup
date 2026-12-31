@@ -31,6 +31,7 @@
     Crown,
     Bot,
     Globe,
+    MessagesSquare,
   } from '@lucide/svelte';
   import { t, errorText, listSeparator, presetSkillText, type MessageKey } from '$lib/i18n';
   import { permissions } from '$lib/stores/permissions.svelte';
@@ -70,6 +71,7 @@
   } from './approval-effect';
   import { groupLeaderApprovalView } from './group-leader-approval';
   import { profileChangeApprovalView } from './profile-change-approval';
+  import { approvalSourceNamesOf } from './approval-source';
   import {
     formatSshFileSize,
     sshApprovalAddress,
@@ -142,6 +144,21 @@
   const cwd = $derived(String(approval.payload['cwd'] ?? ''));
   const reason = $derived(String(approval.payload['reason'] ?? ''));
   const sensitive = $derived(approval.payload['sensitive'] === true);
+  /** 来源 Bot 名称：投影里的 name 优先，缺失时查本地 / 团队名册，再回退 botId。 */
+  function sourceBotName(botId: string): string {
+    const local = contacts.bots.find((bot) => bot.id === botId);
+    if (local !== undefined) return local.name;
+    for (const slice of Object.values(contacts.teamSources)) {
+      const teamBot = slice.bots.find((bot) => bot.id === botId);
+      if (teamBot !== undefined) return teamBot.name;
+    }
+    return botId;
+  }
+  const sourceConversationLabel = $derived.by(() => {
+    const source = approvalSourceNamesOf(approval, sourceBotName);
+    if (source === null) return null;
+    return t('approvals.sourceConversation', { a: source.first, b: source.second });
+  });
 
   let cardEl: HTMLDivElement | undefined = $state();
   // D105：computer_control 默认勾选「本对话内」（G0 决策：首次出卡，会话内不再逐动作询问）。
@@ -900,6 +917,17 @@
         >{t('approvals.focusHint')}</span
       >
     </div>
+
+    {#if sourceConversationLabel !== null}
+      <p
+        class="mb-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+        data-testid="approval-source-conversation"
+        title={sourceConversationLabel}
+      >
+        <MessagesSquare class="size-3.5 shrink-0" aria-hidden="true" />
+        <span class="min-w-0 truncate">{sourceConversationLabel}</span>
+      </p>
+    {/if}
 
     {#if priorFlag !== null}
       <p

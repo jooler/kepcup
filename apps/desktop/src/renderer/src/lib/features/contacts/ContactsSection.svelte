@@ -42,13 +42,13 @@
   import ProjectAvatarStack from '$lib/avatars/ProjectAvatarStack.svelte';
   import { Button } from '$lib/components/ui/button';
   import { deletePreviewHomeLabel } from './delete-preview-home';
-  import { contactDisplayName } from './contact-edit';
+  import { contactAvatarUrl, contactDisplayName } from './contact-edit';
   import {
     contactLetterRail,
     groupContactsByLetter,
     presentContactLetters,
   } from './contacts-index';
-  import { buildContactTabs, resolveActiveContactTab } from './contacts-tabs';
+  import { buildContactTabs, contactTabCount, resolveActiveContactTab } from './contacts-tabs';
   import {
     jumpToBotDetailRow,
     sendBotMessage,
@@ -161,10 +161,17 @@
         label: teamServerTitleOf(slice),
       })),
       counts: {
-        bots: contacts.bots.length,
-        // 真人联系人计数含自己（服务端通讯录第一项是 isSelf）。
-        people: connectContacts.contacts.length,
-        projects: projects.length,
+        // 未就绪不显示计数，避免把「还没拉到」显示成 0（加载中 / 失败隐藏；员工名册
+        // 失败保持未就绪）。
+        bots: contactTabCount(contacts.botsLoaded, contacts.bots.length),
+        // 真人联系人计数含自己（服务端通讯录第一项是 isSelf）；未就绪（加载中 /
+        // 未登录 / 失败 / 账号切换后复位）不显示计数。
+        people: contactTabCount(
+          connectContacts.status === 'ready',
+          connectContacts.contacts.length,
+        ),
+        // 项目组名册拉取失败按「暂无项目组」处理（rosterLoaded 置真，显示 0）。
+        projects: contactTabCount(contacts.rosterLoaded, projects.length),
       },
     }),
   );
@@ -1165,6 +1172,7 @@
       </li>
     {:else if entry.kind === 'contact'}
       {@const contact = entry.contact}
+      {@const contactAvatar = contactAvatarUrl(contact)}
       <li
         class="contacts-card flex items-center gap-1 rounded-lg border px-3 py-2 transition-colors hover:bg-accent/40"
         data-testid={`contact-card-${contact.userId}`}
@@ -1176,10 +1184,20 @@
           onclick={() => (editingContactId = contact.userId)}
           data-testid={`contact-open-${contact.userId}`}
         >
-          <span
-            class="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-muted-foreground"
-            aria-hidden="true">{initialOf(contact.displayName)}</span
-          >
+          {#if contactAvatar !== null}
+            <img
+              src={contactAvatar}
+              alt=""
+              class="size-10 shrink-0 rounded-full object-cover"
+              draggable="false"
+              data-testid="contact-card-avatar"
+            />
+          {:else}
+            <span
+              class="flex size-10 shrink-0 items-center justify-center rounded-full bg-foreground text-sm font-medium text-background"
+              aria-hidden="true">{initialOf(contactDisplayName(contact))}</span
+            >
+          {/if}
           <span class="min-w-0 flex-1">
             <span class="flex min-w-0 items-center gap-1.5">
               <span class="truncate text-sm font-medium" data-testid="contact-card-name"

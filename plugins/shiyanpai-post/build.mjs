@@ -3,13 +3,14 @@
  * 构建实研派投稿的 MCPB 包：
  *
  *   node plugins/shiyanpai-post/build.mjs            # 构建 server.mjs + MCPB
- *   node plugins/shiyanpai-post/build.mjs --no-zip   # 只构建 server.mjs（测试用，不依赖系统 zip）
+ *   node plugins/shiyanpai-post/build.mjs --no-zip   # 只构建 server.mjs（测试用，跳过 MCPB 打包）
  *
  * 步骤：
  * 1. 校验 plugin.json / mcp/manifest.json 的版本、实例字段与 env 注入是否一致；
  * 2. 在系统临时目录安装固定版本的 marked / sanitize-html（只在首次 / 版本变化时联网），
  *    用 apps/desktop 的 esbuild 把 src/main.mjs 打成单文件 ESM（无运行时依赖）；
- * 3. 把 manifest.json + server.mjs 打成确定性的 mcp/shiyanpai-post.mcpb。
+ * 3. 把 manifest.json + server.mjs 打成确定性的 mcp/shiyanpai-post.mcpb（纯 Node 写
+ *    ZIP，不依赖系统 `zip` 命令，macOS / Windows / Linux 产物字节一致）。
  *
  * 构建缓存放在 {@link os.tmpdir()} 而不是插件目录：app-validator 的目录模式不读
  * `.kepcup-ignore`，缓存留在插件里会让 `validate plugins/shiyanpai-post` 因
@@ -17,21 +18,19 @@
  */
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync,
-  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
-  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateRawSync } from 'node:zlib';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
@@ -41,7 +40,6 @@ const absRoot = existsSync(path.join(repoRoot, 'apps', 'desktop', 'package.json'
   ? repoRoot
   : here;
 const buildDir = path.join(os.tmpdir(), 'kepcup-shiyanpai-post-build');
-const stagingDir = path.join(buildDir, 'package');
 const output = path.join(here, 'mcp', 'shiyanpai-post.mcpb');
 const MARKED_VERSION = '18.0.11';
 const SANITIZE_HTML_VERSION = '2.17.0';
@@ -228,31 +226,87 @@ if (skipZip) {
 }
 
 // --- 3. MCPB（manifest.json + server.mjs） ---------------------------------------
-rmSync(stagingDir, { recursive: true, force: true });
-mkdirSync(stagingDir, { recursive: true });
-cpSync(path.join(here, 'mcp', 'manifest.json'), path.join(stagingDir, 'manifest.json'));
-cpSync(serverFile, path.join(stagingDir, 'server.mjs'));
+// 纯 Node 写 ZIP（deflate + CRC32，Unix "version made by"，UTF-8 文件名，无 ZIP64），
+// 不调用系统 `zip`（Windows runner 没有该命令）。条目按名字排序、时间戳固定为
+// 1980-01-01 00:00、权限 0644，保证同源码在不同 OS / umask 下产出相同字节。
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
 
-// 固定时间戳与权限位，保证同源码 / 不同 umask 下重复构建字节一致。
-const fixedTime = new Date('1980-01-01T00:00:00Z');
-for (const file of ['manifest.json', 'server.mjs']) {
-  const absolute = path.join(stagingDir, file);
-  utimesSync(absolute, fixedTime, fixedTime);
-  chmodSync(absolute, 0o644);
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
 }
 
+function buildZip(entries) {
+  const DOS_DATE = 0x0021; // 1980-01-01
+  const DOS_TIME = 0;
+  const sorted = [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const entry of sorted) {
+    const name = Buffer.from(entry.name, 'utf8');
+    const raw = entry.data;
+    const body = raw.length > 0 ? deflateRawSync(raw, { level: 9 }) : raw;
+    const method = raw.length > 0 ? 8 : 0;
+    const crc = crc32(raw);
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); // UTF-8 names
+    local.writeUInt16LE(method, 8);
+    local.writeUInt16LE(DOS_TIME, 10);
+    local.writeUInt16LE(DOS_DATE, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    locals.push(local, name, body);
+
+    const mode = 0o100000 | 0o644;
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE((3 << 8) | 20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt16LE(DOS_TIME, 12);
+    central.writeUInt16LE(DOS_DATE, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(body.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE((mode << 16) >>> 0, 38);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, name);
+    offset += 30 + name.length + body.length;
+  }
+  const centralBuffer = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(sorted.length, 8);
+  eocd.writeUInt16LE(sorted.length, 10);
+  eocd.writeUInt32LE(centralBuffer.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, centralBuffer, eocd]);
+}
+
+const mcpb = buildZip([
+  {
+    name: 'manifest.json',
+    data: readFileSync(path.join(here, 'mcp', 'manifest.json')),
+  },
+  { name: 'server.mjs', data: readFileSync(serverFile) },
+]);
 rmSync(output, { force: true });
-try {
-  execFileSync('zip', ['-X', '-q', '-9', output, 'manifest.json', 'server.mjs'], {
-    cwd: stagingDir,
-    stdio: 'inherit',
-    env: { ...process.env, TZ: 'UTC' },
-  });
-} catch (error) {
-  throw new Error(
-    `打包失败（需要系统 zip 命令）：${error instanceof Error ? error.message : String(error)}`,
-    { cause: error },
-  );
-}
-rmSync(stagingDir, { recursive: true, force: true });
+writeFileSync(output, mcpb);
 console.log(`MCPB 构建完成：${output}（${(statSync(output).size / 1024).toFixed(1)} KB）`);

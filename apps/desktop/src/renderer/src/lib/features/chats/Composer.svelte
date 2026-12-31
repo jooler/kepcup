@@ -2,11 +2,13 @@
   import {
     ArrowUp,
     AudioLines,
+    ChevronRight,
     Loader2,
-    Mic,
     Paperclip,
     Plus,
     Reply,
+    Scissors,
+    Smile,
     Speech,
     X,
   } from '@lucide/svelte';
@@ -26,6 +28,13 @@
   import { errorText, t, listSeparator } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { Button, buttonVariants } from '$lib/components/ui/button';
+  import {
+    Dialog,
+    DialogContent,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+  } from '$lib/components/ui/dialog';
   import { cn } from '$lib/utils.js';
   import { core } from '$lib/rpc/client.svelte';
   import type { SourceId } from '$lib/rpc/connections.svelte';
@@ -50,7 +59,8 @@
     localPathName,
     type MentionTarget,
   } from './composer-text';
-  import { createSendGuard, performComposerSend, type AttachmentIssue } from './composer-send';
+  import { createSendGuard, type AttachmentIssue } from './composer-send';
+  import { pendingSends, type PendingSendPayload } from './pending-sends.svelte';
   import {
     clearComposerContent,
     composerUndoRedo,
@@ -145,6 +155,30 @@
     shouldRestoreConnectDraft,
     type ConnectComposerAdapter,
   } from './composer-connect';
+  import ComposerEmojiPicker from './ComposerEmojiPicker.svelte';
+  import { QUICK_EMOJIS } from './emoji-data';
+  import {
+    resolveComposerButtons,
+    resolveComposerScene,
+    type ComposerButtonsOverride,
+    type ComposerScene,
+  } from './composer-config';
+  import {
+    CLOSED_PLUS_MENU,
+    closePlusMenu,
+    escapePlusMenu,
+    pickEmojiFromPlusMenu,
+    pickFileFromPlusMenu,
+    pickScreenshotFromPlusMenu,
+    shouldKeepPlusMenuOpen,
+    toggleEmojiPicker,
+    togglePlusMenu,
+    type PlusMenuState,
+  } from './composer-plus-menu';
+  import {
+    screenshotDataUrlToFile,
+    screenshotErrorNotice,
+  } from '$lib/features/screenshot/screenshot-attach';
 
   /** D119：本输入框实例的在线状态来源标识（多输入框共存时只有当前实例生效）。 */
   const presenceSource = Symbol('composer-presence');
@@ -176,6 +210,8 @@
     leadingTools,
     connectHostVoiceBusy = false,
     onConnectVoiceInputBusyChange,
+    scene = undefined,
+    buttons = undefined,
   }: {
     readOnly?: boolean;
     centered?: boolean;
@@ -206,17 +242,25 @@
     onRequestAttachSetup?: () => void;
     /**
      * Connect IM 输入坞适配器：传入即进入 connect 模式（真人 IM 复用同一输入
-     * 组件）——默认两行布局（上输入、下按钮行），右侧语音输入 + 发送，左侧
-     * 其它按钮（附件键 + 宿主经 leadingTools 传入的表情 / 发语音键）。不碰
+     * 组件）——与数字员工对话同一套标准两态布局：单行＝附件键（+）｜输入｜右侧
+     * （宿主经 leadingTools 传入的发语音键 + 语音对话入口 + 语音输入/发送）同行；
+     * 内容换行时沉底＝输入占满整宽，附件键落左下，右侧按钮组沉底右下。不碰
      * 对话会话 / 草稿 / 协作 / 语音对话，发送走 adapter 回调。
      */
     connect?: ConnectComposerAdapter | null;
-    /** connect 模式左下额外按钮（表情面板、发语音），渲染在附件键之后。 */
+    /** connect 模式右侧附加按钮（发语音），渲染在右侧按钮组最前（语音对话入口 / 语音输入键 / 发送键左侧）；单行与沉底两种布局都渲染。 */
     leadingTools?: Snippet;
-    /** Connect 宿主「发语音」录音 / 发送在途：禁用语音输入 Mic（两路录音互斥）。 */
+    /** Connect 宿主「发语音」录音 / 发送在途：禁用语音输入键（AudioLines）（两路录音互斥）。 */
     connectHostVoiceBusy?: boolean;
     /** Connect 语音输入（录音 / 转写）占用变化：宿主据此禁用发语音按钮。 */
     onConnectVoiceInputBusyChange?: (busy: boolean) => void;
+    /**
+     * 公用输入组件的场景（按场景默认决定哪些按钮出现）；缺省按
+     * inject / connect / 会话类型与来源自动推导（resolveComposerScene）。
+     */
+    scene?: ComposerScene;
+    /** 按场景覆盖按钮可见 / 禁用 / 提示（见 composer-config.ts 的合成规则）。 */
+    buttons?: ComposerButtonsOverride;
   } = $props();
 
   /** 任务直注模式：所有需要和对话会话隔离的分支都看它。 */
@@ -379,21 +423,13 @@
    */
   const voiceKeyVisible = $derived(!injectMode || settingsStore.isCapabilityReady('asr'));
 
-  /** 右侧按钮位：录音胶囊 > 空输入的语音键 > 发送键（纯逻辑在 composer-inject.ts）。 */
-  const rightAction = $derived(
-    composerRightAction({
-      recording: recording !== null || voiceBusy,
-      hasContent,
-      voiceKeyVisible,
-    }),
-  );
-
   /**
    * 沉底两态的开关：内容换行（multiline）或有待发送图片/文件时，输入占满
    * 整行、附件键与发送键沉到底部两角（参考 Grok 的图 2/图 3 形态）。
+   * Connect IM 走同一套两态布局（按内容自动单行↔沉底；附件直发不攒待发送
+   * 队列，pendingUploads 恒为空，只看 multiline）。
    */
-  // Connect IM 模式默认就是两行布局（上方输入、下方按钮行），不随内容收回单行。
-  const stacked = $derived(connectMode || multiline || pendingUploads.length > 0);
+  const stacked = $derived(multiline || pendingUploads.length > 0);
 
   const placeholder = $derived(
     placeholderText ?? (isProject ? t('composer.mentionPlaceholder') : t('composer.placeholder')),
@@ -618,8 +654,6 @@
    * 从多行塌回单行后 rAF 再测一次，让软换行能在收窄后立刻重新进入，无需等下一键。
    */
   function measureMultiline(): void {
-    // Connect IM 模式恒为两行布局（stacked=true），不做单行 / 多行测量。
-    if (connectMode) return;
     const host = editorHostEl;
     const pill = composerPillEl;
     if (host === null) return;
@@ -1555,6 +1589,18 @@
     isConnectSendBusy({ sending: connectSending, attaching: connectAttaching }),
   );
 
+  /**
+   * 右侧按钮位：录音胶囊 > 空输入的语音键 > 发送键（纯逻辑在 composer-inject.ts）。
+   * Connect 发送在途时占住发送键位（禁用 + 转圈），不让位给空输入的语音键。
+   */
+  const rightAction = $derived(
+    composerRightAction({
+      recording: recording !== null || voiceBusy,
+      hasContent: hasContent || (connectMode && connectSendBusy),
+      voiceKeyVisible,
+    }),
+  );
+
   /** Connect 发送失败回填：把发送前清掉的内容放回编辑器。 */
   function restoreConnectContent(ed: Editor, doc: JSONContent): void {
     if (editor !== ed || ed.isDestroyed) return;
@@ -1654,6 +1700,19 @@
     }
   }
 
+  /** 发送框里是否已经出现「下一条草稿」（清空后新键入或新加附件）。 */
+  function hasNextComposerDraft(ed: Editor, conversationId: string): boolean {
+    if (chatSession.view?.conversation.id !== conversationId) return false;
+    if (!ed.isDestroyed && !isComposerDocEmpty(ed.getJSON())) return true;
+    return composerDrafts.uploadsOf(conversationId).length > 0;
+  }
+
+  /**
+   * 乐观发送（docs/design/01-conversation.md「输入与发送」）：按下发送后
+   * 待发消息立刻上屏（按成功样式渲染），输入框 / 附件 chips / 引用当场清空，
+   * 后台继续上传与投递；失败时消息留在列表里显示失败提示（重试 / 撤回）。
+   * 附件 chips 连同在途上传任务一起交给待发消息（composerDrafts.takeUploadsForSend）。
+   */
   async function sendCurrent(): Promise<void> {
     if (connectMode) return sendConnectText();
     if (injectMode) return sendInjected();
@@ -1686,9 +1745,14 @@
     if (chatSession.gateForSend()) return;
     const tokens = mergeMentionTokens(ed.getJSON(), markdown, mentionTargets);
     const replyToId = replyTo?.id ?? null;
+    const replyRef = replyTo;
     const docSnapshot = ed.getJSON();
+    const source = chatSession.viewSource;
     await sendGuard.run(conversationId, async () => {
       if (!stillCurrent()) return;
+      // 附件 chips 从输入框草稿摘下，连同在途上传任务交给待发消息（乐观上屏时
+      // 按成功样式展示本地预览，后台等上传落定后继续发送）。
+      const uploads = composerDrafts.takeUploadsForSend(conversationId);
       // 清空且丢掉历史：已发送的内容不留在撤销栈里（否则 Cmd+Z 会先吃掉
       // 一段属于「上一段内容」的空撤销）。清空是程序化操作，不算「正在输入」。
       clearingAfterSend = true;
@@ -1698,85 +1762,155 @@
         clearingAfterSend = false;
       }
       presence.noteViewing();
-      await performComposerSend(trimmed, {
-        settle: () => composerDrafts.settle(conversationId),
-        // 显式只发往发起发送时的会话：等上传期间用户可能已切走。
-        send: (text, attachmentIds) => {
-          if (viaCollab) {
-            // 清空后还要新键入的内容属于「下一条草稿」：draft.send 会删掉整行
-            // 草稿，成功后把这些内容重新 claim + 推送，不能随发送一起清掉。
-            const sentAttachments = new Set(attachmentIds);
-            const hasNextDraft =
-              (!ed.isDestroyed && !isComposerDocEmpty(ed.getJSON())) ||
-              pendingUploads.some(
-                (upload) =>
-                  upload.attachmentId !== null && !sentAttachments.has(upload.attachmentId),
-              );
-            return sharedDraft.send(
+      // 只清「这次发送的」引用：与下一条草稿的引用互不影响。
+      if (replyToId !== null) {
+        if (chatSession.replyTo?.id === replyToId) chatSession.replyTo = null;
+        composerDrafts.clearReply(conversationId, replyToId);
+      }
+      // 首次投递优先走共享草稿通道（与发送原子清草稿 / 释放租约）；通道不可用
+      // （切会话 / 草稿被接管 / 过期）时由待发队列退回 messages.send 直发。
+      const draftSend = viaCollab
+        ? (payload: PendingSendPayload) =>
+            sharedDraft.send(
               {
-                conversationId,
-                text,
-                ...(tokens.length > 0 ? { mentions: tokens } : {}),
-                ...(replyToId !== null ? { replyTo: replyToId } : {}),
-                ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+                conversationId: payload.conversationId,
+                text: payload.text,
+                ...(payload.mentions !== undefined ? { mentions: payload.mentions } : {}),
+                ...(payload.replyTo !== undefined ? { replyTo: payload.replyTo } : {}),
+                ...(payload.attachmentIds !== undefined
+                  ? { attachmentIds: payload.attachmentIds }
+                  : {}),
+                ...(payload.voiceMode === true ? { voiceMode: true } : {}),
+                ...(payload.messageId !== undefined ? { messageId: payload.messageId } : {}),
+                ...(payload.precedingMessages !== undefined
+                  ? { precedingMessages: payload.precedingMessages }
+                  : {}),
               },
-              { keepLocalDraft: hasNextDraft },
-            );
-          }
-          return chatSession.send(conversationId, text, {
-            ...(tokens.length > 0 ? { mentions: tokens } : {}),
-            ...(replyToId !== null ? { replyTo: replyToId } : {}),
-            ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-            client: { id: clientIdentity.id, name: clientIdentity.name },
-          });
-        },
-        commit: (attachmentIds) => {
-          composerDrafts.commitSent(conversationId, attachmentIds);
-          // 只清「这次发送的」引用：等待期间用户可能已经选了新的引用（下一条
-          // 草稿），或者切到了别的会话——不能顺手清掉新状态。
-          if (
-            replyToId !== null &&
-            chatSession.view?.conversation.id === conversationId &&
-            chatSession.replyTo?.id === replyToId
-          ) {
-            composerDrafts.clearReply(conversationId);
-            chatSession.replyTo = null;
-          }
-        },
-        restore: () => restoreComposerContent(ed, docSnapshot, conversationId),
+              { keepLocalDraft: hasNextComposerDraft(ed, conversationId) },
+            )
+        : null;
+      chatSession.enqueueOptimisticSend({
+        source,
+        conversationId,
+        text: trimmed,
+        mentions: tokens,
+        replyTo: replyToId,
+        client: { id: clientIdentity.id, name: clientIdentity.name },
+        uploads,
+        restore: { doc: docSnapshot, mentions: tokens, reply: replyRef },
+        draftSend,
+        // INVALID_INPUT 且带附件时复用草稿的 attachments.status 判因（按发送时的来源）。
         inspectAttachments: (attachmentIds) =>
-          composerDrafts.inspectAttachments(conversationId, attachmentIds),
-        onAttachmentIssue: attachmentIssueReporter(conversationId),
-        reportFailure: (code) => chat.reportSendFailure(code),
+          composerDrafts.inspectAttachments(conversationId, attachmentIds, conversationId, source),
+        // 共享草稿通道不可用退回直发成功后，尽力清掉服务端残留草稿行。
+        onDirectFallback: viaCollab
+          ? () => sharedDraft.clearAfterDirectSend(conversationId, source)
+          : null,
       });
     });
   }
 
   /**
-   * 发送失败：把发送前清掉的内容放回编辑器。用户在等待期间已键入新内容时，
-   * 旧内容插到最前面而不是覆盖它；用户已切到别的会话时，改写回原会话的草稿缓存
-   *（那边仍为空才写，不覆盖），回到该会话即可见——内容不会因发送失败而丢。
+   * 撤回失败待发消息（ChatMessageRow 的撤回 icon → ChatSession.requestPendingWithdraw
+   * → 这里消费）：输入框已有内容时先弹覆盖确认框；确认后把消息内容（文本 /
+   * 附件 chips / 引用）覆盖回输入框，同时把待发消息从列表移除。
    */
-  function restoreComposerContent(ed: Editor, doc: JSONContent, conversationId: string): void {
-    if (editor !== ed || ed.isDestroyed || chatSession.view?.conversation.id !== conversationId) {
-      const cached = composerDrafts.loadDraft(conversationId);
-      if (isComposerDocEmpty(cached.doc)) {
-        composerDrafts.saveComposerDoc(
-          conversationId,
-          doc,
-          collectMentionTokens(doc),
-          cached.reply,
-        );
+  let pendingWithdrawConfirm = $state<{ localId: string } | null>(null);
+
+  function performWithdrawPending(localId: string): void {
+    const ed = editor;
+    const conversationId = chatSession.view?.conversation.id ?? null;
+    if (ed === null || ed.isDestroyed || conversationId === null) return;
+    const withdrawn = chatSession.withdrawPending(localId);
+    if (withdrawn === null) return;
+    const { pending, files } = withdrawn;
+    // 覆盖：先清掉输入框里现有的附件 chips（摘掉并 detach，不留孤儿）。
+    for (const upload of composerDrafts.uploadsOf(conversationId)) {
+      void composerDrafts.removeUpload(conversationId, upload.key);
+    }
+    const restoredChips: PendingUpload[] = [];
+    const reuploadFiles: File[] = [];
+    for (const attachment of pending.attachments) {
+      const file = files.get(attachment.key) ?? null;
+      if (attachment.attachmentId !== null) {
+        restoredChips.push({
+          key: `att_${attachment.attachmentId}`,
+          fileName: attachment.fileName,
+          mime: attachment.mime,
+          size: attachment.size,
+          state: 'ready',
+          attachmentId: attachment.attachmentId,
+          previewUrl: attachment.previewUrl,
+          ownsPreviewUrl: attachment.ownsPreviewUrl,
+          file,
+        });
+        continue;
       }
+      if (file !== null) {
+        if (attachment.ownsPreviewUrl && attachment.previewUrl !== null) {
+          URL.revokeObjectURL(attachment.previewUrl);
+        }
+        reuploadFiles.push(file);
+        continue;
+      }
+      restoredChips.push({
+        key: `att_error_${attachment.key}`,
+        fileName: attachment.fileName,
+        mime: attachment.mime,
+        size: attachment.size,
+        state: 'error',
+        attachmentId: null,
+        previewUrl: attachment.previewUrl,
+        ownsPreviewUrl: attachment.ownsPreviewUrl,
+      });
+    }
+    composerDrafts.restoreUploads(conversationId, restoredChips);
+    if (reuploadFiles.length > 0) composerDrafts.uploadFiles(conversationId, reuploadFiles);
+    applyingRemote = true;
+    try {
+      replaceComposerContent(ed, pending.restore.doc);
+      syncFromEditor(ed);
+    } finally {
+      applyingRemote = false;
+    }
+    chatSession.replyTo = pending.restore.reply;
+    composerDrafts.saveComposerDoc(
+      conversationId,
+      pending.restore.doc,
+      pending.restore.mentions,
+      pending.restore.reply,
+    );
+    noteSharedDraftChange(ed, { doc: pending.restore.doc, tokens: pending.restore.mentions });
+    ed.commands.focus('end');
+  }
+
+  // 消费撤回请求：输入框有内容先确认覆盖（用户同意才撤回），空输入框直接撤回。
+  $effect(() => {
+    const request = chatSession.pendingWithdrawRequest;
+    if (request === null || connectMode) return;
+    chatSession.pendingWithdrawRequest = null;
+    if (injectMode) return;
+    const ed = editor;
+    const conversationId = chatSession.view?.conversation.id ?? null;
+    if (ed === null || ed.isDestroyed || conversationId === null) return;
+    const pending = untrack(() => pendingSends.get(request.localId));
+    if (
+      pending === null ||
+      pending.state !== 'failed' ||
+      pending.conversationId !== conversationId ||
+      pending.source !== chatSession.viewSource
+    ) {
       return;
     }
-    if (ed.isEmpty) {
-      replaceComposerContent(ed, doc);
-    } else if (doc.content !== undefined && doc.content.length > 0) {
-      insertComposerContentQuietly(ed, doc.content);
+    const hasExisting = untrack(
+      () => !isComposerDocEmpty(ed.getJSON()) || pendingUploads.length > 0,
+    );
+    if (hasExisting) {
+      pendingWithdrawConfirm = { localId: pending.localId };
+      return;
     }
-    syncFromEditor(ed);
-  }
+    performWithdrawPending(pending.localId);
+  });
 
   async function onSendClick(): Promise<void> {
     if (readOnly) return;
@@ -2732,6 +2866,233 @@
     return settingsStore.providers.some((candidate) => candidate.id === ref.slice(0, slash));
   });
 
+  // --- 公用输入组件：场景配置与「+」下拉菜单 / emoji 选择 ---------------------
+  // 场景预设 + 运行时硬状态 + 调用方 overrides 合成按钮可见 / 禁用 / 提示；控制栏
+  // 按钮（附件 / 表情 / 语音输入 / 语音对话 / 发送）都走这一份配置，各场景只
+  // 传差异项，不复制输入框实现。
+  const resolvedScene = $derived(
+    scene ??
+      resolveComposerScene({
+        injectMode,
+        connectMode,
+        conversationType:
+          connectMode || injectMode ? null : (chatSession.view?.conversation.type ?? null),
+        source: connectMode || injectMode ? null : chatSession.source,
+      }),
+  );
+  /** Connect 语音输入的宿主互斥 / 在途禁用（接入运行时状态，override 不能解除）。 */
+  const connectVoiceInputBlocked = $derived(
+    connectMode &&
+      connectVoiceInputDisabled({
+        readOnly: false,
+        voiceBusy,
+        hostVoiceBusy: connectHostVoiceBusy,
+        starting: voiceStarting,
+      }),
+  );
+  const composerButtons = $derived.by(() => {
+    const attachDisabled = !canAttachFiles || (injectMode && !canInjectAttach);
+    const attachHint = !canAttachFiles
+      ? t('settings.desktopOnly')
+      : injectMode && !canInjectAttach
+        ? t('task.run.injectAttachUnsupported')
+        : null;
+    return resolveComposerButtons(
+      resolvedScene,
+      {
+        attach: { disabled: attachDisabled, hint: attachHint },
+        emoji: { disabled: false },
+        voiceInput: { visible: voiceKeyVisible, disabled: connectVoiceInputBlocked },
+        voiceChat: { visible: voiceModeEntryVisible, disabled: voiceModeEntryDisabled },
+        send: {
+          disabled:
+            readOnly ||
+            !hasContent ||
+            (connectMode ? connectSendBusy : injectMode ? injectSending : false),
+        },
+      },
+      buttons ?? {},
+    );
+  });
+  const plusTriggerDisabled = $derived(
+    (!composerButtons.attach.visible || composerButtons.attach.disabled) &&
+      (!composerButtons.emoji.visible || composerButtons.emoji.disabled),
+  );
+  const showPlusButton = $derived(composerButtons.attach.visible || composerButtons.emoji.visible);
+
+  let plusMenu = $state<PlusMenuState>(CLOSED_PLUS_MENU);
+  let plusPopoverEl = $state<HTMLDivElement | null>(null);
+  let plusTriggerEl = $state<HTMLButtonElement | null>(null);
+  let pickFileBtnEl = $state<HTMLButtonElement | null>(null);
+  let emojiMoreBtnEl = $state<HTMLButtonElement | null>(null);
+  /** 「+ → 截图」截屏 / 框选在途（防重复触发；框选期间菜单已关闭）。 */
+  let screenshotBusy = $state(false);
+  /** emoji 下级面板实际展开：菜单标记 + 当前场景允许 emoji（与隐藏文件项的判定共用）。 */
+  const emojiPanelOpen = $derived(plusMenu.emojiPickerOpen && composerButtons.emoji.visible);
+
+  /** 点「+」：开 / 关下拉菜单；打开后把焦点放到第一项可用入口（键盘可达）。 */
+  function togglePlusMenuOpen(): void {
+    plusMenu = togglePlusMenu(plusMenu);
+    if (!plusMenu.menuOpen) return;
+    void tick().then(() => {
+      if (!plusMenu.menuOpen) return;
+      if (composerButtons.attach.visible && !composerButtons.attach.disabled) {
+        pickFileBtnEl?.focus();
+      } else if (composerButtons.emoji.visible && !composerButtons.emoji.disabled) {
+        emojiMoreBtnEl?.focus();
+      }
+    });
+  }
+
+  /** 菜单第一项：关闭菜单并走原有本地文件选择流程（含任务直注预检 / Connect 附件）。 */
+  function selectLocalFile(): void {
+    plusMenu = pickFileFromPlusMenu();
+    pickFiles();
+  }
+
+  /**
+   * 「+ → 截图」：关闭菜单 → 主进程截屏并弹全屏框选 overlay → 取消静默返回，
+   * 失败按错误码 toast（macOS 屏幕录制权限缺失给「打开系统设置」动作）。
+   * 裁剪出的 PNG 走与「选择本地文件」/ 粘贴相同的 `uploadFiles` 附件路径：
+   * 对话 / 任务直注进待发送附件，Connect 走其附件直发链路；不改动已有草稿与光标。
+   */
+  async function selectScreenshot(): Promise<void> {
+    plusMenu = pickScreenshotFromPlusMenu();
+    if (screenshotBusy || readOnly) return;
+    if (!canAttachFiles) return;
+    if (!connectMode) {
+      const action = injectAttachAction({
+        injectMode,
+        conversationId: injectConversationId,
+        executorKnownBuiltin,
+        executorAcceptsImages,
+        multimodalReady: settingsStore.isCapabilityReady('multimodal'),
+      });
+      if (action === 'setup') {
+        onRequestAttachSetup?.();
+        return;
+      }
+      if (action === 'blocked') return;
+    }
+    const capture = window.kepcup?.captureScreenshot;
+    if (typeof capture !== 'function') {
+      toast.error(t('composer.screenshotUnavailable'));
+      return;
+    }
+    screenshotBusy = true;
+    try {
+      const result = await capture();
+      if (!result.ok) {
+        if (result.canceled) return;
+        const notice = screenshotErrorNotice(result.errorCode, result.message);
+        if (notice.kind === 'permission-denied') {
+          toast.error(t(notice.messageKey), {
+            action: {
+              label: t(notice.actionKey),
+              onClick: () => {
+                void window.kepcup?.computerPermissionOpen?.('screen-recording')?.catch(() => {});
+              },
+            },
+          });
+        } else if (notice.kind === 'failed') {
+          toast.error(
+            t(notice.messageKey, {
+              reason: notice.reason.length > 0 ? notice.reason : t('common.actionFailed'),
+            }),
+          );
+        } else {
+          toast.error(t(notice.messageKey));
+        }
+        return;
+      }
+      const file = screenshotDataUrlToFile(result.dataUrl);
+      if (file === null) {
+        toast.error(t('composer.screenshotFailed', { reason: t('common.actionFailed') }));
+        return;
+      }
+      uploadFiles([file]);
+    } catch (error) {
+      toast.error(
+        t('composer.screenshotFailed', {
+          reason:
+            error instanceof Error && error.message ? error.message : t('common.actionFailed'),
+        }),
+      );
+    } finally {
+      screenshotBusy = false;
+    }
+  }
+
+  /**
+   * 「+」菜单 / 内嵌 emoji 面板点击 emoji：插入光标位置并收起菜单；
+   * 按住 Cmd/Ctrl 点击时保留菜单（含内嵌面板）打开，可连续插入多个 emoji。
+   */
+  function insertEmoji(emoji: string, event?: MouseEvent): void {
+    const keepOpen = shouldKeepPlusMenuOpen(event);
+    if (keepOpen) event?.preventDefault();
+    plusMenu = pickEmojiFromPlusMenu(plusMenu, { keepOpen });
+    insertText(emoji);
+  }
+
+  // Esc 分层（走全局仲裁器）：先关 emoji 下级容器，再关菜单；都关完才轮到上层。
+  $effect(() => {
+    if (!plusMenu.menuOpen) return;
+    return registerEscapeLayer({
+      priority: ESCAPE_PRIORITY.popover,
+      onEscape: () => {
+        const result = escapePlusMenu(plusMenu);
+        plusMenu = result.state;
+        if (result.focus === 'emoji-more') {
+          emojiMoreBtnEl?.focus();
+        } else if (result.focus === 'trigger') {
+          plusTriggerEl?.focus();
+        }
+      },
+    });
+  });
+
+  // 点击 / 点按菜单与触发键之外的任意位置收起（含 emoji 下级容器）。
+  $effect(() => {
+    if (!plusMenu.menuOpen) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (plusPopoverEl?.contains(target) || plusTriggerEl?.contains(target)) return;
+      plusMenu = closePlusMenu();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  });
+
+  // 进入只读 / 语音模式时收起菜单。
+  $effect(() => {
+    if ((readOnly || voiceModeOwned) && plusMenu.menuOpen) plusMenu = CLOSED_PLUS_MENU;
+  });
+
+  // 切换会话（Bot / Connect / 任务直注）时收起菜单，避免浮层挂在别的会话上；
+  // 撤回覆盖确认框同理（不关的话会冒到新会话上，确认也静默无效）。
+  let plusMenuConversationKey = '';
+  $effect(() => {
+    const key = connectMode
+      ? `connect:${connect?.conversationId ?? ''}`
+      : injectMode
+        ? `inject:${injectTaskId ?? ''}`
+        : `chat:${chatSession.source}:${chatSession.view?.conversation.id ?? ''}`;
+    if (plusMenuConversationKey !== '' && plusMenuConversationKey !== key) {
+      if (plusMenu.menuOpen) plusMenu = CLOSED_PLUS_MENU;
+      if (pendingWithdrawConfirm !== null) pendingWithdrawConfirm = null;
+    }
+    plusMenuConversationKey = key;
+  });
+
+  // 覆盖确认框只在对应的失败待发消息仍存在时有效（对账 / 撤回 / 重试后自动收起）。
+  $effect(() => {
+    const confirm = pendingWithdrawConfirm;
+    if (confirm === null) return;
+    const pending = pendingSends.get(confirm.localId);
+    if (pending === null || pending.state !== 'failed') pendingWithdrawConfirm = null;
+  });
+
   /** 注入坞点 +：预检（纯函数在 composer-inject.ts）决定弹文件框还是配置卡。 */
   function pickFiles(): void {
     // Connect IM：附件直接走 connectIm.sendAttachment（发出即一条消息），不走对话附件上传管道。
@@ -3019,34 +3380,39 @@
               </div>
             {/if}
             {#snippet attachButton()}
-              <!-- 任务直注（D115 附件直注）：+ 键与对话同一入口——附件随注入直发
-                 （图片进视觉通道）。预检（执行模型无视觉且未配看图模型）不过时
-                 不弹文件框，交宿主弹「看图模型」配置卡；会话上下文缺失才禁用。 -->
-              <Button
-                variant="ghost"
-                size="icon"
-                class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground {canAttachFiles &&
-                (injectMode ? canInjectAttach : true)
-                  ? ''
-                  : 'opacity-50'}"
-                onclick={pickFiles}
-                disabled={readOnly || (injectMode ? !canInjectAttach : false)}
-                aria-disabled={readOnly || (injectMode ? !canInjectAttach : false)
-                  ? undefined
-                  : !canAttachFiles}
-                title={!canAttachFiles
-                  ? t('settings.desktopOnly')
-                  : injectMode && !canInjectAttach
-                    ? t('task.run.injectAttachUnsupported')
-                    : t('composer.attach')}
-                aria-label={t('composer.attach')}
-                data-testid="composer-attach"
-              >
-                <Plus class="size-4" />
-              </Button>
+              <!-- 「+」入口：点击打开下拉菜单（选择本地文件 / 截图 / emoji），不再直接弹
+                 文件框。任务直注的文件预检、Connect 的附件直发仍走原 pickFiles；
+                 按钮可见 / 禁用 / 提示由场景配置合成（composer-config.ts）。 -->
+              {#if showPlusButton}
+                <Button
+                  bind:ref={plusTriggerEl}
+                  variant="ghost"
+                  size="icon"
+                  class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground {plusTriggerDisabled
+                    ? 'opacity-50'
+                    : ''}"
+                  onclick={togglePlusMenuOpen}
+                  disabled={readOnly || plusTriggerDisabled}
+                  aria-haspopup="menu"
+                  aria-expanded={plusMenu.menuOpen}
+                  title={plusTriggerDisabled
+                    ? (composerButtons.attach.hint ??
+                      composerButtons.emoji.hint ??
+                      t('composer.plusMenu'))
+                    : t('composer.plusMenu')}
+                  aria-label={t('composer.plusMenu')}
+                  data-testid="composer-attach"
+                >
+                  <Plus class="size-4" />
+                </Button>
+              {/if}
+            {/snippet}
+            {#snippet leftTools()}
+              <!-- 左侧工具组：附件键（+）。单行 / 沉底两种布局只在各自的分支里渲染一次（不会重复）。 -->
+              {@render attachButton()}
             {/snippet}
             {#snippet voiceModeEntry()}
-              {#if voiceModeEntryVisible}
+              {#if composerButtons.voiceChat.visible}
                 <!-- 语音对话入口（53 号 D106）：发送键左侧；录音中禁用，点击预检
                    asr + tts（缺哪个置哪张能力卡，不进入）。 -->
                 <Button
@@ -3054,8 +3420,8 @@
                   size="icon"
                   class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground"
                   onclick={enterVoiceMode}
-                  disabled={voiceModeEntryDisabled}
-                  title={t('voiceMode.entry')}
+                  disabled={composerButtons.voiceChat.disabled}
+                  title={composerButtons.voiceChat.hint ?? t('voiceMode.entry')}
                   aria-label={t('voiceMode.entry')}
                   data-testid="composer-voice-mode-entry"
                 >
@@ -3076,21 +3442,28 @@
                 style:background={botAccentPaint?.background}
                 style:color={botAccentPaint?.color}
                 onclick={onSendClick}
-                disabled={readOnly || !hasContent || injectSending}
-                data-testid="composer-send"
+                disabled={composerButtons.send.disabled}
+                title={composerButtons.send.hint ?? t('composer.send')}
+                data-testid={connectMode ? 'connect-im-send' : 'composer-send'}
                 aria-label={t('composer.send')}
               >
-                <ArrowUp class="size-4" />
+                {#if connectMode && connectSendBusy}
+                  <Loader2 class="size-4 animate-spin" aria-hidden="true" />
+                {:else}
+                  <ArrowUp class="size-4" />
+                {/if}
               </button>
             {/snippet}
-            <!-- 两态布局（参考 Grok）：单行＝附件键｜输入｜语音对话键 + 发送键；
-               沉底＝输入占满整行，附件键落左下，语音对话键/发送键落右下。@ 文字色
-               与发送/语音键取当前 Bot 的强调色；mention 经 --mention-color 下发。 -->
+            <!-- 两态布局（参考 Grok）：单行＝附件键｜输入｜[connect 宿主发语音键 +] 语音对话键 + 语音输入/发送键；
+               沉底＝输入占满整行，附件键落左下，右侧按钮组沉底右下。Connect
+               走同一套两态、同一份标准右侧渲染，只是右侧组最前多一个发语音键（leadingTools）；
+               @ 文字色与发送/语音键取当前 Bot 的强调色（Connect 无 Bot 强调色）；mention 经 --mention-color 下发。 -->
             <div class="flex {stacked ? 'flex-col' : 'flex-row items-center'}">
               {#if !stacked}
-                <!-- 左下工具行：附件键。语音对话键（53 号 D106）在右侧发送键左边。 -->
+                <!-- 单行左侧工具组（附件键）。语音对话键
+                   （53 号 D106）在右侧发送键左边。 -->
                 <div class="flex shrink-0 items-center gap-1">
-                  {@render attachButton()}
+                  {@render leftTools()}
                 </div>
               {/if}
               <div
@@ -3106,136 +3479,204 @@
               >
                 {#if stacked}
                   <div class="flex items-center gap-1">
-                    {@render attachButton()}
-                    {#if connectMode}{@render leadingTools?.()}{/if}
+                    {@render leftTools()}
                   </div>
                 {/if}
                 <div class="flex items-center gap-1">
-                  {#if connectMode}
-                    <!-- Connect IM：右侧 = 语音输入（点击式录音，录音中原位变胶囊）+ 发送。 -->
-                    {#if recording !== null || voiceBusy}
-                      <button
-                        type="button"
-                        class="flex h-8 shrink-0 {voiceBusy
-                          ? 'cursor-default'
-                          : 'cursor-pointer'} items-center gap-2 rounded-full bg-foreground/10 pr-3 pl-2.5"
-                        onclick={() => void finishRecording(true)}
-                        disabled={voiceBusy}
-                        aria-label={t('composer.recordingStop')}
-                        data-testid="connect-im-voice-recording"
-                      >
-                        {#if voiceBusy}
-                          <Loader2
-                            class="size-3.5 animate-spin text-foreground"
-                            aria-hidden="true"
-                          />
-                        {:else}
-                          <span class="size-2.5 rounded-[3px] bg-foreground" aria-hidden="true"
-                          ></span>
-                        {/if}
-                        <span class="text-xs text-foreground tabular-nums">
-                          {formatRecordingDuration(recordingElapsed)}
-                        </span>
-                      </button>
-                    {:else}
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground"
-                        onclick={() => void startRecording()}
-                        disabled={connectVoiceInputDisabled({
-                          readOnly,
-                          voiceBusy,
-                          hostVoiceBusy: connectHostVoiceBusy,
-                          starting: voiceStarting,
-                        })}
-                        aria-label={t('composer.voiceStart')}
-                        title={t('composer.voiceStart')}
-                        data-testid="connect-im-voice-input-button"
-                      >
-                        <Mic class="size-4" aria-hidden="true" />
-                      </Button>
-                    {/if}
+                  <!-- 标准右侧（Bot / 团队 DM / 项目组 / Connect 真人对话共用，无专属分支）：
+                       [connect 宿主附加按钮（发语音）→] 语音对话入口 → 录音胶囊 → 空输入的语音键 → 发送键。
+                       Connect 的语音对话预设关闭（不渲染 Speech 键），无 Bot 强调色时
+                       语音键走前景色填色；data-testid 在 Connect 下保留 connect-im-* 前缀。 -->
+                  {#if connectMode}{@render leadingTools?.()}{/if}
+                  {@render voiceModeEntry()}
+                  {#if recording !== null || voiceBusy}
+                    <!-- 录音胶囊（点击式录音，参考 Grok）：点击停止并转写填入输入框；
+                     Esc 取消。识别中（voiceBusy）原位显示加载态。 -->
                     <button
                       type="button"
-                      class={cn(buttonVariants({ size: 'icon' }), 'shrink-0 rounded-full')}
-                      onclick={onSendClick}
-                      disabled={readOnly || !hasContent || connectSendBusy}
-                      data-testid="connect-im-send"
-                      aria-label={t('connectIm.send')}
-                      title={t('connectIm.send')}
+                      class="flex h-8 shrink-0 {voiceBusy
+                        ? 'cursor-default'
+                        : 'cursor-pointer'} items-center gap-2 rounded-full bg-foreground/10 pr-3 pl-2.5"
+                      onclick={() => void finishRecording(true)}
+                      disabled={voiceBusy}
+                      aria-label={t('composer.recordingStop')}
+                      data-testid={connectMode
+                        ? 'connect-im-voice-recording'
+                        : 'composer-recording'}
                     >
-                      {#if connectSendBusy}
-                        <Loader2 class="size-4 animate-spin" aria-hidden="true" />
+                      {#if voiceBusy}
+                        <Loader2 class="size-3.5 animate-spin text-foreground" aria-hidden="true" />
                       {:else}
-                        <ArrowUp class="size-4" />
+                        <span class="size-2.5 rounded-[3px] bg-foreground" aria-hidden="true"
+                        ></span>
                       {/if}
-                    </button>
-                  {:else}
-                    <!-- 语音对话入口：蓝色发送键（空输入时是同色的语音键）左侧。 -->
-                    {@render voiceModeEntry()}
-                    {#if recording !== null || voiceBusy}
-                      <!-- 录音胶囊（点击式录音，参考 Grok）：点击停止并转写填入输入框；
-                       Esc 取消。识别中（voiceBusy）原位显示加载态。 -->
-                      <button
-                        type="button"
-                        class="flex h-8 shrink-0 {voiceBusy
-                          ? 'cursor-default'
-                          : 'cursor-pointer'} items-center gap-2 rounded-full bg-foreground/10 pr-3 pl-2.5"
-                        onclick={() => void finishRecording(true)}
-                        disabled={voiceBusy}
-                        aria-label={t('composer.recordingStop')}
-                        data-testid="composer-recording"
-                      >
-                        {#if voiceBusy}
-                          <Loader2
-                            class="size-3.5 animate-spin text-foreground"
-                            aria-hidden="true"
-                          />
-                        {:else}
-                          <span class="size-2.5 rounded-[3px] bg-foreground" aria-hidden="true"
+                      <span class="text-xs text-foreground tabular-nums">
+                        {formatRecordingDuration(recordingElapsed)}
+                      </span>
+                      <span class="flex items-center gap-0.5" aria-hidden="true">
+                        {#each [0, 1, 2, 3] as dot (dot)}
+                          <span
+                            class="voice-dot size-1 rounded-full bg-foreground/70"
+                            style="animation-delay: {dot * 0.18}s"
                           ></span>
-                        {/if}
-                        <span class="text-xs text-foreground tabular-nums">
-                          {formatRecordingDuration(recordingElapsed)}
-                        </span>
-                        <span class="flex items-center gap-0.5" aria-hidden="true">
-                          {#each [0, 1, 2, 3] as dot (dot)}
-                            <span
-                              class="voice-dot size-1 rounded-full bg-foreground/70"
-                              style="animation-delay: {dot * 0.18}s"
-                            ></span>
-                          {/each}
-                        </span>
-                      </button>
-                    {:else if rightAction === 'voice'}
-                      <!-- 语音键：点击开始录音（录音中原位变胶囊）；有内容时
-                       此位让给发送键。语音对话模式的入口在右侧发送键左边（Speech 键）。 -->
-                      <button
-                        type="button"
-                        class="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-90 {botAccentPaint
-                          ? ''
-                          : 'bg-foreground text-background'}"
-                        style:background={botAccentPaint?.background}
-                        style:color={botAccentPaint?.color}
-                        onclick={() => void startRecording()}
-                        disabled={readOnly}
-                        aria-label={t('composer.voiceStart')}
-                        data-testid="composer-voice-start"
-                      >
-                        <AudioLines class="size-4" />
-                      </button>
-                    {/if}
-                    {#if hasContent || rightAction === 'send'}
-                      {@render sendButton()}
-                    {/if}
+                        {/each}
+                      </span>
+                    </button>
+                  {:else if rightAction === 'voice' && composerButtons.voiceInput.visible}
+                    <!-- 语音键：点击开始录音（录音中原位变胶囊）；有内容时
+                     此位让给发送键。语音对话模式的入口在右侧发送键左边（Speech 键）。 -->
+                    <button
+                      type="button"
+                      class="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:cursor-default disabled:opacity-50 {botAccentPaint
+                        ? ''
+                        : 'bg-foreground text-background'}"
+                      style:background={botAccentPaint?.background}
+                      style:color={botAccentPaint?.color}
+                      onclick={() => void startRecording()}
+                      disabled={composerButtons.voiceInput.disabled}
+                      aria-label={t('composer.voiceStart')}
+                      title={composerButtons.voiceInput.hint ?? t('composer.voiceStart')}
+                      data-testid={connectMode
+                        ? 'connect-im-voice-input-button'
+                        : 'composer-voice-start'}
+                    >
+                      <AudioLines class="size-4" />
+                    </button>
+                  {/if}
+                  <!-- Connect 发送在途时内容已清空、hasContent 变 false；录音中 rightAction 让位给胶囊，
+                       这里补 connectSendBusy 让发送键（转圈）不被挤掉。 -->
+                  {#if composerButtons.send.visible && (hasContent || rightAction === 'send' || (connectMode && connectSendBusy))}
+                    {@render sendButton()}
                   {/if}
                 </div>
               </div>
             </div>
+            {#if plusMenu.menuOpen}
+              <div
+                class="absolute bottom-full left-1 z-40 mb-2 max-w-[calc(100vw-1rem)]"
+                bind:this={plusPopoverEl}
+                data-testid="composer-plus-popover"
+              >
+                <div
+                  class="flex max-h-[calc(100vh-8rem)] w-72 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto rounded-xl border bg-popover p-1 shadow-lg"
+                  data-testid="composer-plus-menu"
+                >
+                  <div class="flex flex-col" role="menu" aria-label={t('composer.plusMenu')}>
+                    {#if composerButtons.attach.visible && !emojiPanelOpen}
+                      <button
+                        bind:this={pickFileBtnEl}
+                        type="button"
+                        role="menuitem"
+                        class="flex w-full cursor-pointer items-center gap-2 rounded-md py-1.5 pr-2 pl-2.5 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                        onclick={selectLocalFile}
+                        disabled={readOnly || composerButtons.attach.disabled}
+                        title={composerButtons.attach.hint ?? undefined}
+                        data-testid="composer-pick-file"
+                      >
+                        <Paperclip class="size-4 shrink-0" aria-hidden="true" />
+                        <span class="truncate">{t('composer.pickLocalFile')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="flex w-full cursor-pointer items-center gap-2 rounded-md py-1.5 pr-2 pl-2.5 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                        onclick={() => void selectScreenshot()}
+                        disabled={readOnly || composerButtons.attach.disabled || screenshotBusy}
+                        title={composerButtons.attach.hint ?? undefined}
+                        data-testid="composer-pick-screenshot"
+                      >
+                        {#if screenshotBusy}
+                          <Loader2 class="size-4 shrink-0 animate-spin" aria-hidden="true" />
+                        {:else}
+                          <Scissors class="size-4 shrink-0" aria-hidden="true" />
+                        {/if}
+                        <span class="truncate">{t('composer.pickScreenshot')}</span>
+                      </button>
+                    {/if}
+                    {#if composerButtons.emoji.visible}
+                      <div
+                        class="flex items-center gap-1 rounded-md px-1.5 py-1"
+                        role="group"
+                        aria-label={t('composer.emojiInsert')}
+                        data-testid="composer-emoji-row"
+                      >
+                        <Smile class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <div class="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
+                          {#each QUICK_EMOJIS as quick (quick)}
+                            <button
+                              type="button"
+                              class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded text-base hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                              role="menuitem"
+                              onpointerdown={(event) => event.preventDefault()}
+                              onclick={(event) => insertEmoji(quick, event)}
+                              disabled={composerButtons.emoji.disabled}
+                              data-testid="composer-emoji-quick-item"
+                            >
+                              {quick}
+                            </button>
+                          {/each}
+                        </div>
+                        <button
+                          bind:this={emojiMoreBtnEl}
+                          type="button"
+                          role="menuitem"
+                          class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                          onclick={() => (plusMenu = toggleEmojiPicker(plusMenu))}
+                          disabled={composerButtons.emoji.disabled}
+                          aria-label={t('composer.moreEmojis')}
+                          title={composerButtons.emoji.hint ?? t('composer.moreEmojis')}
+                          aria-haspopup="dialog"
+                          aria-expanded={plusMenu.emojiPickerOpen}
+                          data-testid="composer-emoji-more"
+                        >
+                          <ChevronRight class="size-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                  {#if emojiPanelOpen}
+                    <ComposerEmojiPicker onpick={insertEmoji} embedded />
+                  {/if}
+                </div>
+              </div>
+            {/if}
           </div>
         {/if}
       </div>
     </div>
   {/if}
+
+  <!-- 撤回失败待发消息前的覆盖确认：输入框已有内容时确认后才覆盖。 -->
+  <Dialog
+    open={pendingWithdrawConfirm !== null}
+    onOpenChange={(open) => (pendingWithdrawConfirm = open ? pendingWithdrawConfirm : null)}
+  >
+    <DialogContent class="max-w-md" data-testid="pending-withdraw-confirm-dialog">
+      <DialogHeader>
+        <DialogTitle>{t('chats.pendingWithdrawConfirmTitle')}</DialogTitle>
+      </DialogHeader>
+      <p class="text-sm text-muted-foreground" data-testid="pending-withdraw-confirm-body">
+        {t('chats.pendingWithdrawConfirmBody')}
+      </p>
+      <DialogFooter>
+        <Button
+          variant="outline"
+          onclick={() => (pendingWithdrawConfirm = null)}
+          data-testid="pending-withdraw-cancel"
+        >
+          {t('common.cancel')}
+        </Button>
+        <Button
+          onclick={() => {
+            const current = pendingWithdrawConfirm;
+            pendingWithdrawConfirm = null;
+            if (current !== null) performWithdrawPending(current.localId);
+          }}
+          data-testid="pending-withdraw-confirm-submit"
+        >
+          {t('chats.pendingWithdrawConfirmAction')}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 </div>

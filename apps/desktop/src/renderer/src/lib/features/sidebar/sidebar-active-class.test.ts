@@ -52,9 +52,10 @@ describe('左栏选中态底色', () => {
   test('左栏不再内联 active 底色字面量，全部从常量取', () => {
     // 内联字面量正是上一条 bug 的来源：任何一处重新写死都会脱离共用 token。
     expect(SOURCE).not.toMatch(/data-active:bg-\[/);
-    // 展开态四处：工作台入口 + 对话行 + Connect 会话行 + 设置分类（左栏已无 Connect 入口项）。
-    expect(SOURCE.match(/\{SIDEBAR_ROW_ACTIVE_CLASS\}/g) ?? []).toHaveLength(4);
-    // 图标态四处：工作台入口 + 对话条目 + Connect 会话条目 + 设置分类。
-    expect(SOURCE.match(/\{SIDEBAR_ICON_ACTIVE_CLASS\}/g) ?? []).toHaveLength(4);
+    // 展开态五处：工作台入口 + 收到好友请求入口 + 对话行 + Connect 会话行 + 设置分类
+    // （左栏已无 Connect 入口项）。
+    expect(SOURCE.match(/\{SIDEBAR_ROW_ACTIVE_CLASS\}/g) ?? []).toHaveLength(5);
+    // 图标态五处：工作台入口 + 收到好友请求入口 + 对话条目 + Connect 会话条目 + 设置分类。
+    expect(SOURCE.match(/\{SIDEBAR_ICON_ACTIVE_CLASS\}/g) ?? []).toHaveLength(5);
   });
 });

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
-import type { AxtreeNode } from '@kepcup/shared';
+import { REAL_BROWSER_EXTENSION_ID, type AxtreeNode } from '@kepcup/shared';
 import { HostDnsResolver } from './dns-resolver.js';
 import { RealBrowserHost } from './real-browser-host.js';
 
@@ -78,7 +78,13 @@ class FakeExtension {
 
   static async connect(host: RealBrowserHost): Promise<FakeExtension> {
     const pairing = await host.createPairing();
-    const ws = new WebSocket(`ws://127.0.0.1:${pairing.port}`);
+    type NodeWebSocket = new (
+      url: string,
+      init?: { headers?: Record<string, string> },
+    ) => WebSocket;
+    const ws = new (WebSocket as unknown as NodeWebSocket)(`ws://127.0.0.1:${pairing.port}`, {
+      headers: { Origin: `chrome-extension://${REAL_BROWSER_EXTENSION_ID}` },
+    });
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener('open', () => resolve(), { once: true });
       ws.addEventListener('error', () => reject(new Error('extension ws connect failed')), {
@@ -432,5 +438,27 @@ describe('RealBrowserHost', () => {
     expect(JSON.stringify(status)).not.toMatch(/[0-9a-f]{64}/u);
     const pairing = await host.createPairing();
     expect(pairing.code.startsWith(`kepcup-${String(pairing.port)}-`)).toBe(true);
+  });
+
+  test('startIfPaired starts listening only when a token is already persisted', async () => {
+    const dataDir = mkdtempSync(path.join(os.tmpdir(), 'kepcup-real-host-start-'));
+    cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
+    const first = new RealBrowserHost({ dataDir });
+    cleanups.push(() => first.shutdown());
+    await first.startIfPaired();
+    expect(await first.relayStatus()).toMatchObject({ listening: false, paired: false });
+
+    const ext = await FakeExtension.connect(first);
+    cleanups.push(() => ext.close());
+    await waitFor(async () => (await first.relayStatus()).connected);
+    const port = (await first.relayStatus()).port;
+    ext.close();
+    await first.shutdown();
+
+    const second = new RealBrowserHost({ dataDir });
+    cleanups.push(() => second.shutdown());
+    await second.startIfPaired();
+    const status = await second.relayStatus();
+    expect(status).toMatchObject({ listening: true, paired: true, port });
   });
 });

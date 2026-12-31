@@ -46,10 +46,13 @@
     open: boolean;
     /** `marketplace`：不选路径，打开即按 id 检视；已装同 id 时确认走 `plugins.update`。 */
     mode: 'file' | 'folder' | 'marketplace';
-    marketplace?: { id: string; version?: string } | undefined;
+    marketplace?:
+      { id: string; version?: string; encrypted?: boolean; password?: string } | undefined;
   } = $props();
 
   let path = $state('');
+  /** 设计 72：加密插件解锁密码（仅内存，不落待安装记录 / localStorage）。 */
+  let password = $state('');
   let inspecting = $state(false);
   let installing = $state(false);
   let info = $state<PluginInspectOutput | null>(null);
@@ -61,12 +64,23 @@
   let hintOpen = $state(false);
   let hintPlugin = $state<{ id: string; name: string } | null>(null);
 
+  /** 当前目标是否加密（详情页目标显式传入，或从市场索引条目判定）。 */
+  const encrypted = $derived(
+    mode === 'marketplace' &&
+      (marketplace?.encrypted === true ||
+        plugins.market.find((entry) => entry.id === marketplace?.id)?.encrypted === true),
+  );
+  const passwordValid = $derived.by(() => {
+    const bytes = new TextEncoder().encode(password).length;
+    return bytes >= 8 && bytes <= 128;
+  });
   const source = $derived(
     mode === 'marketplace'
       ? {
           kind: 'marketplace' as const,
           id: marketplace?.id ?? '',
           ...(marketplace?.version !== undefined ? { version: marketplace.version } : {}),
+          ...(encrypted && password.length > 0 ? { password } : {}),
         }
       : { kind: mode, path: path.trim() },
   );
@@ -147,14 +161,23 @@
     };
   });
 
-  // 市场模式：对话框打开即检视一次（没有路径可填，也没有选择按钮）。失败不自动重试。
+  // 市场模式：对话框打开即检视一次（没有路径可填，也没有选择按钮）。加密插件需先有
+  // 解锁密码（详情页已填好则直接检视；从「待安装」重开时在弹框里输入后再检视）。
   let autoInspected = $state(false);
   $effect(() => {
     if (!open) {
       autoInspected = false;
+      password = '';
       return;
     }
+    if (mode === 'marketplace' && marketplace?.password !== undefined) {
+      password = marketplace.password;
+    }
+  });
+  $effect(() => {
+    if (!open) return;
     if (mode !== 'marketplace' || autoInspected) return;
+    if (encrypted && password.length === 0) return;
     autoInspected = true;
     void inspect();
   });
@@ -219,7 +242,11 @@
     installing = true;
     try {
       if (updating && mode === 'marketplace') {
-        await core.call('plugins.update', { id: current.id, ...payload });
+        await core.call('plugins.update', {
+          id: current.id,
+          ...(encrypted && password.length > 0 ? { password } : {}),
+          ...payload,
+        });
         toast.success(t('plugins.update.done', { name: current.name, version: current.version }));
       } else {
         await core.call('plugins.install', { source, ...payload });
@@ -260,6 +287,37 @@
       </DialogTitle>
       <DialogDescription>{t('plugins.installHint')}</DialogDescription>
     </DialogHeader>
+
+    {#if mode === 'marketplace' && encrypted && info === null}
+      <div class="grid gap-1.5" data-testid="plugins-install-unlock">
+        <Label for="plugins-install-password">{t('plugins.market.detail.password')}</Label>
+        <div class="flex items-center gap-2">
+          <Input
+            id="plugins-install-password"
+            type="password"
+            class="h-9 flex-1"
+            bind:value={password}
+            placeholder={t('plugins.market.detail.passwordPlaceholder')}
+            onkeydown={(event) => {
+              if (event.key === 'Enter' && passwordValid && !inspecting) void inspect();
+            }}
+            data-testid="plugins-install-password"
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!passwordValid || inspecting}
+            onclick={() => void inspect()}
+            data-testid="plugins-install-unlock-download"
+          >
+            {inspecting ? t('plugins.inspecting') : t('plugins.market.detail.unlockInstall')}
+          </Button>
+        </div>
+        {#if password.length > 0 && !passwordValid}
+          <p class="text-xs text-destructive">{t('plugins.market.detail.passwordRequired')}</p>
+        {/if}
+      </div>
+    {/if}
 
     {#if mode !== 'marketplace'}
       <div class="grid gap-1.5">

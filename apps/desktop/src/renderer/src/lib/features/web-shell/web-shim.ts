@@ -177,6 +177,17 @@ export function installWebShim(version: string): void {
     // FileViewer 的 HTML 档只在桌面宿主存在，web 里不会走到。
     openExternal: noop,
     sendTestNotification: noop,
+    // Composer「+ → 截图」是桌面宿主能力（desktopCapturer + 全屏 overlay 窗口）：
+    // web 端点直接返回 unsupported，由渲染层 toast 提示（入口本身也随附件能力置灰）。
+    captureScreenshot: () =>
+      Promise.resolve({
+        ok: false,
+        canceled: false,
+        errorCode: 'unsupported',
+        message: 'desktop-only',
+      }),
+    screenshotOverlayInit: () => Promise.resolve(null),
+    screenshotOverlayDone: () => {},
     // 传感器权限（web 桥）：浏览器标准权限面 + getUserMedia 探测（见顶部注释）。
     sensorPermissionStatus: (kind) => sensorPermissionStatus(kind),
     sensorPermissionRequest: (kind) => sensorPermissionRequest(kind),

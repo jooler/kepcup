@@ -194,19 +194,20 @@ async function refresh(stack: TestStack) {
 }
 
 describe('plugins marketplace integration (P1-1)', () => {
-  it('官方公钥列表为空 → 不发任何网络请求，市场关闭', async () => {
+  it('官方端点不依赖签名公钥：公钥列表为空时市场仍启用，且不请求 index.json.sig', async () => {
     const { stack, market } = await setup({ officialKeys: false, initialDelayMs: 10 });
     const list = await marketList(stack);
-    expect(list.status).toMatchObject({ state: 'disabled', disabledReason: 'no_keys' });
+    expect(list.status.disabledReason).toBeNull();
+    expect(list.status.state).not.toBe('disabled');
     expect(list.entries).toEqual([]);
     await expect(
       stack.core.rpc.call('plugins.inspect', {
         source: { kind: 'marketplace', id: 'io.a/b' },
       }),
-    ).rejects.toMatchObject({ code: 'PLUGIN_INVALID' });
-    // start() 已跑过（stack 启动即 start）；定时器不应有任何拉取。
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    // 官方端点走 Connect 直连索引（设计 72 §2.2）：永远不会拉取签名文件。
     await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(market.requests).toEqual([]);
+    expect(market.requests.some((url) => url.endsWith('/index.json.sig'))).toBe(false);
   }, 30_000);
 
   it('注入测试密钥后 refresh → list → inspect → install 全流程', async () => {
@@ -320,7 +321,7 @@ describe('plugins marketplace integration (P1-1)', () => {
     );
   }, 60_000);
 
-  it('篡改：索引字节 / 签名 / 包字节 / 包内清单与索引不符 → 全部拒绝', async () => {
+  it('篡改：包字节 / 包内清单与索引不符 → 全部拒绝（官方索引不再验签）', async () => {
     const { stack, market, officialKey } = await setup();
     const pkg = await makePackage({ id: 'io.official/tamper', version: '1.0.0' });
     market.servePackage(OFFICIAL_BASE, pkg);
@@ -333,23 +334,15 @@ describe('plugins marketplace integration (P1-1)', () => {
       },
       { downloadUrl: `${OFFICIAL_BASE}/${pkg.sha256}.kepcup` },
     );
+    // 官方端点走 Connect 直连索引（设计 72 §2.2）：签名文件损坏也不影响同步。
     market.publish({
       base: OFFICIAL_BASE,
       key: officialKey,
       generatedAt: T1,
       entries: [entry],
-      tamperedIndex: true,
-    });
-    expect((await refresh(stack)).status.error).toContain('bad_signature');
-
-    market.publish({
-      base: OFFICIAL_BASE,
-      key: officialKey,
-      generatedAt: T2,
-      entries: [entry],
       badSignature: true,
     });
-    expect((await refresh(stack)).status.error).toContain('bad_signature');
+    expect((await refresh(stack)).status.state).toBe('ok');
 
     // 索引正常但包字节被改：sha256 不符 → install 拒绝且没有装上。
     market.publish({ base: OFFICIAL_BASE, key: officialKey, generatedAt: T3, entries: [entry] });

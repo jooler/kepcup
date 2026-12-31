@@ -1,4 +1,9 @@
 import type {
+  CaptureScreenshotResult,
+  ScreenshotOverlayConfig,
+  ScreenshotOverlayDone,
+} from './features/screenshot/screenshot-types';
+import type {
   CoreStatusPayload,
   ExternalUpdateChannel,
   PowerHostActionResult,
@@ -181,6 +186,27 @@ declare global {
             bio: string | null;
             phoneMasked: string | null;
           }>;
+          listOAuthProviders(): Promise<{
+            providers: Array<{
+              provider: string;
+              enabled: boolean;
+              displayName: string | null;
+              reason: string | null;
+            }>;
+            smsEnabled: boolean;
+          }>;
+          oauthLogin(input: { provider: string }): Promise<{
+            authenticated: true;
+            user: {
+              userId: string;
+              displayName: string;
+              avatarUrl: string | null;
+              bio: string | null;
+              phoneMasked: string | null;
+            };
+            isNewUser: boolean;
+          }>;
+          cancelOAuth(): Promise<{ cancelled: boolean }>;
         };
         /**
          * T8 客户端本地缓存（platform.teamCache.*，README 固定契约）：分区整库加密的
@@ -281,6 +307,7 @@ declare global {
           updateImContactMeta?(input: {
             userId: string;
             remark?: string;
+            remarkAvatar?: string | null;
             tags?: string[];
           }): Promise<unknown>;
           clearImContactMeta?(input: { userId: string }): Promise<{ ok: true }>;
@@ -339,6 +366,7 @@ declare global {
             conversationId: string;
             text: string;
             replyToId?: string;
+            clientMessageId?: string;
           }): Promise<{ message: unknown }>;
           sendAttachment(input: {
             conversationId: string;
@@ -347,11 +375,23 @@ declare global {
             caption?: string;
             durationMs?: number;
             replyToId?: string;
+            clientMessageId?: string;
             bytesBase64?: string;
           }): Promise<{ message: unknown; attachment: unknown }>;
           retryMessage(input: { localId: string }): Promise<{ ok: boolean }>;
-          flushOutbox(): Promise<{ sent: number; failed: number; retried: number }>;
-          sync(): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }>;
+          flushOutbox(): Promise<{
+            sent: number;
+            failed: number;
+            retried: number;
+            messages?: unknown[];
+          }>;
+          sync(): Promise<{
+            appliedEvents: number;
+            resynced: boolean;
+            cursor: number;
+            messages?: unknown[];
+            metadataChanged?: boolean;
+          }>;
           loadOlderMessages(input: {
             conversationId: string;
             beforeSeq?: number;
@@ -379,7 +419,12 @@ declare global {
             conversationId?: string;
             payload?: Record<string, unknown>;
           }): Promise<{ id: string }>;
-          flushPendingActions(): Promise<{ done: number; retried: number; dropped: number }>;
+          flushPendingActions(): Promise<{
+            done: number;
+            retried: number;
+            dropped: number;
+            messages?: unknown[];
+          }>;
           clearConversation(input: {
             conversationId: string;
           }): Promise<{ removedMessages: number; removedAttachments: number }>;
@@ -457,6 +502,12 @@ declare global {
       openExternal(url: string): Promise<void>;
       /** P13 任务 4 引导: posts a test notification (macOS permission prompt). */
       sendTestNotification(title: string, body: string): Promise<void>;
+      /** Composer「+ → 截图」：截屏 + 框选，返回裁剪后的 PNG data URL（取消 / 失败见结果）。 */
+      captureScreenshot(): Promise<CaptureScreenshotResult>;
+      /** 截图框选 overlay 窗口初始化：取本窗口的屏幕截图与图像尺寸。 */
+      screenshotOverlayInit(): Promise<ScreenshotOverlayConfig | null>;
+      /** 截图框选 overlay 窗口提交选区裁剪结果或取消。 */
+      screenshotOverlayDone(result: ScreenshotOverlayDone): void;
       /** 传感器（31 号设计）的系统权限三件套（macOS TCC；其他平台恒 granted）。 */
       sensorPermissionStatus(
         kind: SensorKind,

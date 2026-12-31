@@ -977,3 +977,36 @@ cd infra/cloudflare/directory && npx wrangler deploy
   （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
 - 使用限制：`generate_video` 只传 `prompt`（+`model`），分辨率 / 画幅 / 时长 / 参考素材等参数在
   清单 `params` 里配置；修改业务空间 / 地域需重启应用（或停用再启用插件）生效。
+
+### Sciverse 文献检索 1.1.0 升版：内嵌 sciverse-mcp-server 1.6.0（1 个，2026-12-30 发布）
+
+- 核对 https://sciverse.space/docs 后随上游 1.0.1 → **1.6.0** 更新 `mcp-sciverse` 1.0.0 → **1.1.0**
+  （`app.kepcup` 命名空间，tier `verified`）：工具 6 → **7** 个——新增推荐默认入口 `search`（统一智能检索，
+  自动在关键词 / DOI / arXiv ID / 精确标题 / 引用串 / 布尔式 / 自然语言问题之间路由词法与语义引擎，支持
+  `compact`、`year_from` / `year_to`、`exclude_ids` 与跨版本去重），`search_metadata` 扩展为论文 / 图书 /
+  专利 / 作者 / 来源多实体（游标深翻页 + 分面），`list_catalog` / `list_paper_relations` / `read_content` /
+  `get_resource` / `semantic_search` 同步新契约；官方 1.x 默认不再暴露旧 `search_papers`（未开放
+  `SCIVERSE_ENABLE_LEGACY_TOOLS` 开关）。`plugin.json` / `mcp/manifest.json` / README 描述与 `usage` 同步
+  （提示 API Token 为 `sv-` 开头、日常优先用 `search`）。
+- `build.mjs`：依赖 `^1.0.1` 改为精确 `1.6.0`（可复现），打包前把 `sciverse.mcpb` 内条目 mtime 归一为
+  2020-01-01（系统 `zip` 写文件时间，不归一化每次产物字节不同）。生产代码改动 39 行新增 / 23 行删除
+  （≤ 80 行，按约定自审，不另送独立审查）；本地提交 `25b0a4f6`。
+- 校验：`app-validator validate plugins/mcp-sciverse` PASS（0 error / 0 warning）；Prettier / eslint 通过；
+  插件目录重跑 `node build.mjs` 安装到 1.6.0、重建 `mcp/sciverse.mcpb` sha256
+  `9818837eef53ad42fdc4115f2a8a08f00f54dd16bd92caf59f84807d7d352751`（5,269,175 B，LFS 跟踪，与提交
+  前一致）；两次 `pack` sha256 一致（`e581e099…`，4,697,957 B）。
+- **engines 保持 `>=0.5.11`**：清单未新增宿主不认识的 strict 字段（仅版本号与文案变更），与 1.0.0 一致。
+- 上架前对拍：线上 40 个既有包直接从线上 R2 按索引 sha256 拉回并逐字节校验通过（sha256 / 大小 40/40
+  一致，不重打包）；发布集 = 线上 40 条中替换 `mcp-sciverse` 1.0.0 → 1.1.0 = 40（其余 39 条 sha256 /
+  size / version 不变，R2 零重传）。新对象仅 `mcp-sciverse`
+  （`e581e099eec01a8982d6cdaeda1233f6d141a4343c740d51591702a5ad347e74`，4,697,957 B）；
+  1.0.0 旧对象（`4cdd2e3b…`）保留在 R2 但不再入索引。其余条目仅 `updatedAt` 随签名集合文件 mtime 变化。
+- 签名索引 `generatedAt=2026-12-30T15:50:32.569Z`（严格递增、40 条），生产密钥 `kepcup-plugins-2026-1`；
+  `sign-plugin-index --verify` 本地通过。R2 上传 1 包后 `wrangler deploy`（`infra/cloudflare/directory`）
+  上线：`Uploaded kepcup-directory`、`dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker
+  version `e296b703-302f-4153-a1c4-f53c1fadae6b`。部署后 `dl.kepcup.com` 边缘仍命中旧索引缓存
+  （`cf-cache-status: HIT`，`max-age=300`），经 Cloudflare API 对 `index.json` / `index.json.sig` 做
+  `purge_cache` 后立即生效。线上索引与 `.sig` 拉回与签名产物逐字节一致、`--verify` 通过；**40 个包逐一
+  sha256 / 大小复核通过**（40 ok / 0 fail），线上 `app.kepcup/mcp-sciverse` 版本 1.1.0。
+- 可见性：`engines.kepcup >=0.5.11`，0.5.11 及以上客户端可在市场看到并安装 1.1.0；待发布批次
+  （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。

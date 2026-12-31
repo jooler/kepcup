@@ -38,6 +38,7 @@ function entry(overrides: Partial<PluginMarketEntry> & { id: string }): PluginMa
     incompatibleReason: null,
     installed: null,
     revoked: null,
+    encrypted: false,
     ...rest,
   };
 }

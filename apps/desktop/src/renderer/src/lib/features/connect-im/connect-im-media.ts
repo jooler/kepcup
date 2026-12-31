@@ -192,29 +192,3 @@ export function formatVoiceDuration(ms: number | null): string {
   const rest = seconds % 60;
   return `${minutes}:${String(rest).padStart(2, '0')}`;
 }
-
-/** 表情面板的基础 emoji 集合（不依赖系统表情选择器）。 */
-export const BASIC_EMOJIS = [
-  '😀',
-  '😄',
-  '😂',
-  '😊',
-  '😍',
-  '😎',
-  '🤔',
-  '😅',
-  '😭',
-  '😡',
-  '👍',
-  '👏',
-  '🙏',
-  '❤️',
-  '🎉',
-  '✅',
-  '🔥',
-  '👌',
-  '🤝',
-  '💪',
-  '👀',
-  '🥳',
-] as const;

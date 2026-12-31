@@ -128,7 +128,7 @@ node packages/app-validator/dist/cli.js pack plugins/shiyanpai-post --out /tmp/s
 ```
 
 - `src/`、`build.mjs`、`test/`、`mcp/manifest.json` 不进入 `.kepcup`；包里只需要 `.mcpb`。
-- 只跑测试 / 校验时可用 `node build.mjs --no-zip`（不依赖系统 `zip`，测试脚本会自动调用）。
+- 只跑测试 / 校验时可用 `node build.mjs --no-zip`（跳过 MCPB 打包，测试脚本会自动调用）。MCPB 由 build.mjs 纯 Node 写 ZIP 生成，不依赖系统 `zip`，三端产物字节一致。
 - **兼容旧宿主**：管理界面的登录区声明在包内 `mcp/manifest.json` 的 `kepcup.instanceLogin`
   块里（不是 `plugin.json`）。MCPB 清单是 looseObject，旧宿主会忽略它、照常安装；旧宿主没有
   管理界面登录，此时插件仍把发码 / 登录工具暴露给 Bot（`KEPCUP_INSTANCE_LOGIN_UI` 标记

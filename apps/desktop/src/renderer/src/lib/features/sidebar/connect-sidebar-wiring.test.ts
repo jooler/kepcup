@@ -67,6 +67,79 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(sidebar).toContain("{#if view.conversationType !== 'self'}");
   });
 
+  it('左栏 Connect 真人无头像占位：圆形反色背景（随明暗自动反色），群聊 / 官方 / Bot 保持 bg-muted', () => {
+    const snippet = sidebar.slice(
+      sidebar.indexOf('{#snippet connectAvatar'),
+      sidebar.indexOf('{#snippet connectRow'),
+    );
+    // 真人对端（1:1）与自我会话的占位：亮色深底浅图标、暗色浅底深图标。
+    expect(snippet).toContain('bg-foreground text-background');
+    expect(snippet).toContain('rounded-full');
+    // 群聊 / 官方 / 数字员工占位不属于真人好友头像，保持原 bg-muted 样式。
+    expect(snippet).toContain("'bg-muted text-muted-foreground'");
+    expect(snippet).toContain("view.conversationType !== 'group'");
+    expect(snippet).toContain("view.itemKind !== 'official'");
+    expect(snippet).toContain("view.itemKind !== 'bot'");
+    // 真人好友（1:1）无头像：用备注名优先的显示名首字符占位；自我会话仍 User 图标。
+    expect(snippet).toContain("view.conversationType === 'direct'");
+    expect(snippet).toContain('{contactInitial(view.title)}');
+    expect(snippet).toContain('<User class="size-5! shrink-0" />');
+    expect(sidebar).toContain(
+      "import { contactInitial } from '$lib/features/contacts/contact-edit'",
+    );
+  });
+
+  it('左栏 Connect 真人头像内缩 4px：外层保持 48px（size-12，行高不变），内层 40px 圆形对齐 Bot 视觉大小；官方 / 数字员工保持 48px 满框', () => {
+    const snippet = sidebar.slice(
+      sidebar.indexOf('{#snippet connectAvatar'),
+      sidebar.indexOf('{#snippet connectRow'),
+    );
+    // 真人侧（1:1 好友 / 自我会话 / 真人群聊）= itemKind 不是 official / bot；realPerson 由其派生。
+    expect(snippet).toContain(
+      "const insetAvatar = view.itemKind !== 'official' && view.itemKind !== 'bot'",
+    );
+    expect(snippet).toContain("insetAvatar && view.conversationType !== 'group'");
+    // class 按词元集合检查，不锚定 class 顺序（格式化重排不会误报）。
+    const classTokens = [...snippet.matchAll(/class="([^"]*)"/g)].map((m) =>
+      (m[1] ?? '').split(/\s+/),
+    );
+    // 外层固定 48px 尺寸不缩（不随内缩变小），只靠 p-1（4px）内缩；内层 size-full 撑满内容盒 = 40px。
+    const outer = classTokens.filter((c) => c.includes('size-12'));
+    expect(outer).toHaveLength(1);
+    expect(outer[0]).toEqual(
+      expect.arrayContaining(['flex', 'shrink-0', 'items-center', 'justify-center']),
+    );
+    expect(snippet).toContain("{insetAvatar ? 'p-1' : ''}");
+    // 有头像与无头像占位的内层都是圆形 size-full（内层不得再写 size-12，否则无视 padding 撑回 48px）。
+    const innerRound = classTokens.filter(
+      (c) => c.includes('size-full') && c.includes('rounded-full'),
+    );
+    expect(innerRound).toHaveLength(2);
+    expect(classTokens.some((c) => c.includes('size-12') && c.includes('rounded-full'))).toBe(
+      false,
+    );
+  });
+
+  it('左栏 Connect 官方条目占位头像：金色 BadgeCheck 放大到 size-10（约 2 倍），其它占位分支保持 size-5', () => {
+    const snippet = sidebar.slice(
+      sidebar.indexOf('{#snippet connectAvatar'),
+      sidebar.indexOf('{#snippet connectRow'),
+    );
+    const official = snippet.slice(
+      snippet.indexOf("{:else if view.itemKind === 'official'}"),
+      snippet.indexOf("{:else if view.itemKind === 'bot'}"),
+    );
+    expect(official).toContain(
+      '<BadgeCheck class="size-10! shrink-0 text-amber-500 dark:text-amber-400" />',
+    );
+    // 群聊 / 数字员工 / 真人（自我会话 User 图标）占位图标大小与颜色不动。
+    expect(snippet).toContain('<Users class="size-5! shrink-0" />');
+    expect(snippet).toContain('<Bot class="size-5! shrink-0" />');
+    expect(snippet).toContain('<User class="size-5! shrink-0" />');
+    // 其它地方的类型小徽标仍是 14px 绿色，不受占位放大影响。
+    expect(sidebar).toContain('class="size-3.5! shrink-0 text-emerald-600 dark:text-emerald-400"');
+  });
+
   it('左栏选中态互斥：Connect 条目与普通条目 / 工作台 / 设置共用同一份 sidebar-selection 判定', () => {
     // 回归：真人条目高亮来自 imOpen + connectIm.selectedConversationId，普通条目高亮来自
     // chat.activeId；各自拼条件会在点真人条目时两个同时高亮。所有选中态必须从统一判定派生。
@@ -91,6 +164,46 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(botPairs).not.toContain(
       'const activeId = $derived(shell.workbenchShown ? null : botPairs.openConversationId);',
     );
+  });
+
+  it('左栏真人条目未读红点：数字角标红底、>99 显示 99+、正在查看的会话不计未读', () => {
+    const connectRow = sidebar.slice(
+      sidebar.indexOf('{#snippet connectRow'),
+      sidebar.indexOf('{#snippet conversationRow'),
+    );
+    expect(connectRow).toContain('data-testid="connect-unread"');
+    expect(connectRow).toContain('connectUnreadBadgeText(view.unreadCount)');
+    expect(connectRow).toContain('bg-destructive');
+    // 正在查看的会话不计未读：视图构造传入 viewingConversationId（聊天页挂载 + 选中 + 文档可见 + 窗口聚焦）。
+    expect(sidebar).toContain('connectIm.viewingConversationId');
+    expect(sidebar).toContain('connectViewingId,');
+    expect(connectState).toContain('get viewingConversationId(): string | null');
+    expect(connectState).toContain('windowFocused');
+    expect(connectState).toContain('documentVisible');
+    // 已读上报只在真正查看时发生：状态层有视图挂载标记，ConnectImView 挂载 / 卸载时切换。
+    expect(connectState).toContain('setViewActive(');
+    expect(connectState).toContain('isViewingConversation(');
+    expect(connectView).toContain('connectIm.setViewActive(true)');
+    expect(connectView).toContain('connectIm.setViewActive(false)');
+    expect(connectView).toContain('connectIm.resumeViewing()');
+  });
+
+  it('左栏顶部「收到好友请求」入口：只显示一个条目、按待处理请求数显示与计数、点击打开叠加卡片弹框', () => {
+    expect(sidebar).toContain(
+      "import ConnectFriendRequestCardsDialog from '$lib/features/contacts/ConnectFriendRequestCardsDialog.svelte'",
+    );
+    expect(sidebar).toContain('friendRequestEntryCount(connectFriendRequests.received)');
+    expect(sidebar).toContain('pendingFriendRequestCount > 0');
+    expect(sidebar).toContain('data-testid="sidebar-friend-requests"');
+    expect(sidebar).toContain('data-testid="sidebar-friend-requests-count"');
+    expect(sidebar).toContain("t('contacts.friendRequestsEntry')");
+    expect(sidebar).toContain('openFriendRequests');
+    expect(sidebar).toContain('connectFriendRequests.markSeen()');
+    expect(sidebar).toContain('<ConnectFriendRequestCardsDialog bind:open={friendRequestsOpen} />');
+    // 显示条件只看待处理请求数（不依赖 markSeen 的未看角标）：入口应在处理完请求才消失。
+    expect(sidebar).toContain('{#if pendingFriendRequestCount > 0}');
+    // 弹框的交互行为（处理一张换下一张 / 自动关闭 / 失败保留可重试 / 在途禁用）由
+    // connect-friend-request-stack.test.ts 与 connect-friend-requests.svelte.test.ts 覆盖。
   });
 
   it('类型标记文案中英文齐全', () => {

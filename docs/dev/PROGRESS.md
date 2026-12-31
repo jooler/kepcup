@@ -2644,6 +2644,17 @@ T0–T10（P0 / P1 / P2）全部完成后的收口阶段：本文档代理负责
 - **验证**：lock 完整性测试 5 passed；computer 定向 159 passed / 1 skipped；live 真机闭环（`KEPCUP_CUA_DRIVER_BIN` 指向 0.76.2）通过——listApps → listWindows → 快照（含截图）→ `typeText` → `setValue` → `click`（按索引）→ 再观测；desktop typecheck 0 error。
 - **未做**：win / linux 真机（无环境）；打包产物的签名 / 公证链复核（release.yml 守卫未变，未本地跑 dist）；0.76.3 / 0.76.4 未纳入。
 
+## 计算机操控：CuaDriver 升版 0.76.2 → 0.90.0（2026-12-31，分支 v0.6.36）
+
+跨 14 个 minor（中间有 0.79 传输层、0.88 CLI 精简、0.89 ExcludedAppsPolicy 等）。结论：**破坏性升级——上游移除 3 个在用工具，适配层改造 + 单测更新**，lock 与文档同步。
+
+- **上游版本**：npm `@trycua/cua-driver` dist-tag `latest` = 0.90.0；GitHub release `cua-driver-rs-v0.90.0`（2026-12-30T16:37Z）。release notes：新增 OS 默认/首选应用发现（#11439）；修复 macOS Open/Save 面板探测（#11411）、WinUI 菜单首次点击（#11432）、锁屏输入准入性能与缓存（#11446 / #11448 / #11468）。
+- **资产与 lock**：六个平台 assetSha256 与 release digest 一致（darwin-arm64 `7a0dd7…`、darwin-x64 `6d9f04…`、win-x64 `b0b3d7…`、win-arm64 `89ace4…`、linux-x64 `da9faa…`、linux-arm64 `4bd694…`）；`--record` 回填 files——darwin 两架构同一 universal 主二进制 `d7673c…`（0.90.0、TeamIdentifier `YCK386LBJ7`、`codesign --verify --strict` 通过）；**win / linux 运行时根不再带 `cua-cursor-theme(.exe)`**（win 7 / linux 6 个 pin 文件），`THIRD_PARTY_NOTICES.md` 哈希更新，LICENSE 未变（`c07792…`）；linux 仍带 `wayland-helper/`。`cua-driver-lock.test.ts` 的 linux 必备清单去掉 `cua-cursor-theme`。
+- **契约（`describe` + 临时 daemon 实测）**：移除 `double_click` / `right_click` / `hotkey`（`Unknown tool`）；`click` 新增 `button`（left/right/middle）与 `count`（左键 1–3，像素与元素寻址都生效；token 右键走 `AXShowMenu`、双击元素支持时走 `AXOpen`）；`press_key` 支持 `key` + `modifiers` 数组或单串 `"cmd+c"`；`drag` 新增 `path` 且四点不再必填；`get_window_state` 去掉 `capture_mode` / `max_dimension`（KepCup 用 `max_image_dimension`）、`click` 去掉 `from_zoom`（均未使用）；其它在用参数（scroll / type_text / set_value / clipboard_write / list_windows / list_apps / check_permissions）不变。
+- **适配层**：`cua-driver-actions.ts` 对外接口不变——`click` 的 right/middle → `click{button}`、`clickCount>1` → `click{count}`（上限 3，超过按 3 次下发）；`hotkey` 由 `parseHotkeyKeys` 改为 `parsePressKeyChord`（`key` 小写 + `modifiers` 数组，修饰键别名归一、去重、CmdOrCtrl 按平台）；`pasteText` 改 `clipboard_write` + `press_key{key:'v', modifiers:[cmd|ctrl]}`，验证恒为 `unverified/clipboard_paste`。
+- **验证**：`cua-driver-lock.test.ts` + `cua-driver-provider.test.ts` 65 passed；computer 定向 165 passed / 1 skipped；pack-hooks + computer-contracts 59 passed；desktop typecheck 0 error；0.90.0 临时 daemon 探针确认 `list_apps` / `list_windows` / `check_permissions` / `get_window_state` 正常、旧工具报 `Unknown tool`、`click{button|count}` 与 `press_key{key,modifiers}` 被接受。
+- **未做 / 风险**：运行中的 daemon 仍是旧二进制，需重启应用才生效；live 全闭环（TextEdit 实点/实键）、打包与公证复核、win / linux 真机、真实 Electron 内容区行为均未验证。
+
 ## D154 · Bot 文件夹（Bot Home）（2026-12-11，分支 feat/bot-home）
 
 每个 Bot 有跨对话持久的私有工作目录 `bots/{id}/home/`（`botHomePath`），与 conversation workspace（对话临时区）、workdir（用户事务目录）三层并存。设计 [67](../design/67-bot-home.md)，执行方案 [todo/bot-home.md](../../todo/bot-home.md)，实施偏差 [DEV-170](DEVIATIONS.md#dev-170-d154-bot-文件夹的实现偏差)。**零数据库迁移**。

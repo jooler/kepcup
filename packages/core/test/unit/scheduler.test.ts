@@ -741,3 +741,57 @@ describe('Scheduler × external-agent tasks (D75 W4, design 30 §8.1 / §8.5)', 
     scheduler.stop();
   });
 });
+
+describe('Scheduler concurrency limits: no 16 cap (user can set any integer >= 1)', () => {
+  it('honours provider / agent limits above 16 and falls back on invalid values', () => {
+    const scheduler = new Scheduler(logger);
+    scheduler.setConcurrency({ default: 32, openai: 64 });
+    expect(scheduler.concurrencyFor('openai')).toBe(64);
+    expect(scheduler.concurrencyFor('deepseek')).toBe(32);
+
+    scheduler.setConcurrency({
+      default: 100,
+      openai: Number.NaN,
+      zero: 0,
+      negative: -5,
+      float: 2.9,
+    });
+    expect(scheduler.concurrencyFor('openai')).toBe(100); // NaN → default fallback
+    expect(scheduler.concurrencyFor('zero')).toBe(1);
+    expect(scheduler.concurrencyFor('negative')).toBe(1);
+    expect(scheduler.concurrencyFor('float')).toBe(2);
+
+    const wideAgent = new Scheduler(logger, { agentConcurrency: () => 48 });
+    wideAgent.setConcurrency({ default: 8 });
+    expect(wideAgent.concurrencyFor('agent:x')).toBe(48);
+
+    const nanAgent = new Scheduler(logger, { agentConcurrency: () => Number.NaN });
+    nanAgent.setConcurrency({ default: 8 });
+    expect(nanAgent.concurrencyFor('agent:x')).toBe(1);
+  });
+
+  it('runs more than 16 concurrent jobs for a provider when configured to 32', async () => {
+    const scheduler = new Scheduler(logger);
+    scheduler.setConcurrency({ default: 32 });
+    let active = 0;
+    let maxActive = 0;
+    const hold = deferred();
+    for (let i = 0; i < 20; i++) {
+      scheduler.submit({
+        priority: 0,
+        provider: 'p',
+        key: `j${i}`,
+        run: async () => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          await hold.promise;
+          active -= 1;
+        },
+      });
+    }
+    await waitUntil(() => active === 20);
+    expect(maxActive).toBe(20);
+    hold.release();
+    scheduler.stop();
+  });
+});

@@ -22,9 +22,14 @@ const friendsSection = read('ConnectFriendsSection.svelte');
 const appSidebar = read('../sidebar/AppSidebar.svelte');
 const narrowTabBar = read('../shell/NarrowTabBar.svelte');
 const connectImState = read('../connect-im/connect-im.svelte.ts');
+const accountResetRegistry = read('../connect-im/connect-account-reset.ts');
 const selfChat = read('connect-self-chat.svelte.ts');
 const tabsSource = read('contacts-tabs.ts');
 const actionsSource = read('contacts-actions.ts');
+const avatarEditButton = readFileSync(
+  new URL('../../avatars/AvatarEditButton.svelte', import.meta.url),
+  'utf8',
+);
 
 describe('通讯录改造（静态守卫）', () => {
   it('条目点击只打开「联系人详情」（不直接进会话）：Bot / 项目组 / 真人各有对应详情页', () => {
@@ -289,13 +294,52 @@ describe('通讯录改造（静态守卫）', () => {
     expect(section).toContain('data-testid="contacts-tabs"');
     expect(section).toContain('contacts-tab-');
     expect(section).toContain('contacts-tab-count-');
-    expect(section).toContain('people: connectContacts.contacts.length');
+    expect(section).toContain('contactTabCount(');
+    expect(section).toContain('contactTabCount(contacts.botsLoaded, contacts.bots.length)');
+    expect(section).toContain('people: contactTabCount(');
+    expect(section).toContain("connectContacts.status === 'ready'");
+    expect(section).toContain('projects: contactTabCount(contacts.rosterLoaded, projects.length)');
     expect(section).toContain('role="tab"');
     expect(tabsSource).toContain('id: CONTACT_TAB_BOTS');
     expect(tabsSource).toContain('id: CONTACT_TAB_PEOPLE');
     expect(tabsSource).toContain('id: CONTACT_TAB_PROJECTS');
     expect(tabsSource).toContain('team:');
     expect(tabsSource).toContain('teamActiveLabel');
+  });
+
+  it('通讯录各分组启动预载：真人联系人与好友请求在启动 / Connect 就绪后预载，计数未就绪时不显示 0', () => {
+    const app = readFileSync(new URL('../../../App.svelte', import.meta.url), 'utf8');
+    const preloadSource = read('contacts-preload.ts');
+    expect(app).toContain(
+      "import { preloadContactGroups } from '$lib/features/contacts/contacts-preload'",
+    );
+    expect(app).toContain("if (ENDPOINT_KIND === 'desktop') void preloadContactGroups()");
+    expect(app).toContain("if (connectIm.status !== 'ready') return");
+    expect(app).toContain('void untrack(() => preloadContactGroups())');
+    expect(preloadSource).toContain('export async function preloadContactGroups');
+    expect(preloadSource).toContain("new Set(['idle', 'unauthenticated'])");
+    expect(preloadSource).toContain('Promise.allSettled(jobs)');
+    expect(preloadSource).toContain('export function contactGroupNeedsPreload');
+    // 计数按「已就绪」门控（加载中 / 失败 / 未登录不显示数字，避免误导性的 0）。
+    expect(tabsSource).toContain('export function contactTabCount');
+    expect(tabsSource).toContain('return ready ? count : undefined');
+    // 员工 / 项目组名册也有 loaded 标志，未拉取前不显示 0。
+    const contactsStore = readFileSync(
+      new URL('../../stores/contacts.svelte.ts', import.meta.url),
+      'utf8',
+    );
+    expect(contactsStore).toContain('botsLoaded = $state(false)');
+    expect(contactsStore).toContain('this.botsLoaded = true');
+    expect(contactsStore).toContain('rosterLoaded = $state(false)');
+    // 切号 / 登出：restart() 统一复位通讯录与好友请求（避免旧账号 ready 缓存被当新账号数据）。
+    expect(connectImState).toContain('resetConnectAccountScopedState()');
+    expect(accountResetRegistry).toContain('export function resetConnectAccountScopedState');
+    expect(controller).toContain('reset(): void');
+    expect(controller).toContain('registerConnectAccountReset(() => connectContacts.reset())');
+    expect(friendRequestsController).toContain('reset(): void');
+    expect(friendRequestsController).toContain(
+      'registerConnectAccountReset(() => connectFriendRequests.reset())',
+    );
   });
 
   it('列表右侧字母导航：A–Z + #、按下即选中（pointerdown）、拖动与键盘触发、当前分组高亮', () => {
@@ -400,9 +444,11 @@ describe('通讯录改造（静态守卫）', () => {
   });
 
   it('自己的联系人条目：没有备注 / 标签 / 删除 / 拉黑入口（isSelf 分支只展示资料与提示）', () => {
-    const selfBranch = editView.indexOf('{#if isSelf}');
     const hint = editView.indexOf('contact-edit-self-hint');
-    const elseBranch = editView.indexOf('{:else}', selfBranch);
+    // 顶部资料卡里也有一个 `{#if isSelf}`（自己条目静态头像 / 其他条目可点备注头像），
+    // 这里取提示块之前的那个分支作为「自己条目只展示提示」块。
+    const selfBranch = editView.lastIndexOf('{#if isSelf}', hint);
+    const elseBranch = editView.indexOf('{:else}', hint);
     const meta = editView.indexOf('data-testid="contact-edit-meta"');
     const actions = editView.indexOf('data-testid="contact-edit-actions"');
     const block = editView.indexOf('data-testid="contact-edit-block"');
@@ -602,5 +648,51 @@ describe('通讯录改造（静态守卫）', () => {
     expect(connectImState).toContain('updateSelfProfile');
     expect(section).toContain('connectIm.profileRevision');
     expect(section).toContain('connectContacts.load({ silent: true })');
+  });
+
+  it('联系人备注头像：编辑页复用 AvatarEditButton（点头像选图 → 裁切 → 128 KiB 内上传），列表优先展示备注头像', () => {
+    // 不再在编辑页重写选图 / 裁切：统一复用公用 AvatarEditButton（内部用 AvatarCropper）。
+    expect(editView).toContain(
+      "import AvatarEditButton from '$lib/avatars/AvatarEditButton.svelte'",
+    );
+    expect(editView).toContain('<AvatarEditButton');
+    expect(editView).not.toContain('AvatarCropper');
+    expect(editView).not.toContain('type="file"');
+    expect(editView).toContain('contactAvatarUrl(contact)');
+    expect(editView).toContain('maxBytes={CONTACT_REMARK_AVATAR_MAX_BYTES}');
+    expect(editView).toContain('connectContacts.saveRemarkAvatar(contact.userId, dataUrl)');
+    expect(editView).toContain('connectContacts.saveRemarkAvatar(contact.userId, null)');
+    expect(editView).toContain('remarkAvatar: contact.remarkAvatar ?? null');
+    expect(editView).toContain('data-testid="contact-edit-remark-avatar-remove"');
+    expect(editView).toContain("t('contacts.remarkAvatarHint')");
+    // 列表条目：备注头像优先（contactAvatarUrl 内含公开头像回落），无头像时仍首字母占位。
+    expect(section).toContain('contactAvatarUrl(contact)');
+    expect(section).toContain('data-testid="contact-card-avatar"');
+    // 公用组件承担选图 / 校验 / 裁切弹框 / 保存回调，并透传 maxBytes 给 AvatarCropper。
+    expect(avatarEditButton).toContain("import AvatarCropper from './AvatarCropper.svelte'");
+    // 悬停 / 聚焦遮罩：外层必须是未命名 group，内部 group-hover / group-focus-within 才生效。
+    expect(avatarEditButton).toMatch(/class="group relative shrink-0/);
+    expect(avatarEditButton).toContain('group-focus-within:opacity-100 group-hover:opacity-100');
+    expect(avatarEditButton).toContain('{maxBytes}');
+    expect(avatarEditButton).toContain('onsaved');
+    expect(avatarEditButton).toContain("toast.error(t('avatars.edit.notImage'))");
+    // 控制器：PUT 全量替换必须带 remarkAvatar（省略时保留已存值），非法 data URL 本地拦下。
+    expect(controller).toContain('saveRemarkAvatar');
+    expect(controller).toContain('isValidRemarkAvatarDataUrl');
+    expect(controller).toContain('remarkAvatar,');
+    // 文案中英同步。
+    for (const key of [
+      'contacts.remarkAvatarHint',
+      'contacts.remarkAvatarChange',
+      'contacts.remarkAvatarRemove',
+      'contacts.remarkAvatarSaved',
+      'contacts.remarkAvatarRemoved',
+      'contacts.errRemarkAvatarInvalid',
+      'avatars.crop.encodeFailed',
+      'avatars.edit.notImage',
+    ] as const) {
+      expect(key in zhCN, key).toBe(true);
+      expect(key in enUS, key).toBe(true);
+    }
   });
 });

@@ -8,6 +8,8 @@
   import { avatarRuntime } from '$lib/features/team/avatar-runtime.svelte';
   import { profilePush } from '$lib/features/team/profile-push.svelte';
   import { friends } from '$lib/features/team/friends.svelte';
+  import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
+  import { preloadContactGroups } from '$lib/features/contacts/contacts-preload';
   import { memberProfiles } from '$lib/features/team/member-profiles.svelte';
   import ProfilePushDialog from '$lib/features/team/ProfilePushDialog.svelte';
   import { chat } from '$lib/stores/chat.svelte';
@@ -19,6 +21,8 @@
   import { workdirs } from '$lib/stores/workdirs.svelte';
   import { updateStore } from '$lib/stores/update.svelte';
   import { appNotices } from '$lib/stores/app-notices.svelte';
+  import { taskQuotaNotices } from '$lib/stores/task-quota-notices.svelte';
+  import TaskQuotaNoticeStack from '$lib/features/tasks/TaskQuotaNoticeStack.svelte';
   import { onboarding } from '$lib/stores/onboarding.svelte';
   import { runStartupPluginRefresh } from '$lib/features/plugins/plugins-startup';
   import { teamContext } from '$lib/features/team/team-context.svelte';
@@ -110,11 +114,16 @@
     profilePush.start();
     // 好友层（62.04 D129v2）：通讯录好友栏的数据源（个人版 / 未连接休眠）。
     friends.start();
+    // 通讯录「真人联系人」与「好友请求」启动即预载（仅桌面端点；员工 / 项目组由
+    // 下方 bootstrap 的 contacts.refresh 拉取）：tab 计数一进来就是正确值。
+    // 启动时未登录会落到 unauthenticated，登录后由下方 connectIm 就绪 effect 补齐。
+    if (ENDPOINT_KIND === 'desktop') void preloadContactGroups();
     // 成员私有备注 / 成员资料（2026-11 dm 右栏）：连接后预拉，左栏别名 /
     // 替代头像先读本地缓存再以服务端结果覆盖。
     memberProfiles.start();
     updateStore.start();
     appNotices.start();
+    taskQuotaNotices.start();
     // 通知点击 → 打开对应对话（主进程经 ipc 转发）。
     window.kepcup.onNavigateConversation((conversationId) => {
       void chat.select(conversationId);
@@ -175,6 +184,18 @@
 
   const coreReady = $derived(core.coreStatus?.status === 'ready');
 
+  // 模型额度耗尽排队通知独立堆叠（TaskQuotaNoticeStack）的实测高度：给通用 Toaster
+  // 让出位置，避免同处右下角 / 窄屏顶部居中时重叠。无通知时按 0（堆叠卸载后的
+  // 残留测量值不会把 Toaster 顶开）。
+  let quotaNoticeStackHeight = $state(0);
+  const toasterOffset = $derived.by(() => {
+    const measured = taskQuotaNotices.notices.length > 0 ? quotaNoticeStackHeight : 0;
+    if (measured <= 0) return undefined;
+    // 堆叠宽屏贴右下角（bottom 16px），窄屏顶部居中（top 12px）；留 12px 间隙。
+    const edge = (narrowLayout.narrow ? 12 : 16) + measured + 12;
+    return narrowLayout.narrow ? { top: `${edge}px` } : { bottom: `${edge}px` };
+  });
+
   // 窄屏全屏层（Bot 详情覆盖层 / 设置页 / 搜索层）开着时，其下的主布局不可聚焦（inert）：
   // 这些自绘 fixed 层没有 bits-ui 弹框的焦点约束，Tab 会跑到被盖住的按钮上。层本身挂在
   // 主布局容器之外（下面的兄弟节点），不受 inert 影响。宽屏的搜索弹框是 bits-ui 模态，自带约束。
@@ -207,6 +228,16 @@
   // 「跟随系统」则透传 system，不产生自反馈。
   $effect(() => {
     void window.kepcup.setNativeThemeSource(userPrefersMode.current);
+  });
+
+  // Connect 登录 / 切换账号 / 同步后，把此前「未登录」或未拉取的通讯录分组补齐（只对
+  // idle / unauthenticated 发请求，已就绪 / 加载中 / 失败的分支是 no-op）。
+  $effect(() => {
+    if (ENDPOINT_KIND !== 'desktop') return;
+    if (connectIm.status !== 'ready') return;
+    const revision = connectIm.syncRevision;
+    void revision;
+    void untrack(() => preloadContactGroups());
   });
 
   // Load app data once the core reports ready (and after reconnects).
@@ -463,8 +494,15 @@
     {/if}
 
     <!-- 窄屏 toast 改顶部居中（33-narrow-layout）：sonner 单条 toast 默认 356px 宽，
-       bottom-right 在手机宽度窗口里会横贯整个底部 tab 栏。 -->
-    <Toaster position={narrowLayout.narrow ? 'top-center' : 'bottom-right'} />
+       bottom-right 在手机宽度窗口里会横贯整个底部 tab 栏。通用 Toaster 维持默认
+       条数切片；模型额度耗尽排队通知走独立堆叠（不自动关闭、可无限叠加），
+       其高度通过 toasterOffset 给通用 Toaster 让位。 -->
+    <TaskQuotaNoticeStack narrow={narrowLayout.narrow} bind:height={quotaNoticeStackHeight} />
+    <Toaster
+      position={narrowLayout.narrow ? 'top-center' : 'bottom-right'}
+      offset={toasterOffset}
+      mobileOffset={toasterOffset}
+    />
     <!-- T7 画像上行确认清单（仅桌面端点且团队连接建立后打开）。 -->
     <ProfilePushDialog />
   </div>

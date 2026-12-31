@@ -333,14 +333,17 @@ export const SSH_SFTP_TRANSFER_DIR = '.ssh-transfers';
 // --- Status overlay (D148, todo/bot-speech-model.md §10) -----------------------
 
 /**
- * Task status events (`run.progress.text`) are clipped here before
- * `recordStatus` stores the line at {@link NARRATION_MAX_CHARS}. Turn
- * narration does not use this cap — it is not a chat message.
+ * Upper bound for the full task status text kept on the run for the task
+ * card's hover tooltip (`TaskView.lastProgressFull`). The card body and the
+ * status line still show the {@link NARRATION_MAX_CHARS} clipped line.
  */
 export const INTERIM_TEXT_MAX_CHARS = 2_000;
 /**
- * Single status line (turn narration and task `last_progress`). Longer text
- * is cut and gains 「…」. Matches the task card's existing 120-character line.
+ * Single status line (turn narration, `run.progress.text` and task card /
+ * status line `TaskView.lastProgress`). Longer text is cut and gains 「…」.
+ * Matches the task card's existing 120-character line. Task rows additionally
+ * keep the full text (up to {@link INTERIM_TEXT_MAX_CHARS}) for the card
+ * tooltip; readers clip it back to this limit.
  */
 export const NARRATION_MAX_CHARS = 120;
 
@@ -1121,3 +1124,28 @@ export const WORKTREE_PATH_MAX = 200;
  * 冲突由结算时改动交集兜底）。只防清单无界增长，不是正常流控值。
  */
 export const TASK_AUTO_CLAIM_MAX = 5000;
+
+// --- 存储维护（设置「存储管理」）---------------------------------------------
+/**
+ * 请求存档保留期（天）：终态 run 的 `run_steps.request` 载荷文件超过该时长由自动维护
+ * 清理（行保留，读取降级为 unavailable）。2026-12-30 实测后由 14 天改为 7 天：本机可回收
+ * 约 10.6 GiB，同时保留一周的完整请求体排查窗口。
+ */
+export const STORAGE_REQUEST_PAYLOAD_RETENTION_DAYS = 7;
+/** 孤儿请求存档宽限期：未被任何 run_steps.request 行引用且 mtime 早于 24h 才删除。 */
+export const STORAGE_ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
+/** 未被任何剩余请求存档引用的抽取图片宽限期（天）。 */
+export const STORAGE_EXTRACTED_MEDIA_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * 未引用组件海报宽限期：组件服务先落海报文件、后事务写 widget_versions，
+ * 刚写完的文件在 DB 提交前看起来「未引用」，因此 mtime 未超过该宽限期不删。
+ */
+export const STORAGE_WIDGET_POSTER_GRACE_MS = 24 * 60 * 60 * 1000;
+/** 手动「压缩历史请求存档」默认只压 mtime 早于 N 天的现存 .json 文件。 */
+export const STORAGE_COMPRESS_OLD_REQUESTS_DEFAULT_DAYS = 1;
+/** 手动「清理旧执行记录」默认删除终态且早于 N 天的 runs 行。 */
+export const STORAGE_OLD_RUNS_PRUNE_DEFAULT_DAYS = 7;
+/** 手动「清理旧备份」默认保留最新的 N 份 main.db 备份（与启动迁移备份的 3 份独立）。 */
+export const STORAGE_BACKUPS_KEEP_DEFAULT = 2;
+/** 自动存储维护（孤儿/超期请求存档/未引用媒体）每日执行一次。 */
+export const STORAGE_MAINTENANCE_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
