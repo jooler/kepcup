@@ -1,5 +1,10 @@
-import { VENDOR_DESCRIPTORS, type ModelCapability, type VendorId } from '@kepcup/shared';
-import type { PluginField } from '@kepcup/shared';
+import {
+  DASHSCOPE_REGIONS,
+  VENDOR_DESCRIPTORS,
+  type ModelCapability,
+  type PluginField,
+  type VendorId,
+} from '@kepcup/shared';
 import { dashscopeAdapter } from './adapters/dashscope.js';
 import { openAICompatibleAdapter } from './adapters/openai-compatible.js';
 import { volcengineAdapter } from './adapters/volcengine.js';
@@ -61,6 +66,27 @@ function dashscopeCredentialFields(): readonly PluginField[] {
       sensitive: false,
       masked: false,
       multiple: false,
+    },
+    {
+      key: 'workspaceId',
+      type: 'string',
+      title: '业务空间 ID（workspaceId，选填）',
+      description: '实时语音等业务空间专属域名通道需要；填写后自动推导业务空间专属接口根',
+      required: false,
+      sensitive: false,
+      masked: false,
+      multiple: false,
+    },
+    {
+      key: 'region',
+      type: 'string',
+      title: '业务空间地域（地区）',
+      description: 'workspaceId 对应的地域，缺省 cn-beijing',
+      required: false,
+      sensitive: false,
+      masked: false,
+      multiple: false,
+      options: [...DASHSCOPE_REGIONS],
     },
   ];
 }

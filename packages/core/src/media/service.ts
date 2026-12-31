@@ -1,6 +1,7 @@
 import {
   AppError,
   VENDOR_DESCRIPTORS,
+  dashscopeRegionSchema,
   newId,
   resolveProviderBaseUrl,
   sanitizeDisplayText,
@@ -299,9 +300,10 @@ export class MediaService {
   }
 
   /**
-   * 实时语音（双向流式）单点入口：解析 `realtime` 能力槽位（全局槽位；插件条目
-   * 暂不支持该能力），返回厂商无关的标准化会话对象。用量在会话开通时记一行
-   * （与 image / video 提交即记账同口径）。
+   * 实时语音（双向流式）单点入口：与其它媒体能力同走 `#resolve`（Bot 绑定能力
+   * 模型条目 → 全局槽位 `capabilityModels.realtime`），返回厂商无关的标准化会话
+   * 对象（格式由适配器声明、会话生命周期由通用实时语音中层驱动）。用量在会话
+   * 开通时记一行（与 image / video 提交即记账同口径）。
    */
   async openRealtimeSession(
     input: RealtimeSessionParams & { model?: string },
@@ -1060,13 +1062,25 @@ export class MediaService {
       throw this.#entryNotConfigured('条目凭据未配齐：缺少 API Key', { pluginId, instanceId });
     }
     // baseUrl：实例 config 覆盖优先；缺省用引擎厂商的内置根（通用兼容引擎无内置根）。
+    // 百炼实例另可填 workspaceId（+ region）自动推导业务空间专属根——与设置页供应商
+    // 实例走同一个 shared `resolveProviderBaseUrl`（实时语音等通道只在该专属域名上提供）。
     const configBaseUrl = typeof config['baseUrl'] === 'string' ? config['baseUrl'] : undefined;
+    const rawWorkspaceId = config['workspaceId'];
+    const workspaceId =
+      typeof rawWorkspaceId === 'string' && rawWorkspaceId.trim() !== ''
+        ? rawWorkspaceId.trim()
+        : undefined;
+    const parsedRegion = dashscopeRegionSchema.safeParse(config['region']);
+    const region = parsedRegion.success ? parsedRegion.data : undefined;
+    const derivedBaseUrl = resolveProviderBaseUrl({
+      vendor: engine.vendor === 'custom' ? null : engine.vendor,
+      ...(configBaseUrl !== undefined ? { baseUrl: configBaseUrl } : {}),
+      ...(workspaceId !== undefined ? { workspaceId } : {}),
+      ...(region !== undefined ? { region } : {}),
+    });
     const baseUrl =
-      configBaseUrl !== undefined && configBaseUrl !== ''
-        ? configBaseUrl
-        : engine.vendor !== 'custom'
-          ? VENDOR_DESCRIPTORS[engine.vendor].baseUrl
-          : '';
+      derivedBaseUrl ??
+      (engine.vendor !== 'custom' ? VENDOR_DESCRIPTORS[engine.vendor].baseUrl : '');
     return {
       vendor: engine.vendor,
       instanceId,

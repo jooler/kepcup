@@ -50,6 +50,37 @@ export type VendorId = z.infer<typeof vendorIdSchema>;
 /** 预置模型记录的键：插件域的 image / video 不再预置（能力也交由插件提供）。 */
 type VendorPresetKey = Exclude<ModelCapability, 'image' | 'video'>;
 
+/** 实时语音音频格式（标准 PCM16LE 单声道；采样率由厂商协议声明）。 */
+export interface RealtimeAudioFormat {
+  encoding: 'pcm16le';
+  channels: 1;
+  sampleRateHz: number;
+}
+
+/** 实时语音握手鉴权方式：Bearer 请求头 / 查询参数。 */
+export type RealtimeAuthMethod = 'bearer-header' | 'query-key';
+
+/**
+ * 厂商实时语音协议声明（docs/design/16-capability-models.md）：端点路径、鉴权
+ * 方式、标准音频格式等厂商差异的唯一事实源。适配器按它拼建连与会话帧；会话
+ * 生命周期（ready、事件队列、关闭握手、错误归类）由 core `media/realtime.ts`
+ * 的通用驱动统一处理，新增厂商只需声明本配置 + 写一份事件映射。
+ */
+export interface VendorRealtimeProtocol {
+  /** WebSocket 路径（与实例生效根同源 host 拼接，如百炼 `/api-ws/v1/live`）。 */
+  wsPath: string;
+  /** 握手鉴权方式。 */
+  auth: RealtimeAuthMethod;
+  /** `query-key` 鉴权时密钥查询参数名（缺省 `api_key`）。 */
+  authKeyParam?: string;
+  /** 标准上行 PCM 格式（调用方按此采集编码上行音频）。 */
+  inputAudio: RealtimeAudioFormat;
+  /** 标准下行 PCM 格式（驱动据此给 output-audio 事件标 sampleRateHz）。 */
+  outputAudio: RealtimeAudioFormat;
+  /** 仅支持业务空间专属域名：公共根推导出的地址会被适配器拒绝并给可操作提示。 */
+  requiresWorkspaceDomain?: boolean;
+}
+
 export interface VendorDescriptor {
   id: VendorId;
   /** 展示名（设置页厂商卡片 / 新增弹框）。 */
@@ -71,6 +102,8 @@ export interface VendorDescriptor {
   presets: Readonly<Record<VendorPresetKey, readonly string[]>>;
   /** 获取 API Key 的控制台地址（设置页提示用）。 */
   consoleUrl: string;
+  /** 实时语音协议声明（`capabilities` 含 `realtime` 的厂商必填）。 */
+  realtime?: VendorRealtimeProtocol;
 }
 
 export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = {
@@ -122,6 +155,15 @@ export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = 
       decision: ['decision-model', 'decision-model-preview'],
     },
     consoleUrl: 'https://bailian.console.aliyun.com/',
+    // 实时语音（Qwen-Audio-Live）：同源 host 走 /api-ws/v1/live（需业务空间专属
+    // 域名），底层详述与事件映射在 core 的 dashscope-realtime.ts。
+    realtime: {
+      wsPath: '/api-ws/v1/live',
+      auth: 'bearer-header',
+      inputAudio: { encoding: 'pcm16le', channels: 1, sampleRateHz: 16_000 },
+      outputAudio: { encoding: 'pcm16le', channels: 1, sampleRateHz: 24_000 },
+      requiresWorkspaceDomain: true,
+    },
   },
   volcengine: {
     id: 'volcengine',

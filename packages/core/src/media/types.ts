@@ -1,5 +1,6 @@
 import type { CoreLogger } from '../infra/logger.js';
-import type { PluginRuntimeProgressPayload, VendorId } from '@kepcup/shared';
+import type { PluginRuntimeProgressPayload, RealtimeAudioFormat, VendorId } from '@kepcup/shared';
+export type { RealtimeAudioFormat };
 
 /**
  * 厂商媒体适配器的厂商无关契约。每个国内厂商实现一份（adapters/），
@@ -133,6 +134,12 @@ export interface TranscriptionResult {
  * 各家 WebSocket 协议差异（事件名、字段名、base64 / 分片约定）在适配器内消化。
  */
 
+/** 一个实时语音会话的标准上行 / 下行音频格式（调用方据此采集与播放，不写死厂商采样率）。 */
+export interface RealtimeSessionFormat {
+  input: RealtimeAudioFormat;
+  output: RealtimeAudioFormat;
+}
+
 /** 实时语音会话参数（厂商无关；未填走适配器默认）。 */
 export interface RealtimeSessionParams {
   /** 前台会话指令（system prompt）。 */
@@ -153,7 +160,14 @@ export interface RealtimeUsage {
 export type RealtimeSessionEvent =
   | { type: 'input-transcript'; delta: string; startMs?: number; endMs?: number }
   | { type: 'output-transcript'; delta: string; startMs?: number; endMs?: number }
-  | { type: 'output-audio'; audioBase64: string; startMs?: number; endMs?: number }
+  | {
+      type: 'output-audio';
+      audioBase64: string;
+      /** 下行 PCM 采样率（Hz）；适配器按厂商协议填写（百炼 24000），缺省按 24000 理解。 */
+      sampleRateHz?: number;
+      startMs?: number;
+      endMs?: number;
+    }
   | { type: 'usage'; usage: RealtimeUsage }
   | { type: 'error'; code?: string; message: string; recoverable: boolean }
   | { type: 'closed'; reason?: string; usage?: RealtimeUsage }
@@ -161,15 +175,24 @@ export type RealtimeSessionEvent =
 
 /** 实时语音会话对象：连接建立即返回，ready 在服务端确认会话配置后 resolve。 */
 export interface RealtimeSession {
+  /** 本会话的标准上行 / 下行音频格式（适配器声明，供采集 / 播放侧协商）。 */
+  readonly audioFormat: RealtimeSessionFormat;
   /** 会话就绪（session.updated / 等价确认）；失败时 reject AppError。 */
   readonly ready: Promise<void>;
-  /** 上行音频：16 kHz / 16-bit / 单声道 PCM 的 Base64（标准输入格式）。 */
+  /** 上行音频：PCM16LE 单声道 Base64（采样率见 audioFormat.input，百炼 16 kHz）。 */
   sendAudio(pcmBase64: string): void;
   /** 发送一条用户文本（作为 user message 注入会话）。 */
   sendText(text: string): void;
-  /** 服务端事件流（按到达顺序；收到 closed 或连接断开后结束）。 */
+  /**
+   * 服务端事件流（按到达顺序；收到 closed 或连接断开后结束）。
+   * 推荐单消费者（多迭代器共享同一队列）；迭代器提前 `return()`（for await … break）
+   * 会丢弃未消费事件、结束流并断开底层连接。
+   */
   events(): AsyncIterable<RealtimeSessionEvent>;
-  /** 请求结束会话并等待关闭确认（超时后强制断开连接）。 */
+  /**
+   * 请求结束会话并等待关闭确认（超时后强制断开连接）。
+   * 流已结束后（closed / 迭代器 return）调用直接断开底层连接并立即 resolve。
+   */
   close(): Promise<void>;
 }
 

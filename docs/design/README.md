@@ -79,6 +79,8 @@
 | [70-macos-power-helper.md](70-macos-power-helper.md) | 电源控制（**已实现三平台**，2026-12-25）：macOS Swift LaunchDaemon helper（root、固定白名单、socket 0600 + peer uid、安装 / 卸载经 osascript 一次授权、随 app 签名公证）；Windows 系统 `shutdown.exe / rundll32.exe`（普通用户、无需安装、无 UAC）；Linux `systemctl --no-ask-password` + 设置页一次性 pkexec 安装 polkit 规则（仅当前用户本机会话）；设置目录 `power.control`（user-only，默认关）= 一次性预授权，运行期不弹审批/系统授权框；执行器/规则不可用只返回结构化错误，不回退 sudo / osascript / pkexec |
 | [71-connect.md](71-connect.md) | KepCup Connect（C 端公共平台，**私有仓库、不开源**；阶段 1 · 步骤 A–D 已实施（2026-12-27/28），阶段 2 · 步骤 1–8 已实施（2026-12-29），阶段 3 已取消（2026-12-29））：Go 1.27 + PostgreSQL + Centrifugo 的独立私有嵌套仓 `apps/connect`（jooler/kepcup-connect）；账号自成体系，不与本地 / team-server / cloud 合并；阶段 1 账号中心（6 种登录、设备 / 会话、refresh 轮换、管理员与风控）、阶段 2 官方 IM 服务 + 客户端聊天与本地缓存 + 运营管理面；契约权威源 `packages/shared/src/connect/openapi.yaml`（OpenAPI 3.1.0）→ TS 类型与瘦客户端 + Go oapi-codegen strict-server；迁移 0001–0014（账号中心 + IM 核心 / 附件 / 审核 / 推送 / 运行期硬化 / blocked 序号）；已按独立审查 Round 1 修复并同步文档；令牌：15 分钟 EdDSA JWT（sv 全局吊销）+ 不透明 refresh（SHA-256、30 天滑动 / 90 天会话上限、重放吊销家族） |
 
+| [73-realtime-voice-conversation.md](73-realtime-voice-conversation.md) | 实时语音对话（**设计稿，待用户拍板（2026-12-31）**；现状基于 v0.6.37 实测）：区分「语音输入」（保留，ASR 说话变文字仍发文本）与「实时语音对话」（新，像打电话，直接调 `realtime` 能力模型的 WebSocket 会话，全双工可打断）；现有 53 号拼装式（ASR→对话模型→TTS）降级为回退；core `RealtimeCallService` 托管会话 + 新增 `media.realtime.*` RPC / 事件，渲染层 AudioWorklet 采集与流式播放，通话转写按 `origin: 'realtime_voice'` 归档进对话；含现状梳理、取舍、实施分期（P0 真机验证 → P1 core → P2 渲染层 → P3 归档 → P4 完善）与 11 条待拍板点 |
+
 ## 尚未讨论（暂不入文档）
 
 - 暂无

@@ -224,12 +224,13 @@ core 侧 `media/` 每家厂商一个适配器，实现厂商无关的 `VendorAda
 
 ### 实时语音（realtime）
 
-能力槽位 `capabilityModels.realtime`（设置页「实时语音模型」）。实时语音是**双向流式**：不是一次性请求 / 响应，适配层契约抽象为**流式会话对象**（`packages/core/src/media/types.ts`）：
+能力槽位 `capabilityModels.realtime`（设置页「实时语音模型」），同时支持能力模型插件条目（Bot 绑定条目 → 全局槽位，与其它媒体能力同一 `#resolve` 解析链）。实时语音是**双向流式**：不是一次性请求 / 响应，适配层契约抽象为**流式会话对象**（`packages/core/src/media/types.ts`）：
 
 ```ts
 interface RealtimeSession {
+  audioFormat: { input: RealtimeAudioFormat; output: RealtimeAudioFormat }; // 标准上下行 PCM 格式（采样率由适配器声明）
   ready: Promise<void>;                 // 服务端确认会话配置（session.updated）后 resolve
-  sendAudio(pcmBase64: string): void;   // 上行 16 kHz / 16-bit / 单声道 PCM（Base64，标准输入格式）
+  sendAudio(pcmBase64: string): void;   // 上行 PCM16LE 单声道 Base64（采样率见 audioFormat.input）
   sendText(text: string): void;         // 注入用户文本消息
   events(): AsyncIterable<RealtimeSessionEvent>; // 标准化事件流
   close(): Promise<void>;               // 请求关闭并等关闭确认（超时强制断开）
@@ -237,20 +238,41 @@ interface RealtimeSession {
 type RealtimeSessionEvent =
   | { type: 'input-transcript'; delta; startMs?; endMs? }
   | { type: 'output-transcript'; delta; startMs?; endMs? }
-  | { type: 'output-audio'; audioBase64; startMs?; endMs? }
+  | { type: 'output-audio'; audioBase64; sampleRateHz?; startMs?; endMs? } // 采样率由适配器填（百炼 24000）
   | { type: 'usage'; usage: { seconds; activeSeconds?; pausedSeconds? } }
   | { type: 'error'; code?; message; recoverable }
   | { type: 'closed'; reason?; usage? }
   | { type: 'other'; eventType; raw };
 ```
 
-应用内唯一入口：`MediaService.openRealtimeSession(params)`（解析 `capabilityModels.realtime` → 实例 / Key → 适配器 `openRealtime`）；`testCapability('realtime', …)` 走「建连 → 等 `session.updated` → `session.close`」最小探测。各厂商 WebSocket 协议（端点、鉴权头、事件名、音频编码、会话参数）在适配器内消化，调用方只看到上面的统一事件。
+**通用实时语音中间层**（`packages/core/src/media/realtime.ts`，2027-01-01）：厂商无关的会话驱动 `createRealtimeSession(ctx, protocol, params, options?)` 统一处理 WebSocket 连接、`ready` 结算、事件队列 / 异步迭代、关闭握手（发关闭帧等 `session.closed`，8 s 超时强制 `socket.close()`；服务端确认 `session.closed` 后若底层连接仍开着会主动断开）、关闭后发送保护与错误归类。厂商差异只写一份 `RealtimeProtocol` 描述：
+
+```ts
+interface RealtimeProtocol {
+  inputAudio: RealtimeAudioFormat; outputAudio: RealtimeAudioFormat; // 标准 PCM 格式（驱动写入 session.audioFormat / output-audio.sampleRateHz）
+  connect(): { url: string; headers?: Record<string, string> };       // 建连地址 + 握手参数（端点推导单点）
+  sessionFrames(params, eventId): Record<string, unknown>[];          // 连接打开后的会话配置帧（如 session.update）
+  audioFrame(pcmBase64, eventId): Record<string, unknown>;            // 上行音频帧
+  textFrame(text, eventId): Record<string, unknown>;                  // 上行文本帧
+  closeFrame?(eventId): Record<string, unknown>;                      // 关闭请求帧（缺省直接断连）
+  interpret(raw): { ready?: boolean; events?: RealtimeSessionEvent[] }; // 下行帧 → 标准化事件
+}
+```
+
+厂商协议参数的事实源是 shared `VENDOR_DESCRIPTORS[vendor].realtime`（`wsPath` / `auth` / `authKeyParam?` / `inputAudio` / `outputAudio` / `requiresWorkspaceDomain?`，配合 `capabilities` 含 `realtime`）；握手鉴权由 `buildRealtimeConnect` 按声明统一拼装（`bearer-header` → `Authorization: Bearer <key>` 请求头；`query-key` → 查询参数，供后续厂商使用）。
+
+- **wss 特殊处理核查**：端点推导单点在适配器的 `connect()`（由实例生效根 host + 描述符 `wsPath` + model 查询参数生成，https→wss / http→ws；百炼公共根在连接前被 `INVALID_INPUT` 拒绝并提示填 `workspaceId`）；上行 / 下行帧与事件映射都在协议描述内；`testCapability('realtime')` 与 `openRealtimeSession` 走同一入口。
+- **错误归类**：服务端 `error` 帧的 code / message 按鉴权（`PROVIDER_AUTH_FAILED`）/ 配额（`PROVIDER_QUOTA`）/ 限流（`PROVIDER_RATE_LIMITED`）/ 模型不存在或地域域名不支持（`INVALID_INPUT`，保留原文与原始 `details.code`）/ 其它（`PROVIDER_UNAVAILABLE`）分类，就绪前同时 reject `ready`；连接层 `error` / 就绪前 `close` 按原因里的 401/403 字样与鉴权关闭码区分鉴权失败，其余 `PROVIDER_UNREACHABLE`。**已知限制**：Node / Electron 内置 WebSocket 对握手 HTTP 401/403 只给空 `error` 事件 + close 1006，拿不到状态码，握手阶段鉴权失败只能归 `PROVIDER_UNREACHABLE`（服务端建连后发 `error` 帧时才能细分）。
+- **就绪超时**：驱动不设 `ready` 超时（`ready` 由调用方 `withTimeout` 控制；`testCapability` 用 15 s，后续通话服务沿用）。
+- **新增厂商接入**：在 `vendors.ts` 声明该厂商的 `realtime` 协议描述 + `capabilities` 含 `realtime`，适配器实现 `openRealtime`：按本仓库 `dashscope-realtime.ts` 的样式写 `RealtimeProtocol`（建连、会话帧、上下行帧、事件映射）并调用 `createRealtimeSession`；无需重写生命周期 / 错误归类 / 采样率标注。
+
+应用内唯一入口：`MediaService.openRealtimeSession(params)`（走 `#resolve`：Bot 绑定条目 → `capabilityModels.realtime` → 实例 / Key → 适配器 `openRealtime`）；`testCapability('realtime', …)` 走「建连 → 等 `session.updated` → `session.close`」最小探测。
 
 **百炼 qwen-audio-4-live**（官方「Qwen-Audio-Live WebSocket 接入 / 客户端事件 / 服务端事件」，2026-12-31）：
 
 | 项 | 内容 |
 |---|---|
-| 端点 | `wss://{WorkspaceId}.{cn-beijing\|ap-southeast-1}.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-4-live`（官方注明仅支持**业务空间专属域名**；适配器由实例 baseUrl 的 host 推导 wss 地址，默认 `dashscope.aliyuncs.com` 会报 `INVALID_INPUT` 并提示填写业务空间根地址） |
+| 端点 | `wss://{WorkspaceId}.{cn-beijing\|ap-southeast-1\|us-east-1}.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-4-live`（官方注明仅支持**业务空间专属域名**；协议描述在 `media/adapters/dashscope-realtime.ts`，参数取自 `VENDOR_DESCRIPTORS.dashscope.realtime`：`wsPath: '/api-ws/v1/live'` / `auth: 'bearer-header'` / 上行 16 kHz、下行 24 kHz PCM16LE / `requiresWorkspaceDomain: true`。在供应商实例或插件引擎实例中填 `workspaceId`（+ `region`）即可——两者都走 `resolveProviderBaseUrl` 推导业务空间专属根；手填的非公共 baseUrl 优先；公共根经 shared `isDashScopePublicBaseUrl` 判定后 `INVALID_INPUT` 并提示填写 workspaceId） |
 | 鉴权 | 握手请求头 `Authorization: Bearer <API Key>` |
 | 会话配置 | 连接后发 `{type:'session.update', event_id, session:{ model:'beta', modalities:['text','audio'], voice:'zhixia', delegation:{type:'none'}, instructions? }}`，等 `session.updated`；`delegation.type` 必填（本适配器固定 `none` 关闭任务委派） |
 | 上行音频 | `{type:'session.input_audio.append', audio:<base64 PCM16LE 16kHz mono>}`（一帧推荐 ≤ 40ms = 1280 字节采样） |
@@ -258,7 +280,7 @@ type RealtimeSessionEvent =
 | 下行事件 | `session.input_transcript.delta` / `session.output_transcript.delta`（`delta,start_ms,end_ms`）；`session.output_audio.delta`（`delta` 为 base64 PCM16LE 24kHz mono）；`session.usage.updated`（`seconds/active_seconds/paused_seconds`）；`session.closed`（`reason,usage`）；`error`（`error.type/code/message/param`） |
 | 关闭 | 发 `{type:'session.close', event_id}`，等 `session.closed`（适配器 8s 超时后强制断开） |
 
-说明：`qwen-audio-3.1-live` 走同一 `/api-ws/v1/live` 通道（`session.model='qwen-audio-4.0-realtime-preview'`、`turn_detection:{type:'duplex'}`、`delegation:{type:'client'}`），适配器已兼容；`session.paused/resumed`、委派事件、`session.event` 等暂以 `other` 原样透出，不阻塞后续消费方接入。
+说明：`qwen-audio-3.1-live` 走同一 `/api-ws/v1/live` 通道（`session.model='qwen-audio-4.0-realtime-preview'`、`turn_detection:{type:'duplex'}`、`delegation:{type:'client'}`），适配器已兼容；`session.paused/resumed`、委派事件、`session.event` 等暂以 `other` 原样透出，不阻塞后续消费方接入。能力模型插件条目走百炼引擎实例时，实例凭据字段同样提供 `workspaceId`（选填）与 `region`（`DASHSCOPE_REGIONS` 下拉，选填），与设置页供应商实例同一口径推导专属根。
 
 ### 图片 / 视频生成（image / video，DEV-133 起插件条目唯一通道）
 

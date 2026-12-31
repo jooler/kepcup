@@ -320,6 +320,10 @@ describe('dashscope adapter（原生 multimodal-generation / SpeechSynthesizer�
       { instructions: '你是测试助手' },
     );
     const ws = ManualRealtimeSocket.last!;
+    expect(session.audioFormat).toEqual({
+      input: { encoding: 'pcm16le', channels: 1, sampleRateHz: 16_000 },
+      output: { encoding: 'pcm16le', channels: 1, sampleRateHz: 24_000 },
+    });
     expect(ws.url).toBe(
       'wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-4-live',
     );
@@ -394,7 +398,7 @@ describe('dashscope adapter（原生 multimodal-generation / SpeechSynthesizer�
     expect(events).toEqual([
       { type: 'input-transcript', delta: '用户说', startMs: 1, endMs: 2 },
       { type: 'output-transcript', delta: '回复', startMs: 3, endMs: 4 },
-      { type: 'output-audio', audioBase64: 'QUJD', startMs: 5, endMs: 6 },
+      { type: 'output-audio', audioBase64: 'QUJD', sampleRateHz: 24_000, startMs: 5, endMs: 6 },
       { type: 'usage', usage: { seconds: 3, activeSeconds: 2, pausedSeconds: 1 } },
       {
         type: 'closed',

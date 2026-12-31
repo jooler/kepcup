@@ -4,15 +4,12 @@ import { openAICompatibleEmbed } from '../embeddings.js';
 import { parseRerankResults } from '../rerank.js';
 import { openAICompatibleUnderstandImage } from '../vision.js';
 import { speechMimeType } from '../types.js';
+import { createRealtimeSession } from '../realtime.js';
 import type {
   RerankParams,
   RerankResult,
   RealtimeSession,
-  RealtimeSessionEvent,
   RealtimeSessionParams,
-  RealtimeUsage,
-  RealtimeWebSocketCtor,
-  RealtimeWebSocketLike,
   SpeechParams,
   SpeechResult,
   TranscriptionParams,
@@ -21,6 +18,7 @@ import type {
   VendorAdapter,
   VendorCallContext,
 } from '../types.js';
+import { createDashscopeRealtimeProtocol } from './dashscope-realtime.js';
 
 /**
  * 阿里云百炼（DashScope）。对话走 OpenAI 兼容根（…/compatible-mode/v1，
@@ -42,8 +40,9 @@ import type {
  *   input_audio 内容块，parameters.format 必填）；
  *   qwen3-asr-flash → 兼容根 chat/completions + input_audio。
  * - 实时语音（realtime）：qwen-audio-4-live / qwen-audio-3.1-live 走
- *   `wss://{host}/api-ws/v1/live?model={model}`（需业务空间专属域名），
- *   事件模型在 openRealtime 内标准化为 RealtimeSessionEvent。
+ *   `wss://{host}/api-ws/v1/live?model={model}`（需业务空间专属域名），协议差异在
+ *   dashscope-realtime.ts 描述，会话生命周期（事件标准化 / ready / 关闭握手 / 错误
+ *   归类）走通用实时语音中间层 media/realtime.ts。
  *
  * DEV-133：图片生成 / 编辑与视频生成的内置实现已移除（generateImage /
  * submitVideo / videoStatus / cancelVideo）——图像 / 视频生成统一由能力
@@ -181,51 +180,6 @@ function audioFormatOf(audioMime: string): 'wav' | 'mp3' | 'opus' | null {
     default:
       return null;
   }
-}
-
-/** 实时语音（Qwen-Audio-Live）模型识别。 */
-function isQwenAudioLive(model: string): boolean {
-  return /^qwen-audio-[\w.-]*-live$/i.test(model);
-}
-
-/**
- * 业务空间专属域名 → 实时语音 WebSocket 地址（官方「Qwen-Audio-Live WebSocket 接入」）。
- * 覆盖了自定义 baseUrl 时按同源 host 推导；默认 dashscope 根不支持该通道，给出可操作的提示。
- */
-function realtimeLiveUrl(baseUrl: string, model: string): string {
-  const root = new URL(baseUrl === '' ? VENDOR_DESCRIPTORS.dashscope.apiRoot : baseUrl);
-  const host = root.host.toLowerCase();
-  if (
-    host === 'dashscope.aliyuncs.com' ||
-    host === 'dashscope-intl.aliyuncs.com' ||
-    host === 'cn-beijing.maas.aliyuncs.com' ||
-    host === 'ap-southeast-1.maas.aliyuncs.com'
-  ) {
-    throw new AppError(
-      'INVALID_INPUT',
-      `${model} 的实时语音 WebSocket 仅支持业务空间专属域名：请在供应商实例的 API 根地址填写 https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1（新加坡地域为 ap-southeast-1）`,
-    );
-  }
-  const protocol = root.protocol === 'http:' || root.protocol === 'ws:' ? 'ws:' : 'wss:';
-  return `${protocol}//${root.host}/api-ws/v1/live?model=${encodeURIComponent(model)}`;
-}
-
-function numberOrUndefined(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
-function parseRealtimeUsage(raw: unknown): RealtimeUsage | undefined {
-  if (typeof raw !== 'object' || raw === null) return undefined;
-  const usage = raw as Record<string, unknown>;
-  const seconds = numberOrUndefined(usage['seconds']);
-  if (seconds === undefined) return undefined;
-  const activeSeconds = numberOrUndefined(usage['active_seconds']);
-  const pausedSeconds = numberOrUndefined(usage['paused_seconds']);
-  return {
-    seconds,
-    ...(activeSeconds !== undefined ? { activeSeconds } : {}),
-    ...(pausedSeconds !== undefined ? { pausedSeconds } : {}),
-  };
 }
 
 /**
@@ -466,260 +420,8 @@ export const dashscopeAdapter: VendorAdapter = {
     model: string,
     params: RealtimeSessionParams,
   ): Promise<RealtimeSession> {
-    if (!isQwenAudioLive(model)) {
-      throw new AppError(
-        'INVALID_INPUT',
-        `百炼实时语音适配器本期支持 qwen-audio-4-live（及 qwen-audio-3.1-live），不支持模型「${model}」`,
-      );
-    }
-    const url = realtimeLiveUrl(ctx.baseUrl, model);
-    const Ctor =
-      ctx.webSocketImpl ?? (globalThis as { WebSocket?: RealtimeWebSocketCtor }).WebSocket;
-    if (Ctor === undefined) {
-      throw new AppError('NOT_IMPLEMENTED', '当前运行环境不支持 WebSocket，无法使用实时语音');
-    }
-    let socket: RealtimeWebSocketLike;
-    try {
-      socket = new Ctor(url, { headers: { Authorization: `Bearer ${ctx.apiKey}` } });
-    } catch (error) {
-      throw new AppError('PROVIDER_UNREACHABLE', '实时语音 WebSocket 连接失败', {
-        reason: error instanceof Error ? error.message : String(error),
-      });
-    }
-
-    const queue: RealtimeSessionEvent[] = [];
-    const waiters: Array<(result: IteratorResult<RealtimeSessionEvent>) => void> = [];
-    let ended = false;
-    let closedEventSent = false;
-    let readySettled = false;
-    let resolveReady: () => void = () => undefined;
-    let rejectReady: (reason: unknown) => void = () => undefined;
-    const ready = new Promise<void>((resolve, reject) => {
-      resolveReady = resolve;
-      rejectReady = reject;
-    });
-    // 调用方不直接 await ready 时不产生未处理拒绝（错误仍经事件流 / close 可见）。
-    ready.catch(() => undefined);
-    let finishClose: (() => void) | null = null;
-    let closePromise: Promise<void> | null = null;
-    let eventSeq = 0;
-    const nextEventId = (): string => `evt_${(++eventSeq).toString(36)}`;
-
-    const endStream = (): void => {
-      if (ended) return;
-      ended = true;
-      while (waiters.length > 0) {
-        waiters.shift()!({ value: undefined, done: true });
-      }
-    };
-    const push = (event: RealtimeSessionEvent): void => {
-      const waiter = waiters.shift();
-      if (waiter !== undefined) waiter({ value: event, done: false });
-      else queue.push(event);
-      if (event.type === 'closed') endStream();
-    };
-    const send = (payload: Record<string, unknown>): void => {
-      socket.send(JSON.stringify(payload));
-    };
-    const settleReadyError = (error: AppError): void => {
-      if (readySettled) return;
-      readySettled = true;
-      rejectReady(error);
-    };
-    const settleReady = (): void => {
-      if (readySettled) return;
-      readySettled = true;
-      resolveReady();
-    };
-
-    socket.addEventListener('open', () => {
-      const session: Record<string, unknown> = {
-        modalities: params.modalities ?? ['text', 'audio'],
-        ...(params.voice !== undefined ? { voice: params.voice } : {}),
-        ...(params.instructions !== undefined ? { instructions: params.instructions } : {}),
-      };
-      if (model === 'qwen-audio-4-live') {
-        // 官方「Qwen-Audio-Live 客户端事件」：qwen-audio-4-live 的 session.model
-        // 省略时默认 beta；delegation.type 必须显式给出（none = 关闭任务委派）。
-        session['model'] = 'beta';
-        session['delegation'] = { type: 'none' };
-        if (session['voice'] === undefined) session['voice'] = 'zhixia';
-      } else {
-        session['model'] = 'qwen-audio-4.0-realtime-preview';
-        session['turn_detection'] = { type: 'duplex' };
-        session['delegation'] = { type: 'client' };
-      }
-      try {
-        send({ type: 'session.update', event_id: nextEventId(), session });
-      } catch {
-        settleReadyError(new AppError('PROVIDER_UNREACHABLE', '实时语音会话配置发送失败'));
-      }
-    });
-
-    socket.addEventListener('message', (event) => {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data));
-      } catch {
-        return;
-      }
-      if (typeof parsed !== 'object' || parsed === null) return;
-      const raw = parsed as Record<string, unknown>;
-      const type = typeof raw['type'] === 'string' ? raw['type'] : '';
-      switch (type) {
-        case 'session.created':
-          return;
-        case 'session.updated':
-          settleReady();
-          return;
-        case 'session.input_transcript.delta': {
-          const startMs = numberOrUndefined(raw['start_ms']);
-          const endMs = numberOrUndefined(raw['end_ms']);
-          push({
-            type: 'input-transcript',
-            delta: typeof raw['delta'] === 'string' ? raw['delta'] : '',
-            ...(startMs !== undefined ? { startMs } : {}),
-            ...(endMs !== undefined ? { endMs } : {}),
-          });
-          return;
-        }
-        case 'session.output_transcript.delta': {
-          const startMs = numberOrUndefined(raw['start_ms']);
-          const endMs = numberOrUndefined(raw['end_ms']);
-          push({
-            type: 'output-transcript',
-            delta: typeof raw['delta'] === 'string' ? raw['delta'] : '',
-            ...(startMs !== undefined ? { startMs } : {}),
-            ...(endMs !== undefined ? { endMs } : {}),
-          });
-          return;
-        }
-        case 'session.output_audio.delta': {
-          const startMs = numberOrUndefined(raw['start_ms']);
-          const endMs = numberOrUndefined(raw['end_ms']);
-          push({
-            type: 'output-audio',
-            audioBase64: typeof raw['delta'] === 'string' ? raw['delta'] : '',
-            ...(startMs !== undefined ? { startMs } : {}),
-            ...(endMs !== undefined ? { endMs } : {}),
-          });
-          return;
-        }
-        case 'session.usage.updated': {
-          const usage = parseRealtimeUsage(raw['usage']);
-          if (usage !== undefined) push({ type: 'usage', usage });
-          return;
-        }
-        case 'session.closed': {
-          closedEventSent = true;
-          const usage = parseRealtimeUsage(raw['usage']);
-          const reason = typeof raw['reason'] === 'string' ? raw['reason'] : undefined;
-          push({
-            type: 'closed',
-            ...(reason !== undefined ? { reason } : {}),
-            ...(usage !== undefined ? { usage } : {}),
-          });
-          finishClose?.();
-          return;
-        }
-        case 'error': {
-          const detail = (raw['error'] ?? {}) as Record<string, unknown>;
-          const message =
-            typeof detail['message'] === 'string' ? detail['message'] : '实时语音服务返回错误';
-          const code = typeof detail['code'] === 'string' ? detail['code'] : undefined;
-          const recoverable = detail['type'] === 'invalid_request_error';
-          settleReadyError(
-            new AppError('PROVIDER_UNAVAILABLE', message, {
-              ...(code !== undefined ? { code } : {}),
-            }),
-          );
-          push({
-            type: 'error',
-            message,
-            recoverable,
-            ...(code !== undefined ? { code } : {}),
-          });
-          return;
-        }
-        default:
-          push({ type: 'other', eventType: type === '' ? 'unknown' : type, raw });
-      }
-    });
-
-    socket.addEventListener('error', () => {
-      const error = new AppError('PROVIDER_UNREACHABLE', '实时语音 WebSocket 连接失败');
-      settleReadyError(error);
-      push({ type: 'error', message: error.message, recoverable: false });
-    });
-
-    socket.addEventListener('close', (event) => {
-      settleReadyError(
-        new AppError('PROVIDER_UNREACHABLE', `实时语音连接已关闭（${event.code ?? '?'}）`),
-      );
-      finishClose?.();
-      if (!closedEventSent) {
-        closedEventSent = true;
-        push({ type: 'closed', reason: event.reason || 'connection_lost' });
-      }
-      endStream();
-    });
-
-    return {
-      ready,
-      sendAudio: (pcmBase64: string) => {
-        send({ type: 'session.input_audio.append', event_id: nextEventId(), audio: pcmBase64 });
-      },
-      sendText: (text: string) => {
-        send({
-          type: 'session.item.create',
-          event_id: nextEventId(),
-          item: { role: 'user', type: 'message', content: [{ type: 'input_text', text }] },
-        });
-      },
-      events: (): AsyncIterable<RealtimeSessionEvent> => ({
-        [Symbol.asyncIterator](): AsyncIterator<RealtimeSessionEvent> {
-          return {
-            next: (): Promise<IteratorResult<RealtimeSessionEvent>> => {
-              if (queue.length > 0) {
-                return Promise.resolve({ value: queue.shift()!, done: false });
-              }
-              if (ended) return Promise.resolve({ value: undefined, done: true });
-              return new Promise((resolve) => waiters.push(resolve));
-            },
-            return: (): Promise<IteratorResult<RealtimeSessionEvent>> => {
-              endStream();
-              return Promise.resolve({ value: undefined, done: true });
-            },
-          };
-        },
-      }),
-      close: (): Promise<void> => {
-        if (closePromise !== null) return closePromise;
-        if (ended) return Promise.resolve();
-        closePromise = new Promise<void>((resolve) => {
-          let settled = false;
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const finish = (): void => {
-            if (settled) return;
-            settled = true;
-            if (timer !== undefined) clearTimeout(timer);
-            try {
-              socket.close();
-            } catch {
-              // 已断开：忽略。
-            }
-            resolve();
-          };
-          timer = setTimeout(finish, 8000);
-          finishClose = finish;
-          try {
-            send({ type: 'session.close', event_id: nextEventId() });
-          } catch {
-            finish();
-          }
-        });
-        return closePromise;
-      },
-    };
+    // 厂商差异（wss 端点推导、鉴权、会话帧、事件映射）在 dashscope-realtime.ts 的
+    // 协议描述里；会话生命周期由通用驱动 createRealtimeSession 统一处理。
+    return createRealtimeSession(ctx, createDashscopeRealtimeProtocol(ctx, model), params);
   },
 };
