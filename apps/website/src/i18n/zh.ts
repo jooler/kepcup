@@ -251,6 +251,7 @@ export const zh = {
     docs: '文档',
     releases: 'Releases',
     source: '源码',
+    help: '获取 KepCup 帮助',
     issues: 'Issues',
     discussions: '讨论',
     privacy: '隐私',

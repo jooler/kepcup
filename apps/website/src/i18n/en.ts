@@ -269,6 +269,7 @@ export const en = {
     docs: 'Docs',
     releases: 'Releases',
     source: 'Source',
+    help: 'Get help with KepCup',
     issues: 'Issues',
     discussions: 'Discussions',
     privacy: 'Privacy',
