@@ -92,7 +92,10 @@ describe('渲染端接线', () => {
     expect(main).toContain('isBotChatWindowLocation()');
     expect(main).toContain('BotChatWindowApp');
     expect(main).toContain(
-      "if (\n  !isBotChatWindowLocation() &&\n  !isScreenshotOverlayLocation() &&\n  /Mac/i.test(navigator.platform)\n) {",
+      "import { isScreenshotPinLocation } from '$lib/features/screenshot/screenshot-pin-mode'",
+    );
+    expect(main).toContain(
+      "if (\n  !isBotChatWindowLocation() &&\n  !isScreenshotOverlayLocation() &&\n  !isScreenshotPinLocation() &&\n  /Mac/i.test(navigator.platform)\n) {",
     );
   });
 
