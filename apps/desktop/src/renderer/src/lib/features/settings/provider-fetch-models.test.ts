@@ -21,19 +21,24 @@ function instance(models: ProviderInstance['models']): ProviderInstance {
 
 describe('provider fetched models merge', () => {
   test('拉取条目映射为对话模型：contextWindow 用远端提示，缺省 128k', () => {
-    expect(
-      fetchedToProviderModel({ id: 'm-1', contextWindow: 262_144 }),
-    ).toEqual({ id: 'm-1', contextWindow: 262_144, capabilities: ['chat'] });
+    expect(fetchedToProviderModel({ id: 'm-1', contextWindow: 262_144 })).toEqual({
+      id: 'm-1',
+      contextWindow: 262_144,
+      input: ['text'],
+      output: ['text'],
+    });
     expect(fetchedToProviderModel({ id: 'm-2' })).toEqual({
       id: 'm-2',
       contextWindow: 128_000,
-      capabilities: ['chat'],
+      input: ['text'],
+      output: ['text'],
     });
     expect(fetchedToProviderModel({ id: 'm-3', name: 'Model 3' })).toEqual({
       id: 'm-3',
       name: 'Model 3',
       contextWindow: 128_000,
-      capabilities: ['chat'],
+      input: ['text'],
+      output: ['text'],
     });
   });
 
@@ -42,10 +47,10 @@ describe('provider fetched models merge', () => {
       {
         id: 'm-1',
         contextWindow: 999_999,
-        capabilities: ['chat', 'embedding'],
         input: ['text', 'image'],
+        output: ['text'],
       },
-      { id: 'm-2', contextWindow: 4096, capabilities: ['chat'] },
+      { id: 'm-2', contextWindow: 4096, input: ['text'], output: ['text'] },
     ]);
     const merged = mergeFetchedProviderModels(current, [
       { id: 'm-1', contextWindow: 65536, name: '远端展示名' },
@@ -55,11 +60,11 @@ describe('provider fetched models merge', () => {
       {
         id: 'm-1',
         contextWindow: 999_999,
-        capabilities: ['chat', 'embedding'],
         input: ['text', 'image'],
+        output: ['text'],
       },
-      { id: 'm-2', contextWindow: 4096, capabilities: ['chat'] },
-      { id: 'm-3', contextWindow: 128_000, capabilities: ['chat'] },
+      { id: 'm-2', contextWindow: 4096, input: ['text'], output: ['text'] },
+      { id: 'm-3', contextWindow: 128_000, input: ['text'], output: ['text'] },
     ]);
   });
 

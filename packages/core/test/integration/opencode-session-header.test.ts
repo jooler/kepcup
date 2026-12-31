@@ -258,7 +258,7 @@ describe('model session id on the wire (PiEngine)', () => {
             name: 'OR',
             baseUrl: openRouterUrl,
             enabled: true,
-            models: [{ id: 'or-main', name: 'OR' }],
+            models: [{ id: 'or-main', name: 'OR', input: ['text'], output: ['text'] }],
           },
           {
             id: 'custom:oaiproxy',
@@ -266,7 +266,7 @@ describe('model session id on the wire (PiEngine)', () => {
             name: 'Proxy',
             baseUrl: openAiProxyUrl,
             enabled: true,
-            models: [{ id: 'proxy-main', name: 'Proxy' }],
+            models: [{ id: 'proxy-main', name: 'Proxy', input: ['text'], output: ['text'] }],
           },
         ],
       });

@@ -133,6 +133,7 @@
       const instance = createInstanceFromTemplate(
         settings.modelProviders.map((p) => p.id),
         templateId,
+        i18n.locale,
       );
       await settingsStore.update({
         modelProviders: [...settings.modelProviders, instance],
@@ -240,13 +241,12 @@
           data-testid={`provider-template-${template.id}`}
         >
           {#if icon !== undefined}
-            <ProviderLogo
-              icon={icon}
-              class="size-8 shrink-0 rounded-lg object-contain p-0.5"
-            />
+            <ProviderLogo {icon} class="size-8 shrink-0 rounded-lg object-contain p-0.5" />
           {:else}
             <span
-              class="flex size-8 shrink-0 items-center justify-center rounded-lg text-sm font-semibold {templateAvatarStyle(template.id)}"
+              class="flex size-8 shrink-0 items-center justify-center rounded-lg text-sm font-semibold {templateAvatarStyle(
+                template.id,
+              )}"
             >
               {template.name.slice(0, 1)}
             </span>
@@ -267,7 +267,11 @@
       <div class="grid gap-3 sm:grid-cols-2">
         <div class="grid gap-1.5">
           <Label for="provider-custom-name">{t('settings.customName')}</Label>
-          <Input id="provider-custom-name" bind:value={customName} data-testid="provider-custom-name" />
+          <Input
+            id="provider-custom-name"
+            bind:value={customName}
+            data-testid="provider-custom-name"
+          />
         </div>
         <div class="grid gap-1.5">
           <Label for="provider-custom-id">{t('settings.customId')}</Label>
@@ -339,7 +343,11 @@
         {/if}
       </div>
       <div class="flex justify-end gap-2">
-        <Button variant="outline" onclick={() => (view = 'templates')} data-testid="provider-custom-cancel">
+        <Button
+          variant="outline"
+          onclick={() => (view = 'templates')}
+          data-testid="provider-custom-cancel"
+        >
           {t('settings.cancel')}
         </Button>
         <Button disabled={busy} onclick={() => void addCustom()} data-testid="provider-custom-save">

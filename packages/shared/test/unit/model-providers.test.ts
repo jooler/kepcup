@@ -6,6 +6,8 @@ import {
   nextProviderInstanceId,
   PROVIDER_TEMPLATES,
   providerConcurrencySchema,
+  providerInstanceSchema,
+  providerModelSchema,
   settingsSchema,
 } from '../../src/index.js';
 
@@ -21,9 +23,7 @@ describe('migrateLegacyModelProviders', () => {
         models: [{ id: 'm1', name: 'M1', contextWindow: 8192 }],
       },
     ],
-    vendorProviders: [
-      { id: 'dashscope', models: [{ id: 'qwen-plus', name: 'Qwen Plus' }] },
-    ],
+    vendorProviders: [{ id: 'dashscope', models: [{ id: 'qwen-plus', name: 'Qwen Plus' }] }],
     capabilityModels: {
       embedding: { vendor: 'dashscope', model: 'text-embedding-v4' },
       rerank: null,
@@ -46,8 +46,8 @@ describe('migrateLegacyModelProviders', () => {
     });
     const dashscope = instances[0]!;
     expect(dashscope.models).toEqual([
-      { id: 'qwen-plus', name: 'Qwen Plus', capabilities: ['chat'] },
-      { id: 'text-embedding-v4', capabilities: ['embedding'] },
+      { id: 'qwen-plus', name: 'Qwen Plus', input: ['text'], output: ['text'] },
+      { id: 'text-embedding-v4', input: ['text'], output: ['vector'] },
     ]);
     expect(legacy.defaultMainModel).toBe('dashscope/qwen-plus');
   });
@@ -56,7 +56,8 @@ describe('migrateLegacyModelProviders', () => {
     const { data } = migrateLegacyModelProviders(structuredClone(legacy));
     const parsed = settingsSchema.parse(data);
     expect(parsed.modelProviders).toHaveLength(2);
-    expect(parsed.modelProviders[0]!.models[1]!.capabilities).toEqual(['embedding']);
+    expect(parsed.modelProviders[0]!.models[1]!.input).toEqual(['text']);
+    expect(parsed.modelProviders[0]!.models[1]!.output).toEqual(['vector']);
     expect(parsed.defaultMainModel).toBe('dashscope/qwen-plus');
   });
 
@@ -84,13 +85,64 @@ describe('migrateLegacyModelProviders', () => {
         name: '火山方舟',
         baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
         enabled: true,
-        models: [{ id: 'qwen-image', capabilities: ['image'] }],
+        models: [{ id: 'qwen-image', input: ['text'], output: ['image'] }],
       },
     ]);
     expect(data.capabilityModels).toEqual({
       rerank: null,
       image: { provider: 'volcengine', model: 'qwen-image' },
     });
+  });
+
+  it('supportsImage 选项：未显式声明 input 的旧模型按目录补 image，显式 input 不动', () => {
+    const { data } = migrateLegacyModelProviders(
+      {
+        vendorProviders: [
+          {
+            id: 'dashscope',
+            models: [
+              { id: 'deepseek-flash' },
+              { id: 'vision-explicit', input: ['text'] },
+              { id: 'qwen-plus' },
+            ],
+          },
+        ],
+        customProviders: [
+          {
+            id: 'proxy',
+            name: 'Proxy',
+            baseUrl: 'https://proxy.example.com/v1',
+            models: [{ id: 'deepseek-flash' }],
+          },
+        ],
+      },
+      { supportsImage: (id) => id === 'deepseek-flash' || id === 'vision-explicit' },
+    );
+    const instances = data.modelProviders as Array<{
+      id: string;
+      models: Array<{ id: string; input?: unknown; output?: unknown }>;
+    }>;
+    const dashscope = instances.find((p) => p.id === 'dashscope')!;
+    expect(dashscope.models.find((m) => m.id === 'deepseek-flash')?.input).toEqual([
+      'text',
+      'image',
+    ]);
+    expect(dashscope.models.find((m) => m.id === 'vision-explicit')?.input).toEqual(['text']);
+    expect(dashscope.models.find((m) => m.id === 'qwen-plus')?.input).toEqual(['text']);
+    const proxy = instances.find((p) => p.id === 'custom:proxy')!;
+    expect(proxy.models[0]?.input).toEqual(['text', 'image']);
+  });
+});
+
+describe('createInstanceFromTemplate 重复添加错误文案按 locale', () => {
+  it('缺省 zh-CN 保留中文模板名，en-US 用 nameEn 与英文文案', () => {
+    // opencode：name（中文括号）与 nameEn（英文括号）不同，才能真的测到 nameEn 分支。
+    expect(() => createInstanceFromTemplate(['opencode'], 'opencode')).toThrow(
+      /「OpenCode Zen（System One）」是 pi 内置目录模板，只能添加一次/,
+    );
+    expect(() => createInstanceFromTemplate(['opencode'], 'opencode', 'en-US')).toThrow(
+      /"OpenCode Zen \(System One\)" is a pi built-in catalog template and can only be added once/,
+    );
   });
 });
 
@@ -144,6 +196,18 @@ describe('PROVIDER_TEMPLATES / createInstanceFromTemplate', () => {
     for (const id of ['google', 'mistral', 'groq', 'openrouter']) {
       expect(ids, id).toContain(id);
     }
+    // 决策模型模板：TypeSafe / OpenCode System One（pi 内置目录动态读取 classifier）。
+    for (const id of ['typesafe', 'opencode', 'opencode-go']) {
+      expect(getProviderTemplate(id)?.builtinCatalog, id).toBe(true);
+      expect(getProviderTemplate(id)?.decisionApi, id).toBe('typesafe-system-one');
+    }
+    // OpenAI 复用对话模板并预置 classifier 模型；百炼预置 decision-model 系。
+    expect(getProviderTemplate('openai')?.decisionApi).toBe('openai-decisions');
+    expect(getProviderTemplate('openai')?.decisionPresets).toContain('gpt-6-luna');
+    expect(getProviderTemplate('dashscope')?.decisionPresets).toEqual([
+      'decision-model',
+      'decision-model-preview',
+    ]);
     for (const id of ['google', 'groq', 'mistral']) {
       expect(getProviderTemplate(id)?.builtinCatalog).toBe(true);
       expect(getProviderTemplate(id)?.baseUrl).toBeUndefined();
@@ -182,10 +246,29 @@ describe('PROVIDER_TEMPLATES / createInstanceFromTemplate', () => {
       builtinCatalog: false,
     });
     expect(first.models.length).toBeGreaterThan(0);
-    expect(first.models.every((m) => m.capabilities.includes('chat'))).toBe(true);
+    expect(first.models.every((m) => m.input.includes('text') && m.output.includes('text'))).toBe(
+      true,
+    );
 
     const anthropicTpl = createInstanceFromTemplate([], 'anthropic');
     expect(anthropicTpl.api).toBe('anthropic-messages');
+
+    const openaiTpl = createInstanceFromTemplate([], 'openai');
+    expect(openaiTpl.decisionApi).toBe('openai-decisions');
+    // 实例内模型 id 唯一：gpt-6-luna 只作为决策模型出现（OpenAI 目录里它本就是决策模型）。
+    expect(openaiTpl.models.filter((m) => m.id === 'gpt-6-luna')).toHaveLength(1);
+    expect(openaiTpl.models.find((m) => m.id === 'gpt-6-luna')).toMatchObject({
+      output: ['decision'],
+      input: ['text', 'image'],
+      decisionApi: 'openai-decisions',
+    });
+    expect(new Set(openaiTpl.models.map((m) => m.id)).size).toBe(openaiTpl.models.length);
+
+    const dashscopeTpl = createInstanceFromTemplate([], 'dashscope');
+    expect(dashscopeTpl.decisionApi).toBe('typesafe-system-one');
+    expect(
+      dashscopeTpl.models.filter((m) => m.output.includes('decision')).map((m) => m.id),
+    ).toEqual(['decision-model', 'decision-model-preview']);
 
     const dashscope = createInstanceFromTemplate(['dashscope'], 'dashscope');
     expect(dashscope.id).toBe('dashscope-2');
@@ -196,7 +279,7 @@ describe('PROVIDER_TEMPLATES / createInstanceFromTemplate', () => {
     expect(unknown).toThrow();
   });
 
-  it('pi 目录模板建档：models 为空、无 baseUrl、builtinCatalog 标记', () => {
+  it('pi 目录模板建档：models 为空、无 baseUrl、builtinCatalog 标记；不可重复添加', () => {
     const google = createInstanceFromTemplate([], 'google');
     expect(google).toMatchObject({
       id: 'google',
@@ -206,6 +289,44 @@ describe('PROVIDER_TEMPLATES / createInstanceFromTemplate', () => {
       models: [],
     });
     expect(google.baseUrl).toBeUndefined();
+    expect(() => createInstanceFromTemplate(['google'], 'google')).toThrow(/只能添加一次/);
+  });
+
+  it('所有模板生成的实例模型 id 唯一，视觉预置模型的 input 已落 image', () => {
+    for (const template of PROVIDER_TEMPLATES) {
+      const instance = createInstanceFromTemplate([], template.id);
+      const ids = instance.models.map((m) => m.id);
+      expect(new Set(ids).size, template.id).toBe(ids.length);
+      expect(() => providerInstanceSchema.parse(instance), template.id).not.toThrow();
+    }
+    const dashscope = createInstanceFromTemplate([], 'dashscope');
+    expect(dashscope.models.find((m) => m.id === 'qwen3.8-max')?.input).toEqual(['text', 'image']);
+    const openai = createInstanceFromTemplate([], 'openai');
+    expect(openai.models.find((m) => m.id === 'gpt-5.6')?.input).toEqual(['text']);
+  });
+
+  it('schema 拒绝实例内重复模型 id，以及重复的输入 / 输出枚举项', () => {
+    expect(
+      providerInstanceSchema.safeParse({
+        id: 'custom:dup',
+        name: 'Dup',
+        models: [
+          { id: 'm-1', input: ['text'], output: ['text'] },
+          { id: 'm-1', input: ['text', 'image'], output: ['text'] },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      providerModelSchema.safeParse({ id: 'm-1', input: ['text', 'text'], output: ['text'] })
+        .success,
+    ).toBe(false);
+    expect(
+      providerModelSchema.safeParse({ id: 'm-1', input: ['text'], output: ['text', 'text'] })
+        .success,
+    ).toBe(false);
+    expect(
+      providerModelSchema.safeParse({ id: 'm-1', input: ['text'], output: ['text'] }).success,
+    ).toBe(true);
   });
 
   it('模板建档产物通过 settingsSchema 解析', () => {

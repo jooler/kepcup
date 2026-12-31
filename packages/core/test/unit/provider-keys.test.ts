@@ -198,7 +198,7 @@ describe('provider keys', () => {
           enabled: true,
           api: 'openai-completions',
           builtinCatalog: false,
-          models: [{ id: 'm', contextWindow: 1_000, capabilities: ['chat'] }],
+          models: [{ id: 'm', contextWindow: 1_000, input: ['text'], output: ['text'] }],
         },
         {
           id: 'p-keyless',
@@ -208,7 +208,7 @@ describe('provider keys', () => {
           enabled: true,
           api: 'openai-completions',
           builtinCatalog: false,
-          models: [{ id: 'm', contextWindow: 1_000, capabilities: ['chat'] }],
+          models: [{ id: 'm', contextWindow: 1_000, input: ['text'], output: ['text'] }],
         },
       ],
     } as unknown as Settings;
@@ -240,7 +240,7 @@ describe('provider keys', () => {
           enabled: true,
           api: 'openai-completions',
           builtinCatalog: false,
-          models: [{ id: 'm', contextWindow: 1_000, capabilities: ['chat'] }],
+          models: [{ id: 'm', contextWindow: 1_000, input: ['text'], output: ['text'] }],
         },
       ],
     } as unknown as Settings;
@@ -285,7 +285,7 @@ describe('provider keys', () => {
           enabled: true,
           api: 'openai-completions',
           builtinCatalog: false,
-          models: [{ id: 'm', contextWindow: 1_000, capabilities: ['chat'] }],
+          models: [{ id: 'm', contextWindow: 1_000, input: ['text'], output: ['text'] }],
         },
       ],
     } as unknown as Settings;
@@ -327,7 +327,7 @@ describe('provider keys', () => {
           enabled: true,
           api: 'openai-completions',
           builtinCatalog: false,
-          models: [{ id: 'm', contextWindow: 1_000, capabilities: ['chat'] }],
+          models: [{ id: 'm', contextWindow: 1_000, input: ['text'], output: ['text'] }],
         },
       ],
     } as unknown as Settings;

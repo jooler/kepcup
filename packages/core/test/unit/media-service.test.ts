@@ -113,6 +113,8 @@ describe('厂商注册表（buildModelRegistry / providerInfoList）', () => {
         id: 'doubao-seed-2-1-pro-260915',
         name: 'doubao-seed-2-1-pro-260915',
         contextWindow: 128_000,
+        input: ['text'],
+        output: ['text'],
         capabilities: ['chat'],
       },
     ]);
@@ -596,14 +598,24 @@ describe('图片识别模型（multimodal）：能力模型候选与 pi 模型�
     models: [{ id: 'deepseek-flash', capabilities: ['chat'], contextWindow: 128_000 }],
   };
 
-  it('providerInfoList 回填图片识别标记：目录视觉模型 / 图片输入 / multimodal', async () => {
+  it('providerInfoList 只按 input∋image ∧ output∋text 标 vision，不再按 pi 目录 id 回填', async () => {
     const settings = makeSettings({
       modelProviders: [
         {
           ...structuredClone(DEEPSEEK_LIKE_INSTANCE),
           models: [
-            { id: 'deepseek-flash', capabilities: ['chat'], contextWindow: 128_000 },
-            { id: 'deepseek-v4-pro', capabilities: ['chat'], contextWindow: 128_000 },
+            {
+              id: 'deepseek-flash',
+              input: ['text', 'image'],
+              output: ['text'],
+              contextWindow: 128_000,
+            },
+            {
+              id: 'deepseek-v4-pro',
+              input: ['text'],
+              output: ['text'],
+              contextWindow: 128_000,
+            },
             {
               id: 'my-vision',
               capabilities: ['chat'],
@@ -620,7 +632,19 @@ describe('图片识别模型（multimodal）：能力模型候选与 pi 模型�
           baseUrl: 'https://api.z.ai/api/paas/v4',
           enabled: true,
           models: [
-            { id: 'GLM-5.3-Flash', capabilities: ['chat'], contextWindow: 128_000 },
+            // 目录里是视觉模型，但显式只声明文本输入 → 不算图片识别模型。
+            {
+              id: 'GLM-5.3-Flash',
+              input: ['text'],
+              output: ['text'],
+              contextWindow: 128_000,
+            },
+            {
+              id: 'gpt-4o',
+              input: ['text'],
+              output: ['text'],
+              contextWindow: 128_000,
+            },
             { id: 'GLM-5.3', capabilities: ['chat'], contextWindow: 128_000 },
           ],
         },
@@ -637,7 +661,8 @@ describe('图片识别模型（multimodal）：能力模型候选与 pi 模型�
     expect(ds?.models.find((m) => m.id === 'my-vision')?.vision).toBe(true);
     expect(ds?.models.find((m) => m.id === 'my-mm')?.vision).toBe(true);
     const zai = infos.find((entry) => entry.id === 'zai');
-    expect(zai?.models.find((m) => m.id === 'GLM-5.3-Flash')?.vision).toBe(true);
+    expect(zai?.models.find((m) => m.id === 'GLM-5.3-Flash')?.vision).toBeUndefined();
+    expect(zai?.models.find((m) => m.id === 'gpt-4o')?.vision).toBeUndefined();
     expect(zai?.models.find((m) => m.id === 'GLM-5.3')?.vision).toBeUndefined();
   });
 

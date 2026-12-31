@@ -1,39 +1,137 @@
-import type { ModelCapability } from '@kepcup/shared';
+import {
+  allowedInputsForInstance,
+  allowedOutputsForInstance,
+  isModelInput,
+  isModelOutput,
+  migrateLegacyModel,
+  MODEL_INPUT_VALUES,
+  MODEL_OUTPUT_VALUES,
+  type ModelInput,
+  type ModelIoInstanceLike,
+  type ModelOutput,
+} from '@kepcup/shared';
 
-/** 决策模型能力：与其他能力互斥，只能单独声明。 */
-export const DECISION_CAPABILITY = 'decision' as const satisfies ModelCapability;
+/**
+ * 模型编辑弹框的输入 / 输出两区草稿逻辑（docs/design/16-capability-models.md）：
+ * 唯一事实源是 `input`（文本 / 图片 / 视频 / 音频）与 `output`（文本 / 图片 / 视频 /
+ * 音频 / 向量 / 重排 / 决策）两区声明，不再写 `capabilities`；判定与允许集全部复用
+ * shared `model-io.ts`，本文件只做弹框草稿态的归一与勾选。
+ */
 
-/** 打开编辑弹框时归一化草稿：含 decision 的异常旧数据只保留 decision。 */
-export function seedModelDialogCapabilities(
-  capabilities: readonly ModelCapability[] | undefined,
-): ModelCapability[] {
-  const source: readonly ModelCapability[] =
-    capabilities !== undefined && capabilities.length > 0 ? capabilities : ['chat'];
-  if (source.includes(DECISION_CAPABILITY)) return [DECISION_CAPABILITY];
-  return [...new Set(source)];
+/** 决策模型输出：与其他输出互斥，只能单独声明。 */
+export const DECISION_OUTPUT = 'decision' as const satisfies ModelOutput;
+
+/** 模型形状的最小面（登记模型 / ProviderInfo 投影 / 旧 capabilities 数据）。 */
+export interface ModelIoLike {
+  input?: readonly string[];
+  output?: readonly string[];
+  /** 旧形状（仅兼容迁移）。 */
+  capabilities?: readonly string[];
 }
 
-/** 决策模型已勾选时，其他能力都锁定不可勾选（decision 本身仍可取消勾选）。 */
-export function isModelCapabilityLocked(
-  capability: ModelCapability,
-  capabilities: readonly ModelCapability[],
-): boolean {
-  return capability !== DECISION_CAPABILITY && capabilities.includes(DECISION_CAPABILITY);
+/** 弹框两区草稿。 */
+export interface ModelIoDraft {
+  input: ModelInput[];
+  output: ModelOutput[];
 }
 
-/** 勾选 / 取消能力：勾选 decision 会清空其他全部能力；decision 勾选期间其他能力不可勾选。 */
-export function toggleModelCapability(
-  capabilities: readonly ModelCapability[],
-  capability: ModelCapability,
+function toInputs(values: readonly unknown[] | undefined): ModelInput[] {
+  const present = new Set((values ?? []).filter(isModelInput));
+  return MODEL_INPUT_VALUES.filter((value) => present.has(value));
+}
+
+function toOutputs(values: readonly unknown[] | undefined): ModelOutput[] {
+  const present = new Set((values ?? []).filter(isModelOutput));
+  return MODEL_OUTPUT_VALUES.filter((value) => present.has(value));
+}
+
+/** 历史异常混合输出（如 `['decision', 'text']`）按决策优先归一为 `['decision']`。 */
+function normalizeOutputs(values: readonly unknown[] | undefined): ModelOutput[] {
+  const output = toOutputs(values);
+  return output.includes(DECISION_OUTPUT) ? [DECISION_OUTPUT] : output;
+}
+
+/** 归一模型的输入 / 输出两区（旧 capabilities 形状经 shared 幂等迁移；缺省文本/文本）。 */
+export function normalizeModelIo(model?: ModelIoLike | null): ModelIoDraft {
+  if (model === undefined || model === null) return { input: ['text'], output: ['text'] };
+  if (Array.isArray(model.input) && Array.isArray(model.output)) {
+    const input = toInputs(model.input);
+    const output = normalizeOutputs(model.output);
+    return {
+      input: input.length > 0 ? input : ['text'],
+      output: output.length > 0 ? output : ['text'],
+    };
+  }
+  const migrated = migrateLegacyModel(model) as { input?: unknown; output?: unknown };
+  const input = toInputs(Array.isArray(migrated.input) ? migrated.input : undefined);
+  const output = normalizeOutputs(Array.isArray(migrated.output) ? migrated.output : undefined);
+  return {
+    input: input.length > 0 ? input : ['text'],
+    output: output.length > 0 ? output : ['text'],
+  };
+}
+
+/** 打开编辑弹框时从已存模型播种草稿（null = 新增：仅文本输入 / 文本输出）。 */
+export function seedModelDialogIo(model?: ModelIoLike | null): ModelIoDraft {
+  return normalizeModelIo(model);
+}
+
+/** 弹框允许的输入选项：所有实例放开四选项（视频 / 音频输入当前仅元数据）。 */
+export function modelDialogInputs(instance?: ModelIoInstanceLike | null): ModelInput[] {
+  return allowedInputsForInstance(instance ?? undefined);
+}
+
+/** 弹框允许的输出选项：按实例适配器收口（见 shared allowedOutputsForInstance）。 */
+export function modelDialogOutputs(instance?: ModelIoInstanceLike | null): ModelOutput[] {
+  return allowedOutputsForInstance(instance ?? undefined);
+}
+
+/** 勾选 / 取消输入类型（输入区独立于输出，无互斥）。 */
+export function toggleModelInput(
+  current: readonly ModelInput[],
+  value: ModelInput,
   checked: boolean,
-): ModelCapability[] {
-  if (capability === DECISION_CAPABILITY) {
-    return checked ? [DECISION_CAPABILITY] : capabilities.filter((entry) => entry !== capability);
+): ModelInput[] {
+  if (checked) return toInputs([...current, value]);
+  return toInputs(current.filter((entry) => entry !== value));
+}
+
+/** 决策输出已勾选时，其他输出都锁定不可勾选（决策本身仍可取消勾选）。 */
+export function isModelOutputLocked(current: readonly ModelOutput[], value: ModelOutput): boolean {
+  return value !== DECISION_OUTPUT && current.includes(DECISION_OUTPUT);
+}
+
+/** 勾选 / 取消输出类型：勾选「决策」会清空其他全部输出；决策勾选期间其他输出锁定。 */
+export function toggleModelOutput(
+  current: readonly ModelOutput[],
+  value: ModelOutput,
+  checked: boolean,
+): ModelOutput[] {
+  if (value === DECISION_OUTPUT) {
+    return checked ? [DECISION_OUTPUT] : toOutputs(current.filter((entry) => entry !== value));
   }
-  if (isModelCapabilityLocked(capability, capabilities)) {
-    return capabilities.includes(DECISION_CAPABILITY) ? [DECISION_CAPABILITY] : [...capabilities];
-  }
+  if (isModelOutputLocked(current, value)) return toOutputs(current);
   return checked
-    ? [...new Set([...capabilities, capability])]
-    : capabilities.filter((entry) => entry !== capability);
+    ? toOutputs([...current, value])
+    : toOutputs(current.filter((entry) => entry !== value));
+}
+
+/** 保存前校验（与 shared modelIoIssues 同口径，返回 i18n key 后缀）。 */
+export type ModelIoIssue = 'inputRequired' | 'outputRequired' | 'decisionExclusive';
+
+export function modelDialogIssues(
+  input: readonly ModelInput[],
+  output: readonly ModelOutput[],
+): ModelIoIssue[] {
+  const issues: ModelIoIssue[] = [];
+  if (input.length === 0) issues.push('inputRequired');
+  if (output.length === 0) issues.push('outputRequired');
+  if (
+    output.length > 0 &&
+    output.includes(DECISION_OUTPUT) &&
+    output.some((value) => value !== DECISION_OUTPUT)
+  ) {
+    issues.push('decisionExclusive');
+  }
+  return issues;
 }

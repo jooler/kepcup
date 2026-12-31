@@ -266,7 +266,7 @@ describe('plugins.listCapabilityEntries 投影 builtin 条目（P4 验收面）'
       const vendor =
         pluginId === DASHSCOPE_ID ? VENDOR_DESCRIPTORS.dashscope : VENDOR_DESCRIPTORS.volcengine;
       for (const [capability, models] of Object.entries(vendor.presets)) {
-        if (capability === 'chat' || models.length === 0) {
+        if (capability === 'chat' || capability === 'decision' || models.length === 0) {
           expect(
             group!.entries.some((entry) => entry.capability === capability),
             `${pluginId}/${capability}`,

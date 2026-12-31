@@ -154,9 +154,27 @@ async function makeRig(
         baseUrl: 'http://127.0.0.1:1/v1',
         enabled: true,
         models: [
-          { id: 'mock-main', name: 'Mock Main', contextWindow: 1000, capabilities: ['chat'] },
-          { id: 'mock-alt', name: 'Mock Alt', contextWindow: 1000, capabilities: ['chat'] },
-          { id: 'mock-x', name: 'Mock X', contextWindow: 1000, capabilities: ['chat'] },
+          {
+            id: 'mock-main',
+            name: 'Mock Main',
+            contextWindow: 1000,
+            input: ['text'],
+            output: ['text'],
+          },
+          {
+            id: 'mock-alt',
+            name: 'Mock Alt',
+            contextWindow: 1000,
+            input: ['text'],
+            output: ['text'],
+          },
+          {
+            id: 'mock-x',
+            name: 'Mock X',
+            contextWindow: 1000,
+            input: ['text'],
+            output: ['text'],
+          },
         ],
       },
       {
@@ -165,7 +183,7 @@ async function makeRig(
         name: '阿里云百炼',
         baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
         enabled: true,
-        models: [{ id: 'qwen-image', contextWindow: 128000, capabilities: ['image'] }],
+        models: [{ id: 'qwen-image', contextWindow: 128000, input: ['text'], output: ['image'] }],
       },
     ],
     defaultMainModel: 'custom:mock/mock-main',
@@ -179,9 +197,30 @@ async function makeRig(
       kind: 'custom',
       enabled: true,
       models: [
-        { id: 'mock-main', name: 'Mock Main', contextWindow: 1000, capabilities: ['chat'] },
-        { id: 'mock-alt', name: 'Mock Alt', contextWindow: 1000, capabilities: ['chat'] },
-        { id: 'mock-x', name: 'Mock X', contextWindow: 1000, capabilities: ['chat'] },
+        {
+          id: 'mock-main',
+          name: 'Mock Main',
+          contextWindow: 1000,
+          input: ['text'],
+          output: ['text'],
+          capabilities: ['chat'],
+        },
+        {
+          id: 'mock-alt',
+          name: 'Mock Alt',
+          contextWindow: 1000,
+          input: ['text'],
+          output: ['text'],
+          capabilities: ['chat'],
+        },
+        {
+          id: 'mock-x',
+          name: 'Mock X',
+          contextWindow: 1000,
+          input: ['text'],
+          output: ['text'],
+          capabilities: ['chat'],
+        },
       ],
       hasKey: secrets.has('provider:custom:mock'),
       keyPreviews: secrets.has('provider:custom:mock')
@@ -195,7 +234,14 @@ async function makeRig(
       vendor: 'dashscope',
       enabled: true,
       models: [
-        { id: 'qwen-image', name: 'qwen-image', contextWindow: 128000, capabilities: ['image'] },
+        {
+          id: 'qwen-image',
+          name: 'qwen-image',
+          contextWindow: 128000,
+          input: ['text'],
+          output: ['image'],
+          capabilities: ['image'],
+        },
       ],
       hasKey: secrets.has('provider:dashscope'),
       keyPreviews: secrets.has('provider:dashscope')
@@ -207,7 +253,16 @@ async function makeRig(
       name: 'OpenAI',
       kind: 'builtin',
       enabled: true,
-      models: [{ id: 'gpt-x', name: 'GPT X', contextWindow: 1000, capabilities: ['chat'] }],
+      models: [
+        {
+          id: 'gpt-x',
+          name: 'GPT X',
+          contextWindow: 1000,
+          input: ['text'],
+          output: ['text'],
+          capabilities: ['chat'],
+        },
+      ],
       hasKey: secrets.has('provider:openai'),
       keyPreviews: secrets.has('provider:openai')
         ? [{ mask: 'sk-.......9012', enabled: true }]

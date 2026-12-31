@@ -5601,9 +5601,15 @@ async function seedMockLlm(
       name: 'Mock Main',
       contextWindow: 128_000,
       input: ['text', 'image'],
-      capabilities: ['chat'],
+      output: ['text'],
     },
-    { id: 'mock-light', name: 'Mock Light', contextWindow: 32_000, capabilities: ['chat'] },
+    {
+      id: 'mock-light',
+      name: 'Mock Light',
+      contextWindow: 32_000,
+      input: ['text'],
+      output: ['text'],
+    },
   ];
   const existing = current.modelProviders.find((p) => p.id === 'custom:mock');
   const unchanged =

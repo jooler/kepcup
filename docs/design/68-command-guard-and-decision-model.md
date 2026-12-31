@@ -152,18 +152,24 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 - `modelCapabilitySchema` 增加 `decision`。
 - `settings.capabilityModels.decision` 槽位。
 - 设置目录条目 `capability.decision`（能力模型卡）。
-- 供应商模型可声明 `decision`；`ProviderTemplate` 可带 `decisionPresets`。
-- 新增 `typesafe` / `opencode-systemone` 模板（System One 协议）。
-- `providerApiSchema` 增加 `systemone`。
+- 供应商模型以两区 `output` 含 `decision` 声明决策输出（决策输出与其他输出互斥）；模型 / 实例可带可选 `decisionApi`（缺省 auto）。
+- `ProviderTemplate` 可带 `decisionPresets` 与 `decisionApi`；新增 `typesafe` / `opencode` / `opencode-go` 内置目录模板（pi classifier 动态读取，只能添加一次），`openai` 模板预置 `gpt-6-luna` classifier（该模型仅保留为决策模型，实例内模型 id 唯一），`dashscope` 预置 `decision-model` / `decision-model-preview`（输入保守按 `['text']`）。
 
 ### 5.2 协议
 
-| 类型 | 协议 | 说明 |
-|---|---|---|
-| 专用决策模型 | System One | TypeSafe Jev、OpenCode System One（Jev / GPT-6 Luna Decision / Gemini Decision 1） |
-| 通用对话模型 | OpenAI 兼容 / Anthropic Messages / OpenAI Responses | 复用 pi-ai，prompt 要求 JSON verdict |
+决策中间件统一接收 `DecisionRequest`（结构化 state + typed questions：choice / score / bool + 可选图片），返回结构化 `DecisionResult`（各题答案、choice 概率与置信度、protocol、usage、latencyMs）。协议注册表（`packages/core/src/decision/protocols.ts`，协议 id → classify 实现）内置：
 
-统一输出：`safe | needs_approval | catastrophic | unknown`。
+| 协议 id | 实现 | 接入厂商 |
+|---|---|---|
+| `typesafe-system-one` | pi-ai classifier（`POST {baseUrl}/systemone`） | TypeSafe（预置 jev-latest）、OpenCode Zen/Go System One 内置目录、阿里云百炼 `decision-model*` |
+| `openai-decisions` | pi-ai classifier（`POST {baseUrl}/decisions`） | OpenAI（gpt-6-luna，决策模型预置；同 id 不再有对话条目） |
+| `cloudflare-workers-ai-system-one` / `pi-decision` / `llama-cpp-classify` | pi-ai classifier | 预留给下一批内置目录投影 / 原生直连 |
+| `chat-json` | 通用对话端点 + `parseDecisionOutput` | 无可用分类协议、但用户标成决策输出的模型（回退，仅此路径保留 JSON 文本契约） |
+
+- 协议解析顺序：模型级 `decisionApi` → 实例级 `decisionApi` → pi 内置目录 classifier 的 api → 百炼 `decision-model*` 推断 → OpenAI 官方端点 + 目录 classifier 推断 → `chat-json`。
+- 协议兼容覆盖：非内置目录实例走 `typesafe-system-one` 时按宿主推断 `compat`（`opencode.ai` / `baseten.co` → `{ imageInput: 'state-image-urls', sendImageOptInHeader: false }`，与 pi 内置分类器目录一致），其余宿主沿用 pi 默认检测；`builtinCatalog` 实例直接用 pi 目录 classifier 自带的 `compat`。
+- 可扩展：`registerDecisionProtocol({ id, classify })` 可注册新协议（`decisionApi` schema 接受任意 ≤64 字符协议 id，运行时未知协议报 `PROVIDER_UNAVAILABLE`）。
+- 统一输出：`safe | needs_approval | catastrophic | unknown`；结构化协议的 `reason` 由本地按概率分布拼装，不再把分类结果绕成 JSON 文本再解析。
 
 ### 5.3 服务契约
 
@@ -186,7 +192,7 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 
 > 2026-12-25 落地。现有的工具鉴权先决定「是否真的需要弹卡」；只有它已经判定需要弹卡时，才把这次审批交给决策模型做第二次判断（只可能免卡，不会凭空加卡）。
 
-- **配置**：`settings.capabilityModels.decision`（`{provider, model}`；供应商实例需存在且启用、登记声明 `decision` 能力的模型，且该供应商有启用中的 API Key）。只有这些配置全部正确时才启用决策环节；未配置或不完整时不调用模型，行为与静态规则一致。
+- **配置**：`settings.capabilityModels.decision`（`{provider, model}`；供应商实例需存在且启用、登记了 `output` 含 `decision` 的模型或 pi 内置目录里的 classifier 模型，且该供应商有启用中的 API Key）。只有这些配置全部正确时才启用决策环节；未配置或不完整时不调用模型，行为与静态规则一致。
 - **判断标准**（传给决策模型的策略，适用于本地与 SSH 远程命令 / 文件操作）：
   1. `manual`（手动确认）：Bot Home 目录内任何工具一律批准；其它目录（含 workspace / workdir / task cwd）的非敏感读操作通过；所有写操作与敏感信息读操作需要弹卡。
   2. `auto`（自动授权）：仅用于复核敏感文件访问（`access`）——Bot Home 目录内自动批准；其它目录的敏感信息读写需要弹卡，其它读写操作自动批准。命令、沙箱外执行、git 远程、MCP 工具、外部智能体工具在自动授权档仍按静态规则弹卡，不交给模型（与 `tiers.ts` 的 `AUTO_APPROVED_KINDS` 一致）。
@@ -195,7 +201,7 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 - **不进模型的路径**：去重标记卡（payload 带 `priorEffect`，上次结果未知 / 已执行过）任何档位都不交给模型；`NEVER_AUTO_DECIDED` 类别在 `auto` / `bypass` / `unattended` 档不交给模型（`manual` 档的 `ssh_exec` / `ssh_sftp` 仍可交给模型复核）；`auto` 档只复核敏感 `access`，其它类别按静态规则弹卡。
 - **可参与决策的类别**：`access`、`command`、`unsandboxed`、`ssh_exec`、`ssh_sftp`、`git_remote`、`mcp_tool`、`agent_tool`。`mail_send` / 交接 / Profile / 键鼠操控 / worktree 应用等人工硬底线与 `requireHuman`、污点外发（`tainted`）、去重标记仍直接弹卡，不交给模型。
 - **结论处理**：统一输出 `safe | needs_approval | catastrophic | unknown`。只有 `safe` 且置信度 ≥ 0.7 才免卡（`decision.via = 'decision'`，`autoApproved = true`，`approval_auto` 审计带决策模型元数据）；`needs_approval` / `catastrophic` / `unknown` / 超时 / 解析失败 / 调用失败都保留弹卡。硬灾难性与关键应用数据破坏即使模型误判 `safe` 也会被静态命令守卫（`catastrophicCommandVerdict`）驳回，不得自动放行；`git_remote` 同样过数据目录底线（`commandTouchesDataDir`）。`access` / `mcp_tool` / `ssh_sftp` 无法从命令文本静态判定，其关键应用数据保护依赖提示词的保守口径与静态规则，不做命令文本底线。
-- **服务契约**：8s 超时、10 分钟 / 256 条缓存、并发 3、命令与参数先脱敏再发送；应用日志（pino）只记 hash / verdict / provider / model / 延迟 / 是否缓存命中；每次调用的完整（脱敏后）输入与输出另写入 `{logsDir}/decision-model.jsonl`（§5.6）。实现见 `packages/core/src/decision/`。
+- **服务契约**：8s 超时、10 分钟 / 256 条缓存、并发 3、命令与参数先脱敏再发送；应用日志（pino）只记 hash / verdict / provider / model / 延迟 / 是否缓存命中；每次调用的完整（脱敏后）输入与输出（含 protocol / answers 摘要 / usage）另写入 `{logsDir}/decision-model.jsonl`（§5.6）。实现见 `packages/core/src/decision/`。
 - **SSH**：`manual` 档下决策模型判定 `safe` 的审批结果对 `ssh_exec` / `ssh_sftp` 生效（`approvedBy: 'decision'`），不创建命令级 grant；`auto` / `unattended` 档不交给模型（`NEVER_AUTO_DECIDED`），仍直接弹卡；`bypass`（完全控制，非无人值守）档由内置判定直接免卡放行（`decision.via = 'bypass'`、`approvedBy: 'bypass'`，不调用模型、不创建 grant），硬命令守卫仍先拦截灾难性 / 关键应用数据破坏（抛 `CATASTROPHIC_COMMAND` / `COMMAND_GUARD_BLOCKED`，不出卡），污点与 `requireHuman` 仍逐次卡；SSH 服务层对非 `decision` / `bypass` 来源的 `autoApproved` 仍按 fail closed 拒绝。
 
 ## 5.6 决策模型调用日志（已实施）
@@ -203,7 +209,7 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 - **文件**：`{logsDir}/decision-model.jsonl`（与 `kepcup.log` 同目录；桌面端默认 `~/.kepcup/logs/decision-model.jsonl`）。每行一个 JSON 对象，按调用顺序追加；同步写入，应用退出后文件即完整。
 - **轮转**：单文件上限 2 MiB；追加会超限时把当前文件改名为 `decision-model.jsonl.1`（只保留 1 个旧文件），再写新文件。写日志失败只记一条应用日志 warn，不影响决策。
 - **记录范围**：只记实际模型调用（`ok` / `parse_error` / `timeout` / `cancelled` / `error`）；未配置 / 配置不完整 / 设置读取失败不写记录；缓存命中写一条 `cached: true`、`outcome: "cache_hit"`，不重复写 prompt 与原始输出，用 `hash` 关联首次调用。
-- **字段**：`ts`（ISO 时间）、`event: "permission-decision"`、`mode` / `modeSource`（授权级别与来源）、`approvalKind`、`provider`、`model`、`hash`（provider + model + 脱敏请求的 sha256 前 16 位）、`cached`、`outcome`（`ok | parse_error | timeout | cancelled | error | cache_hit`）、`verdict` / `confidence` / `reason`（服务最终结果，含低置信度降级）、`latencyMs`、`systemPrompt` / `userPrompt`（脱敏后的完整输入）、`rawOutput`（脱敏后的模型原始返回，单字段上限 20 000 字符）、`parsed`（解析后的模型 JSON；无法解析时为 `null`）、`error`（异常信息，脱敏）。
+- **字段**：`ts`（ISO 时间）、`event: "permission-decision"`、`mode` / `modeSource`（授权级别与来源）、`approvalKind`、`provider`、`model`、`hash`（provider + model + 脱敏请求的 sha256 前 16 位）、`cached`、`outcome`（`ok | parse_error | timeout | cancelled | error | cache_hit`）、`verdict` / `confidence` / `reason`（服务最终结果，含低置信度降级）、`latencyMs`、`systemPrompt` / `userPrompt`（脱敏后的完整输入）、`rawOutput`（chat-JSON 回退的模型原始文本，脱敏 + 单字段上限 20 000 字符）、`parsed`（解析后的 verdict / 置信度 / 理由；无法解析时为 `null`）、`protocol`（实际协议 id）、`answers`（结构化答案摘要：选中项 / 概率 / 置信度，已脱敏）、`usage`（token 用量摘要，协议上报时记录）、`error`（异常信息，脱敏）。
 - **脱敏**：prompt 先经 `sanitizeDecisionValue` + `secrets.redact`，落盘前再次 redact prompt / 原始输出 / reason / error；不落未脱敏原文与 API Key。
 
 ## 6 实施分期

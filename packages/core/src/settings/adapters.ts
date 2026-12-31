@@ -6,7 +6,9 @@ import {
   matchCatalogConnection,
   VENDOR_DESCRIPTORS,
   chatModelOptions,
+  isChatModel,
   isVendorId,
+  matchesCapabilitySlot,
   sanitizeDisplayText,
   createInstanceFromTemplate,
   webSearchProviderSchema,
@@ -16,9 +18,12 @@ import {
   type MailAccount,
   type McpServer,
   type McpToolPolicy,
+  type ModelInput,
+  type ModelOutput,
   type PluginInstanceSummary,
   type PluginSummary,
   type ProviderInfo,
+  type ProviderModel,
   type Settings,
   type SettingFieldSpec,
   type SettingItem,
@@ -471,10 +476,10 @@ function normalizeChatModel(
   if (!('model' in values)) return { ok: true, values };
   const ref = str(values.model);
   if (ref === undefined) return { ok: false, message: 'model 应为「厂商/模型」形式的字符串' };
-  // 只在声明了 chat 能力的模型里匹配——专有模型（向量/重排/…）不进对话注册表。
+  // 只在两区谓词判为对话模型（输入含 text ∧ 输出含 text）的模型里匹配。
   const chatProviders = providers.map((provider) => ({
     ...provider,
-    models: provider.models.filter((model) => model.capabilities.includes('chat')),
+    models: provider.models.filter((model) => isChatModel(model.input, model.output)),
   }));
   if (ref.length === 0) {
     return allowEmpty
@@ -603,13 +608,12 @@ function capabilityOf(item: SettingItem): CapabilityModelKey | null {
   return entry === undefined ? null : (entry[0] as CapabilityModelKey);
 }
 
-/** 图片识别候选判定：显式 multimodal 能力 / 声明图片输入 / core 按 pi 目录回填的 vision。 */
-function imageRecognitionModel(model: ProviderInfo['models'][number]): boolean {
-  return (
-    model.vision === true ||
-    model.capabilities.includes('multimodal') ||
-    (model.input?.includes('image') ?? false)
-  );
+/** 某模型是否满足指定能力槽位：唯一判定是 shared 两区谓词（input ∧ output）。 */
+function modelMatchesSlot(
+  model: ProviderInfo['models'][number],
+  capability: CapabilityModelKey,
+): boolean {
+  return matchesCapabilitySlot(capability, model.input, model.output);
 }
 
 /** 某供应商在指定能力下的模型候选（登记模型 + 厂商预置 id，排重）。 */
@@ -618,9 +622,7 @@ function capabilityModelOptions(
   capability: CapabilityModelKey,
 ): Array<{ value: string; label: string }> {
   const declared = provider.models
-    .filter((m) =>
-      capability === 'multimodal' ? imageRecognitionModel(m) : m.capabilities.includes(capability),
-    )
+    .filter((m) => modelMatchesSlot(m, capability))
     .map((m) => ({
       value: `${provider.id}/${m.id}`,
       label: `${provider.name} · ${m.name}`,
@@ -637,6 +639,75 @@ function capabilityModelOptions(
   return [...declared, ...presets];
 }
 
+/** 能力槽位写入新建模型时使用的默认两区声明（百炼决策模型保守按纯文本输入）。 */
+function defaultModelIoForCapability(capability: CapabilityModelKey): {
+  input: ModelInput[];
+  output: ModelOutput[];
+} {
+  switch (capability) {
+    case 'embedding':
+      return { input: ['text'], output: ['vector'] };
+    case 'rerank':
+      return { input: ['text'], output: ['rerank'] };
+    case 'multimodal':
+      return { input: ['text', 'image'], output: ['text'] };
+    case 'asr':
+      return { input: ['audio'], output: ['text'] };
+    case 'tts':
+      return { input: ['text'], output: ['audio'] };
+    case 'decision':
+      return { input: ['text'], output: ['decision'] };
+  }
+}
+
+interface CapabilityMergeSource {
+  id: string;
+  name?: string;
+  contextWindow: number;
+  input: readonly ModelInput[];
+  output: readonly ModelOutput[];
+  decisionApi?: ProviderModel['decisionApi'];
+}
+
+/**
+ * 能力槽位写入新建 / 合并模型时使用的两区声明：保留已有模型的展示名与
+ * `decisionApi` 等字段；已有决策模型（output 仅 decision）与非决策能力合并
+ * 会拼出非法的混合输出，直接拒绝并说明原因。
+ */
+function mergeModelForCapability(
+  model: CapabilityMergeSource | undefined,
+  capability: CapabilityModelKey,
+  modelId: string,
+  contextWindow = 128_000,
+): ProviderModel {
+  const defaults = defaultModelIoForCapability(capability);
+  if (model === undefined) {
+    return { id: modelId, contextWindow, ...defaults };
+  }
+  if (model.output.includes('decision') && capability !== 'decision') {
+    throw new AppError(
+      'INVALID_INPUT',
+      `模型「${modelId}」已声明为决策模型，不能与「${capability}」能力合并`,
+    );
+  }
+  const input = [...new Set<ModelInput>([...model.input, ...defaults.input])];
+  const output: ModelOutput[] =
+    capability === 'decision'
+      ? ['decision']
+      : [...new Set<ModelOutput>([...model.output, ...defaults.output])];
+  const merged: ProviderModel = {
+    id: modelId,
+    ...(model.name !== undefined ? { name: model.name } : {}),
+    contextWindow: model.contextWindow || contextWindow,
+    input,
+    output,
+  };
+  if (model.decisionApi !== undefined && output.includes('decision')) {
+    merged.decisionApi = model.decisionApi;
+  }
+  return merged;
+}
+
 export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
   // 是否已配 Key 以 providers.list 为准（同一供应商可有多个 Key）。
   const keyed = async (provider: string): Promise<boolean> =>
@@ -649,7 +720,7 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
    *  标准的 OpenAI 兼容接口（向量 / TTS / ASR，DEV-133 起语音也是标准端点）；
    *  停用的实例不进候选。图片识别（multimodal）与决策模型（decision）另算：
    *  用户已添加的任意供应商实例里，只要存在相应能力声明的模型就进候选
-   *  （图片识别同时包含支持图片输入的模型与 pi 目录回填的视觉模型）。 */
+   *  （图片识别按模型自身 `input`/`output` 两区声明判定）。 */
   const capableProviders = async (capability: CapabilityModelKey): Promise<ProviderInfo[]> => {
     const settings = await deps.settings.get();
     const instanceIds = new Set(settings.modelProviders.map((p) => p.id));
@@ -807,15 +878,20 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
           );
           modelProviders = [...modelProviders, instance];
         }
-        if (!instance.models.some((m) => m.id === model)) {
+        const existing = instance.models.find((m) => m.id === model);
+        if (
+          existing === undefined ||
+          !matchesCapabilitySlot(capability, existing.input, existing.output)
+        ) {
+          const merged = mergeModelForCapability(existing, capability, model);
           modelProviders = modelProviders.map((p) =>
             p.id === instance.id
               ? {
                   ...p,
-                  models: [
-                    ...p.models,
-                    { id: model, contextWindow: 128_000, capabilities: [capability] },
-                  ],
+                  models:
+                    existing === undefined
+                      ? [...p.models, merged]
+                      : p.models.map((m) => (m.id === model ? merged : m)),
                 }
               : p,
           );

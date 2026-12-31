@@ -16,6 +16,7 @@ export * from './domain/board.js';
 export * from './board.js';
 export * from './domain/wiki.js';
 export * from './domain/vendors.js';
+export * from './domain/model-io.js';
 export * from './domain/agent-catalog.js';
 export * from './domain/connector-catalog.js';
 export * from './domain/local-connectors.js';

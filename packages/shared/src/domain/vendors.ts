@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { DecisionApi, ModelInput, ModelOutput } from './model-io.js';
 
 /**
  * 国内厂商内置支持（阿里百炼 / 火山方舟）。
@@ -62,6 +63,9 @@ export interface VendorDescriptor {
   apiRoot: string;
   /** 该厂商实际提供的能力；不在列表中的能力在 UI 与运行时都不可配。 */
   capabilities: readonly ModelCapability[];
+  /** 允许的输入 / 输出（两区模型设置的弹框允许集）。 */
+  inputs: readonly ModelInput[];
+  outputs: readonly ModelOutput[];
   /** 各能力的预置模型 id（新增弹框的候选，可自由输入其他 id）。 */
   presets: Readonly<Record<VendorPresetKey, readonly string[]>>;
   /** 获取 API Key 的控制台地址（设置页提示用）。 */
@@ -75,6 +79,8 @@ export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = 
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     apiRoot: 'https://dashscope.aliyuncs.com',
     capabilities: ['chat', 'embedding', 'rerank', 'multimodal', 'tts', 'asr', 'decision'],
+    inputs: ['text', 'image', 'video', 'audio'],
+    outputs: ['text', 'vector', 'rerank', 'audio', 'decision'],
     presets: {
       chat: ['qwen-plus', 'qwen-max', 'qwen-turbo', 'deepseek-v3.1', 'qwen3-vl-plus'],
       embedding: [
@@ -100,7 +106,7 @@ export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = 
         'cosyvoice-v2',
       ],
       asr: ['qwen3-asr-flash'],
-      decision: [],
+      decision: ['decision-model', 'decision-model-preview'],
     },
     consoleUrl: 'https://bailian.console.aliyun.com/',
   },
@@ -113,6 +119,8 @@ export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = 
     // 语音产品线），不开放配置。图像 / 视频生成（seedream / seedance）同样
     // 不走内置引擎，改由能力模型插件条目提供。
     capabilities: ['chat', 'embedding', 'multimodal', 'decision'],
+    inputs: ['text', 'image', 'video', 'audio'],
+    outputs: ['text', 'vector', 'decision'],
     presets: {
       // 2026-10 官方模型列表在售（seed-1.6 系与 deepseek-v3 系已下线）。
       chat: [
@@ -151,12 +159,12 @@ export function vendorsForCapability(capability: ModelCapability): VendorDescrip
 }
 
 // ---------------------------------------------------------------------------
-// 「添加供应商」模板目录（v0.5.6）：完整搬运 ZCode 内置供应商目录的 34 张
-// 模板卡（同供应商不同端点是独立卡片，参数为 ZCode 核验数据），再合并
-// pi-ai 内置供应商目录（`builtinCatalog: true` 的模板创建「目录实例」——
-// 模型清单直接用 pi 内置目录，注册表不覆盖 pi 的同名 provider）。去重后
-// 共 46 张卡：ZCode 34 + 我们的 dashscope / volcengine 媒体厂商卡 + pi 12
-// 家（ZCode 未覆盖的）。
+// 「添加供应商」模板目录（v0.5.6）：我们的 dashscope / volcengine 媒体厂商卡
+// 2 张 + 完整搬运 ZCode 内置供应商目录的 32 张模板卡（同供应商不同端点是
+// 独立卡片，参数为 ZCode 核验数据）+ TypeSafe / OpenCode Zen / OpenCode Go
+// 3 张决策模型模板 + pi-ai 内置供应商目录（`builtinCatalog: true` 的模板
+// 创建「目录实例」——模型清单直接用 pi 内置目录，注册表不覆盖 pi 的同名
+// provider）13 家（ZCode 未覆盖的）。去重后共 50 张卡。
 //
 // 对话注册表的线协议（`api`）：openai-completions / anthropic-messages /
 // openai-responses，pi 对三种都有实现。媒体能力仍只覆盖
@@ -193,6 +201,10 @@ export interface ProviderTemplate {
   vendor?: VendorId;
   /** pi 内置目录实例：模型清单来自 pi 的同名 provider，注册表不覆盖。 */
   builtinCatalog?: boolean;
+  /** 决策模型协议（模板默认；模型级 decisionApi 优先）。 */
+  decisionApi?: DecisionApi;
+  /** 决策模型预置 id（可自由输入其他 id）。 */
+  decisionPresets?: readonly string[];
 }
 
 export const PROVIDER_TEMPLATES: readonly ProviderTemplate[] = [
@@ -207,6 +219,8 @@ export const PROVIDER_TEMPLATES: readonly ProviderTemplate[] = [
     consoleUrl: 'https://bailian.console.aliyun.com/',
     logo: 'model-provider-alibaba-cloud.png',
     vendor: 'dashscope',
+    decisionApi: 'typesafe-system-one',
+    decisionPresets: ['decision-model', 'decision-model-preview'],
   },
   {
     id: 'volcengine',
@@ -508,7 +522,6 @@ export const PROVIDER_TEMPLATES: readonly ProviderTemplate[] = [
       'gpt-6-astra',
       'gpt-5.6-terra',
       'gpt-6.1-sol',
-      'gpt-6-luna',
       'gpt-5.6-sol',
       'gpt-5.6-luna',
       'gpt-5.6',
@@ -518,6 +531,8 @@ export const PROVIDER_TEMPLATES: readonly ProviderTemplate[] = [
     ],
     consoleUrl: 'https://platform.openai.com/api-keys',
     logo: 'model-provider-openai.png',
+    decisionApi: 'openai-decisions',
+    decisionPresets: ['gpt-6-luna'],
   },
   {
     id: 'anthropic',
@@ -693,6 +708,42 @@ export const PROVIDER_TEMPLATES: readonly ProviderTemplate[] = [
     consoleUrl: 'https://opencode.ai/auth',
     logo: 'model-provider-opencode-light.svg',
   },
+  // --- 决策模型（System One / Decisions 协议；pi 内置目录动态读取 classifier 模型） --
+  {
+    id: 'typesafe',
+    name: 'TypeSafe',
+    nameEn: 'TypeSafe',
+    api: 'openai-completions',
+    websiteUrl: 'https://api.typesafe.ai/v1',
+    presets: [],
+    consoleUrl: 'https://typesafe.ai',
+    builtinCatalog: true,
+    decisionApi: 'typesafe-system-one',
+  },
+  {
+    id: 'opencode',
+    name: 'OpenCode Zen（System One）',
+    nameEn: 'OpenCode Zen (System One)',
+    api: 'openai-completions',
+    websiteUrl: 'https://opencode.ai/inference/systemone/v1',
+    presets: [],
+    consoleUrl: 'https://opencode.ai/auth',
+    logo: 'model-provider-opencode-light.svg',
+    builtinCatalog: true,
+    decisionApi: 'typesafe-system-one',
+  },
+  {
+    id: 'opencode-go',
+    name: 'OpenCode Go（System One）',
+    nameEn: 'OpenCode Go (System One)',
+    api: 'openai-completions',
+    websiteUrl: 'https://opencode.ai/inference/go/systemone/v1',
+    presets: [],
+    consoleUrl: 'https://opencode.ai/auth',
+    logo: 'model-provider-opencode-light.svg',
+    builtinCatalog: true,
+    decisionApi: 'typesafe-system-one',
+  },
   // --- pi-ai 内置目录（ZCode 未覆盖的供应商；模型清单来自 pi 目录） ----------
   {
     id: 'google',
@@ -840,4 +891,76 @@ export const PROVIDER_TEMPLATES: readonly ProviderTemplate[] = [
 
 export function getProviderTemplate(id: string): ProviderTemplate | undefined {
   return PROVIDER_TEMPLATES.find((template) => template.id === id);
+}
+
+/**
+ * 模板预置模型里支持图片输入的 id（小写；来自 pi-ai 1.12.0 内置目录的视觉
+ * 对话模型，仅覆盖 `PROVIDER_TEMPLATES` 的 presets / decisionPresets）。
+ * 模板建档时据此把 `input` 落成 `['text', 'image']`，使模型 `input` 成为
+ * 图片能力的唯一事实源（不再在运行时按模型 id 回填 pi 目录）。
+ */
+const VISION_TEMPLATE_PRESETS: ReadonlySet<string> = new Set([
+  'glm-5.3-flash',
+  'minimax-m3',
+  'minimax-m3.1-flash',
+  'anthropic/claude-fable-5.1',
+  'claude-fable-5',
+  'claude-fable-5-1',
+  'claude-haiku-4-5-20251001',
+  'claude-haiku-5-5',
+  'claude-opus-5',
+  'claude-opus-5-5',
+  'claude-sonnet-5',
+  'claude-sonnet-5-5',
+  'deepseek-flash',
+  'deepseek-v4.1-flash',
+  'gpt-5.4',
+  'gpt-5.4-mini',
+  'gpt-5.4-pro',
+  'gpt-5.5',
+  'gpt-5.5-pro',
+  'gpt-5.6-luna',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-6-astra',
+  'gpt-6-luna',
+  'gpt-6.1-sol',
+  'grok-4.3',
+  'grok-4.6',
+  'grok-4.7',
+  'grok-build-0.1',
+  'k3',
+  'k3-256k',
+  'k3.1-pro',
+  'k3.1-pro-highspeed',
+  'kimi-for-coding',
+  'kimi-for-coding-highspeed',
+  'kimi-k2.6',
+  'kimi-k2.7-code',
+  'kimi-k2.7-code-highspeed',
+  'kimi-k3',
+  'kimi-k3.1-pro',
+  'kimi-k3.1-pro-highspeed',
+  'mimo-v2.6-flash',
+  'mimo-v2.6-pro',
+  'minimax/minimax-m3',
+  'minimax/minimax-m3.1-flash',
+  'moonshotai/kimi-k2.7-code',
+  'moonshotai/kimi-k3',
+  'moonshotai/kimi-k3.1-pro',
+  'openai/gpt-6-astra',
+  'openai/gpt-6.1-sol',
+  'qwen3.5-plus',
+  'qwen3.6-flash',
+  'qwen3.6-plus',
+  'qwen3.7-plus',
+  'qwen3.8-flash',
+  'qwen3.8-max',
+  'qwen3.8-omni-flash',
+  'zai-org/glm-5.3',
+]);
+
+/** 模板预置模型的默认输入声明：pi 目录视觉模型带 image，其余纯文本。 */
+export function templatePresetInputs(id: string): ModelInput[] {
+  return VISION_TEMPLATE_PRESETS.has(id.trim().toLowerCase()) ? ['text', 'image'] : ['text'];
 }

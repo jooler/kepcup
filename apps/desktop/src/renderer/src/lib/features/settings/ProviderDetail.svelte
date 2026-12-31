@@ -676,7 +676,7 @@
             <div class="flex flex-wrap items-center gap-2 py-3" data-testid={`provider-model-row-${instance.id}-${model.id}`}>
               <span class="font-mono text-sm">{model.name ?? model.id}</span>
               <Badge variant="outline">{formatContextWindow(model.contextWindow)}</Badge>
-              {#each modelCapabilityBadges(model.capabilities) as capability (capability)}
+              {#each modelCapabilityBadges(model) as capability (capability)}
                 <Badge>{t(`settings.capability.${capability}`)}</Badge>
               {/each}
               {#if !instance.builtinCatalog}

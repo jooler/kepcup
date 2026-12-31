@@ -1,9 +1,14 @@
 import {
   AppError,
+  deriveCapabilities,
+  isChatModel,
   isVendorId,
   maskApiKey,
+  matchesCapabilitySlot,
   VENDOR_DESCRIPTORS,
   type ModelCapability,
+  type ModelInput,
+  type ModelOutput,
   type ProviderInfo,
   type ProviderInstance,
   type Settings,
@@ -11,8 +16,8 @@ import {
 import {
   createModels,
   createProvider,
-  isModelType,
   type Api,
+  type ClassifierApi,
   type ClassifierContext,
   type ClassifierModel,
   type ClassifierResult,
@@ -20,6 +25,7 @@ import {
   type CredentialStore,
   type Model,
   type Models,
+  type ProviderClassifier,
   type ProviderStreams,
 } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
@@ -29,12 +35,7 @@ export type AnyModel = Model<Api>;
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
-import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-one.lazy';
-import {
-  builtinProviders,
-  getBuiltinProviders,
-  getAllBuiltinModels,
-} from '@earendil-works/pi-ai/providers/all';
+import { builtinProviders, getBuiltinClassifierModels } from '@earendil-works/pi-ai/providers/all';
 import type { SecretsService } from '../domain/secrets.js';
 import {
   addKeyPoolEntry,
@@ -51,6 +52,23 @@ import {
 import type { CoreLogger } from '../infra/logger.js';
 import { isModelRouteChangedError } from './model-retry.js';
 import { providerTestSessionId } from './model-session-id.js';
+
+/** pi-ai 只接受 text / image 输入（video / audio 当前只是模型元数据）。 */
+export function piModelInput(input: readonly ModelInput[] | undefined): ('text' | 'image')[] {
+  const filtered = (input ?? ['text']).filter(
+    (value): value is 'text' | 'image' => value === 'text' || value === 'image',
+  );
+  return filtered.length > 0 ? [...new Set(filtered)] : ['text'];
+}
+
+/** pi 内置目录里的 classifier 模型是否存在（内置目录实例的决策模型候选校验）。 */
+export function isCatalogClassifierModel(providerId: string, modelId: string): boolean {
+  try {
+    return getBuiltinClassifierModels(providerId as never).some((model) => model.id === modelId);
+  } catch {
+    return false;
+  }
+}
 
 /** 实例线协议 → pi 的 API 实现（ZCode 模板携带 anthropic / responses 端点）。 */
 function apiImpl(api: Settings['modelProviders'][number]['api']): ProviderStreams {
@@ -260,7 +278,7 @@ export function buildModelRegistry(deps: {
   capabilities?: readonly ModelCapability[];
 }): Models {
   const credentialStore = buildCredentialStore(deps);
-  const wanted = new Set(deps.capabilities ?? ['chat']);
+  const wanted = new Set<ModelCapability>(deps.capabilities ?? ['chat']);
 
   const models = createModels({ credentials: credentialStore });
   for (const provider of builtinProviders()) {
@@ -272,7 +290,7 @@ export function buildModelRegistry(deps: {
     if (instance.builtinCatalog) continue;
     if (!instance.enabled) continue;
     const registeredModels = instance.models.filter((m) =>
-      m.capabilities.some((capability) => wanted.has(capability)),
+      [...wanted].some((capability) => matchesCapabilitySlot(capability, m.input, m.output)),
     );
     if (registeredModels.length === 0) continue;
     models.setProvider(
@@ -302,7 +320,7 @@ export function buildModelRegistry(deps: {
           baseUrl: instance.baseUrl ?? '',
           reasoning: false,
           // P11: models declaring "image" receive browser screenshots.
-          input: m.input ?? ['text'],
+          input: piModelInput(m.input),
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: m.contextWindow,
           maxTokens: Math.min(32_000, Math.max(1_024, Math.floor(m.contextWindow / 4))),
@@ -320,19 +338,28 @@ export function buildModelRegistry(deps: {
 }
 
 /**
- * 结构化决策模型（TypeSafe System One 协议，如阿里云百炼 `decision-model`）的
- * 一次分类调用。System One 是分类器协议（`POST {baseUrl}/systemone`），不在对话
- * 注册表里；Key 仍走同一 credentialStore 按请求轮换（`apiKey` 覆盖优先，供设置
- * 页测试未保存 Key）。
+ * 通过 pi classifier 协议执行一次结构化分类（System One / OpenAI Decisions /
+ * Cloudflare / pi-decision / llama-cpp 等）。pi 内置目录实例（builtinCatalog）
+ * 直接使用 pi 目录里的 classifier 模型（保留其 baseUrl / compat 元数据）；
+ * 其余实例构造一个带该协议的 classifier provider。Key 仍走同一 credentialStore
+ * 按请求轮换（`apiKey` 覆盖优先，供设置页测试未保存 Key）。
  */
-export async function classifySystemOneModel(input: {
+export async function classifyPiClassifierModel(input: {
   settings: Settings;
   secrets: SecretsService;
   logger: CoreLogger;
   provider: string;
   model: string;
-  /** compatible-mode 根（`…/compatible-mode/v1`）；pi-ai 在其后拼 `/systemone`。 */
+  /** 协议 id（作为 ClassifierModel.api）。 */
+  protocol: string;
+  /** pi-ai 的分类协议实现（与 protocol 对应）。 */
+  classifierApi: ProviderClassifier;
+  /** 非 builtinCatalog 实例的端点根（pi-ai 按协议在其后拼 /systemone 或 /decisions）。 */
   baseUrl: string;
+  /** 模型支持的输入类型（传给 pi 时只保留 text / image）。 */
+  input?: readonly ModelInput[];
+  /** pi System One 兼容覆盖（例如 OpenCode 的 state-image-urls）。 */
+  compat?: Record<string, unknown>;
   context: ClassifierContext;
   signal: AbortSignal;
   /** Unsaved key override (providers.test) or a single selected key. */
@@ -350,16 +377,30 @@ export async function classifySystemOneModel(input: {
     logger: input.logger,
   });
   const models = createModels({ credentials: credentialStore });
-  const model: ClassifierModel<'typesafe-system-one'> = {
+  for (const provider of builtinProviders()) models.setProvider(provider);
+  const apiKeyOption =
+    input.apiKey !== undefined && input.apiKey.length > 0 ? { apiKey: input.apiKey } : {};
+  if (instance.builtinCatalog) {
+    const model = models.getModelOfType('classifier', instance.id, input.model);
+    if (model === undefined) {
+      throw new AppError('NOT_FOUND', `模型 "${input.model}" 不在 pi 内置目录的 classifier 模型中`);
+    }
+    return await models.classify(model, input.context, {
+      signal: input.signal,
+      ...apiKeyOption,
+    });
+  }
+  const model: ClassifierModel<ClassifierApi> = {
     type: 'classifier',
     id: input.model,
     name: input.model,
-    api: 'typesafe-system-one',
+    api: input.protocol,
     provider: instance.id,
     baseUrl: input.baseUrl,
-    input: ['text'],
+    input: piModelInput(input.input),
     contextWindow: 256_000,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    ...(input.compat !== undefined ? { compat: input.compat as never } : {}),
   };
   models.setProvider(
     createProvider({
@@ -379,12 +420,12 @@ export async function classifySystemOneModel(input: {
         },
       },
       models: [model],
-      classifiers: { 'typesafe-system-one': typesafeSystemOneApi() },
+      classifiers: { [input.protocol]: input.classifierApi },
     }),
   );
   return await models.classify(model, input.context, {
     signal: input.signal,
-    ...(input.apiKey !== undefined && input.apiKey.length > 0 ? { apiKey: input.apiKey } : {}),
+    ...apiKeyOption,
   });
 }
 
@@ -502,19 +543,21 @@ export async function completeVisionImage(
             },
           },
         },
-        models: instance.models.map((m): Model<'openai-completions'> => ({
-          id: m.id,
-          name: m.name ?? m.id,
-          api: 'openai-completions',
-          provider: instance.id,
-          baseUrl: instance.baseUrl ?? '',
-          reasoning: false,
-          input: ['text', 'image'],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: m.contextWindow,
-          maxTokens: Math.min(32_000, Math.max(1_024, Math.floor(m.contextWindow / 4))),
-          compat: { supportsDeveloperRole: false, supportsStore: false },
-        })),
+        models: instance.models
+          .filter((m) => m.output.includes('text'))
+          .map((m): Model<'openai-completions'> => ({
+            id: m.id,
+            name: m.name ?? m.id,
+            api: 'openai-completions',
+            provider: instance.id,
+            baseUrl: instance.baseUrl ?? '',
+            reasoning: false,
+            input: ['text', 'image'],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: m.contextWindow,
+            maxTokens: Math.min(32_000, Math.max(1_024, Math.floor(m.contextWindow / 4))),
+            compat: { supportsDeveloperRole: false, supportsStore: false },
+          })),
         api: apiImpl(instance.api),
       }),
     );
@@ -591,7 +634,7 @@ export async function buildModelRuntime(deps: {
     // pi 内置目录实例：runtime 已带同名 provider（内建目录），不覆盖。
     if (instance.builtinCatalog) continue;
     if (!instance.enabled) continue;
-    const chatModels = instance.models.filter((m) => m.capabilities.includes('chat'));
+    const chatModels = instance.models.filter((m) => isChatModel(m.input, m.output));
     if (chatModels.length === 0) continue;
     runtime.registerProvider(instance.id, {
       name: instance.name,
@@ -607,7 +650,7 @@ export async function buildModelRuntime(deps: {
         name: m.name ?? m.id,
         reasoning: false,
         // P11: models declaring "image" receive browser screenshots.
-        input: m.input ?? ['text'],
+        input: piModelInput(m.input),
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: m.contextWindow,
         maxTokens: Math.min(32_000, Math.max(1_024, Math.floor(m.contextWindow / 4))),
@@ -650,46 +693,17 @@ export function resolveModel(models: Models, ref: string): AnyModel {
 }
 
 /**
- * pi 内置目录里支持图片输入的模型 id 集合（小写规范化）。能力槽位「图片识别模型」
- * 的候选需要把 deepseek-flash、glm-5.3-flash 等支持视觉的对话模型也纳入——模板
- * 实例的预置模型只存 id 与 chat 能力，不落 input；这里按目录回填判定口径。
- * 静态数据懒构建一次，加载失败降级为空表（不拖垮设置页）。
- */
-let catalogVisionIds: ReadonlySet<string> | null = null;
-
-function catalogModelSupportsImage(id: string): boolean {
-  if (catalogVisionIds === null) {
-    const ids = new Set<string>();
-    try {
-      for (const providerId of getBuiltinProviders()) {
-        for (const model of getAllBuiltinModels(providerId)) {
-          if (!isModelType(model, 'chat')) continue;
-          const input = (model as { input?: readonly string[] }).input;
-          if (Array.isArray(input) && input.includes('image')) {
-            ids.add(String(model.id).trim().toLowerCase());
-          }
-        }
-      }
-    } catch {
-      // 目录是可信静态数据，异常面很小；兜底按未知处理。
-    }
-    catalogVisionIds = ids;
-  }
-  return catalogVisionIds.has(id.trim().toLowerCase());
-}
-
-/**
- * 模型的图片识别能力判定（能力槽位 `multimodal` 候选口径）：声明了 multimodal
- * 能力、显式声明图片输入，或 pi 内置目录标注该模型 id 支持图片输入。
+ * 模型的图片识别能力判定（能力槽位 `multimodal` 候选口径）：两区谓词
+ * 「输入含 image ∧ 输出含 text」——唯一事实源是模型自己的 `input` / `output`
+ * （模板预置与旧数据迁移时已按 pi 目录落好图片输入）。决策模型（输出
+ * decision）即使能接收图片也不计入。
  */
 export function modelSupportsImageRecognition(model: {
   id: string;
-  capabilities?: readonly string[];
-  input?: readonly string[];
+  input?: readonly ModelInput[];
+  output?: readonly ModelOutput[];
 }): boolean {
-  if (model.capabilities?.includes('multimodal') === true) return true;
-  if (model.input?.includes('image') === true) return true;
-  return catalogModelSupportsImage(model.id);
+  return matchesCapabilitySlot('multimodal', model.input ?? ['text'], model.output ?? ['text']);
 }
 
 /** Provider metadata for the settings page (never includes keys). */
@@ -714,21 +728,52 @@ export async function providerInfoList(
     };
   };
   const instanceIds = new Set(settings.modelProviders.map((p) => p.id));
+  const mapCatalogModel = (m: AnyModel): ProviderInfo['models'][number] | null => {
+    const raw = m as {
+      type?: string;
+      id: string;
+      name: string;
+      api?: string;
+      contextWindow?: number;
+      input?: readonly string[];
+    };
+    if (raw.type === 'classifier') {
+      const input = piModelInput(raw.input as readonly ModelInput[]);
+      const output: ModelOutput[] = ['decision'];
+      return {
+        id: raw.id,
+        name: raw.name,
+        contextWindow: Number(raw.contextWindow ?? 0),
+        input,
+        output,
+        capabilities: deriveCapabilities(input, output),
+        ...(raw.api !== undefined ? { decisionApi: raw.api } : {}),
+      };
+    }
+    if (raw.type === undefined || raw.type === 'chat') {
+      const input = piModelInput(raw.input as readonly ModelInput[]);
+      const output: ModelOutput[] = ['text'];
+      return {
+        id: raw.id,
+        name: raw.name,
+        contextWindow: Number(raw.contextWindow ?? 0),
+        input,
+        output,
+        capabilities: deriveCapabilities(input, output),
+        ...(input.includes('image') ? { vision: true as const } : {}),
+      };
+    }
+    return null;
+  };
   for (const provider of models.getProviders()) {
     // 供应商实例在下方按 settings 合成（含专有能力模型）；pi 内置目录里
     // 撞了实例 id 的行跳过（不应发生，防御目录变更）。
     if (instanceIds.has(provider.id)) continue;
-    // pi 1.x 起内置目录含非对话 provider（如 typesafe 分类器，0 个对话模型）：
-    // 空模型列表的行对设置页没有意义，跳过。
-    const chatModels = provider.getModels().map((m) => ({
-      id: m.id,
-      name: m.name,
-      contextWindow: Number(m.contextWindow ?? 0),
-      capabilities: ['chat'] as ModelCapability[],
-      // pi meta 的输入种类（含 'image' = 支持视觉）：渲染层附件直注预检用。
-      input: m.input,
-      ...(Array.isArray(m.input) && m.input.includes('image') ? { vision: true as const } : {}),
-    }));
+    // pi 内置目录里的普通供应商只列对话模型（classifier 模型在对应模板实例里列出）。
+    const chatModels = provider
+      .getModels()
+      .map((m) => mapCatalogModel(m as AnyModel))
+      .filter((m): m is ProviderInfo['models'][number] => m !== null);
     if (chatModels.length === 0) continue;
     infos.push({
       id: provider.id,
@@ -739,32 +784,28 @@ export async function providerInfoList(
       ...(await keyInfo(provider.id)),
     });
   }
-  // 供应商实例：全部模型（含专有能力模型）带能力声明列出，供设置页渲染
+  // 供应商实例：全部模型（含专有能力模型）带两区声明列出，供设置页渲染
   // 模型行与能力槽位候选；停用实例照列（UI 显示状态）。pi 内置目录实例
-  // （builtinCatalog）的模型清单取自注册表里的同名 pi provider。
+  // （builtinCatalog）的模型清单取自注册表里的同名 pi provider——同时列出
+  // 对话模型与 classifier 模型（动态读取，不硬编码型号列表）。
   for (const instance of settings.modelProviders) {
     if (instance.builtinCatalog) {
       const provider = models.getProvider(instance.id);
-      const chatModels = provider
-        ? provider.getModels().map((m) => ({
-            id: m.id,
-            name: m.name,
-            contextWindow: Number(m.contextWindow ?? 0),
-            capabilities: ['chat'] as ModelCapability[],
-            input: m.input,
-            ...(Array.isArray(m.input) && m.input.includes('image')
-              ? { vision: true as const }
-              : {}),
-          }))
+      const allModels = provider
+        ? (provider.getAllModels?.() ?? provider.getModels())
+            .map((m) => mapCatalogModel(m as AnyModel))
+            .filter((m): m is ProviderInfo['models'][number] => m !== null)
         : [];
-      if (chatModels.length === 0) continue;
+      if (allModels.length === 0) continue;
       infos.push({
         id: instance.id,
         name: instance.name,
         kind: 'builtin',
         baseUrl: instance.baseUrl,
         enabled: instance.enabled,
-        models: chatModels,
+        builtinCatalog: true,
+        api: instance.api,
+        models: allModels,
         ...(await keyInfo(instance.id)),
       });
       continue;
@@ -776,14 +817,21 @@ export async function providerInfoList(
       ...(instance.vendor !== null ? { vendor: instance.vendor } : {}),
       baseUrl: instance.baseUrl,
       enabled: instance.enabled,
-      models: instance.models.map((m) => ({
-        id: m.id,
-        name: m.name ?? m.id,
-        contextWindow: m.contextWindow,
-        capabilities: [...m.capabilities],
-        ...(m.input !== undefined ? { input: m.input } : {}),
-        ...(modelSupportsImageRecognition(m) ? { vision: true as const } : {}),
-      })),
+      builtinCatalog: false,
+      api: instance.api,
+      models: instance.models.map((m) => {
+        const capabilities = deriveCapabilities(m.input, m.output);
+        return {
+          id: m.id,
+          name: m.name ?? m.id,
+          contextWindow: m.contextWindow,
+          input: [...m.input],
+          output: [...m.output],
+          capabilities,
+          ...(m.decisionApi !== undefined ? { decisionApi: m.decisionApi } : {}),
+          ...(modelSupportsImageRecognition(m) ? { vision: true as const } : {}),
+        };
+      }),
       ...(await keyInfo(instance.id)),
     });
   }

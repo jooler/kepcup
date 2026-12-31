@@ -1,10 +1,5 @@
 import { AppError, VENDOR_DESCRIPTORS, type ProviderInstance } from '@kepcup/shared';
-import type {
-  ClassifierChoiceAnswer,
-  ClassifierContext,
-  ClassifierResult,
-  JsonObject,
-} from '@earendil-works/pi-ai';
+import type { ClassifierContext, JsonObject } from '@earendil-works/pi-ai';
 
 /**
  * 阿里云百炼决策模型（`decision-model` / `decision-model-preview`）走 TypeSafe
@@ -147,33 +142,4 @@ export function buildSystemOneVerdictContext(input: {
       },
     },
   };
-}
-
-function formatProbability(value: number): string {
-  return Number.isFinite(value) ? String(Number(value.toFixed(4))) : String(value);
-}
-
-/**
- * Converts a System One classification result into the JSON text contract the
- * decision service parses (`parseDecisionOutput`): verdict + confidence +
- * a short reason listing the probability distribution.
- */
-export function systemOneDecisionJson(result: ClassifierResult): string {
-  const answer = result.answers[SYSTEM_ONE_VERDICT_QUESTION_ID];
-  if (answer === undefined || answer.type !== 'choice') {
-    throw new AppError('PROVIDER_UNAVAILABLE', '决策模型未返回有效判定');
-  }
-  const choice: ClassifierChoiceAnswer = answer;
-  const probabilities = Object.entries(choice.probabilities)
-    .map(([key, value]) => `${key}=${formatProbability(value)}`)
-    .join(', ');
-  const reason =
-    probabilities.length > 0
-      ? `System One 判定 ${choice.choice}（${probabilities}）`
-      : `System One 判定 ${choice.choice}`;
-  return JSON.stringify({
-    verdict: choice.choice,
-    confidence: choice.confidence,
-    reason,
-  });
 }

@@ -10,13 +10,24 @@ import { botKindSchema } from './bot-kind.js';
 import {
   getProviderTemplate,
   isVendorId,
-  modelCapabilitySchema,
   providerApiSchema,
+  templatePresetInputs,
   vendorIdSchema,
   VENDOR_DESCRIPTORS,
   type ModelCapability,
+  type ProviderTemplate,
   type VendorId,
 } from './vendors.js';
+import {
+  isChatModel,
+  migrateLegacyModel,
+  modelIoIssues,
+  MODEL_INPUT_VALUES,
+  MODEL_OUTPUT_VALUES,
+  type DecisionApi,
+  type ModelInput,
+  type ModelOutput,
+} from './model-io.js';
 import { AppError } from '../errors.js';
 import { agentPermissionTierSchema, agentVersionSchema } from './agent-catalog.js';
 import { agentSetupReasonSchema } from './agent-status.js';
@@ -443,36 +454,68 @@ export const customInstanceIdPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** 供应商实例 id：自定义带 `custom:` 前缀，其余为厂商实例（`dashscope`、`dashscope-2`…）。 */
 export const providerInstanceIdSchema = z.string().regex(/^(custom:)?[a-z0-9][a-z0-9_-]{0,63}$/);
 
-/** 供应商实例上单个模型的登记：对话模型标 `chat`，专有模型标各自能力。 */
-export const providerModelSchema = z
-  .object({
-    id: z.string().min(1).max(200),
-    /** 展示名；缺省用 id。 */
-    name: z.string().min(1).max(200).optional(),
-    /** 上下文窗口。 */
-    contextWindow: z.number().int().positive().max(10_000_000).default(128_000),
-    /**
-     * Input modalities (P11)：含 `image` 的模型可接收浏览器截图；缺省 = 纯文本。
-     */
-    input: z
-      .array(z.enum(['text', 'image']))
-      .min(1)
-      .optional(),
-    /** 能力声明（docs/design/16-capability-models.md）；每项能力运行时按此路由。 */
-    capabilities: z.array(modelCapabilitySchema).min(1).default(['chat']),
-  })
-  .superRefine((model, ctx) => {
+/** 模型输入 / 输出类型枚举（两区模型，docs/design/16-capability-models.md）。 */
+export const modelInputSchema = z.enum(MODEL_INPUT_VALUES);
+export const modelOutputSchema = z.enum(MODEL_OUTPUT_VALUES);
+/** 决策模型协议（已知值见 KNOWN_DECISION_PROTOCOLS；允许扩展协议 id）。 */
+export const decisionApiSchema = z.string().min(1).max(64);
+
+/**
+ * 供应商实例上单个模型的登记：输入支持 / 输出支持两区声明。
+ * 旧数据（只带 `capabilities`）由 migrateLegacyModel 迁移为两区声明（幂等）。
+ */
+export const providerModelSchema = z.preprocess(
+  (raw) => {
+    // 旧形状（带 capabilities、没有 output）迁移；新形状缺 output 时交由 schema 报错。
     if (
-      model.capabilities.includes('decision') &&
-      model.capabilities.some((capability) => capability !== 'decision')
+      typeof raw === 'object' &&
+      raw !== null &&
+      !Array.isArray(raw) &&
+      !Array.isArray((raw as { output?: unknown }).output) &&
+      Array.isArray((raw as { capabilities?: unknown }).capabilities)
     ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['capabilities'],
-        message: '「决策模型」能力与其他能力互斥，只能单独声明',
-      });
+      return migrateLegacyModel(raw);
     }
-  });
+    return raw;
+  },
+  z
+    .object({
+      id: z.string().min(1).max(200),
+      /** 展示名；缺省用 id。 */
+      name: z.string().min(1).max(200).optional(),
+      /** 上下文窗口。 */
+      contextWindow: z.number().int().positive().max(10_000_000).default(128_000),
+      /** 输入支持（text / image / video / audio）；缺省 = 纯文本。 */
+      input: z.array(modelInputSchema).min(1).default(['text']),
+      /** 输出支持（text / image / video / audio / vector / rerank / decision）。 */
+      output: z.array(modelOutputSchema).min(1),
+      /** 决策协议（仅 output 含 decision 时有意义；缺省 auto）。 */
+      decisionApi: decisionApiSchema.optional(),
+    })
+    .superRefine((model, ctx) => {
+      if (new Set(model.input).size !== model.input.length) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['input'],
+          message: '输入类型不能重复',
+        });
+      }
+      if (new Set(model.output).size !== model.output.length) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['output'],
+          message: '输出类型不能重复',
+        });
+      }
+      for (const issue of modelIoIssues(model.input, model.output)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: issue.includes('输入') ? ['input'] : ['output'],
+          message: issue,
+        });
+      }
+    }),
+);
 export type ProviderModel = z.infer<typeof providerModelSchema>;
 
 /**
@@ -497,22 +540,38 @@ export type FetchedProviderModel = z.infer<typeof fetchedProviderModelSchema>;
  * （存量 ref `dashscope/qwen-plus` 与密钥 `provider:dashscope` 不变），重复
  * 添加追加 `-2` / `-3`；自定义实例带 `custom:` 前缀。
  */
-export const providerInstanceSchema = z.object({
-  id: providerInstanceIdSchema,
-  vendor: vendorIdSchema.nullable().default(null),
-  name: z.string().min(1).max(100),
-  baseUrl: z.string().url().optional(),
-  enabled: z.boolean().default(true),
-  /** 预留分组（未来自有供应商的左栏分组展示）；当前 UI 不开放编辑。 */
-  group: z.string().max(50).optional(),
-  /** 对话线协议（缺省 openai-completions）。 */
-  api: providerApiSchema.default('openai-completions'),
-  /** pi 内置目录实例：模型清单来自 pi 注册表，注册表不覆盖同名 provider。 */
-  builtinCatalog: z.boolean().default(false),
-  /** 供应商图标资产文件名（assets/provider-icons/ 下；模板携带）。 */
-  logo: z.string().max(100).optional(),
-  models: z.array(providerModelSchema).default([]),
-});
+export const providerInstanceSchema = z
+  .object({
+    id: providerInstanceIdSchema,
+    vendor: vendorIdSchema.nullable().default(null),
+    name: z.string().min(1).max(100),
+    baseUrl: z.string().url().optional(),
+    enabled: z.boolean().default(true),
+    /** 预留分组（未来自有供应商的左栏分组展示）；当前 UI 不开放编辑。 */
+    group: z.string().max(50).optional(),
+    /** 对话线协议（缺省 openai-completions）。 */
+    api: providerApiSchema.default('openai-completions'),
+    /** 决策模型协议缺省（模型级 decisionApi 优先；auto / 缺省 = 按实例与内置目录推断）。 */
+    decisionApi: decisionApiSchema.optional(),
+    /** pi 内置目录实例：模型清单来自 pi 注册表，注册表不覆盖同名 provider。 */
+    builtinCatalog: z.boolean().default(false),
+    /** 供应商图标资产文件名（assets/provider-icons/ 下；模板携带）。 */
+    logo: z.string().max(100).optional(),
+    models: z.array(providerModelSchema).default([]),
+  })
+  .superRefine((instance, ctx) => {
+    const seen = new Set<string>();
+    instance.models.forEach((model, index) => {
+      if (seen.has(model.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['models', index, 'id'],
+          message: `模型 id「${model.id}」在实例内重复`,
+        });
+      }
+      seen.add(model.id);
+    });
+  });
 export type ProviderInstance = z.infer<typeof providerInstanceSchema>;
 
 export function isCustomInstanceId(id: string): boolean {
@@ -535,13 +594,68 @@ export function nextProviderInstanceId(base: string, taken: readonly string[]): 
  * dashscope / volcengine 模板带 `vendor`（媒体走原生适配器）；
  * builtinCatalog 模板创建 pi 目录实例（模型清单来自 pi，不落 models）。
  */
+/**
+ * 模板预置模型清单：实例内模型 id 唯一（同 id 同时出现在 presets 与
+ * decisionPresets 时以决策为准），视觉预置模型的 `input` 一并落上 `image`
+ * （见 vendors.ts `templatePresetInputs`）。
+ */
+export function templatePresetModels(template: ProviderTemplate): ProviderModel[] {
+  const decisionIds = new Set(template.decisionPresets ?? []);
+  const seen = new Set<string>();
+  const models: ProviderModel[] = [];
+  for (const id of template.presets) {
+    if (decisionIds.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    models.push({
+      id,
+      contextWindow: 128_000,
+      input: templatePresetInputs(id),
+      output: ['text'],
+    });
+  }
+  for (const id of template.decisionPresets ?? []) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    models.push({
+      id,
+      contextWindow: 128_000,
+      input: templatePresetInputs(id),
+      output: ['decision'],
+      ...(template.decisionApi !== undefined ? { decisionApi: template.decisionApi } : {}),
+    });
+  }
+  return models;
+}
+
+/**
+ * 从「添加供应商」模板创建实例（providers.ts 的 `PROVIDER_TEMPLATES`）：
+ * id 自动避让（`dashscope`、`dashscope-2`…），同模板第 N 个实例的名字带
+ * 序号（阿里云百炼 2），预填模板的预置对话模型与线协议 / 图标；
+ * dashscope / volcengine 模板带 `vendor`（媒体走原生适配器）；
+ * builtinCatalog 模板创建 pi 目录实例（模型清单来自 pi，不落 models）。
+ * builtinCatalog 模板的模型清单直接来自 pi 目录的固定 provider id，重复添加
+ * 会得到一个取不到目录的实例，因此只允许添加一次。
+ *
+ * `locale` 只用于把重复添加错误里的模板展示名换成当前语言（缺省 zh-CN）。
+ */
 export function createInstanceFromTemplate(
   taken: readonly string[],
   templateId: string,
+  locale?: string,
 ): ProviderInstance {
   const template = getProviderTemplate(templateId);
   if (template === undefined) {
     throw new AppError('INVALID_INPUT', `未知的供应商模板「${templateId}」`);
+  }
+  if (template.builtinCatalog === true && taken.includes(template.id)) {
+    const english = locale?.toLowerCase().startsWith('en') === true;
+    const displayName = english ? (template.nameEn ?? template.name) : template.name;
+    throw new AppError(
+      'INVALID_INPUT',
+      english
+        ? `"${displayName}" is a pi built-in catalog template and can only be added once`
+        : `「${displayName}」是 pi 内置目录模板，只能添加一次`,
+    );
   }
   const sameTemplate = taken.filter((id) => id.startsWith(template.id)).length;
   return {
@@ -551,16 +665,10 @@ export function createInstanceFromTemplate(
     ...(template.baseUrl !== undefined ? { baseUrl: template.baseUrl } : {}),
     enabled: true,
     api: template.api,
+    ...(template.decisionApi !== undefined ? { decisionApi: template.decisionApi } : {}),
     builtinCatalog: template.builtinCatalog === true,
     ...(template.logo !== undefined ? { logo: template.logo } : {}),
-    models:
-      template.builtinCatalog === true
-        ? []
-        : template.presets.map((id) => ({
-            id,
-            contextWindow: 128_000,
-            capabilities: ['chat'],
-          })),
+    models: template.builtinCatalog === true ? [] : templatePresetModels(template),
   };
 }
 
@@ -582,23 +690,25 @@ export interface ProviderInfo {
   /** Vendor instances: which built-in domestic vendor this instance derives from. */
   vendor?: VendorId | undefined;
   baseUrl?: string | undefined;
+  /** 实例上的模型能力声明形态（决定弹框允许的输入 / 输出集）。 */
+  api?: string | undefined;
+  builtinCatalog?: boolean | undefined;
   /** 停用的实例不进运行时注册表；UI 据此显示状态。 */
   enabled: boolean;
   models: Array<{
     id: string;
     name: string;
     contextWindow: number;
-    /** 能力声明；对话下拉只取含 `chat` 的模型，其余能力按槽位路由。 */
+    /** 两区声明：输入支持 / 输出支持（唯一事实源）。 */
+    input: ModelInput[];
+    output: ModelOutput[];
+    /** 由两区声明派生的只读能力视图（兼容旧消费方）。 */
     capabilities: ModelCapability[];
+    /** 决策模型协议（仅 output 含 decision 时给出；内置目录来自 pi classifier）。 */
+    decisionApi?: DecisionApi;
     /**
-     * pi 模型的输入种类（`['text','image',…]`，含 'image' = 支持视觉）。
-     * 内置目录来自 pi meta；自定义 / 厂商实例来自模型声明的 input；缺省 = 未知。
-     */
-    input?: readonly string[];
-    /**
-     * 图片识别能力（能力模型槽位 `multimodal` 候选）：声明了 `multimodal` 能力、
-     * 声明了图片输入（input 含 `image`）、或 pi 内置目录标注支持图片输入的模型。
-     * 不具备时省略（`undefined`）。
+     * 图片识别能力（能力模型槽位 `multimodal` 候选）：输入含 `image` 且输出含 `text`
+     * 的派生只读标记（唯一事实源是模型自身的 input / output）。决策模型（输出 decision）不标 vision。
      */
     vision?: true;
   }>;
@@ -625,8 +735,7 @@ export function chatModelOptions(providers: readonly ProviderInfo[]): ChatModelO
   for (const provider of providers) {
     if (!provider.hasKey) continue;
     for (const model of provider.models) {
-      // capabilities 缺省视为纯对话模型（跨版本快照的防御）。
-      if (!(model.capabilities ?? ['chat']).includes('chat')) continue;
+      if (!isChatModel(model.input, model.output)) continue;
       options.push({
         ref: `${provider.id}/${model.id}`,
         label: `${provider.name} · ${model.name}`,
@@ -700,7 +809,47 @@ export type CapabilityModelKey = keyof CapabilityModels;
  *
  * 迁移产物里 legacy 字段被删除，由调用方决定是否写回。
  */
-export function migrateLegacyModelProviders(raw: Record<string, unknown>): {
+export interface LegacyModelProviderMigrationOptions {
+  /**
+   * 旧模型未显式声明 `input` 时，按模型 id 判断是否支持图片输入（core 传入
+   * pi 内置目录查询）：是则落 `['text', 'image']`。未传时只落 `['text']`。
+   */
+  supportsImage?: (modelId: string) => boolean;
+}
+
+/**
+ * 旧模型迁移后的视觉输入回填（仅限未显式声明 `input` 的旧记录）：
+ * 输出含 text 且不含 decision、输入尚无 image、目录判定支持图片时补 image。
+ */
+function enrichLegacyModelVisionInput(
+  rawModel: unknown,
+  migrated: unknown,
+  supportsImage: ((modelId: string) => boolean) | undefined,
+): unknown {
+  if (supportsImage === undefined || migrated === rawModel) return migrated;
+  if (typeof rawModel !== 'object' || rawModel === null || Array.isArray(rawModel)) {
+    return migrated;
+  }
+  // 显式声明过 input 的模型尊重原值，不按目录回填。
+  if (Array.isArray((rawModel as { input?: unknown }).input)) return migrated;
+  if (typeof migrated !== 'object' || migrated === null || Array.isArray(migrated)) {
+    return migrated;
+  }
+  const row = migrated as { id?: unknown; input?: unknown; output?: unknown };
+  if (typeof row.id !== 'string' || !Array.isArray(row.input) || !Array.isArray(row.output)) {
+    return migrated;
+  }
+  const output = row.output as unknown[];
+  if (!output.includes('text') || output.includes('decision')) return migrated;
+  if ((row.input as unknown[]).includes('image')) return migrated;
+  if (!supportsImage(row.id)) return migrated;
+  return { ...row, input: [...(row.input as unknown[]), 'image'] };
+}
+
+export function migrateLegacyModelProviders(
+  raw: Record<string, unknown>,
+  options?: LegacyModelProviderMigrationOptions,
+): {
   data: Record<string, unknown>;
   changed: boolean;
 } {
@@ -819,6 +968,16 @@ export function migrateLegacyModelProviders(raw: Record<string, unknown>): {
     });
   }
 
+  // 迁移产物统一为新两区形状（input / output，不再写 capabilities）；旧模型
+  // 未显式声明 input 时按目录回填视觉输入（与 core 读路径 enrichLegacyVisionInput
+  // 同口径，避免这里提前写 input:['text'] 让回填被当成用户显式声明）。
+  for (const instance of instances) {
+    if (Array.isArray(instance.models)) {
+      instance.models = (instance.models as unknown[]).map((model) =>
+        enrichLegacyModelVisionInput(model, migrateLegacyModel(model), options?.supportsImage),
+      );
+    }
+  }
   const data: Record<string, unknown> = { ...raw, modelProviders: instances, capabilityModels };
   delete data.customProviders;
   delete data.vendorProviders;
