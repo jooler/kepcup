@@ -23,6 +23,9 @@ import {
   TASK_PEER_WAIT_TTL_MS,
   INTERIM_TEXT_MAX_CHARS,
   NARRATION_MAX_CHARS,
+  TASK_ORIGIN_DIGEST_TOKEN_BUDGET,
+  TASK_ORIGIN_SOURCE_TOKEN_BUDGET,
+  TASK_RESULT_GATE_MAX_DEFERRALS,
   TASK_QUESTION_TTL_MS,
   TASK_REDELIVER_AFTER_MS,
   TASK_REDELIVER_MAX_ATTEMPTS,
@@ -50,6 +53,8 @@ import type { TaskClaimRegistry } from '../workdir/claims.js';
 import type { WorktreeService } from '../workdir/worktree.js';
 import { formatWriteDomain, inspectDeclaredDomains, type AbsDomain } from '../workdir/domains.js';
 import { buildRunDigest, type DigestEffect } from '../agent/context/continuation.js';
+import { buildOriginRunDigest, clipTextToTokenBudget } from '../agent/context/task-origin.js';
+import { buildTaskChainSegment, type TaskChainSummary } from '../agent/context/tasks-segment.js';
 import { shownAttachmentsNote } from '../agent/context/conversation.js';
 import { isQuotaExhaustedMessage } from '../agent/model-retry.js';
 import { artifactNameKey } from './final-reply.js';
@@ -717,6 +722,7 @@ interface PeerWait {
 }
 
 const ACTIVE_STATUSES: RunStatus[] = ['queued', 'running', 'waiting_approval', 'waiting_lease'];
+const TERMINAL_STATUSES: RunStatus[] = ['completed', 'failed', 'cancelled', 'interrupted'];
 
 /**
  * Bound on `#deliveredInjectTurns`: the set only serves the read at the same
@@ -750,6 +756,72 @@ export function isTerminalStatus(status: RunStatus): boolean {
     status === 'cancelled' ||
     status === 'interrupted'
   );
+}
+
+/** 标题引用最短长度（审查 I-2）：2 字通用标题会被普通回复误命中。 */
+const TASK_DECLARED_TITLE_MIN_CHARS = 4;
+/** 泛词标题：即便 ≥ 4 字，普通回复里也常自然出现，不能当作「宣告完成」的凭据。 */
+const TASK_DECLARED_GENERIC_TITLES: ReadonlySet<string> = new Set([
+  '代码审查',
+  '代码检查',
+  '代码修复',
+  '代码调研',
+  '代码测试',
+  '审查代码',
+  '检查代码',
+  '修复代码',
+  '调研代码',
+  '测试代码',
+  '单元测试',
+  '集成测试',
+  '问题修复',
+  '问题排查',
+  '问题分析',
+  '性能优化',
+  '依赖升级',
+  '升级依赖',
+  '文档更新',
+  '文档修改',
+  '提交代码',
+]);
+/** 明确放弃 / 终止任务的措辞（须点到任务）。 */
+const TASK_DECLARED_ABANDON_PATTERN = /(?:已?放弃|不再继续|终止|取消)[^。\n]{0,8}任务/g;
+/** 命中前 4 个字符里出现否定词时不算宣告（「不要取消任务」「未放弃任务」）。 */
+const TASK_DECLARED_NEGATION_BEFORE = /[不别勿未没莫无]/;
+
+/**
+ * P1 消费门「明确宣告」判定的纯函数（审查 I-2）：
+ * - 任务 id（含链上任务）：文本里出现即算（id 长且唯一）；
+ * - 任务标题：≥ TASK_DECLARED_TITLE_MIN_CHARS 字且不是泛词才作凭据——2 字通用
+ *   标题（「审查」「调研」「修复」）会被「已审查完代码」这类普通回复误命中；
+ * - 放弃 / 终止措辞：须点到任务，且前面不是否定词（「不要取消任务」不算宣告）。
+ */
+export function isTaskDeclaredInOutput(
+  tasks: ReadonlyArray<{ id: string; title: string | null | undefined }>,
+  outputText: string,
+): boolean {
+  const text = outputText.trim();
+  if (text.length === 0) return false;
+  const lower = text.toLowerCase();
+  const refs = new Set<string>();
+  for (const entry of tasks) {
+    const id = entry.id.trim();
+    if (id.length >= 2) refs.add(id.toLowerCase());
+    const title = (entry.title ?? '').trim();
+    if (title.length < TASK_DECLARED_TITLE_MIN_CHARS) continue;
+    if (TASK_DECLARED_GENERIC_TITLES.has(title.toLowerCase())) continue;
+    refs.add(title.toLowerCase());
+  }
+  for (const ref of refs) {
+    if (lower.includes(ref)) return true;
+  }
+  for (const match of text.matchAll(TASK_DECLARED_ABANDON_PATTERN)) {
+    const index = match.index ?? 0;
+    const before = text.slice(Math.max(0, index - 4), index);
+    if (TASK_DECLARED_NEGATION_BEFORE.test(before)) continue;
+    return true;
+  }
+  return false;
 }
 
 /** queued → submitted (§3.1); the waiting states count as running. */
@@ -1057,6 +1129,11 @@ export class TaskHost implements TaskToolFacade {
   readonly #deliveredInjectTurns = new Set<string>();
   /** Delivered terminal entries waiting for a consuming turn (sweep skips them). */
   readonly #pendingConsumption = new Map<string, number>();
+  /**
+   * P1 消费门：未接续 / 未宣告而被暂缓消费的结果任务，已暂缓的次数（达到
+   * TASK_RESULT_GATE_MAX_DEFERRALS 后再停留则强制消费并记日志）。
+   */
+  readonly #resultGateDeferrals = new Map<string, number>();
   /**
    * Outcomes whose terminal entry could not be written (main.db error while
    * the conversation still exists): the task stays non-terminal and `sweep`
@@ -3054,6 +3131,9 @@ export class TaskHost implements TaskToolFacade {
     if (task.botId !== null && task.conversationId !== null) {
       const files = this.#deps.artifactsOf?.(taskId) ?? [];
       const shown = await this.#shownAttachmentsOf(task);
+      // P0-A：终态条目带上来源元数据（任务标题 / 链根 / 前序 / 来源用户原话 /
+      // 来源轮摘要），结果唤醒轮即使隔了很多轮也能看到任务来源。
+      const origin = await this.#taskOriginMetadata(task);
       const written = await this.#safeAppend(
         outcome.status === 'completed'
           ? {
@@ -3065,6 +3145,7 @@ export class TaskHost implements TaskToolFacade {
               status: 'completed',
               ...(files.length > 0 ? { artifacts: files } : {}),
               ...(shown.length > 0 ? { shownAttachments: shown } : {}),
+              ...origin,
             }
           : {
               conversationId: task.conversationId,
@@ -3083,6 +3164,7 @@ export class TaskHost implements TaskToolFacade {
               ...(outcome.errorReason !== undefined ? { errorReason: outcome.errorReason } : {}),
               ...(files.length > 0 ? { artifacts: files } : {}),
               ...(shown.length > 0 ? { shownAttachments: shown } : {}),
+              ...origin,
             },
       );
       if (written === null && (await this.#deps.conversations.get(task.conversationId)) !== null) {
@@ -3286,6 +3368,7 @@ export class TaskHost implements TaskToolFacade {
     const consumed: string[] = [];
     for (const taskId of new Set(taskIds)) {
       this.#pendingConsumption.delete(taskId);
+      this.#resultGateDeferrals.delete(taskId);
       const task = await this.#deps.runs.get(taskId);
       if (task === null || task.loopType !== 'task') continue;
       if (!isTerminalStatus(task.status) || task.resultConsumedAt !== null) continue;
@@ -3294,6 +3377,365 @@ export class TaskHost implements TaskToolFacade {
     }
     const onConsumed = this.#deps.onConsumed;
     if (consumed.length > 0 && onConsumed !== undefined) this.#safely(() => onConsumed(consumed));
+  }
+
+  /**
+   * P1 结果消费门：一个携带终态任务结果的对话轮结束时决定哪些结果算已消费。
+   *
+   * 普通结果（单次任务、未与其它批合并、未处于暂缓提醒）照旧直接消费。否则
+   * （多步链任务 = 接续任务；或结果批与其它批 / 其它消息合并成一轮；或上次已
+   * 暂缓过一次）必须满足下列之一才消费：
+   * 1. 本轮用 `start_task(continues_task_id=…)` 接续了这条任务链（本轮新建的任务
+   *    的 `continuedFromRunIds` 命中任务链）；
+   * 2. 本轮可见输出（最终回复 / send_message，后台轮为最后一次助手文本）显式
+   *    宣告了这条任务：提到任务 id / 标题（含链根、前序任务），或含明确的
+   *    放弃 / 终止措辞。
+   *
+   * 都不满足时暂缓消费（对账会在 TASK_REDELIVER_AFTER_MS 后重投一次提醒）；
+   * 已暂缓次数达到 TASK_RESULT_GATE_MAX_DEFERRALS 仍不满足时强制消费并记 warn
+   * 日志（避免反复重投 / 死循环）。
+   */
+  async releaseTurnTaskResults(input: {
+    runId: string;
+    taskIds: readonly string[];
+    merged: boolean;
+    outputText: string;
+  }): Promise<void> {
+    const ids = [...new Set(input.taskIds)];
+    if (ids.length === 0) return;
+    let createdByTurn: Run[] = [];
+    let createdLoaded = false;
+    const toConsume: string[] = [];
+    for (const taskId of ids) {
+      const task = await this.#deps.runs.get(taskId);
+      if (task === null || task.loopType !== 'task') continue;
+      if (!isTerminalStatus(task.status) || task.resultConsumedAt !== null) continue;
+      const multiStep = task.continuedFromRunIds.length > 0;
+      const deferred = this.#resultGateDeferrals.get(task.id) ?? 0;
+      const gated = multiStep || input.merged || deferred > 0;
+      if (!gated) {
+        toConsume.push(task.id);
+        continue;
+      }
+      const chain = await this.#chainOf(task);
+      if (!createdLoaded) {
+        createdByTurn = await this.#deps.runs.listTasksByOriginRun(input.runId);
+        createdLoaded = true;
+      }
+      const continued = this.#turnContinuedChain(task, chain, createdByTurn);
+      const declared = this.#turnDeclaredTaskDone(task, chain, input.outputText);
+      if (continued || declared) {
+        toConsume.push(task.id);
+        this.#resultGateDeferrals.delete(task.id);
+        continue;
+      }
+      if (deferred >= TASK_RESULT_GATE_MAX_DEFERRALS) {
+        this.#deps.logger.warn(
+          {
+            taskId: task.id,
+            turnRunId: input.runId,
+            deferrals: deferred,
+            merged: input.merged,
+            multiStep,
+          },
+          'task result consumption gate: deferral limit reached; consuming without explicit continuation/declaration',
+        );
+        toConsume.push(task.id);
+        this.#resultGateDeferrals.delete(task.id);
+        continue;
+      }
+      this.#resultGateDeferrals.set(task.id, deferred + 1);
+      // 审查 S-2：重投计时从本次暂缓起算（否则按首次投递时间算，暂缓轮本身
+      // 耗时接近或超过 TASK_REDELIVER_AFTER_MS 时，对账会立刻再投一次）。
+      this.#pendingConsumption.set(task.id, this.#deps.clock.now());
+      this.#deps.logger.info(
+        {
+          taskId: task.id,
+          turnRunId: input.runId,
+          deferrals: deferred + 1,
+          merged: input.merged,
+          multiStep,
+        },
+        'task result left unconsumed by consumption gate; reconciliation will remind once',
+      );
+    }
+    if (toConsume.length > 0) await this.markConsumed(toConsume);
+  }
+
+  #turnContinuedChain(task: Run, chain: readonly Run[], created: readonly Run[]): boolean {
+    const chainIds = new Set<string>(chain.map((entry) => entry.id));
+    chainIds.add(task.id);
+    return created.some(
+      (candidate) =>
+        candidate.id !== task.id && candidate.continuedFromRunIds.some((id) => chainIds.has(id)),
+    );
+  }
+
+  #turnDeclaredTaskDone(task: Run, chain: readonly Run[], outputText: string): boolean {
+    return isTaskDeclaredInOutput(
+      [task, ...chain].map((entry) => ({ id: entry.id, title: entry.taskTitle })),
+      outputText,
+    );
+  }
+
+  /** 沿 `continuedFromRunIds` 回溯到链根（任务链按时间升序：根 → 当前）。 */
+  async #chainOf(task: Run): Promise<Run[]> {
+    const chain: Run[] = [task];
+    const seen = new Set<string>([task.id]);
+    let current = task;
+    for (let hop = 0; hop < 20; hop += 1) {
+      const prevId = Array.isArray(current.continuedFromRunIds)
+        ? current.continuedFromRunIds[0]
+        : undefined;
+      if (prevId === undefined || prevId.length === 0 || seen.has(prevId)) break;
+      const prev = await this.#deps.runs.get(prevId);
+      if (prev === null) break;
+      // 任务链只在同一 Bot、同一对话内延续（防异常数据跨域）；不匹配则停在当前链。
+      if (prev.botId !== task.botId || prev.conversationId !== task.conversationId) break;
+      seen.add(prev.id);
+      chain.unshift(prev);
+      current = prev;
+    }
+    return chain;
+  }
+
+  /** 链根任务的来源：用户原话消息（brief.sourceMessageIds / 来源轮 trigger）与 brief 正文。 */
+  async #rootChainSource(root: Run): Promise<{ messages: Message[]; briefText: string }> {
+    let briefText = '';
+    let briefSourceIds: string[] = [];
+    try {
+      for (const event of await this.#deps.messages.taskEvents(root.id)) {
+        const content = taskEventOf(event);
+        if (content?.phase !== 'brief') continue;
+        briefText = content.text;
+        briefSourceIds = content.sourceMessageIds ?? [];
+        break;
+      }
+    } catch {
+      // best effort: missing brief degrades to the origin run's trigger messages
+    }
+    const resolveUser = async (ids: readonly string[]): Promise<Message[]> => {
+      const messages: Message[] = [];
+      for (const id of [...new Set(ids)]) {
+        let message: Message | null;
+        try {
+          message = await this.#deps.messages.getById(id);
+        } catch {
+          message = null;
+        }
+        if (
+          message === null ||
+          message.status === 'recalled' ||
+          message.senderType !== 'user' ||
+          message.conversationId !== root.conversationId
+        ) {
+          continue;
+        }
+        messages.push(message);
+      }
+      return messages.sort((a, b) => a.seq - b.seq);
+    };
+    let messages = briefSourceIds.length > 0 ? await resolveUser(briefSourceIds) : [];
+    if (messages.length === 0 && root.originRunId !== null) {
+      const originRun = await this.#deps.runs.get(root.originRunId).catch(() => null);
+      if (originRun !== null) messages = await resolveUser(originRun.triggerMessageIds);
+    }
+    return { messages, briefText };
+  }
+
+  /** 终态任务的来源元数据（P0-A，写入终态 task_event；失败不拖垮结算）。 */
+  async #taskOriginMetadata(task: Run): Promise<{
+    title?: string;
+    continuesTaskId?: string;
+    chainRootId?: string;
+    sourceMessageIds?: string[];
+    originRunId?: string;
+    originSourceText?: string;
+    originRunDigest?: string;
+  }> {
+    if (task.conversationId === null) return {};
+    try {
+      const chain = await this.#chainOf(task);
+      const root = chain[0] ?? task;
+      const fields: {
+        title?: string;
+        continuesTaskId?: string;
+        chainRootId?: string;
+        sourceMessageIds?: string[];
+        originRunId?: string;
+        originSourceText?: string;
+        originRunDigest?: string;
+      } = {};
+      const title = task.taskTitle?.trim() ?? '';
+      if (title.length > 0) fields.title = title;
+      const prevId = task.continuedFromRunIds[0];
+      if (prevId !== undefined && prevId.length > 0) fields.continuesTaskId = prevId;
+      fields.chainRootId = root.id;
+      const source = await this.#rootChainSource(root);
+      if (source.messages.length > 0) {
+        fields.sourceMessageIds = source.messages.map((message) => message.id);
+      }
+      const userText = source.messages
+        .map((message) =>
+          message.content !== undefined && 'text' in message.content ? message.content.text : '',
+        )
+        .filter((text) => text.trim().length > 0)
+        .join('\n');
+      const rawSource = userText.trim().length > 0 ? userText.trim() : source.briefText.trim();
+      if (rawSource.length > 0) {
+        fields.originSourceText = clipTextToTokenBudget(rawSource, TASK_ORIGIN_SOURCE_TOKEN_BUDGET);
+      }
+      if (task.originRunId !== null) {
+        fields.originRunId = task.originRunId;
+        const originRun = await this.#deps.runs.get(task.originRunId);
+        if (originRun !== null) {
+          const steps = await this.#deps.runs.stepsFor(originRun.id, { includeRequest: false });
+          const digest = buildOriginRunDigest({
+            run: originRun,
+            steps,
+            timeZone: this.#deps.timeZone,
+            budgetTokens: TASK_ORIGIN_DIGEST_TOKEN_BUDGET,
+          });
+          if (digest.length > 0) fields.originRunDigest = digest;
+        }
+      }
+      return fields;
+    } catch {
+      return {};
+    }
+  }
+
+  /** 终态条目正文压成单行（任务链段展示上一任务 / 当前待处理结果）。 */
+  async #terminalResultLine(taskId: string): Promise<string | null> {
+    try {
+      const entry = await this.#deps.messages.terminalTaskEvent(taskId);
+      if (entry === null) return null;
+      const content = taskEventOf(entry);
+      const flat = (content?.text ?? '').replace(/\s+/g, ' ').trim();
+      return flat.length > 0 ? flat : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * P0-A 未收尾任务链（`<task_chain>` 段 + 全书锚点）：本对话、本 Bot 的非终态
+   * 任务，以及终态但结果尚未消费的任务，沿 `continuedFromRunIds` 归并为链。
+   * 只读当前 Bot 自己的任务与私有条目（不泄漏其它 Bot 内容）；DB 读取失败时
+   * 退化为空段（不拖垮本轮）。
+   */
+  async taskChainInfo(
+    identity: RunIdentity,
+    options: { triggerTaskIds?: ReadonlySet<string> } = {},
+  ): Promise<{ segment: string; pinnedMessageIds: string[] }> {
+    if (identity.botId === null || identity.conversationId === null) {
+      return { segment: '', pinnedMessageIds: [] };
+    }
+    const botId = identity.botId;
+    const conversationId = identity.conversationId;
+    try {
+      const active = await this.#deps.runs.listTasks({
+        conversationId,
+        botId,
+        statuses: ACTIVE_STATUSES,
+      });
+      // 审查 S-8：把 bot / conversation / 终态条件下推到查询（按 conversation 的
+      // 任务行取，而不是每轮全表扫 listUnconsumedTerminalTasks 再在内存里过滤）。
+      const unconsumed = (
+        await this.#deps.runs.listTasks({
+          conversationId,
+          botId,
+          statuses: TERMINAL_STATUSES,
+        })
+      ).filter((task) => task.resultConsumedAt === null);
+      const heads = [...active, ...unconsumed];
+      if (heads.length === 0) return { segment: '', pinnedMessageIds: [] };
+      const grouped = new Map<string, { head: Run; chain: Run[] }>();
+      for (const task of heads) {
+        const chain = await this.#chainOf(task);
+        const root = chain[0] ?? task;
+        const existing = grouped.get(root.id);
+        if (
+          existing === undefined ||
+          task.createdAt > existing.head.createdAt ||
+          (task.createdAt === existing.head.createdAt && task.id > existing.head.id)
+        ) {
+          grouped.set(root.id, { head: task, chain });
+        }
+      }
+      const sorted = [...grouped.values()].sort(
+        (a, b) => (a.chain[0]?.createdAt ?? 0) - (b.chain[0]?.createdAt ?? 0),
+      );
+      const chains: TaskChainSummary[] = [];
+      const pinned = new Set<string>();
+      for (const { head, chain } of sorted) {
+        const root = chain[0] ?? head;
+        const rootSource = await this.#rootChainSource(root);
+        for (const message of rootSource.messages) pinned.add(message.id);
+        const rootUserText = rootSource.messages
+          .map((message) =>
+            message.content !== undefined && 'text' in message.content ? message.content.text : '',
+          )
+          .filter((text) => text.trim().length > 0)
+          .join(' ');
+        const hasUserText = rootUserText.trim().length > 0;
+        const hasBriefText = rootSource.briefText.trim().length > 0;
+        const rootTextKind: TaskChainSummary['rootTextKind'] = hasUserText
+          ? 'user'
+          : hasBriefText
+            ? 'brief'
+            : 'none';
+        const steps: TaskChainSummary['steps'] = [];
+        for (const entry of chain) {
+          const terminal = isTerminalStatus(entry.status);
+          steps.push({
+            taskId: entry.id,
+            title: entry.taskTitle ?? '',
+            state: taskState(entry.status),
+            status: entry.status,
+            ...(entry.status === 'queued' ? { queueReason: await this.#queueReason(entry) } : {}),
+            ...(terminal ? { terminal: true } : {}),
+          });
+        }
+        let previousResult: TaskChainSummary['previousResult'] = null;
+        const prevId = head.continuedFromRunIds[0];
+        if (prevId !== undefined && prevId.length > 0) {
+          const prev = await this.#deps.runs.get(prevId).catch(() => null);
+          if (prev !== null && prev.botId === botId && prev.conversationId === conversationId) {
+            previousResult = {
+              taskId: prev.id,
+              title: prev.taskTitle ?? '',
+              line: (await this.#terminalResultLine(prev.id)) ?? '（无结果正文）',
+            };
+          }
+        }
+        // 本批触发已经带着这条终态结果（triggerTaskIds）时不再重复正文——否则结果
+        // 在同一轮里出现两次（trigger + task_chain），挤占窗口。
+        const pendingResult =
+          isTerminalStatus(head.status) && options.triggerTaskIds?.has(head.id) !== true
+            ? await this.#terminalResultLine(head.id)
+            : null;
+        chains.push({
+          rootTaskId: root.id,
+          rootTitle: root.taskTitle ?? '',
+          rootText: hasUserText ? rootUserText : rootSource.briefText,
+          rootTextKind,
+          steps,
+          previousResult,
+          pendingResult,
+        });
+      }
+      return {
+        segment: buildTaskChainSegment(chains),
+        pinnedMessageIds: [...pinned],
+      };
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'task chain info failed; chain segment omitted',
+      );
+      return { segment: '', pinnedMessageIds: [] };
+    }
   }
 
   /**
@@ -3571,6 +4013,7 @@ export class TaskHost implements TaskToolFacade {
   ): Promise<Run | null> {
     if (task.botId !== null && task.conversationId !== null) {
       const shown = await this.#shownAttachmentsOf(task);
+      const origin = await this.#taskOriginMetadata(task);
       const written = await this.#safeAppend({
         conversationId: task.conversationId,
         ownerBotId: task.botId,
@@ -3581,6 +4024,7 @@ export class TaskHost implements TaskToolFacade {
         error: outcome.error,
         ...(outcome.errorReason !== undefined ? { errorReason: outcome.errorReason } : {}),
         ...(shown.length > 0 ? { shownAttachments: shown } : {}),
+        ...origin,
       });
       if (written === null && (await this.#deps.conversations.get(task.conversationId)) !== null) {
         this.#unsettled.set(task.id, outcome);
@@ -4953,6 +5397,7 @@ export class TaskHost implements TaskToolFacade {
           // failure entry rather than silence.
           const status = task.status === 'completed' ? 'failed' : task.status;
           const shown = await this.#shownAttachmentsOf(task);
+          const origin = await this.#taskOriginMetadata(task);
           entry =
             (
               await this.#safeAppend({
@@ -4964,6 +5409,7 @@ export class TaskHost implements TaskToolFacade {
                 status,
                 error: task.error ?? '任务的结算记录缺失',
                 ...(shown.length > 0 ? { shownAttachments: shown } : {}),
+                ...origin,
               })
             )?.message ?? null;
         }

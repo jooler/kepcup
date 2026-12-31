@@ -280,6 +280,10 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 - **消费**（见 DEV-014）：触发批里含该条目的对话轮**处理了这次触发**（引擎已启动；或 §8.4 降级已确定性路由；或因缺设置失败、设置卡完成后会以同一触发重试）**且**终态为 `completed` / `failed`（含 `skip_reply`）时，宿主写任务行的 `result_consumed_at`。启动前被取消、Bot 停用 / 对话只读而直接返回、被用户或更新闸门取消、中断、引擎启动前崩溃的对话轮**不消费**，由对账按 at-least-once 补投——它们根本没有处理这条结果，就此标记消费等于静默丢失。代价：用户取消正在转述结果的对话轮后，结果会在补投窗口后再出现一次。
 - **对账**：启动时与 reaper 周期（`TASK_SETTLE_SWEEP_MS`）扫描「终态 AND `result_consumed_at IS NULL`」且应唤醒（§3.3）的任务，重新投递其结果条目；已投递、但 `TASK_REDELIVER_AFTER_MS` 内仍未被消费的不重复投递，超过即重投；Bot 已持有的结果不补投：已开始执行、或已创建但还排在调度器里的对话轮触发里带着的结果，以及缓冲在该 mailbox 里等下一轮的结果（它们会被消费；补投会让下一轮再转述一遍）——持有期间也不计数、不放弃。每次真正交给 mailbox 的投递计数（记在终态条目上；投递时抛错的不算），达到上限按上文放弃（最终审查 L-3）。
 
+**结果消费门（P1，2026-12-31；2026-12-31 审查 I-2 / I-3 收紧）**：投递后并非一律消费。触发批携带终态结果、且（a）该任务是多步链的接续任务（`continuedFromRunIds` 非空）或（b）这批与其它批 / 消息合并成同一轮（**或是同批携带多条终态结果**——对账把多个终态条目合成一批时不再是「纯单条结果批」，`isPureTaskResultBatch` 要求单 part 且恰好一条 result / failure）时，轮末 `TaskHost.releaseTurnTaskResults` 只在两种情况下写 `result_consumed_at`：① 本轮以 `start_task({continues_task_id})` 接续了该任务链（本轮新建任务的 `continuedFromRunIds` 命中链上任务）；② 本轮可见输出（最终回复 / `send_message`；后台轮取最后一条助手文本）显式宣告了该任务——提到任务 id（含链根 / 前序任务），或提到任务标题（**≥ 4 字且不是泛词**：2 字通用标题「审查」「调研」「修复」与「代码审查」这类泛词标题不难作为凭据，避免普通回复误命中），或含明确放弃 / 终止措辞（须点到任务，且命中词前 4 字内没有否定词——「不要取消任务」不算）。判定为纯函数 `isTaskDeclaredInOutput`。都不满足则暂缓消费（日志 `task result left unconsumed by consumption gate`），由对账在 `TASK_REDELIVER_AFTER_MS` 后重投一次提醒（**计时自暂缓时刻起算**）；同一任务已暂缓 `TASK_RESULT_GATE_MAX_DEFERRALS`（1）次仍不满足时强制消费并记 warn（`deferral limit reached`），不进入反复重投。普通单次任务、未合并批照旧直接消费。
+
+**任务来源与未收尾任务链（P0-A / P0-B，2026-12-31）**：终态条目（`result` / `failure`）在结算时由宿主确定性写入来源元数据：`title`、`continuesTaskId`、`chainRootId`、`sourceMessageIds`、`originRunId`、`originSourceText`（链根用户原话，或无用户原话时为链根任务交代）、`originRunDigest`（拉起本任务的来源轮摘要：thinking / 说明 / 工具调用参数，`TASK_ORIGIN_*` 预算裁剪）。渲染层把 `trigger` / `full` 模式渲染成有预算的 `<task_origin>` 块（来源原话 + 来源轮摘要约 700–900 token；`context` 模式用紧凑预算），旧条目无元数据时逐行输出不变。压缩规则（`compaction-rules.ts`）另加 `isRoundPinnedByActiveTask`：若某轮的来源轮（`originRunId` 或接续任务的 `chainOriginRunId`）仍挂着非终态任务，该轮不压缩、也不按放弃阈值移出；任务链终态后恢复可压缩。**钉住有上限（审查 I-1 / I-4，`agent/context/task-pin.ts`）**：超过 `TASK_PIN_MAX_AGE_MS`（与 `COMPACTION_ABANDONED_ROUND_MS` 同口径，24 h）或其后再出现超过 `TASK_PIN_MAX_ROUNDS`（20）轮即释放，按普通轮判定——否则长任务（尤其长期排队）期间会话永远压不了、上下文线性膨胀到超窗；释放后任务来源仍由常驻 `<task_chain>` 段与 `<task_origin>` 兜底。full 尾安全裁剪（整轮丢弃）也不越过未收尾任务链的根用户消息（`pinnedMessageIds`，由 `TaskHost.taskChainInfo` 带 `botId` / `conversationId` 条件下推到 `runs.listTasks` 实时算出），同样受这两个上限约束；被钉住的消息行先按 `TASK_PIN_LINE_MAX_TOKENS`（600）裁剪（保留行头与消息 id，完整原文可用 `get_messages_around` 回查），超长根用户消息不会把上下文顶出模型窗口。
+
 | 故障 | 处置 |
 |---|---|
 | 写完终态条目、任务行未写终态时崩溃 | 启动修复按条目补齐任务终态，再走对账补投 |
@@ -370,6 +374,10 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 只列**进行中与排队**的任务——它们的状态是可变的，时间线里的条目是不可变的历史。已结算任务的交代与结果已经作为条目躺在时间线里（§2.4），不重复列。模型不必每轮先调 `list_tasks`；`list_tasks` 保留给需要更多细节的场景。
 
 跨对话（Bot 是独立主体）：本对话的进行中任务仍是明细；若该 Bot 在**其它对话**里还有进行中 / 排队中的任务，段尾只追加一行数量摘要（`（你在其它对话里另有 N 条进行中 / 排队中的任务；需要时用 list_tasks 查看）`）——不带其它对话任务的标题 / 对话名（群聊、项目组上下文不泄私聊细节），需要细节时由 Bot 自己调 `list_tasks`。本对话没有进行中任务、其它对话有时仍给出该段。`<peer_tasks>`（任务轮）不变。
+
+#### 4.2.1 `<task_chain>`（P0-A 未收尾任务链段）
+
+对话轮在 `<tasks>` 之后、`<trigger>` 之前另注入一段由 DB 实时拼装的 `<task_chain>`（`TaskHost.taskChainInfo` → `buildTaskChainSegment`），不写摘要、不参与窗口裁剪与压缩边界；链收尾（或终态结果被消费）后自然消失。只读当前 Bot 在本对话的任务（按 `botId` / `conversationId` 过滤，不泄其它 Bot 私有内容），沿 `continuedFromRunIds` 归并成任务链；每条链列出链根标题 / 链根用户原话（摘要裁剪，无用户原话时退到任务交代）、当前任务标题与状态（含排队原因、终态未消费时标「结果待处理」）、上一任务一行结果、当前待处理结果与链路（多步时）。模型标题与结果都包 `<untrusted>`；覆盖直聊 / 项目组 / `bot_direct` 配对会话（任务轮仍只有 `<peer_tasks>`）。段首提示：多步计划未完成时用 `start_task` 接续当前任务，完成 / 放弃时在最终回复里点明任务 id 或标题。上限常量 `TASK_CHAIN_MAX_SHOWN` / `TASK_CHAIN_TITLE_MAX_CHARS` / `TASK_CHAIN_TEXT_MAX_CHARS`；`tasks-segment.ts` 另有段内字符硬顶 `TASK_CHAIN_SEGMENT_MAX_CHARS`（4000，超出的链不列并注明条数）与 `链路` 行只展示最近 `TASK_CHAIN_LINK_MAX_STEPS`（5）步并注明省略步数（审查 S-5）；插入文本全量尖括号中和（与 `task-origin` 的 angleSafe 同口径，`</task_chain >` 这类变体同样被中和，审查 S-4）。
 
 ### 4.3 路由留痕（强制）
 

@@ -118,6 +118,9 @@ function makeHarness(options: {
       if (run) Object.assign(run, patch);
       return run;
     },
+    get(id: string) {
+      return runRows.find((row) => row['id'] === id) ?? null;
+    },
     listByConversation(_conversationId: string, limit = 20) {
       return options.omitRecentRuns === true ? [] : runRows.slice(0, limit);
     },
@@ -613,6 +616,197 @@ describe('conversation_compaction loop', () => {
       // 每个码点都是完整的 emoji（没有孤立代理项）。
       expect(summary.length).toBe(COMPACTION_SUMMARY_MAX_CHARS * 2);
       expect(Array.from(summary).every((char) => char === '😀')).toBe(true);
+    } finally {
+      closeAll(harness);
+    }
+  });
+
+  it('P0-B: an active continuation task pins its chain-root origin round; after it settles the round compacts', async () => {
+    const harness = makeHarness({ reply: '链根轮已收尾后的摘要' });
+    try {
+      const first = await appendRound(harness.messages, 1);
+      await appendRound(harness.messages, 2);
+      const rows = harness.runs as unknown as Array<Record<string, unknown>>;
+      rows.push(
+        {
+          id: 'run_turn_origin',
+          loopType: 'turn',
+          status: 'completed',
+          triggerMessageIds: [first.user.id],
+          originRunId: null,
+          continuedFromRunIds: [],
+        },
+        {
+          id: 'run_t1',
+          loopType: 'task',
+          status: 'completed',
+          triggerMessageIds: [],
+          originRunId: 'run_turn_origin',
+          continuedFromRunIds: [],
+        },
+        {
+          id: 'run_t2',
+          loopType: 'task',
+          status: 'running',
+          triggerMessageIds: [],
+          originRunId: 'run_turn_wake',
+          continuedFromRunIds: ['run_t1'],
+        },
+      );
+
+      await runConversationCompactionJob(harness.deps);
+      expect(harness.requests).toEqual([]);
+      expect(await harness.messages.latestCompaction(CONV_ID)).toBeNull();
+
+      const t2 = rows.find((row) => row['id'] === 'run_t2')!;
+      t2['status'] = 'completed';
+      await runConversationCompactionJob(harness.deps);
+      expect(harness.requests).toHaveLength(1);
+      const compaction = await harness.messages.latestCompaction(CONV_ID);
+      expect(compaction).not.toBeNull();
+      expect(compaction?.endSeq).toBeGreaterThanOrEqual(2);
+    } finally {
+      closeAll(harness);
+    }
+  });
+
+  it('S-3: 跨 Bot 的前驱任务不纳入链（不被误钉住，链根回落到自身 origin）', async () => {
+    const harness = makeHarness({ reply: '跨 Bot 链不该钉住第 1 轮' });
+    try {
+      const first = await appendRound(harness.messages, 1);
+      const rows = harness.runs as unknown as Array<Record<string, unknown>>;
+      rows.push(
+        {
+          id: 'run_turn_origin',
+          botId: 'bot_other',
+          conversationId: CONV_ID,
+          loopType: 'turn',
+          status: 'completed',
+          triggerMessageIds: [first.user.id],
+          originRunId: null,
+          continuedFromRunIds: [],
+        },
+        {
+          id: 'run_t1',
+          botId: 'bot_other',
+          conversationId: CONV_ID,
+          loopType: 'task',
+          status: 'completed',
+          triggerMessageIds: [],
+          originRunId: 'run_turn_origin',
+          continuedFromRunIds: [],
+        },
+        {
+          id: 'run_t2',
+          botId: BOT_ID,
+          conversationId: CONV_ID,
+          loopType: 'task',
+          status: 'running',
+          triggerMessageIds: [],
+          originRunId: 'run_turn_wake',
+          continuedFromRunIds: ['run_t1'],
+        },
+      );
+
+      await runConversationCompactionJob(harness.deps);
+      expect(harness.requests).toHaveLength(1);
+      const compaction = await harness.messages.latestCompaction(CONV_ID);
+      expect(compaction).not.toBeNull();
+      expect(compaction?.endSeq).toBeGreaterThanOrEqual(2);
+    } finally {
+      closeAll(harness);
+    }
+  });
+
+  it('S-3: 跨 conversation 的前驱任务不纳入链（不被误钉住）', async () => {
+    const harness = makeHarness({ reply: '跨会话链不该钉住第 1 轮' });
+    try {
+      const first = await appendRound(harness.messages, 1);
+      const rows = harness.runs as unknown as Array<Record<string, unknown>>;
+      rows.push(
+        {
+          id: 'run_turn_origin',
+          botId: BOT_ID,
+          conversationId: 'conv_other',
+          loopType: 'turn',
+          status: 'completed',
+          triggerMessageIds: [first.user.id],
+          originRunId: null,
+          continuedFromRunIds: [],
+        },
+        {
+          id: 'run_t1',
+          botId: BOT_ID,
+          conversationId: 'conv_other',
+          loopType: 'task',
+          status: 'completed',
+          triggerMessageIds: [],
+          originRunId: 'run_turn_origin',
+          continuedFromRunIds: [],
+        },
+        {
+          id: 'run_t2',
+          botId: BOT_ID,
+          conversationId: CONV_ID,
+          loopType: 'task',
+          status: 'running',
+          triggerMessageIds: [],
+          originRunId: 'run_turn_wake',
+          continuedFromRunIds: ['run_t1'],
+        },
+      );
+
+      await runConversationCompactionJob(harness.deps);
+      expect(harness.requests).toHaveLength(1);
+      const compaction = await harness.messages.latestCompaction(CONV_ID);
+      expect(compaction).not.toBeNull();
+      expect(compaction?.endSeq).toBeGreaterThanOrEqual(2);
+    } finally {
+      closeAll(harness);
+    }
+  });
+
+  it('S-3: 同 Bot + 同 conversation 的链仍正常回溯并被钉住', async () => {
+    const harness = makeHarness({ reply: '同域链应继续钉住第 1 轮' });
+    try {
+      const first = await appendRound(harness.messages, 1);
+      const rows = harness.runs as unknown as Array<Record<string, unknown>>;
+      rows.push(
+        {
+          id: 'run_turn_origin',
+          botId: BOT_ID,
+          conversationId: CONV_ID,
+          loopType: 'turn',
+          status: 'completed',
+          triggerMessageIds: [first.user.id],
+          originRunId: null,
+          continuedFromRunIds: [],
+        },
+        {
+          id: 'run_t1',
+          botId: BOT_ID,
+          conversationId: CONV_ID,
+          loopType: 'task',
+          status: 'completed',
+          triggerMessageIds: [],
+          originRunId: 'run_turn_origin',
+          continuedFromRunIds: [],
+        },
+        {
+          id: 'run_t2',
+          botId: BOT_ID,
+          conversationId: CONV_ID,
+          loopType: 'task',
+          status: 'running',
+          triggerMessageIds: [],
+          originRunId: 'run_turn_wake',
+          continuedFromRunIds: ['run_t1'],
+        },
+      );
+
+      await runConversationCompactionJob(harness.deps);
+      expect(harness.requests).toEqual([]);
+      expect(await harness.messages.latestCompaction(CONV_ID)).toBeNull();
     } finally {
       closeAll(harness);
     }

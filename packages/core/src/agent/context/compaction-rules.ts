@@ -11,6 +11,7 @@ import {
   type TaskEventPhase,
 } from '@kepcup/shared';
 import { isTaskInterimProgress, TASK_QUESTION_EVENT } from './conversation.js';
+import { isTaskPinExpired, type TaskPinLimits } from './task-pin.js';
 
 /**
  * D151 对话压缩的纯规则（不碰 DB、不调模型，便于单测）：
@@ -49,6 +50,17 @@ export interface CompactionRunEvidence {
   loopType: LoopType;
   status: RunStatus;
   triggerMessageIds: readonly string[];
+  /**
+   * 任务 run 的来源轮（`runs.origin_run_id`）：拉起它的那一次对话轮。
+   * P0-B：非终态任务通过它把「来源轮所在的轮」钉住，不参与压缩。
+   */
+  originRunId?: string | null;
+  /**
+   * 任务链根（沿 `continuedFromRunIds` 回溯到首个任务）的来源轮。
+   * 接续任务的 originRunId 是「任务结果唤醒轮」（其 trigger 是私有终态条目，不在
+   * 共享消息快照里），无法直接对到用户轮；链根来源轮才能对上根用户消息。
+   */
+  chainOriginRunId?: string | null;
 }
 
 const ACTIVE_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
@@ -248,14 +260,51 @@ export function buildRounds(messages: readonly CompactionMessage[]): CompactionR
 }
 
 /**
+ * P0-B：该轮是否是「未收尾任务链」的来源轮——本轮相关 run 触发的任务（含沿
+ * 任务链延续的任务，按链根来源轮对齐）仍有非终态在跑 / 排队。这种轮不能被
+ * 压缩（压缩摘要只读共享行，私有 task_event 不进摘要；一旦越过，任务结果
+ * 唤醒时模型就看不到根用户原话与原始交代了）。
+ *
+ * 审查 I-1：钉住有上限（时间 TASK_PIN_MAX_AGE_MS / 其后轮数
+ * TASK_PIN_MAX_ROUNDS，见 task-pin.ts）——长任务期间穿插大量闲聊时不能把
+ * 会话永久锁死。到期后按普通轮判定（limits 缺省 = 不过期，直接调用方保持
+ * 纯函数口径）；任务来源仍由常驻 task_chain 段与 task_origin 兜底。
+ */
+export function isRoundPinnedByActiveTask(
+  round: CompactionRound,
+  runs: readonly CompactionRunEvidence[],
+  limits?: TaskPinLimits,
+): boolean {
+  const evidenceIds = new Set(round.evidenceMessageIds);
+  const relatedIds = new Set<string>();
+  for (const run of runs) {
+    if (run.triggerMessageIds.some((id) => evidenceIds.has(id))) relatedIds.add(run.id);
+  }
+  if (relatedIds.size === 0) return false;
+  const anchored = runs.some(
+    (run) =>
+      run.loopType === 'task' &&
+      ACTIVE_RUN_STATUSES.has(run.status) &&
+      ((run.originRunId != null && relatedIds.has(run.originRunId)) ||
+        (run.chainOriginRunId != null && relatedIds.has(run.chainOriginRunId))),
+  );
+  if (!anchored) return false;
+  // 钉住到期：不再保护这一轮（照常按是否闭环 / 是否放弃判定）。
+  return !isTaskPinExpired(round.startedAt, limits);
+}
+
+/**
  * 该轮是否闭环（闭环证据在本轮自己的消息 / 本轮派出的 run 里；并入范围的
  * leading 行不算。进行中的 run 与待答问题卡优先判否）。
  */
 export function isRoundClosed(
   round: CompactionRound,
   runs: readonly CompactionRunEvidence[],
+  limits?: TaskPinLimits,
 ): boolean {
   if (round.hasPendingQuestion) return false;
+  // P0-B：未收尾任务链的来源轮不压缩（到期后释放，见 task-pin.ts）。
+  if (isRoundPinnedByActiveTask(round, runs, limits)) return false;
   const evidenceIds = new Set(round.evidenceMessageIds);
   const related = runs.filter((run) => run.triggerMessageIds.some((id) => evidenceIds.has(id)));
   // 任务在跑且该轮是它的交代 / 对话轮还在进行：不压缩。
@@ -319,13 +368,17 @@ export function computeCompactEnd(input: ComputeCompactEndInput): CompactPlan {
   let lastIncluded = -1;
   for (let i = 0; i < rounds.length; i += 1) {
     const round = rounds[i]!;
-    const isClosed = isRoundClosed(round, input.runs);
+    // P0-B：未收尾任务链的来源轮钉住（不压缩、也不按放弃阈值移出）——但有上限
+    // （审查 I-1）：超过时间 / 其后轮数上限后释放，否则长任务期间会话永远压不了。
+    const limits: TaskPinLimits = { now: input.now, roundsAfter: rounds.length - 1 - i };
+    const pinned = isRoundPinnedByActiveTask(round, input.runs, limits);
+    const isClosed = pinned ? false : isRoundClosed(round, input.runs, limits);
     closed.push(isClosed);
     if (isClosed) {
       lastIncluded = i;
       continue;
     }
-    if (input.now - round.startedAt >= abandonedMs) {
+    if (!pinned && input.now - round.startedAt >= abandonedMs) {
       lastIncluded = i;
       continue;
     }

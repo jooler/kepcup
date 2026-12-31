@@ -1,7 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Bot, Message, Run, RunStep, TaskEventContent } from '@kepcup/shared';
+import {
+  TASK_REDELIVER_AFTER_MS,
+  type Bot,
+  type Message,
+  type Run,
+  type RunStep,
+  type TaskEventContent,
+} from '@kepcup/shared';
 import {
   agentTurn,
   createTestStack,
@@ -294,6 +301,8 @@ describe('D75 supervisor turns (W2)', () => {
         .expect((req) => req.lastUserText().includes('TASK-B'))
         .replyText('RESULT-B 结论乙'),
       step().inTurn().expect(isWake).replyText('MERGED 两个结论：甲、乙'),
+      // 审查 I-3：同批两条结果走消费门，延迟提醒（对账重投）后的第二轮。
+      step().inTurn().expect(isWake).replyText('REMINDER 两个结论已转述'),
     ]);
 
     await sendBatch(core, conv.id, ['帮我查一下 A 和 B']);
@@ -321,6 +330,16 @@ describe('D75 supervisor turns (W2)', () => {
     expect(wakeRequests[0]!.lastUserText()).toContain('RESULT-A 结论甲');
     expect(wakeRequests[0]!.lastUserText()).toContain('RESULT-B 结论乙');
     expect((await stepsOf(stack, turns[0]!.id)).some((s) => s.type === 'steer')).toBe(false);
+    // 审查 I-3：同批两条终态结果不是「纯单条结果批」→ 走消费门。这一轮只转述、没宣告
+    // 任何任务 → 暂缓（不消费），等对账在 TASK_REDELIVER_AFTER_MS 后重投一次提醒。
+    for (const task of [taskA!, taskB!]) {
+      expect((await domain(stack).runs.getOrThrow(task.id)).resultConsumedAt).toBeNull();
+    }
+    await stack.core.services.orchestrator!.tasks.sweep(
+      Date.now() + TASK_REDELIVER_AFTER_MS + 60_000,
+    );
+    await waitVisible(stack, conv.id, 'REMINDER');
+    await waitTurns(stack, conv.id, 3, 'reminder wake turn settled');
     await waitFor(
       async () =>
         (

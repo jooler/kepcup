@@ -2368,6 +2368,17 @@ export const taskEventContentSchema = z.object({
    * entry to the bot (D75 审查 M4, capped by TASK_REDELIVER_MAX_ATTEMPTS).
    */
   deliveries: z.number().int().optional(),
+  /**
+   * 终态条目（result / failure）：任务来源元数据（P0-A `<task_origin>`）。
+   * 结果唤醒轮只有结果正文时模型看不到「谁派的任务、原话是什么」，宿主在结算时
+   * 确定性写入这些字段，渲染为有预算的 `<task_origin>` 块。
+   */
+  chainRootId: z.string().optional(),
+  originRunId: z.string().optional(),
+  /** 链根用户原话（已按预算截断）；没有用户原话时为链根任务交代文本。 */
+  originSourceText: z.string().optional(),
+  /** 拉起本任务的来源轮摘要（思考 / 说明 + 派单工具调用参数，已按预算截断）。 */
+  originRunDigest: z.string().optional(),
 });
 export type TaskEventContent = z.infer<typeof taskEventContentSchema>;
 

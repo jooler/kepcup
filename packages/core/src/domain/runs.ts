@@ -770,6 +770,19 @@ export class RunsService {
   }
 
   /**
+   * 某个对话轮（`origin_run_id`）在本轮派出的任务（含接续任务；P1 消费门据此
+   * 判定本轮是否显式 `start_task({continues_task_id})` 接续了结果任务）。
+   */
+  async listTasksByOriginRun(originRunId: string): Promise<Run[]> {
+    const rows = (await this.db
+      .prepare(
+        "select * from runs where loop_type = 'task' and origin_run_id = ? order by created_at asc, id asc",
+      )
+      .all(originRunId)) as RunRow[];
+    return rows.map(rowToRun);
+  }
+
+  /**
    * 同一序列的 keyset 分页：游标 = 上一页最后一行的 (created_at, id)，取严格
    * 更旧的行（`created_at` 更小，或同毫秒时 `id` 更小）。多取一行只用于判定
    * `hasMore`，不返回给调用方；游标由调用方按返回行的最后一行构造，因此两页

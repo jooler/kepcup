@@ -24,6 +24,8 @@ import {
 } from '@kepcup/shared';
 import { neutralizeUntrusted } from '../../infra/data-boundary.js';
 import { estimateTokens } from '../tokens.js';
+import { clipTextToTokenBudget, renderTaskOriginBlock } from './task-origin.js';
+import { isTaskPinExpired, TASK_PIN_LINE_MAX_TOKENS } from './task-pin.js';
 import type { TriggerBatch } from '../../scheduler/mailbox.js';
 
 function pad(n: number): string {
@@ -735,7 +737,14 @@ export function renderMessageLine(
     // the owner bot ever reads these rows).
     const content = message.content as TaskEventContent;
     const body = clipTaskBody(taskEventBody(content), message, taskLines, content.phase);
-    return `${taskEventHeader(message, options)} ${body}${shownAttachmentsNote(content)}`;
+    // P0-A: terminal entries carry host-built provenance (title / chain root /
+    // source user words / origin turn summary) rendered as a budgeted block so
+    // the waking turn knows what the task was for even after other traffic
+    // pushed the origin out of the recent window.
+    const origin = renderTaskOriginBlock(content, taskLines);
+    return `${taskEventHeader(message, options)} ${body}${shownAttachmentsNote(content)}${
+      origin.length > 0 ? `\n${origin}` : ''
+    }`;
   }
   if (
     message.kind === 'system_event' &&
@@ -1016,6 +1025,15 @@ export function buildConversationContext(input: {
   tail?: ConversationTailMode;
   /** D151 P2：full 模式的本地安全预算（估算 token）；null / 缺省 = 不裁。 */
   maxTokens?: number | null;
+  /**
+   * P0-B：未收尾任务链的根用户消息 id。整轮丢弃不得越过这些消息所在的轮
+   * （保留该轮及其后的所有轮）。审查 I-1 / I-4 起有上限：钉住超过
+   * TASK_PIN_MAX_AGE_MS（需传 now）或其后出现超过 TASK_PIN_MAX_ROUNDS 轮即
+   * 释放；被钉住单行的渲染另有 TASK_PIN_LINE_MAX_TOKENS 硬顶（见 task-pin.ts）。
+   */
+  pinnedMessageIds?: readonly string[] | undefined;
+  /** 当前时间（ms）：判断钉住是否超过 TASK_PIN_MAX_AGE_MS；缺省不按时间释放。 */
+  now?: number | undefined;
   /** D151 P2：发生裁剪（或裁剪后仍超预算）时回调一次。 */
   onTrim?: (info: ConversationTrimInfo) => void;
 }): string {
@@ -1079,9 +1097,45 @@ export function buildConversationContext(input: {
       }
       total = totalTokens();
       // b. 仍超 → 从最老整轮丢（不切半轮），至少保留最新一轮。
+      // P0-B: 不越过未收尾任务链的根用户消息所在的轮。审查 I-1 / I-4：这条保护
+      // 有硬上限——(1) 被钉住的消息行本身先按 TASK_PIN_LINE_MAX_TOKENS 裁剪（超长
+      // 根用户消息不会把窗口顶爆，行头里的消息 id 可回查原文）；(2) 钉住超过
+      // TASK_PIN_MAX_AGE_MS（now 给定）或其后超过 TASK_PIN_MAX_ROUNDS 轮即释放，
+      // 照常从最老整轮丢（任务来源由常驻 task_chain 段与 task_origin 兜底）。
       if (total > budget) {
+        const pinned = new Set(input.pinnedMessageIds ?? []);
+        for (const entry of entries) {
+          if (!pinned.has(entry.message.id) || entry.tokens <= TASK_PIN_LINE_MAX_TOKENS) continue;
+          entry.line = clipTextToTokenBudget(entry.line, TASK_PIN_LINE_MAX_TOKENS);
+          entry.tokens = estimateTokens(entry.line);
+        }
+        total = totalTokens();
         const groups = groupRecentByRound(entries);
+        let protectedGroup: RenderedRecentLine[] | null = null;
+        if (pinned.size > 0) {
+          const index = groups.findIndex((group) =>
+            group.some((entry) => pinned.has(entry.message.id)),
+          );
+          if (index >= 0) {
+            const group = groups[index] as RenderedRecentLine[];
+            const newestPinnedAt = Math.max(
+              ...group
+                .filter((entry) => pinned.has(entry.message.id))
+                .map((entry) => entry.message.createdAt),
+            );
+            if (
+              !isTaskPinExpired(newestPinnedAt, {
+                now: input.now,
+                roundsAfter: groups.length - 1 - index,
+              })
+            ) {
+              protectedGroup = group;
+            }
+          }
+        }
         while (groups.length > 1 && total > budget) {
+          const oldest = groups[0] as RenderedRecentLine[];
+          if (oldest === protectedGroup) break;
           const dropped = groups.shift() as RenderedRecentLine[];
           droppedRoundMessages += dropped.length;
           total -= dropped.reduce((sum, entry) => sum + entry.tokens, 0);

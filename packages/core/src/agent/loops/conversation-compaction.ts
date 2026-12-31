@@ -110,11 +110,63 @@ export async function runConversationCompactionJob(deps: {
     for (const entry of await deps.runs.listActiveByConversation(conv.id)) {
       evidenceById.set(entry.id, entry);
     }
+    // P0-B：为任务 run 解析任务链根的来源轮（沿 continuedFromRunIds 回溯到首个
+    // 任务，取它的 originRunId），并把该来源轮补进证据 —— 接续任务的 trigger 是
+    // 私有终态条目（不在共享快照里），只能靠链根来源轮的 triggerMessageIds 对回
+    // 根用户消息所在的轮；来源轮即使被 1000 条窗口挤出也要补齐。
+    const chainOriginByRun = new Map<string, string | null>();
+    const chainOriginOf = async (runId: string): Promise<string | null> => {
+      const cached = chainOriginByRun.get(runId);
+      if (cached !== undefined) return cached;
+      let current = evidenceById.get(runId) ?? (await deps.runs.get(runId));
+      const start = current;
+      const seen = new Set<string>();
+      let originRunId: string | null = current?.originRunId ?? null;
+      for (let hop = 0; hop < 20; hop += 1) {
+        if (current === null || current === undefined) break;
+        seen.add(current.id);
+        originRunId = current.originRunId ?? originRunId;
+        const prevId = Array.isArray(current.continuedFromRunIds)
+          ? current.continuedFromRunIds[0]
+          : undefined;
+        if (prevId === undefined || prevId.length === 0 || seen.has(prevId)) break;
+        let prev = evidenceById.get(prevId);
+        if (prev === undefined) {
+          prev = (await deps.runs.get(prevId)) ?? undefined;
+        }
+        if (prev === undefined) {
+          // 祖先缺失（被清理 / 很早）：保留已找到的最近来源轮。
+          break;
+        }
+        // 任务链只在同一 Bot、同一对话内延续（与 TaskHost#chainOf 对齐，防异常数据跨域）。
+        if (prev.botId !== start?.botId || prev.conversationId !== start?.conversationId) break;
+        evidenceById.set(prev.id, prev);
+        current = prev;
+      }
+      chainOriginByRun.set(runId, originRunId);
+      return originRunId;
+    };
+    const taskRuns = [...evidenceById.values()].filter((entry) => entry.loopType === 'task');
+    const chainOriginIds = new Map<string, string | null>();
+    for (const entry of taskRuns) {
+      const originId = await chainOriginOf(entry.id);
+      chainOriginIds.set(entry.id, originId);
+      if (originId !== null && !evidenceById.has(originId)) {
+        const originRun = await deps.runs.get(originId);
+        if (originRun !== null) evidenceById.set(originRun.id, originRun);
+      }
+    }
     const runEvidence: CompactionRunEvidence[] = [...evidenceById.values()].map((entry) => ({
       id: entry.id,
       loopType: entry.loopType,
       status: entry.status,
       triggerMessageIds: entry.triggerMessageIds,
+      ...(entry.loopType === 'task'
+        ? {
+            originRunId: entry.originRunId,
+            chainOriginRunId: chainOriginIds.get(entry.id) ?? entry.originRunId,
+          }
+        : {}),
     }));
     const plan = computeCompactEnd({
       marker: conv.summaryUptoSeq,

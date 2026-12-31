@@ -6,6 +6,12 @@ import {
   type ConversationTrimInfo,
   type RenderMessageOptions,
 } from '../../src/agent/context/conversation.js';
+import {
+  TASK_PIN_LINE_MAX_TOKENS,
+  TASK_PIN_MAX_AGE_MS,
+  TASK_PIN_MAX_ROUNDS,
+} from '../../src/agent/context/task-pin.js';
+import { estimateTokens } from '../../src/agent/tokens.js';
 
 const TIME_ZONE = 'Asia/Shanghai';
 
@@ -413,5 +419,203 @@ describe('legacy tail (D151 P2)', () => {
     const newest = renderMessageLine(recent[39] as Message, renderOptions, 'context');
     expect(newest).not.toBeNull();
     expect(context).toContain(newest as string);
+  });
+});
+
+describe('pinned root messages of unfinished task chains (P0-B)', () => {
+  it('never trims past a pinned round (drops only rounds older than it)', () => {
+    const recent = [
+      makeMessage({ id: 'msg_1', seq: 1, content: { text: 'r1 ' + 'a'.repeat(300) } }),
+      makeMessage({
+        id: 'msg_2',
+        seq: 2,
+        senderType: 'bot',
+        senderBotId: 'bot_self',
+        content: { text: 'x'.repeat(300) },
+      }),
+      makeMessage({ id: 'msg_3', seq: 3, content: { text: 'r2 ' + 'b'.repeat(300) } }),
+      makeMessage({
+        id: 'msg_4',
+        seq: 4,
+        senderType: 'bot',
+        senderBotId: 'bot_self',
+        content: { text: 'y'.repeat(300) },
+      }),
+      makeMessage({ id: 'msg_5', seq: 5, content: { text: 'r3 ' + 'c'.repeat(300) } }),
+      makeMessage({
+        id: 'msg_6',
+        seq: 6,
+        senderType: 'bot',
+        senderBotId: 'bot_self',
+        content: { text: 'z'.repeat(300) },
+      }),
+    ];
+    const onTrim = vi.fn<(info: ConversationTrimInfo) => void>();
+    const context = buildConversationContext({
+      summary: null,
+      recent,
+      options: renderOptions,
+      maxTokens: 250,
+      pinnedMessageIds: ['msg_3'],
+      onTrim,
+    });
+    expect(context).not.toContain('msg_1 ');
+    expect(context).not.toContain('msg_2');
+    expect(context).toContain('msg_3');
+    expect(context).toContain('msg_4');
+    expect(context).toContain('msg_5');
+    expect(context).toContain('msg_6');
+    expect(onTrim).toHaveBeenCalledTimes(1);
+    expect(onTrim.mock.calls[0]?.[0].droppedRoundMessages).toBe(2);
+  });
+
+  it('keeps all rounds when the oldest round contains the pinned root message', () => {
+    const recent = [
+      makeMessage({ id: 'msg_1', seq: 1, content: { text: 'r1 ' + 'a'.repeat(300) } }),
+      makeMessage({
+        id: 'msg_2',
+        seq: 2,
+        senderType: 'bot',
+        senderBotId: 'bot_self',
+        content: { text: 'x'.repeat(300) },
+      }),
+      makeMessage({ id: 'msg_3', seq: 3, content: { text: 'r2 ' + 'b'.repeat(300) } }),
+      makeMessage({
+        id: 'msg_4',
+        seq: 4,
+        senderType: 'bot',
+        senderBotId: 'bot_self',
+        content: { text: 'y'.repeat(300) },
+      }),
+    ];
+    const context = buildConversationContext({
+      summary: null,
+      recent,
+      options: renderOptions,
+      maxTokens: 100,
+      pinnedMessageIds: ['msg_1'],
+    });
+    expect(context).toContain('msg_1');
+    expect(context).toContain('msg_2');
+    expect(context).toContain('msg_3');
+    expect(context).toContain('msg_4');
+  });
+
+  it('审查 I-1：钉住超过 TASK_PIN_MAX_AGE_MS 后释放，超长会话照常裁剪', () => {
+    const createdAt = 1_759_136_400_000;
+    const round = (base: number, tag: string) => [
+      makeMessage({
+        id: `msg_${base}`,
+        seq: base,
+        createdAt,
+        content: { text: `${tag} ` + 'a'.repeat(300) },
+      }),
+      makeMessage({
+        id: `msg_${base + 1}`,
+        seq: base + 1,
+        createdAt,
+        senderType: 'bot',
+        senderBotId: 'bot_self',
+        content: { text: 'x'.repeat(300) },
+      }),
+    ];
+    const recent = [...round(1, 'r1'), ...round(3, 'r2'), ...round(5, 'r3')];
+    const fresh = buildConversationContext({
+      summary: null,
+      recent,
+      options: renderOptions,
+      maxTokens: 250,
+      pinnedMessageIds: ['msg_1'],
+      now: createdAt + TASK_PIN_MAX_AGE_MS - 1,
+    });
+    expect(fresh).toContain('r1 ');
+    const expired = buildConversationContext({
+      summary: null,
+      recent,
+      options: renderOptions,
+      maxTokens: 250,
+      pinnedMessageIds: ['msg_1'],
+      now: createdAt + TASK_PIN_MAX_AGE_MS,
+    });
+    expect(expired).not.toContain('msg_1 ');
+    expect(expired).not.toContain('r1 ');
+    expect(expired).toContain('msg_6');
+  });
+
+  it('审查 I-1：钉住轮之后超过 TASK_PIN_MAX_ROUNDS 轮后释放', () => {
+    const makeRounds = (count: number): Message[] => {
+      const list: Message[] = [];
+      for (let i = 0; i < count; i += 1) {
+        list.push(
+          makeMessage({
+            id: `msg_${i * 2 + 1}`,
+            seq: i * 2 + 1,
+            content: { text: `r${i} ` + 'a'.repeat(300) },
+          }),
+          makeMessage({
+            id: `msg_${i * 2 + 2}`,
+            seq: i * 2 + 2,
+            senderType: 'bot',
+            senderBotId: 'bot_self',
+            content: { text: 'x'.repeat(300) },
+          }),
+        );
+      }
+      return list;
+    };
+    // 其后恰好 20 轮：仍在钉住期内，最早轮保留。
+    const boundary = makeRounds(TASK_PIN_MAX_ROUNDS + 1);
+    const kept = buildConversationContext({
+      summary: null,
+      recent: boundary,
+      options: renderOptions,
+      maxTokens: 200,
+      pinnedMessageIds: ['msg_1'],
+    });
+    expect(kept).toContain('msg_1 ');
+    // 其后 21 轮：释放，最老轮被丢掉。
+    const released = makeRounds(TASK_PIN_MAX_ROUNDS + 2);
+    const trimmed = buildConversationContext({
+      summary: null,
+      recent: released,
+      options: renderOptions,
+      maxTokens: 200,
+      pinnedMessageIds: ['msg_1'],
+    });
+    expect(trimmed).not.toContain('msg_1 ');
+    expect(trimmed).toContain(released[released.length - 1]!.id);
+  });
+
+  it('审查 I-4：被钉住的超长消息行按 TASK_PIN_LINE_MAX_TOKENS 裁剪（保留行头 id）', () => {
+    const recent = [
+      makeMessage({
+        id: 'msg_1',
+        seq: 1,
+        content: { text: '长文 ' + 'a'.repeat(6000) },
+      }),
+      makeMessage({
+        id: 'msg_2',
+        seq: 2,
+        senderType: 'bot',
+        senderBotId: 'bot_self',
+        content: { text: 'ok' },
+      }),
+    ];
+    const onTrim = vi.fn<(info: ConversationTrimInfo) => void>();
+    const context = buildConversationContext({
+      summary: null,
+      recent,
+      options: renderOptions,
+      maxTokens: 1000,
+      pinnedMessageIds: ['msg_1'],
+      onTrim,
+    });
+    expect(context).toContain('msg_1');
+    expect(context).toContain('…');
+    expect(context).not.toContain('a'.repeat(6000));
+    expect(onTrim).toHaveBeenCalledTimes(1);
+    expect(onTrim.mock.calls[0]?.[0].estimatedTokens).toBeLessThanOrEqual(1000);
+    const line = renderMessageLine(recent[0]!, renderOptions, 'context') ?? '';
+    expect(estimateTokens(line)).toBeGreaterThan(TASK_PIN_LINE_MAX_TOKENS);
   });
 });

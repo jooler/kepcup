@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Bot, Message, Run } from '@kepcup/shared';
+import { TASK_REDELIVER_AFTER_MS, type Bot, type Message, type Run } from '@kepcup/shared';
 import {
   createTestStack,
   fakeAgentEntry,
@@ -225,6 +225,11 @@ describe('M1: a turn absorbs what was buffered for it before it began', () => {
             req.lastUserText().includes('RESULT-A') && req.lastUserText().includes('RESULT-B'),
         )
         .replyText('RELAY 两个结果'),
+      // 审查 I-3：同批两条结果走消费门——延迟提醒（对账重投）后的第二轮。
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('<trigger reason="task"'))
+        .replyText('REMINDER 两个结果都处理过了'),
     ]);
     const taskA = await settledTask(stack, bot.id, conv.id, 'RESULT-A 甲');
     const taskB = await settledTask(stack, bot.id, conv.id, 'RESULT-B 乙');
@@ -243,6 +248,14 @@ describe('M1: a turn absorbs what was buffered for it before it began', () => {
     const request = llm.requestsFor('mock-main')[0]!;
     expect(request.lastUserText().split('RESULT-A').length - 1).toBe(1);
     expect(request.lastUserText().split('RESULT-B').length - 1).toBe(1);
+    // 审查 I-3：同批两条结果不是「纯单条结果批」→ 走消费门。第一轮只转述、没宣告
+    // 任何一条任务 → 暂缓（不消费），等对账在 TASK_REDELIVER_AFTER_MS 后重投一次提醒。
+    for (const id of [taskA, taskB]) {
+      expect((await domain(stack).runs.getOrThrow(id)).resultConsumedAt).toBeNull();
+    }
+    await orchestrator(stack).tasks.sweep(Date.now() + TASK_REDELIVER_AFTER_MS + 60_000);
+    await waitVisible(stack, conv.id, 'REMINDER');
+    await waitIdle(stack, bot.id, conv.id);
     await waitFor(
       async () =>
         (
