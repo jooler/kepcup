@@ -23,3 +23,21 @@ export function activeTaskBadgePaint(
     foreground: avatarOnFillForeground(accent),
   };
 }
+
+/** 进行中任务按 Bot 归属、跨对话聚合的最小输入面。 */
+export interface ActiveTaskConversation {
+  type: string;
+  bot?: { id: string } | null;
+  directBotId?: string | null;
+}
+
+/**
+ * 左栏条目对应的「进行中任务」Bot id；`null` 表示该行不显示任务徽标。
+ *
+ * 只挂单聊 Bot 行：dm / 项目组行没有「一个 Bot 的任务」语义。展开态与图标态
+ * （只剩头像）共用，避免两处判定漂移。
+ */
+export function activeTaskBotIdOf(conversation: ActiveTaskConversation): string | null {
+  if (conversation.type === 'dm' || conversation.type === 'project') return null;
+  return conversation.bot?.id ?? conversation.directBotId ?? null;
+}

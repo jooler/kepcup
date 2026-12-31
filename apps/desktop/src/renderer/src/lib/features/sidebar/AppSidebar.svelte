@@ -92,7 +92,7 @@
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import ProjectAvatarStack from '$lib/avatars/ProjectAvatarStack.svelte';
   import UserAvatar from '$lib/avatars/UserAvatar.svelte';
-  import { activeTaskBadgePaint } from './active-task-badge';
+  import { activeTaskBadgePaint, activeTaskBotIdOf } from './active-task-badge';
   import { pendingCardCountLabel } from './pending-card-badge';
   import { groupLeaderBadgePlacement, isConversationGroupLeader } from './group-leader-badge';
   import SidebarUpdateButton from './SidebarUpdateButton.svelte';
@@ -1510,28 +1510,16 @@
   </span>
 {/snippet}
 
-<!-- 分组负责人徽标 · 图标态：没有名字文字，保留头像右上角小角标（无底色/阴影，只显示证件卡 icon；
-     与待确认权限卡片同时出现时让到其左侧）。只用非交互 span（不嵌 button，点它仍触发外层行按钮）。 -->
-{#snippet groupLeaderBadgeCorner(positionClass: string)}
-  <span
-    class="absolute {positionClass} z-10 inline-flex items-center justify-center text-amber-500 dark:text-amber-400"
-    role="img"
-    title={t('sidebar.groupLeaderBadgeTitle')}
-    aria-label={t('sidebar.groupLeaderBadge')}
-    data-testid="group-leader-badge"
-  >
-    <IdCard size={12} strokeWidth={2.25} class="size-3! shrink-0" aria-hidden="true" />
-  </span>
-{/snippet}
-
 <!-- 待确认权限卡片（头像右上角）：区别于第二行 meta 的小圆点与右上角任务 chip，
      做成带琥珀底色 / 描边 / ShieldAlert 图标的紧凑卡片，一眼可认作待审批；
      只用非交互 span（不嵌 button，点它仍触发外层行按钮）。positionClass 由调用方给
      （展开态相对头像容器且偏移留在 MenuButton 的 p-1 内、ring 不被 overflow-hidden
-     裁剪；图标态相对头像触发按钮）。 -->
-{#snippet pendingPermissionCard(count: number, positionClass: string)}
+     裁剪；图标态传 null，由头像右上角的角标簇按流内排布、与任务徽标并排不重叠）。 -->
+{#snippet pendingPermissionCard(count: number, positionClass: string | null)}
   <span
-    class="absolute {positionClass} z-10 inline-flex h-[18px] min-w-[18px] items-center justify-center gap-0.5 rounded-[5px] border border-amber-500 bg-amber-400 px-1 text-[10px] leading-none font-bold text-amber-950 shadow-sm ring-2 ring-sidebar"
+    class="{positionClass === null
+      ? ''
+      : `absolute ${positionClass}`} z-10 inline-flex h-[18px] min-w-[18px] items-center justify-center gap-0.5 rounded-[5px] border border-amber-500 bg-amber-400 px-1 text-[10px] leading-none font-bold text-amber-950 shadow-sm ring-2 ring-sidebar"
     role="img"
     title={t('sidebar.pendingBadge', { count })}
     aria-label={t('sidebar.pendingBadge', { count })}
@@ -1866,15 +1854,11 @@
     ((chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)) ||
     (conversation.runningBotIds?.length ?? 0) > 0}
   <!-- 进行中任务数只挂单聊 Bot 行：任务按 Bot 归属、跨对话聚合，dm / 项目组
-       行没有「一个 Bot 的任务」语义。 -->
-  {@const taskBotId =
-    conversation.type === 'dm' || conversation.type === 'project'
-      ? null
-      : (conversation.bot?.id ?? conversation.directBotId ?? null)}
+       行没有「一个 Bot 的任务」语义（判定与图标态共用 activeTaskBotIdOf）。 -->
+  {@const taskBotId = activeTaskBotIdOf(conversation)}
   {@const activeTaskCount = taskBotId === null ? 0 : botActiveTasks.countFor(taskBotId)}
   {@const leaderBadge = groupLeaderBadgePlacement({
     expanded: true,
-    hasPendingCard: pendingCount > 0,
     groupLeader: isConversationGroupLeader(sidebarSections.state, conversation),
   })}
   <Sidebar.MenuItem>
@@ -2320,8 +2304,9 @@
                 <p class="px-3 py-2 text-xs text-muted-foreground">{t('sidebar.chatsEmpty')}</p>
               {/if}
             {:else if collapsed}
-              <!-- 图标模式：只剩头像，名称/预览走 hover 提示；未读/待确认/执行中
-               叠在头像角上（待确认以权限卡片优先于未读，都是必须看见的信号）。 -->
+              <!-- 图标模式：只剩头像，名称/预览走 hover 提示；角标簇锚在头像右上角，
+               从左到右排「待确认 / @提及 / 未读（待确认优先于提及、未读）→ 进行中任务数」：
+               任务徽标始终贴最右的头像右上角，其余角标出现时自动让位到它左侧，互不遮挡。 -->
               {#each iconGroups as group, groupIndex (group.id)}
                 <!-- 组名在图标模式隐藏，分组之间用分隔线区分（同工作台下方的分隔线）。 -->
                 {#if groupIndex > 0}
@@ -2336,11 +2321,9 @@
                     {#if row.kind === 'conversation'}
                       {@const conversation = row.conversation}
                       {@const pendingCount = permissions.pendingCountOf(conversation.id)}
-                      {@const leaderBadge = groupLeaderBadgePlacement({
-                        expanded: false,
-                        hasPendingCard: pendingCount > 0,
-                        groupLeader: isConversationGroupLeader(sidebarSections.state, conversation),
-                      })}
+                      {@const taskBotId = activeTaskBotIdOf(conversation)}
+                      {@const activeTaskCount =
+                        taskBotId === null ? 0 : botActiveTasks.countFor(taskBotId)}
                       <Sidebar.MenuItem class="w-auto">
                         <Tooltip.Root>
                           <Tooltip.Trigger
@@ -2368,28 +2351,54 @@
                                 data-testid="running-dot"
                               ></span>
                             {/if}
-                            {#if pendingCount > 0}
-                              {@render pendingPermissionCard(pendingCount, '-top-0.5 -right-0.5')}
-                              <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
-                            {:else if (chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)}
-                              <span
-                                class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
-                                title={t('team.mentionBadge')}
-                                data-testid="mention-badge"
-                              >
-                                @{chat.mentionCounts[conversation.id]}
-                              </span>
-                            {:else if (conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)}
-                              <span
-                                class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
-                                data-testid="unread-badge"
-                              >
-                                {conversation.unreadCount}
-                              </span>
-                            {/if}
-                            {#if leaderBadge.visible && leaderBadge.variant === 'corner'}
-                              {@render groupLeaderBadgeCorner(leaderBadge.positionClass)}
-                            {/if}
+                            <!-- 头像右上角角标簇：锚在头像右上角（-top-0.5 -right-0.5，留在
+                              Sidebar.Group 的 p-1 内、不被滚动容器裁剪），多个信号并存时向右
+                              对齐向左排开；最大宽度（待确认卡片 + 任务徽标）仍落在侧栏最小宽
+                              80px 内。非交互 span，点击仍触发外层头像按钮（选中对话）。 -->
+                            <span
+                              class="absolute -top-0.5 -right-0.5 z-10 flex items-center gap-0.5"
+                              data-testid="conversation-corner-badges"
+                            >
+                              {#if pendingCount > 0}
+                                {@render pendingPermissionCard(pendingCount, null)}
+                                <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
+                              {:else if (chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)}
+                                <span
+                                  class="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
+                                  title={t('team.mentionBadge')}
+                                  data-testid="mention-badge"
+                                >
+                                  @{chat.mentionCounts[conversation.id]}
+                                </span>
+                              {:else if (conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)}
+                                <span
+                                  class="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
+                                  data-testid="unread-badge"
+                                >
+                                  {conversation.unreadCount}
+                                </span>
+                              {/if}
+                              {#if activeTaskCount > 0 && taskBotId !== null}
+                                {@const badgePaint = activeTaskBadgePaint(
+                                  conversation.bot?.accentColor ?? null,
+                                  conversation.bot?.avatar ?? null,
+                                )}
+                                <!-- 进行中任务数徽标（图标态）：放在簇最右 = 头像右上角；
+                                 与宽态 chip 同配色（Bot 强调色底 / 对比前景），紧凑圆形只放数字，
+                                 数字仍可读；ring-sidebar 把它从头像上分离出来，不挡头像视觉主体。 -->
+                                <span
+                                  class="flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-none font-medium tabular-nums ring-2 ring-sidebar"
+                                  style="background: {badgePaint.background}; color: {badgePaint.foreground};"
+                                  title={t('sidebar.activeTaskBadge', { count: activeTaskCount })}
+                                  aria-label={t('sidebar.activeTaskBadge', {
+                                    count: activeTaskCount,
+                                  })}
+                                  data-testid="bot-task-badge"
+                                >
+                                  {activeTaskCount}
+                                </span>
+                              {/if}
+                            </span>
                           </Tooltip.Trigger>
                           <!-- 套件浮层基类是 inline-flex（横排）：这里改列方向，
                            名称一行、单行预览一行，超宽各自截断（上限 16rem）。 -->
