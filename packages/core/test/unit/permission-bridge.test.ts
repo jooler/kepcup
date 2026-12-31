@@ -36,9 +36,9 @@ import { codexModeForTier, codexProvider } from '../../src/agent/external/provid
 import { genericAcpProvider } from '../../src/agent/external/providers/generic-acp.js';
 import {
   agentToolTouchesDataDir,
-  agentToolUnattendedRefusal,
+  agentToolFloorRefusal,
   commandTouchesDataDir,
-  unattendedCommandVerdict,
+  staticCommandAnalysisVerdict,
 } from '../../src/permissions/approvals.js';
 import { defaultBridgeToolFromCall } from '../../src/agent/external/acp/client.js';
 import { matchAllowlistCommand } from '../../src/permissions/allowlist-match.js';
@@ -414,7 +414,7 @@ describe('unattended data-directory floor (agent_tool)', () => {
       mkdirSync(path.join(workdir, 'sub'), { recursive: true });
       if (!existsSync(path.join(workspace, 'l'))) symlinkSync(dataHome, path.join(workspace, 'l'));
       const verdict = (command: string, cwd: string) =>
-        unattendedCommandVerdict(command, {
+        staticCommandAnalysisVerdict(command, {
           dataHome,
           homeDir: userHome,
           cwd,
@@ -462,15 +462,15 @@ describe('unattended data-directory floor (agent_tool)', () => {
 
   it('review round 2: a write whose target the agent hides is never auto-approved', () => {
     expect(
-      agentToolUnattendedRefusal({ kind: 'write', locations: ['/p/a'], targetUncertain: true }),
+      agentToolFloorRefusal({ kind: 'write', locations: ['/p/a'], targetUncertain: true }),
     ).toBe(true);
   });
 
   it('review M1: unattended never approves what it cannot judge', () => {
-    expect(agentToolUnattendedRefusal({ kind: 'other', locations: ['/x'] })).toBe(true);
-    expect(agentToolUnattendedRefusal({ kind: 'write', locations: [] })).toBe(true);
-    expect(agentToolUnattendedRefusal({ kind: 'write', locations: ['/x'] })).toBe(false);
-    expect(agentToolUnattendedRefusal({ kind: 'execute', command: 'ls' })).toBe(false);
+    expect(agentToolFloorRefusal({ kind: 'other', locations: ['/x'] })).toBe(true);
+    expect(agentToolFloorRefusal({ kind: 'write', locations: [] })).toBe(true);
+    expect(agentToolFloorRefusal({ kind: 'write', locations: ['/x'] })).toBe(false);
+    expect(agentToolFloorRefusal({ kind: 'execute', command: 'ls' })).toBe(false);
   });
 
   it('without exemptions commandTouchesDataDir keeps its old behaviour', () => {

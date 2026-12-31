@@ -38,7 +38,7 @@ export function countRiskyTools(
   ).length;
 }
 
-export interface McpUnattendedNotice {
+export interface McpBypassNotice {
   /** 选了任一 MCP server 就常驻显示。 */
   show: boolean;
   /**
@@ -58,18 +58,18 @@ export interface McpUnattendedNotice {
  * 确认（`riskUnknown`）时同样警示（「无法确认工具风险」）。`riskyCount` 为
  * null = 尚未取到工具风险（只显示常驻提示）。
  */
-export function mcpUnattendedNotice(input: {
+export function mcpBypassNotice(input: {
   selectedServerCount: number;
-  unattendedEnabled: boolean;
+  bypassEnabled: boolean;
   riskyCount: number | null;
   riskUnknown?: boolean;
-}): McpUnattendedNotice {
+}): McpBypassNotice {
   const show = input.selectedServerCount > 0;
   const riskyCount = input.riskyCount ?? 0;
-  const unknown = show && input.unattendedEnabled && input.riskUnknown === true;
+  const unknown = show && input.bypassEnabled && input.riskUnknown === true;
   return {
     show,
-    warning: show && input.unattendedEnabled && (riskyCount > 0 || unknown),
+    warning: show && input.bypassEnabled && (riskyCount > 0 || unknown),
     riskyCount,
     unknown,
   };
@@ -113,7 +113,7 @@ export function effectiveApproval(
   return risk === 'read' ? 'auto' : 'ask';
 }
 
-export interface AppUnattendedNotice {
+export interface AppBypassNotice {
   /** 勾选了任一应用连接就常驻显示。 */
   show: boolean;
   /** 无人值守生效：第三方账号上的写入 / 不可逆操作会被自动执行（用户在 W5 中的决定，见设计 29 §8.1）。 */
@@ -124,10 +124,10 @@ export interface AppUnattendedNotice {
  * Bot 详情「应用」区的无人值守提示（D73 P1 §5.6）：与 MCP 区同一套规则，但应用工具的风险档
  * 不需要逐个查询（写入 / 破坏性工具恒存在），所以只看是否勾选了连接与无人值守是否开启。
  */
-export function appUnattendedNotice(input: {
+export function appBypassNotice(input: {
   selectedConnectionCount: number;
-  unattendedEnabled: boolean;
-}): AppUnattendedNotice {
+  bypassEnabled: boolean;
+}): AppBypassNotice {
   const show = input.selectedConnectionCount > 0;
-  return { show, warning: show && input.unattendedEnabled };
+  return { show, warning: show && input.bypassEnabled };
 }

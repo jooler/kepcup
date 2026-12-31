@@ -159,7 +159,6 @@ let powerHost: PowerHost | null = null;
 let tray: ReturnType<typeof createTray> | null = null;
 /** Tracked to honour "no notifications while the window is in the foreground". */
 let windowFocused = true;
-let unattendedActive = false;
 /** D96: 托盘可见的远程遥控快照（platform.remoteState 推送 + 就绪时拉一次初值）。 */
 const trayRemote: {
   enabled: boolean;
@@ -637,17 +636,6 @@ function bootstrap(): void {
     // not offer a manual check that can only answer "up to date".
     showCheckUpdates: externalUpdates === null,
     onCheckUpdates: () => checkUpdates(),
-    onToggleUnattended: () => {
-      // Tray toggle: on with risk acknowledged (menu action = explicit user
-      // intent), off without hours. The core publishes the new state either way.
-      if (coreHost && !unattendedActive) {
-        void coreHost
-          .callPlatform('unattended.enable', { hours: null, acknowledgeRisk: true })
-          .catch(() => {});
-      } else {
-        coreHost?.callPlatform('unattended.disable').catch(() => {});
-      }
-    },
     // D96: 菜单动作 = 明确用户意图；core 落库后经 platform.remoteState 回推新状态，
     // 托盘勾选态与设置页保持一致（这里不做本地翻转）。
     onToggleRemote: () => {
@@ -1381,10 +1369,6 @@ function bootstrap(): void {
       else showWindow();
     });
     notification.show();
-  });
-  coreHost.onUnattended(({ active }) => {
-    unattendedActive = active;
-    tray?.setUnattended(active);
   });
   // D96: 托盘的远程遥控状态（开关勾选 + 中转连接后缀 + 在线台数）；
   // 同一份状态驱动休眠抑制（连接活着 → 阻止系统空闲休眠）。

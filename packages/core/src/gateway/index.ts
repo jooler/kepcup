@@ -36,7 +36,6 @@ import type { CoreLogger } from '../infra/logger.js';
 import type { ApprovalsService, ApprovalOutcome } from '../permissions/approvals.js';
 import type { GrantsService } from '../permissions/grants.js';
 import type { AllowlistService } from '../permissions/allowlist.js';
-import type { UnattendedService } from '../permissions/unattended.js';
 import { gitRemoteGrantTarget, type GitRemoteGrants } from '../permissions/git-remote-grants.js';
 import {
   UnsandboxedGrants,
@@ -89,7 +88,6 @@ export interface GatewayDeps {
   approvals: ApprovalsService;
   grants: GrantsService;
   allowlist: AllowlistService;
-  unattended: UnattendedService;
   /** 对话级权限级别（docs/design/13-permissions.md）。缺省 = 始终 manual。 */
   permissionMode?: {
     isBypass(
@@ -1572,21 +1570,31 @@ export class ToolGateway {
     return (await this.#deps.taint?.guard(identity.botId, identity.conversationId)) ?? null;
   }
 
+  /** 该身份所在对话是否运行在完全控制（bypass）档（继承后的生效档）。 */
+  async #bypassMode(identity: RunIdentity): Promise<boolean> {
+    return (
+      (await this.#deps.permissionMode?.isBypass(identity.conversationId, {
+        runId: identity.runId,
+        botId: identity.botId,
+      })) === true
+    );
+  }
+
   /**
    * D73 P2 外发闸门：污点期间，外发通道（`web_fetch` / `web_search` / 浏览器 / 沙箱 bash /
    * 非只读工具……）在执行前调用它。没有污点（或开关关闭）→ 返回 null，调用方照原规则继续。
    * 有污点时先看对话级放行（用户在 `egress` 卡上选过「本对话内一直允许」或 bash 的
    * 「本对话内相同命令」，且仍处批准时的污点窗口内）→ 命中则直接放行。
    * 否则弹 `egress` 卡（外发内容全文；payload 带时长选项：bash 三档、其余两档——选中的时长
-   * 在批准后由这里写入放行表；无人值守按 D41 自动批准，审计 `egress_tainted`），拒绝抛
-   * `APPROVAL_DENIED`。对话轮 / 子代理不等审批（D75：不占住 mailbox）：非无人值守时直接失败
+   * 在批准后由这里写入放行表；自动批准档按 D41 自动放行，审计 `egress_tainted`），拒绝抛
+   * `APPROVAL_DENIED`。对话轮 / 子代理不等审批（D75：不占住 mailbox）：非完全控制档时直接失败
    * 并引导用 `start_task` 在任务里做（已有对话级放行时不受此限）。
    */
   async egressCheck(
     identity: RunIdentity,
     input: { channel: EgressChannel; target: string; summary: string },
     options: { signal?: AbortSignal | undefined } = {},
-  ): Promise<{ approvedBy: 'user' | 'unattended' } | null> {
+  ): Promise<{ approvedBy: 'user' | 'auto' | 'bypass' | 'decision' } | null> {
     const taint = await this.taintOf(identity);
     if (taint === null) return null;
     const conversationId = identity.conversationId;
@@ -1597,8 +1605,8 @@ export class ToolGateway {
     ) {
       return { approvedBy: 'user' };
     }
-    const unattendedOn = (await this.#deps.unattended.effective()).enabled === true;
-    if ((identity.loopType === 'turn' || identity.loopType === 'subagent') && !unattendedOn) {
+    const bypassOn = await this.#bypassMode(identity);
+    if ((identity.loopType === 'turn' || identity.loopType === 'subagent') && !bypassOn) {
       throw new AppError(
         'RUN_READ_ONLY',
         '本对话读取过连接应用的数据，外发通道（联网、浏览器、写入类工具等）需要用户逐次确认；对话轮不等待确认，这次调用在对话轮里不会成功，不要重试——请用 start_task 派一个任务，在任务里执行（届时会逐次向用户确认）',
@@ -1638,7 +1646,16 @@ export class ToolGateway {
         taint.expiresAt,
       );
     }
-    return { approvedBy: outcome.approval.autoApproved === true ? 'unattended' : 'user' };
+    return {
+      approvedBy:
+        outcome.approval.autoApproved === true
+          ? outcome.approval.decision?.via === 'bypass'
+            ? 'bypass'
+            : outcome.approval.decision?.via === 'decision'
+              ? 'decision'
+              : 'auto'
+          : 'user',
+    };
   }
 
   /**
@@ -1685,8 +1702,8 @@ export class ToolGateway {
     // 拒绝放在只读分支**之前**（`writeDenial` 对轮恒非空，后置会让轮拿到带 ask_user
     // 指引的通用只读文案；与 `egressCheck` 的轮 / 子代理分支同序）。
     const readOnlyReason = await this.writeDenial(identity);
-    const unattendedOn = (await this.#deps.unattended.effective()).enabled === true;
-    if ((identity.loopType === 'turn' || identity.loopType === 'subagent') && !unattendedOn) {
+    const bypassOn = await this.#bypassMode(identity);
+    if ((identity.loopType === 'turn' || identity.loopType === 'subagent') && !bypassOn) {
       throw new AppError(
         'RUN_READ_ONLY',
         '本对话读取过连接应用的数据，沙箱命令的外部网络已被切断；对话轮不等待网络授权确认，请用 start_task 派一个任务，在任务里调用 request_network 申请',
@@ -2468,8 +2485,10 @@ export class ToolGateway {
       }
     }
     // S1: an automatic approval is attributed to its real source — the
-    // approval's `decision.via` (decision model / bypass / auto / unattended;
-    // absent via = unattended, the legacy wording).
+    // approval's `decision.via` (decision model / bypass / auto); absent via = the
+    // legacy `unattended` wording (rows written before 2026-12-31; the global
+    // unattended mode has been removed and `'unattended'` is kept only as a
+    // compatibility fallback for old rows).
     const approvedBy: 'grant' | 'user' | 'unattended' | 'auto' | 'bypass' | 'decision' =
       standingGrant !== null
         ? 'grant'
@@ -2819,7 +2838,8 @@ export class ToolGateway {
         }
         approvalAutoVia =
           outcome.approval.autoApproved === true
-            ? (outcome.approval.decision?.via ?? 'unattended')
+            ? // 缺省回退 'unattended' 仅兼容 2026-12-31 全局无人值守模式移除前的旧行。
+              (outcome.approval.decision?.via ?? 'unattended')
             : null;
         approvedBy = approvalAutoVia ?? 'user';
         // 审批通过且选了「本对话内 / 对该 Bot 总是允许」→ 写持续授权（decide() 已按卡片

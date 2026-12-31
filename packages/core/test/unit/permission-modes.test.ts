@@ -15,6 +15,7 @@ import { MessagesService } from '../../src/domain/messages.js';
 import { ApprovalsService } from '../../src/permissions/approvals.js';
 import { PermissionModeService } from '../../src/permissions/mode.js';
 import { PermissionModeStore } from '../../src/permissions/mode-store.js';
+import { runInToolCall } from '../../src/permissions/tool-call-scope.js';
 import { AuditService } from '../../src/domain/audit.js';
 import type { RunIdentity } from '../../src/agent/types.js';
 import type { CoreLogger } from '../../src/infra/logger.js';
@@ -28,9 +29,7 @@ afterAll(() => {
 
 const logger = { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} };
 
-async function services(
-  options: { mode?: PermissionMode; source?: 'conversation' | 'unattended' } = {},
-) {
+async function services(options: { mode?: PermissionMode; sshFenceActive?: boolean } = {}) {
   const db: SqliteDatabase = openDatabase({
     path: path.join(dir, `main-${Math.random().toString(36).slice(2)}.db`),
     key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
@@ -63,8 +62,9 @@ async function services(
     runs: { get: () => null, update: () => null } as never,
     secrets: { redact: (input: string) => input } as never,
     permissionMode: {
-      effective: async () => ({ mode, source: options.source ?? 'conversation' }),
+      effective: async () => ({ mode, source: 'conversation' }),
     },
+    sshFence: { activeFor: async () => options.sshFenceActive === true },
     publish: () => {},
     notify: () => {},
     audit: (actor, action, detail) => void auditLog.record(actor, action, detail),
@@ -105,7 +105,7 @@ describe('bypass level decisions', () => {
     expect(outcome.approval.status).toBe('approved');
   });
 
-  it('keeps the human-only kinds pending', async () => {
+  it('decides formerly human-only kinds without a card (blacklist mode)', async () => {
     const { approvals, identity } = await services({ mode: 'bypass' });
     const submitted = await approvals.submitNonBlocking(
       identity,
@@ -113,7 +113,171 @@ describe('bypass level decisions', () => {
       { to: ['a@b.c'] },
       () => {},
     );
-    expect(submitted.status).toBe('pending');
+    expect(submitted.status).toBe('approved');
+    expect(submitted.autoApproved).toBe(true);
+    expect(submitted.decision).toMatchObject({ via: 'bypass' });
+  });
+
+  it('refuses a blacklisted command with the reason (no card)', async () => {
+    const { approvals, identity, auditLog } = await services({ mode: 'bypass' });
+    await expect(
+      approvals.request(identity, 'command', {
+        command: 'rm -rf /',
+        cwd: dir,
+        reason: '',
+        confirmModeReason: 'no sandbox',
+      }),
+    ).rejects.toMatchObject({
+      code: 'CATASTROPHIC_COMMAND',
+      message: expect.stringContaining('灾难性'),
+    });
+    const rows = await auditLog.listByConversation(identity.conversationId!);
+    expect(
+      rows.some((row) => row.action === 'approval_auto' && row.detail['refused'] === true),
+    ).toBe(true);
+    expect(
+      (await approvals.list(identity.conversationId ?? undefined)).some(
+        (approval) => approval.status === 'pending',
+      ),
+    ).toBe(false);
+  });
+
+  it('refuses a command that hits the SSH fence in bypass (SSH_FENCE, no card)', async () => {
+    const { approvals, identity } = await services({ mode: 'bypass', sshFenceActive: true });
+    await expect(
+      approvals.request(identity, 'command', {
+        command: 'scp a.txt host:/tmp/a.txt',
+        cwd: dir,
+        reason: '',
+        confirmModeReason: 'no sandbox',
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_FENCE' });
+    expect(
+      (await approvals.list(identity.conversationId ?? undefined)).some(
+        (approval) => approval.status === 'pending',
+      ),
+    ).toBe(false);
+  });
+
+  it('refuses a completed non-MCP repeat with the completed reason (not uncertain) in bypass', async () => {
+    const { approvals, identity, auditLog } = await services({ mode: 'bypass' });
+    const gate = {
+      verdict: 'repeat' as const,
+      prior: {
+        id: 'eff_1',
+        status: 'completed',
+        approvalId: null,
+        summary: 'unsandboxed git-remote push',
+        receipt: null,
+        createdAt: 1,
+        settledAt: 2,
+      },
+    };
+    await expect(
+      runInToolCall(
+        () =>
+          approvals.request(identity, 'unsandboxed', {
+            command: 'make deploy',
+            cwd: dir,
+            reason: 'deploy',
+          }),
+        {
+          effect: {
+            escalate: () => {},
+            noteApproval: () => {},
+            approvalGate: async () => gate,
+          },
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: 'DUPLICATE_EFFECT',
+      message: expect.stringContaining('已完成'),
+    });
+    const rows = await auditLog.listByConversation(identity.conversationId!);
+    const auto = rows.find(
+      (row) => row.action === 'approval_auto' && row.detail['refused'] === true,
+    );
+    expect(auto?.detail['category']).toBe('completed-prior-effect');
+    expect(String(auto?.detail['reason'])).toContain('已完成');
+    expect(
+      (await approvals.list(identity.conversationId ?? undefined)).some(
+        (approval) => approval.status === 'pending',
+      ),
+    ).toBe(false);
+  });
+
+  it('refuses an uncertain prior effect in bypass without replaying (uncertain reason)', async () => {
+    const { approvals, identity, auditLog } = await services({ mode: 'bypass' });
+    const gate = {
+      verdict: 'uncertain' as const,
+      prior: {
+        id: 'eff_2',
+        status: 'uncertain',
+        approvalId: null,
+        summary: 'unsandboxed deploy',
+        receipt: null,
+        createdAt: 1,
+        settledAt: null,
+      },
+    };
+    await expect(
+      runInToolCall(
+        () =>
+          approvals.request(identity, 'unsandboxed', {
+            command: 'make deploy',
+            cwd: dir,
+            reason: 'deploy',
+          }),
+        {
+          effect: {
+            escalate: () => {},
+            noteApproval: () => {},
+            approvalGate: async () => gate,
+          },
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: 'DUPLICATE_EFFECT',
+      message: expect.stringContaining('结果未知'),
+    });
+    const rows = await auditLog.listByConversation(identity.conversationId!);
+    const auto = rows.find(
+      (row) => row.action === 'approval_auto' && row.detail['refused'] === true,
+    );
+    expect(auto?.detail['category']).toBe('uncertain-prior-effect');
+  });
+
+  it('auto-approves a non-blacklisted command even when tainted or requiring a human', async () => {
+    const { approvals, identity } = await services({ mode: 'bypass' });
+    const outcome = await approvals.request(
+      identity,
+      'command',
+      { command: 'echo ok', cwd: dir, reason: '', confirmModeReason: 'no sandbox', tainted: true },
+      { requireHuman: true },
+    );
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.decision).toMatchObject({ via: 'bypass' });
+  });
+
+  it('keeps the human card for UI-initiated MCP writes (origin app_ui)', async () => {
+    const { approvals, identity } = await services({ mode: 'bypass' });
+    const pending = approvals.request(
+      identity,
+      'mcp_tool',
+      {
+        serverId: 's',
+        serverName: 'S',
+        toolName: 't',
+        argsSummary: '{}',
+        risk: 'write',
+        origin: 'app_ui',
+      },
+      { requireHuman: true },
+    );
+    await vi.waitFor(async () => expect(await pendingStatus(approvals, identity)).toBe('pending'));
+    const id = (await approvals.list(identity.conversationId ?? undefined))[0]?.id ?? '';
+    await approvals.decide(id, false);
+    expect((await pending).decision).toBe('denied');
   });
 });
 
@@ -174,20 +338,6 @@ describe('manual level decisions', () => {
   });
 });
 
-describe('unattended forces bypass everywhere', () => {
-  it('decides like bypass and keeps the unattended wording', async () => {
-    const { approvals, identity } = await services({ mode: 'bypass', source: 'unattended' });
-    const outcome = await approvals.request(identity, 'access', {
-      path: '/tmp/somewhere',
-      access: 'write',
-      reason: 'build',
-      sensitive: false,
-    });
-    expect(outcome.decision).toBe('approved');
-    expect(outcome.approval.decision).toEqual({ duration: 'once' });
-  });
-});
-
 describe('egress_tainted audit source', () => {
   const egress = { channel: 'web_fetch', target: 'https://example.com/out', summary: '外发' };
 
@@ -223,27 +373,23 @@ describe('egress_tainted audit source', () => {
     ).toHaveLength(1);
   });
 
-  it('unattended auto-approval is audited, counted and cleared', async () => {
-    const { approvals, identity, conversationId, auditLog } = await services({
-      mode: 'bypass',
-      source: 'unattended',
-    });
-    const outcome = await approvals.request(identity, 'egress', egress);
-    expect(outcome.decision).toBe('approved');
+  it('legacy unattended rows (via unattended / missing) are still counted and cleared', async () => {
+    const { identity, conversationId, auditLog } = await services({ mode: 'manual' });
     const botId = identity.botId!;
-    await vi.waitFor(async () => {
-      expect((await auditLog.egressTainted(botId)).total).toBe(1);
-    });
-    const summary = await auditLog.egressTainted(botId);
-    expect(summary).toMatchObject({ total: 1, refused: 0 });
-    expect(summary.recent).toHaveLength(1);
-    expect(summary.recent[0]!.detail).toMatchObject({
+    await auditLog.record(identity, 'egress_tainted', {
       via: 'unattended',
       approved: true,
       channel: 'web_fetch',
       target: egress.target,
     });
-    expect(await auditLog.clearEgressTainted(botId)).toBe(1);
+    await auditLog.record(identity, 'egress_tainted', {
+      approved: true,
+      channel: 'web_fetch',
+      target: egress.target,
+    });
+    const summary = await auditLog.egressTainted(botId);
+    expect(summary).toMatchObject({ total: 2, refused: 0 });
+    expect(await auditLog.clearEgressTainted(botId)).toBe(2);
     expect((await auditLog.egressTainted(botId)).total).toBe(0);
     expect(
       (await auditLog.listByConversation(conversationId)).filter(
@@ -254,19 +400,13 @@ describe('egress_tainted audit source', () => {
 });
 
 describe('PermissionModeService', () => {
-  function modeService(
-    options: {
-      unattended?: boolean;
-      scopes?: Record<string, string>;
-    } = {},
-  ) {
+  function modeService(options: { scopes?: Record<string, string> } = {}) {
     let now = 1_000;
     const published: string[] = [];
     const mode = new PermissionModeService({
       clock: { now: () => now } as never,
       logger: logger as unknown as CoreLogger,
       publish: (state) => published.push(state.mode),
-      unattended: { effective: async () => ({ enabled: options.unattended === true }) },
       ...(options.scopes !== undefined
         ? { resolveScope: async (id: string) => options.scopes![id] ?? id }
         : {}),
@@ -327,13 +467,6 @@ describe('PermissionModeService', () => {
     // A level set through an inheriting conversation belongs to its scope.
     await h.mode.set({ conversationId: 'exchange', mode: 'manual' });
     expect(await h.mode.modeOf('origin')).toBe('manual');
-  });
-
-  it('unattended forces bypass for every conversation without touching settings', async () => {
-    const h = modeService({ unattended: true });
-    await h.mode.set({ conversationId: 'conv', mode: 'auto', acknowledgeRisk: true });
-    expect(await h.mode.effective('conv')).toMatchObject({ mode: 'bypass', source: 'unattended' });
-    expect(await h.mode.effective('other')).toMatchObject({ mode: 'bypass', source: 'unattended' });
   });
 });
 

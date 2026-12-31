@@ -17,7 +17,7 @@
   5. **卡片是消息流里的 `system_event`（`setting_card`），不是审批**。同一对话可并存多张；同一项只留最新一张 pending；每 run ≤3 张；同一 Bot 对同一项 7 天内被拒 2 次后宿主拒绝再出。设置卡与 D58 输入坞上方的单张失败续跑卡并存、互不替代。
   6. **提议卡落定后唤醒 Bot 续答，每张一次**（有意不同于 D80 的「不唤醒」：设置卡只是用户原始需求的前置步骤）；撤销回执卡不唤醒。
   7. **两条触发链并存**：提议链（用户主动 / Bot 判断需要，不让 run 失败）与失败续跑链（任务缺设置，沿用 D58：失败 → 出卡 → `runs.retry`；新增通用 kind `{kind:'setting', itemId, prefill?, reason}`）。
-  8. **密钥永不经模型**：`secret` / `oauth` / `account` 字段只能由用户在卡上填；`values` 带上即拒；读只回「已配置 / 未配置」。安全开关类（开启无人值守、沙箱、白名单、项目保护规则、放开网络）是 `user-only`：Bot 可以出卡，宿主**不采用** `values`。
+  8. **密钥永不经模型**：`secret` / `oauth` / `account` 字段只能由用户在卡上填；`values` 带上即拒；读只回「已配置 / 未配置」。安全开关类（污点外发保护、沙箱、白名单、项目保护规则、放开网络）是 `user-only`：Bot 可以出卡，宿主**不采用** `values`。
   9. **条目级 CAS**：写入在 core 设置写锁内「读 → 只比对并改本条目字段 → 写回」，不发整对象；撤销与过期卡不会覆盖兄弟字段的并发修改。写成功广播 `settings.changed{itemIds}`。
   10. **ACP 外部智能体**：能力包 `settings` 默认只注入 `settings_search` / `settings_read`；`settings_change` 按 Bot 在能力包选项里单独开启（`settings:change`），开启后同样受全部裁定约束。
 
@@ -55,7 +55,7 @@
 | 硬件 | `hardware.microphone` / `hardware.camera`（renderer） | confirm | `sensor` |
 | 通用 | `general.theme` / `general.language`（renderer，语言只认 `zh-CN` 等已注册的）/ `general.launch-at-login` / `general.workbench`（D90）/ `general.task-loop`（D93：空转检测与软预算） | confirm | `appearance` / `field-editor` |
 | 后台 | `background.tasks` / `background.budget` | confirm | `background-tasks` / `field-editor` |
-| 无人值守 | `unattended.enable`（user-only）/ `unattended.disable`（confirm） | — | `unattended` |
+| （原无人值守分区已于 2026-12-31 移除；原分区内容改为 `schedules` 分区，污点外发保护开关归入「通用」） | — | — | — |
 | 环境 | `environment.toolchains` / `environment.sandbox` / `environment.allowlist` | user-only | `environment-toolchains` / `environment-sandbox` / `environment-allowlist` |
 | MCP 管理 | `developer.custom-mcp` / `.oauth-clients` / `.mcpb`（2026-10-15 起 `group: 'mcp'`、深链扩展中心「MCP」；`developer.*` id 为兼容保留。原 `developer.mode` 随「设置 → 开发者模式」分区移除，见设计 29 §16.2） | link（永久） | 无 |
 | 诊断 | `diagnostics.status` / `diagnostics.usage` | 只读 | 无 |
@@ -122,7 +122,7 @@
 3. **user-only 不采用 `values`**：工具返回「此项由用户亲手设置，已出空白卡」，卡上只显示 `reason` 与组件初始状态；风险确认之类步骤全留在组件里。direct / confirm / form 采用 `values`（预填），link / redirect / refused 不涉及值。
 4. **无内嵌组件兜底**：收紧后不是 direct / link 而条目 `card = null` → `link`（跳转卡）。所以第一天就覆盖全部条目，每把一个组件嵌入化只需加 `CardKey` 并填 `card`。
 5. `decision.rules` 记各自就足以收紧的规则代号（`trigger` / `untrusted` / `project` / `other-bot` / `widens` / `renderer` / `sensitive-input` / `widening-values` / `not-whitelisted` / `no-card` ……），`reason` 是给 Bot 和卡片看的人话，多条以「；」连接，随 `settings_read` 返回，也写入卡片的 `modeReason`。
-6. **无人值守**：设置卡不是审批，不进 approvals 表，本来就不会被自动批准，只能由用户点击结算；无人值守期间的 run 由定时 / 事件等唤醒，第 2 步已把它们收紧到 confirm，不会发生 direct。
+6. **自动批准**：设置卡不是审批，不进 approvals 表，本来就不会被自动批准，只能由用户点击结算；完全控制 / 自动授权档下的 run 由定时 / 事件等唤醒，第 2 步已把它们收紧到 confirm，不会发生 direct。
 
 ## 4 设置卡
 
@@ -246,7 +246,6 @@ ACP 执行的 run 一律按读过不可信内容处理（§3），所以即使�
 
 - Bot 配置其余片段：`bot.browser-profile` / `bot.network` / `bot.mcp-servers` / `bot.apps` / `bot.skills` / `bot.agent`（卡片自带 `bots.update`；这六项现在适配器也只有只读概要，需要补写入）；
 - `models.embedding-local`（`EmbeddingSection`）、`models.widget-review`、`models.concurrency`；
-- `unattended.enable` / `unattended.disable`（`UnattendedSection`；开启的风险确认步骤留在组件里）；
 - 渲染层 `general.theme` / `general.language`（`AppearanceSection`）与 `general.launch-at-login`（`GeneralSection`）；
 - `background.tasks` / `background.budget`（`BackgroundTasksSection`、用量预算）；
 - `project.title` / `project.goal` / `project.members` / `project.lead`（项目详情页与设置卡内嵌）、`workdir.protect-rules` / `workdir.ports`（工作目录设置对话框片段）；
@@ -291,7 +290,7 @@ ACP 执行的 run 一律按读过不可信内容处理（§3），所以即使�
 2. **保存模型冲突**。设置页今天是整表保存（一份表单快照 `settings.update`，见 §11.3 的覆盖问题），卡片是条目级 CAS（`settings.items.apply`）或组件自存（`COMPONENT_SAVE_CARD_KEYS`）。页改卡会把「一页改多处、点一次保存」变成逐卡应用——这是产品级 UX 变更，不是渲染重构。
 3. **渲染层条目**（主题、语言、麦克风、摄像头）只有本机读写：卡能渲染，但卡的分发上下文（`botId` / `conversationId` / `projectId`、prefill 的宿主过滤）在设置页没有对应物，得再造一套页面上下文。
 4. **永久跳转与只读分区覆盖不了**。`developer.*`、`diagnostics.*`、`profile.user-facts` 没有内嵌组件，这些分区仍是定制页——「唯一渲染单元」永远只能覆盖部分分区。
-5. **一分区多条目（或一条目组一份组件）**。环境页是工具链、沙箱、白名单**三张**卡；无人值守页是 `unattended.enable` / `unattended.disable` 两条目共享一份 `UnattendedSection`。页由卡拼会改变分区的信息架构（一页变三卡、一份表单变两张卡），不是等价替换。
+5. **一分区多条目（或一条目组一份组件）**。环境页是工具链、沙箱、白名单**三张**卡；原无人值守页的 `unattended.enable` / `unattended.disable` 两条目已移除（现为「定时与监看」分区）。页由卡拼会改变分区的信息架构（一页变三卡、一份表单变两张卡），不是等价替换。
 6. **卡片机制带着对话语义**：`messageId`、`expected`、`onSaved` 唤醒 Bot、7 天过期、顶替、每 run 上限——设置页全都用不上，套上只是负担。
 
 2026-10-21 补充：注册中心落地时给「新增简单设置」开了一条低成本通道——`SettingsCatalogFields.svelte` 把 `card: 'field-editor'` 的全局条目按目录元数据渲染进设置页分区（首例：通用分区的任务 Loop），条目级保存、锚点由页面静态写。这不改变「页 = 卡不做」的结论：现有整表分区不迁移，两种保存模型不混用在同一字段上。

@@ -896,13 +896,13 @@ export const zhCN = {
     '同一共享资料里的数字员工共用所有网站的登录状态，其中任一数字员工都能以你的身份操作这些网站',
   // W5：Bot 详情 MCP 区常驻风险提示（§5 护栏 7）
   'contacts.mcpUnattendedNotice':
-    '无人值守模式下，MCP 工具调用会自动批准执行（包括写入、删除类操作），请注意风险。',
+    '完全控制档下，MCP 工具调用会自动批准执行（包括写入、删除类操作），请注意风险。',
   'contacts.appsUnattendedNotice': '应用工具会以你授权的账号身份执行。',
-  'contacts.appsUnattendedActive': '无人值守模式已开启：第三方账号上的不可逆操作也会被自动执行。',
+  'contacts.appsUnattendedActive': '完全控制档已开启：第三方账号上的不可逆操作也会被自动执行。',
   'contacts.mcpUnattendedActive':
-    '无人值守模式已开启：其中 {count} 个写入 / 破坏性工具会被自动执行。',
+    '完全控制档已开启：其中 {count} 个写入 / 破坏性工具会被自动执行。',
   'contacts.mcpUnattendedUnknown':
-    '无人值守模式已开启：无法确认工具风险（服务器暂时连不上），请按可能含写入 / 删除类工具对待。',
+    '完全控制档已开启：无法确认工具风险（服务器暂时连不上），请按可能含写入 / 删除类工具对待。',
   // D73 §5.7 / §5.9：Bot 详情「应用」区（按应用分组、单选账号）
   'contacts.apps': '应用',
   'contacts.appsHint':
@@ -1541,8 +1541,6 @@ export const zhCN = {
   'rightPanel.grantTask': '本任务内',
   'rightPanel.grantConversation': '本对话内',
   'rightPanel.revoke': '撤销',
-  'unattended.banner': '无人值守模式开启中：所有需要确认的操作将自动批准。',
-  'unattended.bannerOff': '关闭',
   'permissionMode.aria': '权限级别：{mode}',
   'permissionMode.leadOnlyTitle': '仅项目负责人可修改',
   'permissionMode.leadOnlyBody': '权限级别由项目负责人管理，请联系项目负责人调整此设置。',
@@ -1552,7 +1550,6 @@ export const zhCN = {
   'permissionMode.autoDesc': '自动批准文件访问、环境安装与技能导入；命令仍按沙箱规则执行',
   'permissionMode.bypass': '完全控制',
   'permissionMode.bypassDesc': '跳过所有权限确认并在策略允许时脱离沙箱（灾难性命令仍会被拒绝）',
-  'permissionMode.unattendedNote': '无人值守模式已开启：所有对话统一为完全控制。',
   'permissionMode.enableAutoTitle': '开启自动授权',
   'permissionMode.enableAutoBody':
     '自动批准当前对话里的文件访问（含 workspace 以外的写入）、环境安装与技能导入。命令仍在沙箱内按规则执行；沙箱外执行、git 远程操作、MCP 写入与外部智能体仍会请求授权。仅对当前对话生效（项目对话对其中的所有数字员工生效，委派对话继承发起对话的级别）；选择按对话保存，重启后恢复上次选择，到期或手动关闭后回到手动确认。',
@@ -1564,31 +1561,14 @@ export const zhCN = {
   'permissionMode.confirm': '开启',
   'permissionMode.untilManual': '直到手动关闭',
   'permissionMode.hoursOff': '{hours} 小时后自动关闭',
-  'unattended.settingsSection': '无人值守模式',
   'settings.taintGuard': '污点外发保护（高级）',
   'settings.taintGuardHint':
-    '数字员工读取过连接应用的数据后 24 小时内，联网、浏览器、写入类应用工具、可联网的命令（内置只读白名单命令除外）、外部智能体的沙箱内命令与联网请求等外发操作每次都要确认；无人值守模式下自动批准并在员工详情中汇总。默认开启，关闭会降低对提示注入的防护（外部智能体沙箱内的命令也不再经 KepCup 判断）。',
-  'bot.egressSummary': '读取应用数据后，无人值守下已自动放行 {count} 次外发操作',
+    '数字员工读取过连接应用的数据后 24 小时内，联网、浏览器、写入类应用工具、可联网的命令（内置只读白名单命令除外）、外部智能体的沙箱内命令与联网请求等外发操作每次都要确认；完全控制档下自动批准并保留审计。默认开启，关闭会降低对提示注入的防护（外部智能体沙箱内的命令也不再经 KepCup 判断）。',
+  'bot.egressSummary': '读取应用数据后，已自动放行 {count} 次外发操作',
   'bot.egressSummaryRefused': '另有 {count} 次被拒绝',
   'bot.egressApproved': '已放行',
   'bot.egressRefused': '已拒绝',
   'bot.egressRecentTitle': '最近的外发',
-  'unattended.statusOff': '未开启',
-  'unattended.statusOn': '开启中',
-  'unattended.untilManual': '手动关闭',
-  'unattended.untilHours': '{hours} 小时后自动关闭',
-  'unattended.enable': '开启无人值守模式',
-  'unattended.enableTitle': '开启无人值守模式',
-  'unattended.enableBody':
-    '开启后，所有对话统一按「完全控制」级权限执行：所有需要用户确认的操作都会被自动批准（访问授权、沙箱外执行、逐条确认模式下的命令、环境安装，以及技能安装——包括数字员工自行检索并请求导入的外部技能仓库）。灾难性命令仍会被直接拒绝，应用数据目录始终不可访问。每一条自动批准都会记入审计，并在模式关闭后汇总展示。',
-  'unattended.acknowledge': '我了解开启期间的上述风险',
-  'unattended.manualOff': '手动关闭',
-  'unattended.hoursOff': '{hours} 小时后自动关闭',
-  'unattended.confirmEnable': '确认开启',
-  'unattended.disable': '关闭无人值守模式',
-  'unattended.summaryTitle': '无人值守模式自动批准记录',
-  'unattended.summaryEmpty': '开启期间没有自动批准任何操作。',
-  'unattended.summaryJump': '查看对话',
   'allowlist.settingsSection': '只读命令白名单',
   'allowlist.note':
     '逐条确认模式（沙箱不可用）下，命中白名单的命令不再询问、直接在沙箱外执行。内置条目只有只读命令与版本探测；自定义条目不保证只读，只读任务里不会执行，读过连接应用数据的对话里仍逐条确认。严格匹配，宁可漏判不误判。',
@@ -3750,7 +3730,7 @@ export const zhCN = {
   'settings.backToChats': '返回对话',
   'settings.navProfile': '个人资料',
   'settings.navContacts': '通讯录',
-  'settings.navUnattended': '无人值守',
+  'settings.navSchedules': '定时与监看',
   'settings.navEnvironment': '环境',
   'settings.navUsage': '用量',
   'settings.navStorage': '存储',
@@ -5389,12 +5369,6 @@ export const zhCN = {
   'settingsItem.general.chat-display.field.handoverNotes': '资产交接记录',
   'settingsItem.general.about.title': '关于',
   'settingsItem.general.about.summary': '查看版本与更新状态，打开官网、更新日志与 GitHub 仓库',
-  'settingsItem.unattended.enable.title': '开启无人值守',
-  'settingsItem.unattended.enable.summary':
-    '在设定时段内把全部对话置于完全控制级权限（需你亲手确认风险）',
-  'settingsItem.unattended.enable.field.until': '持续到',
-  'settingsItem.unattended.disable.title': '关闭无人值守',
-  'settingsItem.unattended.disable.summary': '结束无人值守，之后的操作恢复逐项确认',
   'settingsItem.environment.toolchains.title': '工具链',
   'settingsItem.environment.toolchains.summary':
     '数字员工执行命令用到的语言与工具（Python、Node……）',

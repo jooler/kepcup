@@ -67,7 +67,6 @@ async function harness(): Promise<Harness> {
     },
     grants: {},
     allowlist: { match: async () => ({ exempt: false }) },
-    unattended: { effective: () => ({ enabled: false }) },
     workdirs: {
       writeDenial: () => null,
       boundWorkdir: async () => null,
@@ -153,7 +152,8 @@ describe('requestUnsandboxed approval durations + grants', () => {
     expect(
       h.audits.some(
         (entry) =>
-          entry.action === 'exec_unsandboxed' && entry.detail['via'] === 'request_unsandboxed_grant',
+          entry.action === 'exec_unsandboxed' &&
+          entry.detail['via'] === 'request_unsandboxed_grant',
       ),
     ).toBe(true);
 

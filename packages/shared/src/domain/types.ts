@@ -1241,15 +1241,6 @@ export type AppConnectTarget = z.infer<typeof appConnectTargetSchema>;
 export const appAuthReasonSchema = z.enum(['not_connected', 'expired', 'scope']);
 export type AppAuthReason = z.infer<typeof appAuthReasonSchema>;
 
-/** Unattended-mode state (docs/design/13-permissions.md "无人值守模式"). */
-export const unattendedStateSchema = z.object({
-  enabled: z.boolean().default(false),
-  /** Epoch ms when the mode turns itself off; null = until switched off manually. */
-  until: z.number().nullable().default(null),
-  enabledAt: z.number().nullable().default(null),
-});
-export type UnattendedState = z.infer<typeof unattendedStateSchema>;
-
 /**
  * 对话级权限级别（docs/design/13-permissions.md「权限级别」）：
  * - `manual`：默认档，越界写入、沙箱外执行等按授权处理；
@@ -1260,15 +1251,15 @@ export type UnattendedState = z.infer<typeof unattendedStateSchema>;
 export const permissionModeSchema = z.enum(['manual', 'auto', 'bypass']);
 export type PermissionMode = z.infer<typeof permissionModeSchema>;
 
-/** 生效来源：对话自己的设置，或被全局无人值守强制为完全控制。 */
-export const permissionModeSourceSchema = z.enum(['conversation', 'unattended']);
+/** 生效来源：目前只有对话自己的设置（全局无人值守模式已移除）。 */
+export const permissionModeSourceSchema = z.enum(['conversation']);
 export type PermissionModeSource = z.infer<typeof permissionModeSourceSchema>;
 
 export const permissionModeStateSchema = z.object({
   /** 请求时传入的对话（可能是继承方，如委派交换会话）。 */
   conversationId: z.string(),
   mode: permissionModeSchema.default('manual'),
-  /** 生效来源；`unattended` 时所有对话统一为 `bypass`。 */
+  /** 生效来源（对话自己的设置）。 */
   source: permissionModeSourceSchema.default('conversation'),
   /** 真正持有设置的对话；没有继承时为 null。 */
   inheritedFrom: z.string().nullable().default(null),
@@ -1583,8 +1574,6 @@ export const settingsSchema = z.object({
   capabilityModels: capabilityModelsSchema.prefault({}),
   /** Per-provider concurrent model-call limit; `default` covers the rest. */
   providerConcurrency: providerConcurrencySchema.prefault({}),
-  /** Unattended-mode state (P03); only `unattended.enable/disable` write it. */
-  unattended: unattendedStateSchema.prefault({}),
   /** Embedding (vector) source (P07, settings key `embedding` in 03-data-model). */
   embedding: embeddingConfigSchema.prefault({}),
   /**
@@ -3759,9 +3748,9 @@ export const approvalDecisionSchema = z.object({
    */
   leadBotId: z.string().optional(),
   /**
-   * 自动决定由哪种模式做出（`unattended` 无人值守 / `auto` 自动授权 /
-   * `bypass` 完全控制 / `decision` 决策模型判定无需弹卡）。
-   * 用户亲手决定时缺失。
+   * 自动决定由哪种模式做出（`auto` 自动授权 / `bypass` 完全控制 /
+   * `decision` 决策模型判定无需弹卡）。`unattended` 仅保留用于读取已移除的
+   * 无人值守模式留下的历史行，不再写入。用户亲手决定时缺失。
    */
   via: z.enum(['unattended', 'auto', 'bypass', 'decision']).optional(),
   /** Set when status = 'failed': why the post-approval action errored (P08). */
@@ -3798,7 +3787,7 @@ export const approvalSchema = z.object({
   payload: z.record(z.string(), z.unknown()),
   status: approvalStatusSchema,
   decision: approvalDecisionSchema.nullable(),
-  /** Approved automatically by unattended mode. */
+  /** Approved automatically (permission level / decision model / legacy unattended). */
   autoApproved: z.boolean(),
   /** Card message in the conversation. */
   messageId: z.string().nullable(),

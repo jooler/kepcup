@@ -67,7 +67,8 @@ function decision(overrides: Partial<McpToolDecision> = {}): McpToolDecision {
 interface HarnessOptions {
   decision?: McpToolDecision;
   taintGuard?: boolean;
-  unattended?: boolean;
+  /** 完全控制（bypass）档：approvals 模拟自动批准（via = 'bypass'）。 */
+  bypass?: boolean;
   sandbox?: SandboxBackend;
   answer?: 'approved' | 'denied';
   duration?: ApprovalDuration;
@@ -112,8 +113,13 @@ async function harness(options: HarnessOptions = {}) {
         return {
           approval: {
             id: `apr_${requests.length}`,
-            autoApproved: options.unattended === true,
-            decision: options.duration !== undefined ? { duration: options.duration } : null,
+            autoApproved: options.bypass === true,
+            decision:
+              options.duration !== undefined
+                ? { duration: options.duration }
+                : options.bypass === true
+                  ? { via: 'bypass' }
+                  : null,
           },
           decision: answer,
         };
@@ -126,14 +132,13 @@ async function harness(options: HarnessOptions = {}) {
     allowlist: {
       match: () => ({ exempt: options.allowlistExempt === true }),
     } as unknown as GatewayDeps['allowlist'],
-    unattended: {
-      effective: () => ({ enabled: options.unattended === true }),
-    } as unknown as GatewayDeps['unattended'],
     workdirs: (options.workdirs ?? {
       policyInfo: () => null,
       writeDenial: () => null,
     }) as GatewayDeps['workdirs'],
-    ...(options.permissionMode !== undefined ? { permissionMode: options.permissionMode } : {}),
+    permissionMode: options.permissionMode ?? {
+      isBypass: async () => options.bypass === true,
+    },
     platform: 'linux',
     readOnlyRootsOverride: [],
     sensitiveOverride: [],
@@ -377,15 +382,15 @@ describe('gateway egress: app and MCP tools', () => {
     expect(expired.requests.map((r) => r.kind)).toEqual(['mcp_tool']);
   });
 
-  it('a denial throws APPROVAL_DENIED; unattended auto-approval reports approvedBy unattended', async () => {
+  it('a denial throws APPROVAL_DENIED; bypass auto-approval reports approvedBy bypass', async () => {
     const denied = await harness({ answer: 'denied' });
     await denied.taint.mark(BOT, CONV);
     await expect(callApp(denied)).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
 
-    const auto = await harness({ unattended: true });
+    const auto = await harness({ bypass: true });
     await auto.taint.mark(BOT, CONV);
     const result = await callApp(auto);
-    expect(result.approvedBy).toBe('unattended');
+    expect(result.approvedBy).toBe('bypass');
   });
 
   it('an ask without a standing grant stays one mcp_tool card — flagged tainted, with the full arguments', async () => {
@@ -436,7 +441,7 @@ describe('gateway egressCheck', () => {
     expect(String(h.requests[1]!.payload['target'])).toHaveLength(20_000 + '…（已截断）'.length);
   });
 
-  it('a supervisor turn does not wait for the card unless unattended', async () => {
+  it('a supervisor turn does not wait for the card unless in bypass', async () => {
     const h = await harness();
     await h.taint.mark(BOT, CONV);
     const input = { channel: 'web_search' as const, target: 'q', summary: 's' };
@@ -445,10 +450,10 @@ describe('gateway egressCheck', () => {
     });
     expect(h.requests).toEqual([]);
 
-    const auto = await harness({ unattended: true });
+    const auto = await harness({ bypass: true });
     await auto.taint.mark(BOT, CONV);
     await expect(auto.gateway.egressCheck(turn, input)).resolves.toEqual({
-      approvedBy: 'unattended',
+      approvedBy: 'bypass',
     });
   });
 
@@ -910,9 +915,9 @@ describe('D140-3 request_network: one card, three durations, run-scoped rows', (
     expect(readOnly.requests).toEqual([]);
   });
 
-  it('unattended auto-approval has no user duration → treated as once (one command)', async () => {
+  it('bypass auto-approval has no user duration → treated as once (one command)', async () => {
     const backend = sandboxBackend();
-    const h = await harness({ sandbox: backend, unattended: true });
+    const h = await harness({ sandbox: backend, bypass: true });
     await h.taint.mark(BOT, CONV);
     const result = await h.gateway.requestNetworkAccess(task, { reason: 'r' });
     expect(result).toMatchObject({ already: false, duration: 'once', autoApproved: true });

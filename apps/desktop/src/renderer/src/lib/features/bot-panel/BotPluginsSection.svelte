@@ -30,7 +30,7 @@
   import BotSshHosts from './BotSshHosts.svelte';
   import { appIconSrc, appInitial } from '$lib/features/apps/app-catalog';
   import { CONNECTION_STATUS_LABEL_KEYS } from '$lib/features/apps/connect-flow';
-  import { appUnattendedNotice, countRiskyTools, mcpUnattendedNotice } from '../approvals/mcp-risk';
+  import { appBypassNotice, countRiskyTools, mcpBypassNotice } from '../approvals/mcp-risk';
   import { Checkbox } from '$lib/components/ui/checkbox';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
@@ -360,9 +360,9 @@
   });
   const appTools = $derived(appToolEstimate(selectedAppConnections, appsStore.toolsByConnection));
   const appNotice = $derived(
-    appUnattendedNotice({
+    appBypassNotice({
       selectedConnectionCount: selectedAppConnections.length,
-      unattendedEnabled: permissions.unattended.enabled,
+      bypassEnabled: permissions.hasBypassMode(),
     }),
   );
 
@@ -456,8 +456,8 @@
   const selectedMcpKey = $derived(selectedMcpServers.map((server) => server.id).join(','));
   $effect(() => {
     const key = selectedMcpKey;
-    const unattendedOn = permissions.unattended.enabled;
-    if (!unattendedOn || key.length === 0) {
+    const bypassOn = permissions.hasBypassMode();
+    if (!bypassOn || key.length === 0) {
       mcpRiskyCount = null;
       mcpRiskUnknown = false;
       return;
@@ -484,9 +484,9 @@
     };
   });
   const mcpNotice = $derived(
-    mcpUnattendedNotice({
+    mcpBypassNotice({
       selectedServerCount: selectedMcpServers.length,
-      unattendedEnabled: permissions.unattended.enabled,
+      bypassEnabled: permissions.hasBypassMode(),
       riskyCount: mcpRiskyCount,
       riskUnknown: mcpRiskUnknown,
     }),

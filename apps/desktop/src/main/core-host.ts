@@ -17,7 +17,6 @@ import {
   platformLocalBotsChangedPayloadSchema,
   platformShareTargetsChangedPayloadSchema,
   platformTeamDelegationPayloadSchema,
-  platformUnattendedPayloadSchema,
   type PlatformLocalBotsChangedPayload,
   type PlatformRemoteStatePayload,
   type PlatformTeamDelegationPayload,
@@ -36,8 +35,6 @@ export interface CoreHostEvents {
   onNotify(
     listener: (payload: { conversationId: string | null; title: string; body: string }) => void,
   ): () => void;
-  /** Unattended-mode state changed (tray indicator). */
-  onUnattended(listener: (payload: { active: boolean; until: number | null }) => void): () => void;
   /** Launch-at-login setting changed or was pushed at bind (P13 任务 3). */
   onAutostart(listener: (payload: { enabled: boolean }) => void): () => void;
   /**
@@ -93,9 +90,6 @@ export class CoreHost implements CoreHostEvents {
   private readonly stateListeners = new Set<(state: CoreProcessState) => void>();
   private readonly notifyListeners = new Set<
     (payload: { conversationId: string | null; title: string; body: string }) => void
-  >();
-  private readonly unattendedListeners = new Set<
-    (payload: { active: boolean; until: number | null }) => void
   >();
   private readonly autostartListeners = new Set<(payload: { enabled: boolean }) => void>();
   private readonly shareTargetsListeners = new Set<(payload: ShareTargetsChanged) => void>();
@@ -167,11 +161,6 @@ export class CoreHost implements CoreHostEvents {
     return () => this.notifyListeners.delete(listener);
   }
 
-  onUnattended(listener: (payload: { active: boolean; until: number | null }) => void): () => void {
-    this.unattendedListeners.add(listener);
-    return () => this.unattendedListeners.delete(listener);
-  }
-
   onAutostart(listener: (payload: { enabled: boolean }) => void): () => void {
     this.autostartListeners.add(listener);
     return () => this.autostartListeners.delete(listener);
@@ -232,11 +221,6 @@ export class CoreHost implements CoreHostEvents {
           const parsed = platformNotifyPayloadSchema.safeParse(payload);
           if (!parsed.success) return;
           for (const listener of this.notifyListeners) listener(parsed.data);
-        },
-        'platform.unattended': (payload) => {
-          const parsed = platformUnattendedPayloadSchema.safeParse(payload);
-          if (!parsed.success) return;
-          for (const listener of this.unattendedListeners) listener(parsed.data);
         },
         'platform.autostart': (payload) => {
           const parsed = platformAutostartPayloadSchema.safeParse(payload);

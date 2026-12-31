@@ -244,7 +244,7 @@ CREATE TABLE conversations (
 - 触发条件（精确语义）：同一回合内 Bot 发起的触发**最多放行 `EPISODE_HOP_BREAKER`（12）次，第 13 次被暂停**；同一无序 Bot 对之间**最多放行 `EPISODE_PINGPONG_BREAKER`（8）次触发（约 4 个来回），第 9 次被暂停**；两个条件任一先到即暂停。目标是正常协作永远碰不到，病态循环不会静默烧钱；集成测试经 `KEPCUP_EPISODE_HOP_BREAKER` / `KEPCUP_EPISODE_PAIR_BREAKER` 环境变量压低阈值，e2e 用测试钩子专用的 `KEPCUP_TEST_EPISODE_LIMITS`。
 - 触发后：**停止投递**后续 Bot 发起的触发，不丢弃——未投递的 `@` 记在回合行的 `pending_json` 上；发起 `@` 的 Bot 的工具返回「协作已暂停，等待用户确认是否继续」；对话里出现一张**协作暂停卡**：「协作已自动往返 N 次，是否继续？」`[继续]` `[停止]`。
 - `继续`：投递 pending，hop 计数清零（再往返 N 次才会再触发）；`停止`：丢弃 pending，向相关 Bot 发一条内部事件「用户停止了本次协作」。
-- 暂停卡**不进** `approvals`（避免重建 `kind` CHECK），是系统卡 + `episodes.resume / stop` RPC；**无人值守模式不自动继续**（它是保险丝，不是审批）；应用重启后 pending 随回合行保留。
+- 暂停卡**不进** `approvals`（避免重建 `kind` CHECK），是系统卡 + `episodes.resume / stop` RPC；**完全控制 / 自动授权档也不自动继续**（它是保险丝，不是审批）；应用重启后 pending 随回合行保留。
 
 ### 7.4 数据
 

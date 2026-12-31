@@ -10,6 +10,7 @@
   import { Checkbox } from '$lib/components/ui/checkbox';
   import { Label } from '$lib/components/ui/label';
   import SettingsCatalogFields from './SettingsCatalogFields.svelte';
+  import TaintGuardSection from './TaintGuardSection.svelte';
   import { generalSettingsViewForAnchor, type GeneralSettingsView } from './general-section-view';
   import {
     CHAT_DISPLAY_LOCKED_KEYS,
@@ -285,6 +286,9 @@
         </span>
       </label>
     {/if}
+    <div data-settings-anchor="general-taint-guard">
+      <TaintGuardSection />
+    </div>
     <div data-settings-anchor="general-bot-home-trust">
       <SettingsCatalogFields itemIds={['general.bot-home-trust']} />
     </div>

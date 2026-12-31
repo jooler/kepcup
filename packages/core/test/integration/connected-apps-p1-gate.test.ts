@@ -392,9 +392,13 @@ describe('§5.11 risk tiers (W5 classification + catalog overlay)', () => {
     // 「仅这一次」leaves no new grant.
     expect(await services.appToolGrants!.list({ connectionId })).toHaveLength(1);
 
-    // Unattended (in the group, which holds no grant): every tier auto-approved, audit records
-    // risk + account.
-    await env.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    // 完全控制（bypass，在组会话上，组本身没有持续授权）：所有风险档自动放行，审计记录
+    // 风险与账号。
+    await env.call('permissions.mode.set', {
+      conversationId: group.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     llm.script('mock-main', [
       ...viaTask({
         capabilities: ['app:notes'],
@@ -421,16 +425,16 @@ describe('§5.11 risk tiers (W5 classification + catalog overlay)', () => {
     expect(
       calls.map((a) => [a.detail['toolName'], a.detail['risk'], a.detail['approval']]).sort(),
     ).toEqual([
-      ['archive_note', 'destructive', 'unattended'],
-      ['create_note', 'write', 'unattended'],
-      ['purge_notes', 'destructive', 'unattended'],
+      ['archive_note', 'destructive', 'bypass'],
+      ['create_note', 'write', 'bypass'],
+      ['purge_notes', 'destructive', 'bypass'],
     ]);
     for (const call of calls) {
       expect(call.detail).toMatchObject({
         accountLabel: ACCOUNT.email,
         connectionId,
         connectorSlug: 'notes',
-        unattendedAutoApproved: true,
+        unattendedAutoApproved: false,
       });
     }
     const autos = (await services.domain!.audit.listByConversation(group.id, 100)).filter(

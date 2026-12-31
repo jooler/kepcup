@@ -158,6 +158,23 @@ describe('SettingsService：modelProviders 存量归一化', () => {
   });
 });
 
+describe('SettingsService：已移除的无人值守模式', () => {
+  it('旧库里的 settings.unattended 不挡读取，且被 schema 静默剥离', async () => {
+    const db = fakeDb(
+      JSON.stringify({
+        unattended: { enabled: true, until: 123, enabledAt: 1 },
+        defaultMainModel: 'dashscope/qwen-plus',
+      }),
+    );
+    const settings = (await new SettingsService(db, CLOCK).get()) as unknown as Record<
+      string,
+      unknown
+    >;
+    expect('unattended' in settings).toBe(false);
+    expect(settings['defaultMainModel']).toBe('dashscope/qwen-plus');
+  });
+});
+
 describe('SettingsService：已移除的 InkCop ACP 设置', () => {
   it('读路径清除存量条目与默认引擎，并一次性写回', async () => {
     const db = fakeDb(

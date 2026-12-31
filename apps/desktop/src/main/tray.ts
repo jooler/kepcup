@@ -11,8 +11,6 @@ export interface TrayRemoteState {
 
 export interface TrayController {
   destroy(): void;
-  /** Reflects unattended mode (P03): suffix in the tooltip + checkmark. */
-  setUnattended(active: boolean): void;
   /** P13 任务 2: shows an update-ready hint in the tooltip. */
   setUpdateReady(version: string): void;
   /** D96 远程遥控：开关勾选态 + 中转状态后缀（未开 / 已连 (n) / 重连中 / 异常）。 */
@@ -26,7 +24,6 @@ export interface TrayController {
 export function createTray(options: {
   onOpenWindow: () => void;
   onQuit: () => void;
-  onToggleUnattended: () => void;
   /** False for Store / Flatpak / Snap builds: the platform owns updates. */
   showCheckUpdates: boolean;
   onCheckUpdates: () => void;
@@ -44,7 +41,6 @@ export function createTray(options: {
   }
 
   const tray = new Tray(icon);
-  let unattended = false;
   let updateReadyVersion: string | null = null;
   let remote: TrayRemoteState = { enabled: false, anchor: 'off', onlineDevices: 0 };
 
@@ -68,7 +64,6 @@ export function createTray(options: {
 
   const rebuild = () => {
     const suffix = [
-      unattended ? '（无人值守模式开启）' : '',
       updateReadyVersion !== null ? `（新版本 ${updateReadyVersion} 待安装）` : '',
       remoteStatusSuffix(),
     ].join('');
@@ -82,12 +77,6 @@ export function createTray(options: {
           ? [{ label: '检查更新…', click: () => options.onCheckUpdates() }]
           : []),
         { type: 'separator' },
-        {
-          label: unattended ? '关闭无人值守模式' : '开启无人值守模式',
-          type: 'checkbox',
-          checked: unattended,
-          click: () => options.onToggleUnattended(),
-        },
         // D96 远程遥控：开关 + 连接手机（关闭时禁用）。
         {
           label: '远程遥控',
@@ -114,10 +103,6 @@ export function createTray(options: {
   return {
     destroy() {
       tray.destroy();
-    },
-    setUnattended(active: boolean) {
-      unattended = active;
-      rebuild();
     },
     setUpdateReady(version: string) {
       updateReadyVersion = version;

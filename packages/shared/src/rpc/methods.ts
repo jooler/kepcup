@@ -297,7 +297,6 @@ import {
   projectPluginConnectionKindSchema,
   pluginMarketplacePublicKeySchema,
   pluginMarketplaceUrlSchema,
-  unattendedStateSchema,
   permissionModeSchema,
   permissionModeStateSchema,
   usageStatsInputSchema,
@@ -2292,34 +2291,6 @@ export const allowlistUpdateInputSchema = z.object({
   enabled: z.boolean(),
 });
 
-// --- unattended mode (P03) ---------------------------------------------------
-
-export const unattendedGetOutputSchema = unattendedStateSchema;
-export const unattendedEnableInputSchema = z.object({
-  /** Hours until auto-off; null/omitted = manual off. */
-  hours: z.number().int().min(1).max(168).nullable().optional(),
-  /** Must be true — the enable dialog requires the explicit risk check. */
-  acknowledgeRisk: z.literal(true),
-});
-export const unattendedSummaryInputSchema = z.object({
-  /** Only include auto-approvals created after this epoch ms. */
-  since: z.number().int().optional(),
-});
-export const unattendedSummaryItemSchema = z.object({
-  approvalId: z.string(),
-  kind: z.string(),
-  conversationId: z.string().nullable(),
-  botId: z.string().nullable(),
-  /** One-line description of the auto-approved operation. */
-  detail: z.string(),
-  createdAt: z.number(),
-  /** W4：自动批准的外部调用的台账结局（旧审批 / 非外部调用没有）。 */
-  effectStatus: effectStatusSchema.optional(),
-});
-export const unattendedSummaryOutputSchema = z.object({
-  items: z.array(unattendedSummaryItemSchema),
-});
-
 // --- per-conversation permission level ---------------------------------------
 
 export const permissionModeGetInputSchema = z.object({
@@ -4272,14 +4243,6 @@ export const rpcMethodSchemas = {
   'allowlist.update': { input: allowlistUpdateInputSchema, output: allowlistListOutputSchema },
   'allowlist.reset': { input: voidInput, output: allowlistListOutputSchema },
 
-  'unattended.get': { input: voidInput, output: unattendedGetOutputSchema },
-  'unattended.enable': { input: unattendedEnableInputSchema, output: unattendedGetOutputSchema },
-  'unattended.disable': { input: voidInput, output: unattendedGetOutputSchema },
-  'unattended.summary': {
-    input: unattendedSummaryInputSchema,
-    output: unattendedSummaryOutputSchema,
-  },
-
   'permissions.mode.get': {
     input: permissionModeGetInputSchema,
     output: permissionModeOutputSchema,
@@ -5411,10 +5374,6 @@ export const APP_METHODS = [
   'allowlist.add',
   'allowlist.update',
   'allowlist.reset',
-  'unattended.get',
-  'unattended.enable',
-  'unattended.disable',
-  'unattended.summary',
   'permissions.mode.get',
   'permissions.mode.set',
   'workdirs.list',
@@ -5650,7 +5609,6 @@ export type AppMethodName = (typeof APP_METHODS)[number];
 
 export const PLATFORM_RPC_METHODS: readonly RpcMethodName[] = [
   'system.shutdown',
-  'unattended.disable',
   'power.resume',
   'power.suspend',
   'update.activeRuns',

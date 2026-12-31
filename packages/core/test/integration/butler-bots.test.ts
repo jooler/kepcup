@@ -273,15 +273,37 @@ describe('butler interview + team proposal (D70 P2)', () => {
     expect((await core.services.domain!.approvals.get(second.id))!.status).toBe('pending');
   }, 40_000);
 
-  it('无人值守模式：butler_proposal 不自动批准，照常挂起等用户', async () => {
+  it('完全控制档（bypass）：butler_proposal 不再挂起等用户，直接自动批准', async () => {
     const stack = await start();
-    const { core } = stack;
-    await core.rpc.call('unattended.enable', { acknowledgeRisk: true });
-    const { approval } = await proposeTeam(stack);
-    expect(approval.status).toBe('pending');
-    expect(approval.autoApproved).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(await plainBots(stack)).toHaveLength(0);
+    const { core, llm } = stack;
+    const { conversationId } = await startButlerInterview(stack);
+    await core.rpc.call('permissions.mode.set', {
+      conversationId,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
+    llm.script('mock-main', [
+      step().replyToolCall('propose_bots', { bots: TEAM, note: '按你说的场景' }),
+    ]);
+    await core.rpc.call('bots.interview.answer', { conversationId, text: '工作：编程与技术' });
+    await waitForRun(core, conversationId, 'completed');
+    const approval = await waitFor(
+      async () =>
+        (await butlerApprovals(stack, conversationId)).find(
+          (item) => item.status === 'approved' && item.autoApproved,
+        ) ?? null,
+      { label: 'auto-approved butler proposal' },
+    );
+    expect(approval.decision).toMatchObject({ via: 'bypass' });
+    // 回执与注入文案如实区分「自动批准」而不是「用户确认了」。
+    const followUp = await waitFor(async () =>
+      (await listAllMessages(core, conversationId)).find(
+        (m: Message) => 'event' in m.content && m.content.event === BUTLER_PROPOSAL_FOLLOWUP_EVENT,
+      ),
+    );
+    const followUpText = (followUp.content as { text: string }).text;
+    expect(followUpText).toContain('完全控制档已自动批准提议');
+    expect(followUpText).not.toContain('用户确认了提议');
   }, 30_000);
 
   it('普通 Bot：有只读 list_bots，没有 propose_*；list_bots 返回其他 Bot 名片', async () => {

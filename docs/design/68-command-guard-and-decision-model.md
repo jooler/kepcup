@@ -141,7 +141,7 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 | 手动确认 | 沙箱内正常执行；沙箱外该弹卡的弹卡。配置决策模型时，模型判 `safe` 可免卡；未配置时完全按现状。 |
 | 自动授权 | 同手动确认；决策模型只复核敏感 `access`（§5.5），命令 / 沙箱外 / git 远程 / MCP / 外部智能体仍按静态规则弹卡。 |
 | 完全控制 | 只拦 §4.1 硬灾难性与 §4.2 关键应用数据破坏；其余放行（2026-12-26 起含 `ssh_exec` / `ssh_sftp`：bypass 档内置判定直接免卡放行，灾难性命令仍拦截）。配置决策模型时按 §5.5 复核；未配置时软拦保持。 |
-| 无人值守 | 同完全控制的静态放行，但 `NEVER_AUTO_DECIDED`（含 `ssh_exec` / `ssh_sftp`）仍只建卡等用户；去重标记卡不进模型。 |
+| 完全控制（黑名单模式） | 不调用决策模型：先过黑名单（硬命令守卫 / SSH 围栏 / 数据目录底线），命中直接拒绝，其余免卡自动放行（`decision.via = 'bypass'`）；全局无人值守模式已于 2026-12-31 移除。 |
 
 ## 5 决策模型（可选，P1–P3）
 
@@ -184,8 +184,8 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 
 - 手动确认：`command` / `unsandboxed` / `git_remote` / `mcp_tool` / `agent_tool` / SSH 等卡之前，`safe` 免卡；其余弹卡。污点 / 去重标记 / `requireHuman` 不交给模型。
 - 自动授权（auto）：只复核敏感 `access`；其它类别仍按静态规则弹卡，不交给模型。
-- 完全控制（bypass，非无人值守）：`ssh_exec` / `ssh_sftp` 经内置判定直接免卡放行（`decision.via = 'bypass'`，先过硬命令守卫；污点 / `requireHuman` 仍逐次卡），不交给模型；其余 `NEVER_AUTO_DECIDED` 与去重标记卡也不交给模型，仍直接弹卡；其它类别按 §5.5 判断标准复核。
-- 无人值守：`NEVER_AUTO_DECIDED`（含 `ssh_exec` / `ssh_sftp`）与去重标记卡不交给模型，仍直接弹卡；其余类别按 §5.5 判断标准复核。
+- 完全控制（bypass）：黑名单模式，不交给模型——先过黑名单（硬命令守卫 / SSH 围栏 / 数据目录底线），命中直接拒绝，其余免卡自动放行（`decision.via = 'bypass'`）；唯一例外 `app_ui` 发起的 MCP 写操作仍走人工卡。
+- 自动授权（auto）：`NEVER_AUTO_DECIDED` 与去重标记卡不交给模型（仍弹卡）；敏感 `access` 交给模型复核。
 - 硬底线与关键应用数据破坏不可被模型覆盖（含 `git_remote` 的数据目录底线）。
 
 ## 5.5 第一个场景：工具权限弹卡判定（已实施）
@@ -198,11 +198,11 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
   2. `auto`（自动授权）：仅用于复核敏感文件访问（`access`）——Bot Home 目录内自动批准；其它目录的敏感信息读写需要弹卡，其它读写操作自动批准。命令、沙箱外执行、git 远程、MCP 工具、外部智能体工具在自动授权档仍按静态规则弹卡，不交给模型（与 `tiers.ts` 的 `AUTO_APPROVED_KINDS` 一致）。
   3. `bypass`（完全控制）：除灾难性命令外，其它操作一律自动批准。
 - **接入位置**：`ApprovalsService.request` 在静态层级自动决定（`tierAutoDecides`）之后、创建卡片之前调用 `PermissionDecisionService`。自动授权档的敏感 `access` 不再被静态自动批准，而是进入决策模型 / 弹卡路径。
-- **不进模型的路径**：去重标记卡（payload 带 `priorEffect`，上次结果未知 / 已执行过）任何档位都不交给模型；`NEVER_AUTO_DECIDED` 类别在 `auto` / `bypass` / `unattended` 档不交给模型（`manual` 档的 `ssh_exec` / `ssh_sftp` 仍可交给模型复核）；`auto` 档只复核敏感 `access`，其它类别按静态规则弹卡。
+- **不进模型的路径**：去重标记卡（payload 带 `priorEffect`，上次结果未知 / 已执行过）任何档位都不交给模型；`NEVER_AUTO_DECIDED` 类别在 `auto` 档不交给模型（`bypass` 档不走模型；`manual` 档的 `ssh_exec` / `ssh_sftp` 仍可交给模型复核）；`auto` 档只复核敏感 `access`，其它类别按静态规则弹卡。
 - **可参与决策的类别**：`access`、`command`、`unsandboxed`、`ssh_exec`、`ssh_sftp`、`git_remote`、`mcp_tool`、`agent_tool`。`mail_send` / 交接 / Profile / 键鼠操控 / worktree 应用等人工硬底线与 `requireHuman`、污点外发（`tainted`）、去重标记仍直接弹卡，不交给模型。
 - **结论处理**：统一输出 `safe | needs_approval | catastrophic | unknown`。只有 `safe` 且置信度 ≥ 0.7 才免卡（`decision.via = 'decision'`，`autoApproved = true`，`approval_auto` 审计带决策模型元数据）；`needs_approval` / `catastrophic` / `unknown` / 超时 / 解析失败 / 调用失败都保留弹卡。硬灾难性与关键应用数据破坏即使模型误判 `safe` 也会被静态命令守卫（`catastrophicCommandVerdict`）驳回，不得自动放行；`git_remote` 同样过数据目录底线（`commandTouchesDataDir`）。`access` / `mcp_tool` / `ssh_sftp` 无法从命令文本静态判定，其关键应用数据保护依赖提示词的保守口径与静态规则，不做命令文本底线。
 - **服务契约**：8s 超时、10 分钟 / 256 条缓存、并发 3、命令与参数先脱敏再发送；应用日志（pino）只记 hash / verdict / provider / model / 延迟 / 是否缓存命中；每次调用的完整（脱敏后）输入与输出（含 protocol / answers 摘要 / usage）另写入 `{logsDir}/decision-model.jsonl`（§5.6）。实现见 `packages/core/src/decision/`。
-- **SSH**：`manual` 档下决策模型判定 `safe` 的审批结果对 `ssh_exec` / `ssh_sftp` 生效（`approvedBy: 'decision'`），不创建命令级 grant；`auto` / `unattended` 档不交给模型（`NEVER_AUTO_DECIDED`），仍直接弹卡；`bypass`（完全控制，非无人值守）档由内置判定直接免卡放行（`decision.via = 'bypass'`、`approvedBy: 'bypass'`，不调用模型、不创建 grant），硬命令守卫仍先拦截灾难性 / 关键应用数据破坏（抛 `CATASTROPHIC_COMMAND` / `COMMAND_GUARD_BLOCKED`，不出卡），污点与 `requireHuman` 仍逐次卡；SSH 服务层对非 `decision` / `bypass` 来源的 `autoApproved` 仍按 fail closed 拒绝。
+- **SSH**：`manual` 档下决策模型判定 `safe` 的审批结果对 `ssh_exec` / `ssh_sftp` 生效（`approvedBy: 'decision'`），不创建命令级 grant；`auto` 档不交给模型（`NEVER_AUTO_DECIDED`），仍直接弹卡；`bypass`（完全控制）档是黑名单模式、不走模型（先过黑名单，命中直接拒绝，其余 `decision.via = 'bypass'`、`approvedBy: 'bypass'` 免卡放行，不创建 grant）；SSH 服务层对非 `decision` / `bypass` 来源的 `autoApproved` 仍按 fail closed 拒绝。
 
 ## 5.6 决策模型调用日志（已实施）
 

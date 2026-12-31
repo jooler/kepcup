@@ -219,10 +219,6 @@ import {
   allowlistListOutputSchema,
   allowlistAddInputSchema,
   allowlistUpdateInputSchema,
-  unattendedGetOutputSchema,
-  unattendedEnableInputSchema,
-  unattendedSummaryInputSchema,
-  unattendedSummaryOutputSchema,
   permissionModeGetInputSchema,
   permissionModeSetInputSchema,
   permissionModeOutputSchema,
@@ -2390,29 +2386,6 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       entries: await domain.allowlist.reset(),
     })),
 
-    'unattended.get': method(voidInput, unattendedGetOutputSchema, async () =>
-      domain.unattended.effective(),
-    ),
-    // C14 (62.11): the FORBIDDEN gate for a principalized runtime lives in
-    // UnattendedService (principalsActive dep) — the bindings stay thin.
-    'unattended.enable': method(
-      unattendedEnableInputSchema,
-      unattendedGetOutputSchema,
-      async (input) =>
-        domain.unattended.enable({
-          hours: input.hours ?? null,
-          acknowledgeRisk: input.acknowledgeRisk,
-        }),
-    ),
-    'unattended.disable': method(voidInput, unattendedGetOutputSchema, async () =>
-      domain.unattended.disable(),
-    ),
-    'unattended.summary': method(
-      unattendedSummaryInputSchema,
-      unattendedSummaryOutputSchema,
-      async (input) => ({ items: await domain.approvals.summary(input.since) }),
-    ),
-
     'permissions.mode.get': method(
       permissionModeGetInputSchema,
       permissionModeOutputSchema,
@@ -3802,7 +3775,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // 对话内应用设置：settings.items.apply 与设置卡动作。
     ...bindSettingsCatalogMethods(services),
   };
-  // 设置页原有的专用保存路径（providers.setKey、unattended.*……）成功后补发
+  // 设置页原有的专用保存路径（providers.setKey 等）成功后补发
   // settings.changed（settings.update / bots.update 已在上面按差异补发）。
   return withSettingsChangedEvents(methods, publishSettingsChanged);
 }

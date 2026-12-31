@@ -418,7 +418,7 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     // 关闭污点防护 = 放宽安全边界（§5.3 第 5 条）。
     write: write('user-only', { widensPermission: true }),
     card: 'taint-guard',
-    deepLink: { surface: 'settings', section: 'unattended' },
+    deepLink: { surface: 'settings', section: 'general', anchor: 'general-taint-guard' },
     store: { kind: 'settings', paths: ['apps.taintGuard'] },
   }),
 
@@ -848,7 +848,7 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     scope: 'bot',
     write: viaTool('schedule', 'confirm'),
     card: null,
-    deepLink: { surface: 'settings', section: 'unattended', anchor: 'schedules' },
+    deepLink: { surface: 'settings', section: 'schedules', anchor: 'schedules' },
     store: { kind: 'none' },
   }),
   item({
@@ -1509,34 +1509,6 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     store: { kind: 'none' },
   }),
 
-  // --- 无人值守 -----------------------------------------------------------
-  item({
-    id: 'unattended.enable',
-    group: 'unattended',
-    title: '开启无人值守',
-    summary: '在设定时段内自动批准低风险操作（需你亲手确认风险）',
-    enables: ['离开时员工继续干活'],
-    keywords: ['无人值守', '自动批准', '离开'],
-    scope: 'global',
-    fields: [field('until', '持续到', 'text')],
-    write: write('user-only', { widensPermission: true }),
-    card: 'unattended',
-    deepLink: { surface: 'settings', section: 'unattended' },
-    store: { kind: 'service', methods: ['unattended.enable'] },
-  }),
-  item({
-    id: 'unattended.disable',
-    group: 'unattended',
-    title: '关闭无人值守',
-    summary: '结束无人值守，之后的操作恢复逐项确认',
-    keywords: ['无人值守', '关闭'],
-    scope: 'global',
-    write: write('confirm'),
-    card: 'unattended',
-    deepLink: { surface: 'settings', section: 'unattended' },
-    store: { kind: 'service', methods: ['unattended.disable'] },
-  }),
-
   // --- 环境 ---------------------------------------------------------------
   item({
     id: 'environment.toolchains',
@@ -1734,7 +1706,8 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     id: 'plugins.marketplace',
     group: 'plugins',
     title: '插件市场',
-    summary: '市场地址与签名公钥：留空直连官方 Connect 市场；自建市场用自己的密钥签名、插件按社区级对待',
+    summary:
+      '市场地址与签名公钥：留空直连官方 Connect 市场；自建市场用自己的密钥签名、插件按社区级对待',
     keywords: ['插件', '市场', '公钥', '签名', '自建', '供应链'],
     scope: 'global',
     fields: [

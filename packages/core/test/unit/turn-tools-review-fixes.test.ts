@@ -86,7 +86,6 @@ function makeGateway(): ToolGateway {
     allowlist: {
       match: () => ({ exempt: false, reason: 'stub' }),
     } as unknown as GatewayDeps['allowlist'],
-    unattended: {} as GatewayDeps['unattended'],
     workdirs,
     platform: 'linux',
     readOnlyRootsOverride: [],

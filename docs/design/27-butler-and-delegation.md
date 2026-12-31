@@ -90,7 +90,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 - **Butler 只通过审批卡创建其他 Bot / 项目组**（开放决策 §4.4）：模型调用 `propose_bots` / `propose_bot` / `propose_project` → 卡片 → 用户确认 → core 执行 `bots.create` / `projects.create`；禁止模型直接写库绕过卡片。
 - **审批 kind**：用单一 `butler_proposal`（payload 以 `proposalType: 'bots' | 'bot' | 'project'` 区分）而非三个 kind——`approvals.kind` 有表级 CHECK，每加一个 kind 都要重建表，且 `describe` / `renderContextLine` / UI 卡片 / 排除名单每处都要多一个分支。
 - **非阻塞提交**（`submitNonBlocking` 范式，同 `environment`）：卡片与管家的 run 脱钩——工具提交后 `terminate`，用户几分钟甚至几天后才决定都不占 run；决定落在 core 回调里，而不是回到模型。因此 `cancelPendingForRun` 要像 `environment` 一样把该 kind 排除（否则管家 run 一结束卡片就被取消）；应用重启仍整体 `cancelAllPending`（决定回调只在内存里，不留悬挂卡）。
-- **无人值守不自动批准**：`#autoDecideSync` 对 kind 一律放行，需新增按 kind 排除——`butler_proposal` 在无人值守下照常挂起等用户（防止无人值守刷出一堆联系人）。
+- **自动授权不自动批准**（原无人值守口径；2026-12-31 全局无人值守移除后，`auto` 档仍按 `NEVER_AUTO_DECIDED` 照常挂起等用户；完全控制 `bypass` 档按黑名单模式自动批准）：`butler_proposal` 在 `auto` 档照常挂起等用户。
 - **「微调」需要新通道**：`approvals.decide` 目前只有 `approve` / `duration`，表达不了「去掉第 2 项」。给 `approvals.decide` 增可选 `selection`（被勾选的条目下标 / id），仅对 `butler_proposal` 有效，由 core 对照 payload 校验（不得出现 payload 之外的条目；一项都不留 = 等价于拒绝）。`PROPOSE_BOTS_MIN..MAX` 只约束模型的提议，不约束用户勾选——用户只想要其中两个就建两个。落库前以 `selection` 过滤后的条目为准；决定记入 `decision_json`。
 - 批准后的回调**确定性**执行（循环 `bots.create`，不经模型）；部分失败时已建的保留、卡片标 `failed` 并列出失败项（对齐 BR-P08-004 的 `approvals.fail`）。成功 / 失败后用 internal follow-up 通知管家（它再对用户说下一步），不另造用户可见消息。
 - `propose_project` 批准后调 `projects.create({ title, goal, leadBotId, memberBotIds })`：载荷带项目目标与**负责人**（工具层必填，成员 ≥2 且含负责人），审批卡显示负责人并允许用户改（`approvals.decide` 可带 `leadBotId`，改过才写入决定）；候选与成员排除管家（管家不进项目组，D70 开放决策 #8 已收口）。
@@ -315,7 +315,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 **审批与授权级别归属**
 
 - 审批归属由 `delegationOfRun` 按 run / 任务解析：委派轮与委派任务仍落 A 的私聊（§3.7）；`bot_chat` 自由对话轮不属于任何委派，卡片落执行方 B 自己的用户私聊（同 owner 分桶）。**跨实例审批投影（未实现限制）**：目前没有把审批投影送到对端实例的事件通道，也没有按来源连接路由 `approvals.decide`；正向远程委派的详情不挂 `ApprovalDock`（本地 permissions store 取不到远端审批，挂着只会永远为空），跨实例审批卡仍只能在执行实例的本地面板查看。`approvalAudienceOf` 对入站远程委派**不把**对端提供的 `fromConversationId`（远端发起方会话 id）并入本地 `visibleConversationIds`（`listVisibleIn` 只做字符串匹配，否则对端可让审批出现在任意本地会话），改放独立投影字段 `remoteAudience { serverHash, conversationId }`，仅预留用于后续跨实例路由 / 展示，不参与本地可见性判定，也不沿它上溯。审批可见范围（`approvalAudienceOf`）不再对配对会话做 `byExchange` 兜底（旧单轮交换会话仍保留）；**本地配对会话（`pair_key` 存在且不含 `|remote:`）出现在推导链路上时（含嵌套委派任一跳落到配对会话、或 `bot_chat` 唤醒 run 就在配对会话），把会话双方 Bot 各自与同一 owner 分桶的用户私聊加入可见集**（只读查询 `listDirectByBot`，找不到 / 对方已删 / 该 owner 从未直聊则跳过，不创建会话、不发布事件；单用户桌面 owner 为空时匹配 owner 为空的直聊分桶；团队部署按会话的 `owner_principal_id` 取同一主体的直聊，不跨主体放宽）。**配对会话本身保留可见**（用户查看二者对话时同样看到卡）；远端 / 入站隐藏配对会话（`|remote:`）保持安全默认不向本地直聊扩容。同一推导（`approvalAudienceProjectionOf`）在同一条链路上取最近的本地 `bot_direct` 对话（run 自己的配对会话优先，其次委派交换会话 / 旧版非配对交换会话；无则回落委派行的 from/to Bot 与 `exchange_conversation_id`）作为审批的来源对话投影 `sourceConversation`（`conversationId` + 双方 `participants: [{ botId, name? }]`，读取时算、不落库；名称查 BotsService，缺失回退 botId）；`ApprovalCard` 在标题下显示「来自 A 和 B 的对话」，普通审批 / 旧数据不显示。桌面端 `BotPairView` 与 `DelegationDetailView` 挂 `ApprovalDock`（取当前配对会话 id），让待确认卡在这两个视图里也能直接批准 / 拒绝；仍是一条审批记录、一个 `approvals.decide` 入口。
-- 授权级别（design 13）同样按 run 解析所属委派并沿 `fromConversationId` 继承发起对话；`bot_chat` 自由对话轮不继承任何发起对话（落回对话默认档，全局无人值守照旧），`bot_direct` 自身不写 `permission_modes` 行。
+- 授权级别（design 13）同样按 run 解析所属委派并沿 `fromConversationId` 继承发起对话；`bot_chat` 自由对话轮不继承任何发起对话（落回对话默认档），`bot_direct` 自身不写 `permission_modes` 行。
 
 **存量迁移（启动时一次性、幂等）**
 

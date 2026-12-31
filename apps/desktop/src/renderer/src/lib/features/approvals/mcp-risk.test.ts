@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  appUnattendedNotice,
+  appBypassNotice,
   countRiskyTools,
   effectiveApproval,
-  mcpUnattendedNotice,
+  mcpBypassNotice,
   withToolPolicy,
 } from './mcp-risk';
 
@@ -13,54 +13,54 @@ import {
  * 写回。
  */
 
-describe('mcpUnattendedNotice', () => {
+describe('mcpBypassNotice', () => {
   it('is hidden when no MCP server is selected', () => {
     expect(
-      mcpUnattendedNotice({ selectedServerCount: 0, unattendedEnabled: true, riskyCount: 3 }),
+      mcpBypassNotice({ selectedServerCount: 0, bypassEnabled: true, riskyCount: 3 }),
     ).toEqual({ show: false, warning: false, riskyCount: 3, unknown: false });
   });
 
   it('is always shown once a server is selected (plain style while attended)', () => {
     expect(
-      mcpUnattendedNotice({ selectedServerCount: 1, unattendedEnabled: false, riskyCount: null }),
+      mcpBypassNotice({ selectedServerCount: 1, bypassEnabled: false, riskyCount: null }),
     ).toEqual({ show: true, warning: false, riskyCount: 0, unknown: false });
     expect(
-      mcpUnattendedNotice({ selectedServerCount: 2, unattendedEnabled: false, riskyCount: 4 })
+      mcpBypassNotice({ selectedServerCount: 2, bypassEnabled: false, riskyCount: 4 })
         .warning,
     ).toBe(false);
   });
 
   it('turns into a warning with the count when unattended is on and risky tools exist', () => {
     expect(
-      mcpUnattendedNotice({ selectedServerCount: 1, unattendedEnabled: true, riskyCount: 2 }),
+      mcpBypassNotice({ selectedServerCount: 1, bypassEnabled: true, riskyCount: 2 }),
     ).toEqual({ show: true, warning: true, riskyCount: 2, unknown: false });
     // Only read tools (or risks not loaded yet): the persistent notice stays plain.
     expect(
-      mcpUnattendedNotice({ selectedServerCount: 1, unattendedEnabled: true, riskyCount: 0 })
+      mcpBypassNotice({ selectedServerCount: 1, bypassEnabled: true, riskyCount: 0 })
         .warning,
     ).toBe(false);
     expect(
-      mcpUnattendedNotice({ selectedServerCount: 1, unattendedEnabled: true, riskyCount: null })
+      mcpBypassNotice({ selectedServerCount: 1, bypassEnabled: true, riskyCount: null })
         .warning,
     ).toBe(false);
   });
 });
 
-describe('mcpUnattendedNotice with unreachable servers', () => {
+describe('mcpBypassNotice with unreachable servers', () => {
   it('an unknown risk (error / rejection) warns instead of counting as 0', () => {
     expect(
-      mcpUnattendedNotice({
+      mcpBypassNotice({
         selectedServerCount: 1,
-        unattendedEnabled: true,
+        bypassEnabled: true,
         riskyCount: 0,
         riskUnknown: true,
       }),
     ).toEqual({ show: true, warning: true, riskyCount: 0, unknown: true });
     // Attended: still the plain persistent notice.
     expect(
-      mcpUnattendedNotice({
+      mcpBypassNotice({
         selectedServerCount: 1,
-        unattendedEnabled: false,
+        bypassEnabled: false,
         riskyCount: 0,
         riskUnknown: true,
       }),
@@ -107,17 +107,17 @@ describe('withToolPolicy / effectiveApproval', () => {
   });
 });
 
-describe('appUnattendedNotice (D73)', () => {
+describe('appBypassNotice (D73)', () => {
   it('is shown once a connection is selected and warns while unattended mode is on', () => {
-    expect(appUnattendedNotice({ selectedConnectionCount: 0, unattendedEnabled: true })).toEqual({
+    expect(appBypassNotice({ selectedConnectionCount: 0, bypassEnabled: true })).toEqual({
       show: false,
       warning: false,
     });
-    expect(appUnattendedNotice({ selectedConnectionCount: 2, unattendedEnabled: false })).toEqual({
+    expect(appBypassNotice({ selectedConnectionCount: 2, bypassEnabled: false })).toEqual({
       show: true,
       warning: false,
     });
-    expect(appUnattendedNotice({ selectedConnectionCount: 1, unattendedEnabled: true })).toEqual({
+    expect(appBypassNotice({ selectedConnectionCount: 1, bypassEnabled: true })).toEqual({
       show: true,
       warning: true,
     });

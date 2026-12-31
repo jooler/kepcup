@@ -294,7 +294,7 @@ describe('effectiveMode: individual rules', () => {
   });
 
   it('user-only items never take values; without an embedded card they fall back to link', () => {
-    const enable = item('unattended.enable');
+    const enable = item('environment.toolchains');
     expect(effectiveMode(enable, ctx())).toMatchObject({
       mode: 'user-only',
       acceptValues: false,
@@ -452,12 +452,7 @@ describe('effectiveMode: individual rules', () => {
 describe('routing trigger reasons (D92 T1a WP3)', () => {
   it('continuation / routed / routed_also / lead_fallback are never direct (宿主挑人，用户没有点名)', () => {
     const entry = item('bot.model');
-    for (const reason of [
-      'continuation',
-      'routed',
-      'routed_also',
-      'lead_fallback',
-    ] as const) {
+    for (const reason of ['continuation', 'routed', 'routed_also', 'lead_fallback'] as const) {
       const decision = effectiveMode(entry, ctx({ triggerReason: reason }));
       expect(decision.mode, reason).toBe('confirm');
       expect(decision.rules, reason).toEqual(['trigger']);

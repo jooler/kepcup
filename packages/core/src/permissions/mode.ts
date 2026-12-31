@@ -29,8 +29,6 @@ export interface PermissionModeDeps {
    * conversation), a board-card chat inherits from its project conversation.
    */
   resolveScope?: (conversationId: string, context?: PermissionScopeContext) => Promise<string>;
-  /** Global unattended switch — when on, every conversation runs at `bypass`. */
-  unattended?: { effective(): Promise<{ enabled: boolean }> };
   /**
    * Persistent side (main 0090). Absent = memory only (embedded / unit-test
    * call sites keep their old behaviour). Present = load on construction and
@@ -77,8 +75,9 @@ export interface EffectivePermissionMode {
  * app data directory).
  *
  * Settings are per conversation; delegated work and board-card chats inherit
- * the setting of the conversation they started from, and the global unattended
- * switch forces `bypass` everywhere.
+ * the setting of the conversation they started from. (The global unattended
+ * switch was removed — it used to force `bypass` everywhere and is now
+ * equivalent to setting each conversation to 完全控制.)
  *
  * With a `store` the elevated levels persist across restarts (main 0090):
  * construction loads the stored rows (dropping expired ones and rows above the
@@ -108,16 +107,6 @@ export class PermissionModeService {
     const scope = await this.#scopeOf(requested, context);
     const entry = requested.length > 0 ? await this.#liveEntry(scope) : null;
     const inheritedFrom = scope !== requested ? scope : null;
-    const unattended = await this.#deps.unattended?.effective();
-    if (unattended?.enabled === true) {
-      return {
-        mode: 'bypass',
-        source: 'unattended',
-        inheritedFrom,
-        enabledAt: entry?.enabledAt ?? null,
-        until: entry?.until ?? null,
-      };
-    }
     if (entry === null) {
       return {
         mode: 'manual',
@@ -148,7 +137,7 @@ export class PermissionModeService {
     });
   }
 
-  /** The mode the conversation runs at (inheritance and unattended applied). */
+  /** The mode the conversation runs at (inheritance applied). */
   async modeOf(
     conversationId: string | null,
     context?: PermissionScopeContext,

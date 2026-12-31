@@ -118,13 +118,17 @@ const pendingCards = async (rpc: Rpc, conversationId: string, count = 1) =>
 const settle = (ms = 400) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('UI-initiated writes always need a human', () => {
-  it('unattended mode does not decide them: the card stays pending, carries origin + only "once"; a forged "bot" degrades; audit has the origin', async () => {
+  it('bypass does not decide them: the card stays pending, carries origin + only "once"; a forged "bot" degrades; audit has the origin', async () => {
     const env = await start();
     const { core } = env.stack;
-    await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: env.conversationId,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     const { resourceId } = await open(core.rpc, env.card);
 
-    // Reads still run as today (no card, even in unattended mode).
+    // Reads still run as today (no card, even in bypass mode).
     expect((await callTool(core.rpc, resourceId, 'refresh_data', {})).content[0]!.text).toMatch(
       /^refreshed:/,
     );
@@ -313,7 +317,11 @@ describe('catalog connection: standing grants are ignored for UI writes', () => 
       conversationId: null,
     });
     const before = (await grants.list({ connectionId: env.connectionId })).length;
-    await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: env.conversationId,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     const { resourceId } = await open(core.rpc, env.card);
 
     const pending = callTool(core.rpc, resourceId, 'save', { text: 'x' });

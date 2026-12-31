@@ -79,7 +79,7 @@ export const COMPONENT_SAVE_CARD_KEYS: ReadonlySet<CardKey> = new Set([
 ]);
 
 /**
- * confirm 卡有没有可编辑的非敏感字段。没有（如「关闭无人值守」）就直接展开组件，
+ * confirm 卡有没有可编辑的非敏感字段。没有就直接展开组件，
  * 不靠「改一下」——宿主没有建议值可以代为应用。
  */
 export function confirmHasFields(item: SettingItem): boolean {

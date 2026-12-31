@@ -526,7 +526,7 @@ describe('environment manager (P06)', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
-    'unattended mode auto-approves environment requests',
+    'bypass mode auto-approves environment requests',
     async () => {
       const { catalog } = await startFakeEnv();
       const stack = await createTestStack({ envCatalog: catalog });
@@ -534,7 +534,11 @@ describe('environment manager (P06)', () => {
       const { core, llm } = stack;
       const bot = await makeBot(core, '小无');
       const conv = await openDirect(core, bot.id);
-      await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+      await core.rpc.call('permissions.mode.set', {
+        conversationId: conv.id,
+        mode: 'bypass',
+        acknowledgeRisk: true,
+      });
 
       llm.script('mock-main', [
         ...envTask('装 fakeuv', [
@@ -670,7 +674,11 @@ describe('environment manager (P06)', () => {
       const { core } = stack;
       const bot = await makeBot(core, '小链');
       const conv = await openDirect(core, bot.id);
-      await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+      await core.rpc.call('permissions.mode.set', {
+        conversationId: conv.id,
+        mode: 'bypass',
+        acknowledgeRisk: true,
+      });
       await core.services.environment!.request(
         { runId: 'run_uvpy', botId: bot.id, conversationId: conv.id, loopType: 'turn' },
         { item: 'fakepy', reason: '链式安装' },
@@ -726,7 +734,11 @@ describe('environment manager (P06)', () => {
     const { core } = stack;
     const bot = await makeBot(core, '小系');
     const conv = await openDirect(core, bot.id);
-    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     await core.services.environment!.request(
       { runId: 'run_sys', botId: bot.id, conversationId: conv.id, loopType: 'turn' },
       { item: 'fakegit', reason: '系统引导' },
@@ -789,7 +801,11 @@ describe('environment manager (P06)', () => {
     const { core } = stack;
     const bot = await makeBot(core, '小孤');
     const conv = await openDirect(core, bot.id);
-    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     await core.services.environment!.request(
       { runId: 'run_orphan', botId: bot.id, conversationId: conv.id, loopType: 'turn' },
       { item: 'orphanpy', reason: '前置失败' },
@@ -931,7 +947,11 @@ describe('environment manager (P06)', () => {
       const conv = await openDirect(core, bot.id);
 
       // 无人值守下经工具路径申请（自动批准 → 安装完成）。
-      await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+      await core.rpc.call('permissions.mode.set', {
+        conversationId: conv.id,
+        mode: 'bypass',
+        acknowledgeRisk: true,
+      });
       await core.services.environment!.request(
         { runId: 'run_seed', botId: bot.id, conversationId: conv.id, loopType: 'turn' },
         { item: FAKE_ITEM, reason: 'seed' },

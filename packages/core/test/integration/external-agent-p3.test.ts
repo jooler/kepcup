@@ -356,7 +356,11 @@ describe('external agent permission bridge (P3, fake agent, real db)', () => {
           .replaceAll('__HOME__', home)
           .replaceAll('__WS__', workspace),
       );
-      await stack.core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+      await stack.core.rpc.call('permissions.mode.set', {
+        conversationId: conv.id,
+        mode: 'bypass',
+        acknowledgeRisk: true,
+      });
       stack.llm.script('mock-main', await turnStartsTask(stack, conv.id, { writes: true }));
       await sendBatch(stack.core, conv.id, ['动手']);
       await waitTask(stack, conv.id, 'completed');
@@ -372,19 +376,12 @@ describe('external agent permission bridge (P3, fake agent, real db)', () => {
         cwd: 'reject_once',
         other: 'reject_once',
       });
+      // 黑名单命中的请求（数据目录 / 无法判定目标）直接拒绝——不建审批行；只有
+      // 放行的 workspace 写入留下一条自动批准记录。
       const rows = (await approvals(stack, conv.id)).filter((a) => a.kind === 'agent_tool');
       expect(
-        rows
-          .map((a) => [a.payload['command'] ?? a.payload['title'], a.status, a.autoApproved])
-          .sort(),
-      ).toEqual(
-        [
-          [`cp ${home}/main.db /tmp/stolen.db`, 'denied', true],
-          [`touch ${workspace}/ok.txt`, 'approved', true],
-          ['rm -rf ../../../skills-library', 'denied', true],
-          ['mystery tool', 'denied', true],
-        ].sort(),
-      );
+        rows.map((a) => [a.payload['command'] ?? a.payload['title'], a.status, a.autoApproved]),
+      ).toEqual([[`touch ${workspace}/ok.txt`, 'approved', true]]);
     },
     60_000,
   );
@@ -629,11 +626,15 @@ describe('external agents in a workdir (P3: config confirmation, explicit lease,
     const completed = (n: number) =>
       waitTasksIn(stack, conv.id, 'completed', n, `${n} tasks completed`);
 
-    // 1) Unattended auto-approval runs the agent but is not remembered.
-    await stack.core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+    // 1) 完全控制（bypass）档自动批准跑通 agent，但不记入「已记住」。
+    await stack.core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     await sendBatch(stack.core, conv.id, ['一']);
     await completed(1);
-    await stack.core.rpc.call('unattended.disable');
+    await stack.core.rpc.call('permissions.mode.set', { conversationId: conv.id, mode: 'manual' });
     // 2) Asked again (user present); the agent's own write to AGENTS.md asks too.
     await sendBatch(stack.core, conv.id, ['二']);
     const card = await waitFor(

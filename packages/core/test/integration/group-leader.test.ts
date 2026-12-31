@@ -339,7 +339,7 @@ describe('GroupLeaderHost: approval flow and execution', () => {
     ).toHaveLength(0);
   });
 
-  it('group_leader_action is NEVER_AUTO_DECIDED: unattended mode keeps the card pending', async () => {
+  it('group_leader_action：自动授权档仍挂起等用户，完全控制档按黑名单模式免卡自动批准', async () => {
     const stack = await start();
     const { core } = stack;
     const domain = domainOf(core);
@@ -347,11 +347,15 @@ describe('GroupLeaderHost: approval flow and execution', () => {
     const peer = await newBot(core, '组员', 'coding');
     await formGroup(core, '研发', [leader, peer], leader);
     const conv = await openDirect(core, leader.id);
-    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'auto',
+      acknowledgeRisk: true,
+    });
 
     const host = hostOf(stack);
     const identity: RunIdentity = {
-      runId: 'run_gl_unattended',
+      runId: 'run_gl_auto',
       botId: leader.id,
       conversationId: conv.id,
       loopType: 'task',
@@ -361,13 +365,29 @@ describe('GroupLeaderHost: approval flow and execution', () => {
     expect(approval.kind).toBe('group_leader_action');
     expect(approval.autoApproved).toBe(false);
     expect(approval.status).toBe('pending');
-    expect(
-      (await domain.approvals.summary()).some((entry) => entry.approvalId === approval.id),
-    ).toBe(false);
     await domain.approvals.decide(approval.id, false);
     const refused = await pending;
     expect(refused.ok).toBe(false);
     expect(await domain.bots.get(peer.id)).not.toBeNull();
+
+    // 完全控制（bypass）：黑名单模式，不建卡直接自动批准并执行。
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
+    const decided = await host.request(identity, {
+      action: 'set_plugins',
+      botId: peer.id,
+      pluginIds: [],
+    });
+    expect(decided.ok).toBe(true);
+    const auto = (await domain.approvals.list(conv.id)).find(
+      (item) => item.kind === 'group_leader_action' && item.autoApproved,
+    );
+    expect(auto).toBeDefined();
+    expect(auto!.decision).toMatchObject({ via: 'bypass' });
+    expect((await domain.bots.get(peer.id))?.profile.runtime.plugin_ids).toEqual([]);
   });
 });
 

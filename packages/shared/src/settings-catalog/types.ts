@@ -25,7 +25,6 @@ export const settingGroupSchema = z.enum([
   'hardware',
   'general',
   'background',
-  'unattended',
   'environment',
   'developer',
   'diagnostics',
@@ -219,9 +218,7 @@ export const CARD_KEYS = [
   'embedding',
   /** `AppearanceSection`（主题 / 语言，渲染层拥有）。 */
   'appearance',
-  /** `UnattendedSection` 的开启 / 关闭。 */
-  'unattended',
-  /** 污点防护开关（`UnattendedSection` 的对应行）。 */
+  /** 污点防护开关（`TaintGuardSection`）。 */
   'taint-guard',
   /** 项目名称（项目详情页概览的标题输入，设置卡走 `ProjectTitleCard` 内嵌）。 */
   'project-title',
@@ -284,7 +281,7 @@ export type SettingDeepLink = z.infer<typeof settingDeepLinkSchema>;
  * 值存在哪里（core 适配器读写、`settings.changed` 映射用）：
  * - `settings`：`settingsSchema` 里的点路径（`capabilityModels.tts`）；
  * - `bot`：`BotProfile` 里的点路径（`runtime.model`）；
- * - `service`：只经专用 RPC 写（`unattended.enable`、`projects.update`……）；
+ * - `service`：只经专用 RPC 写（`projects.update`……）；
  * - `renderer`：渲染层 localStorage；`none`：只读 / 只经专门工具。
  */
 export const settingStoreSchema = z.discriminatedUnion('kind', [

@@ -542,14 +542,18 @@ describe('access approvals for file tools (P03)', () => {
     }
   }, 120_000);
 
-  it('never grants the data directory, even in unattended mode', async () => {
+  it('never grants the data directory, even in bypass mode', async () => {
     const { core, llm } = await start();
     const bot = await makeBot(core, '小底', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const dataHome = core.services.paths.home;
 
-    // Enable unattended mode through the UI-only RPC.
-    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+    // 完全控制（bypass）档：按黑名单模式自动裁决。
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
 
     llm.script('mock-main', [
       step().replyToolCall('read', { path: path.join(dataHome, 'main.db') }),
@@ -569,15 +573,19 @@ describe('access approvals for file tools (P03)', () => {
     expect(String(readResult!.payload['content'])).toContain('PATH_OUT_OF_SCOPE');
   }, 120_000);
 
-  it('refuses critical app-data commands in confirm mode under unattended mode (BR-P03-001)', async () => {
+  it('refuses critical app-data commands in confirm mode under bypass mode (BR-P03-001)', async () => {
     const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
     const bot = await makeBot(core, '小漏', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const dataHome = core.services.paths.home;
 
-    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
 
-    // 无人值守 = 完全控制：命令不再走确认卡，由沙箱外执行前的守卫直接拒绝。
+    // 完全控制档：命令不再走确认卡，由沙箱外执行前的守卫直接拒绝。
     // D155：读取应用数据放行，破坏关键应用状态（这里是主数据库）仍拒绝。
     llm.script(
       'mock-main',
@@ -606,17 +614,20 @@ describe('access approvals for file tools (P03)', () => {
     ).toBe(false);
   }, 120_000);
 
-  it('auto-approves access and unsandboxed kinds in unattended mode with audit + expiry', async () => {
+  it('auto-approves access and unsandboxed kinds in bypass mode with audit', async () => {
     const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
     const bot = await makeBot(core, '小无', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const outside = fsMkdtemp();
     writeFileSync(path.join(outside, 'f.txt'), 'x');
 
-    await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
-    expect(((await core.rpc.call('unattended.get')) as { enabled: boolean }).enabled).toBe(true);
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
 
-    // 无人值守按完全控制执行：确认模式的命令直接沙箱外执行、不建卡；
+    // 完全控制按黑名单执行：确认模式的命令直接沙箱外执行、不建卡；
     // request_access / request_unsandboxed 的审批自动批准。
     llm.script(
       'mock-main',
@@ -659,21 +670,20 @@ describe('access approvals for file tools (P03)', () => {
     };
     expect(grants.grants.length).toBe(0);
     void run;
-
-    // Timed auto-off.
-    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
-    const state = (await core.rpc.call('unattended.disable')) as { enabled: boolean };
-    expect(state.enabled).toBe(false);
   }, 180_000);
 
-  it('auto-approves mcp_tool calls of every risk tier in unattended mode, risk in payload + audit (W5)', async () => {
+  it('auto-approves mcp_tool calls of every risk tier in bypass mode, risk in payload + audit (W5)', async () => {
     const { core } = await start();
     const bot = await makeBot(core, '小控', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
-    await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     const approvals = core.services.domain!.approvals;
     const identity = {
-      runId: 'run_mcp_unattended',
+      runId: 'run_mcp_bypass',
       botId: bot.id,
       conversationId: conv.id,
       loopType: 'task' as const,
@@ -719,7 +729,7 @@ describe('access approvals for file tools (P03)', () => {
     );
     // The folded context line says it was auto-approved and names the tier.
     const line = await approvals.renderContextLine(outcomes[1]!.approval);
-    expect(line).toContain('无人值守自动批准（写入）');
+    expect(line).toContain('完全控制自动批准（写入）');
     expect(line).toContain('tool_write');
   }, 60_000);
 
@@ -777,15 +787,19 @@ describe('access approvals for file tools (P03)', () => {
     expect(bodies.some((r) => r.lastUserText().includes('自动批准'))).toBe(false);
   }, 120_000);
 
-  it('unattended mode never auto-decides a profile_change card (P0.3): pending until the user decides', async () => {
+  it('bypass auto-approves a profile_change card without waiting (blacklist mode)', async () => {
     const { core } = await start();
     const bot = await makeBot(core, '小设', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
-    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
 
     const approvals = core.services.domain!.approvals;
     const identity = {
-      runId: 'run_profile_unattended',
+      runId: 'run_profile_bypass',
       botId: bot.id,
       conversationId: conv.id,
       loopType: 'turn' as const,
@@ -799,18 +813,65 @@ describe('access approvals for file tools (P03)', () => {
         decided = outcome.decision;
       },
     );
-    // 人设是身份资产：无人值守不自动批准，卡留给用户回来决定。
-    expect(decided).toBe(null);
-    expect(approval.status).toBe('pending');
-    expect(approval.autoApproved).toBe(false);
-    // 未发生自动批准：无人值守摘要里没有它。
-    expect((await approvals.summary()).some((entry) => entry.approvalId === approval.id)).toBe(
-      false,
-    );
-    // 用户回来后手动批准照常生效。
-    await approvals.decide(approval.id, true);
-    expect((await approvals.get(approval.id))!.status).toBe('approved');
+    expect(decided).toBe('approved');
+    expect(approval.status).toBe('approved');
+    expect(approval.autoApproved).toBe(true);
+    expect(approval.decision).toMatchObject({ via: 'bypass' });
   }, 60_000);
+
+  it('keeps approval records out of conversation context lines (system render)', async () => {
+    const { core, llm } = await start();
+    const bot = await makeBot(core, '小卡', { runtime: { codemode_enabled: false } });
+    const conv = await openDirect(core, bot.id);
+    const dir = fsMkdtemp();
+    llm.script(
+      'mock-main',
+      inTask(
+        [
+          step().replyToolCall('request_access', {
+            path: dir,
+            access: 'write',
+            reason: '要写文件',
+          }),
+          step().replyText('请求已发'),
+        ],
+        'RELAY-CARD',
+      ),
+    );
+    const first = await (async () => {
+      return (await core.rpc.call('messages.send', {
+        conversationId: conv.id,
+        text: '申请写权限',
+      })) as { message: Message; runId: string | null };
+    })();
+    const approval = await pendingApproval(core, conv.id);
+    await core.rpc.call('approvals.decide', { id: approval.id, approve: true, duration: 'once' });
+    await waitFor(
+      async () => {
+        const runs = (await core.rpc.call('runs.list', { conversationId: conv.id, limit: 5 })) as {
+          runs: Run[];
+        };
+        const run = runs.runs.find((r) => r.id === first.runId);
+        return run && run.status === 'completed' ? run : null;
+      },
+      { label: 'first run completes', timeoutMs: 60_000 },
+    );
+    await waitForTask(core, conv.id, 'completed');
+    await waitForMessage(
+      core,
+      conv.id,
+      (m) => 'text' in m.content && m.content.text === 'RELAY-CARD',
+    );
+
+    // The card notifications never enter the bot's context: the continued
+    // request shows no folded approval record line (user turns still do).
+    const bodies = llm.requests();
+    expect(bodies.length).toBeGreaterThanOrEqual(2);
+    expect(bodies.some((r) => r.lastUserText().includes('申请写权限'))).toBe(true);
+    expect(bodies.some((r) => r.lastUserText().includes('用户允许'))).toBe(false);
+    expect(bodies.some((r) => r.lastUserText().includes('等待用户确认'))).toBe(false);
+    expect(bodies.some((r) => r.lastUserText().includes('自动批准'))).toBe(false);
+  }, 120_000);
 });
 
 describe('confirm mode (sandbox unavailable, P03)', () => {
@@ -1258,9 +1319,13 @@ describe('approval effect dedupe and receipts (W4)', () => {
     expect((await toolResults(core, task.id, 'mcp_chat_send_message'))[0]!['ok']).toBe(true);
   }, 120_000);
 
-  it('effect: unattended mode never auto-approves a completed duplicate, and waits for the user on an uncertain one', async () => {
+  it('effect: bypass denies a completed duplicate and refuses an uncertain repeat (no card, no auto replay)', async () => {
     const { core, llm, conv } = await w4Stack();
-    await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     llm.script(
       'mock-main',
       viaTask({
@@ -1278,7 +1343,6 @@ describe('approval effect dedupe and receipts (W4)', () => {
       }),
     );
     await sendBatch(core, conv.id, ['夜里发']);
-    // 复查 B2: the user answers the question — that never clears an uncertain attempt.
     const question = await waitForMessage(
       core,
       conv.id,
@@ -1290,34 +1354,25 @@ describe('approval effect dedupe and receipts (W4)', () => {
       { timeoutMs: 30_000 },
     );
     await core.rpc.call('tasks.answer', { messageId: question.id, answer: '再试' });
-    // The uncertain repeat is not auto-approved: a pending card with the flag.
-    const pending = await pendingMcp(core, conv.id);
-    expect(pending.payload['toolName']).toBe('flaky_send');
-    expect(pending.payload['priorEffect']).toMatchObject({ status: 'uncertain' });
-    await core.rpc.call('approvals.decide', { id: pending.id, approve: false });
     await waitForRelay(core, conv.id, 'W4-RELAY-5');
 
     const task = await latestTask(core, conv.id);
     const sends = await toolResults(core, task.id, 'mcp_chat_send_message');
     expect(sends.map((r) => r['errorCode'] ?? null)).toEqual([null, 'DUPLICATE_EFFECT']);
+    const flaky = await toolResults(core, task.id, 'mcp_chat_flaky_send');
+    expect(flaky.map((r) => r['errorCode'] ?? null)).toEqual([
+      'MCP_CALL_FAILED',
+      'DUPLICATE_EFFECT',
+    ]);
     const cards = await mcpApprovals(core, conv.id);
-    // send_message auto-approved once; flaky_send auto-approved once + the pending one.
+    // 只自动批准首次调用；重复 / 结果未知的再次调用直接拒绝，不建卡。
     expect(cards.map((a) => [a.payload['toolName'], a.status, a.autoApproved])).toEqual([
       ['send_message', 'approved', true],
       ['flaky_send', 'approved', true],
-      ['flaky_send', 'denied', false],
     ]);
-    // The unattended summary carries the auto-approved calls' outcomes.
-    const summary = (await core.rpc.call('unattended.summary', {})) as {
-      items: Array<{ approvalId: string; effectStatus?: string }>;
-    };
-    expect(summary.items.find((i) => i.approvalId === cards[0]!.id)?.effectStatus).toBe(
-      'completed',
-    );
-    expect(summary.items.find((i) => i.approvalId === cards[1]!.id)?.effectStatus).toBe(
-      'uncertain',
-    );
+    expect(cards.every((a) => a.status !== 'pending')).toBe(true);
   }, 120_000);
+
   it('effect (复查 B1): cancelling a task while its card waits, then continuing it, asks again', async () => {
     const { core, llm, conv } = await w4Stack();
     llm.script(
@@ -1518,9 +1573,13 @@ describe('approval effect dedupe and receipts (W4)', () => {
     const results = await toolResults(core, task.id, 'request_unsandboxed');
     expect(results.map((r) => r['ok'])).toEqual([true, true]);
   }, 120_000);
-  it('effect (复查 S4): an unattended task over the wall clock on a「上次结果未知」card fails with its own reason', async () => {
+  it('effect (复查 S4): bypass refuses an uncertain repeat with DUPLICATE_EFFECT instead of waiting', async () => {
     const { core, llm, conv } = await w4Stack();
-    await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     llm.script(
       'mock-main',
       viaTask({
@@ -1529,25 +1588,27 @@ describe('approval effect dedupe and receipts (W4)', () => {
         taskSteps: [
           step().replyToolCall('mcp_chat_flaky_send', { to: 'ann@example.com', text: '超时' }),
           step().replyToolCall('mcp_chat_flaky_send', { to: 'ann@example.com', text: '超时' }),
-          step().replyText('不该到这里'),
+          step().replyText('完成'),
         ],
       }),
     );
     await sendBatch(core, conv.id, ['夜里发']);
-    const flagged = await pendingMcp(core, conv.id);
-    expect(flagged.payload['priorEffect']).toMatchObject({ status: 'uncertain' });
-    const task = await latestTask(core, conv.id);
-    await core.services.orchestrator!.tasks.sweep(Date.now() + TASK_MAX_WALL_MS + 60_000);
-    const failed = await waitFor(
-      async () => {
-        const run = await core.services.domain!.runs.get(task.id);
-        return run?.status === 'failed' ? run : null;
-      },
-      { label: 'task failed' },
+    const task = await waitFor(async () => (await latestTask(core, conv.id)) ?? null, {
+      label: 'task created',
+    });
+    await waitFor(
+      async () =>
+        (await core.services.domain!.runs.get(task.id))?.status === 'completed' ? true : null,
+      { label: 'task completed' },
     );
-    expect(failed.errorReason).toBe('uncertain_repeat_timeout');
-    expect(failed.error).toContain('等待确认「上次结果未知」的重复操作超时');
-    expect((await mcpApprovals(core, conv.id)).at(-1)!.status).toBe('cancelled');
+    const results = await toolResults(core, task.id, 'mcp_chat_flaky_send');
+    expect(results.map((r) => r['errorCode'] ?? null)).toEqual([
+      'MCP_CALL_FAILED',
+      'DUPLICATE_EFFECT',
+    ]);
+    const cards = await mcpApprovals(core, conv.id);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ status: 'approved', autoApproved: true });
   }, 120_000);
 
   it('records the deciding client and reports it on conflict (D121)', async () => {

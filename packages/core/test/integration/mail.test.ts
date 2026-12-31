@@ -254,7 +254,7 @@ describe('mail channel', () => {
     }
   }, 30_000);
 
-  it('unattended mode never auto-approves mail_send', async () => {
+  it('auto level never auto-approves mail_send; bypass approves it without a card', async () => {
     const imap = new FakeImapServer({ requireId: false, advertiseIdle: false });
     const smtp = new FakeSmtpServer();
     await imap.start();
@@ -280,7 +280,11 @@ describe('mail channel', () => {
       });
       await mailOf(stack).setBots(createdAccount.id, [bot.id]);
       const created = { account: { id: createdAccount.id } };
-      await stack.core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+      await stack.core.rpc.call('permissions.mode.set', {
+        conversationId: direct.conversation.id,
+        mode: 'auto',
+        acknowledgeRisk: true,
+      });
       const pending = mailOf(stack).sendMessage(
         {
           runId: 'run_mail_unattended',
@@ -311,6 +315,45 @@ describe('mail channel', () => {
       await stack.core.rpc.call('approvals.decide', { id: approval.id, approve: false });
       await denied;
       expect(smtp.messages).toHaveLength(0);
+
+      // 完全控制（bypass）档：黑名单模式，mail_send 也免卡自动批准。
+      await stack.core.rpc.call('permissions.mode.set', {
+        conversationId: direct.conversation.id,
+        mode: 'bypass',
+        acknowledgeRisk: true,
+      });
+      await mailOf(stack).sendMessage(
+        {
+          runId: 'run_mail_bypass',
+          botId: bot.id,
+          conversationId: direct.conversation.id,
+          loopType: 'task',
+        },
+        {
+          accountId: created.account.id,
+          to: ['friend@example.com'],
+          subject: '完全控制档自动发',
+          text: 'body',
+        },
+      );
+      const approved = await waitFor(async () => {
+        const listed = (await stack.core.rpc.call('approvals.list', {
+          conversationId: direct.conversation.id,
+        })) as {
+          approvals: Array<{
+            kind: string;
+            status: string;
+            autoApproved: boolean;
+            decision?: unknown;
+          }>;
+        };
+        return (
+          listed.approvals.find(
+            (item) => item.kind === 'mail_send' && item.autoApproved && item.status === 'approved',
+          ) ?? null
+        );
+      });
+      expect(approved.decision).toMatchObject({ via: 'bypass' });
     } finally {
       if (previous === undefined) delete process.env.KEPCUP_MAIL_ALLOW_PRIVATE;
       else process.env.KEPCUP_MAIL_ALLOW_PRIVATE = previous;

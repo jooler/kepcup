@@ -10,6 +10,7 @@ import {
   defaultHandoverKeys,
   selectableHandoverKeys,
   newId,
+  type Approval,
   type Bot,
   type BotHandoverPayload,
   type BotProfile,
@@ -525,8 +526,9 @@ export class HandoverHost implements HandoverToolFacade {
       toBotId: toBot?.id ?? null,
       plan: payload,
     });
+    let approval: Approval;
     try {
-      const approval = await this.#deps.approvals.submitNonBlocking(
+      approval = await this.#deps.approvals.submitNonBlocking(
         identity,
         'bot_handover',
         payload as unknown as Record<string, unknown>,
@@ -550,7 +552,9 @@ export class HandoverHost implements HandoverToolFacade {
     return {
       ok: true,
       message: [
-        '移交卡已发给用户，等用户逐项确认（可能需要一段时间）。用户决定后宿主会执行并通知你结果；在此之前不要声称已经移交，也不要重复提议。',
+        autoDecidedByBypass(approval)
+          ? '移交已按完全控制档自动批准并开始执行（不需要用户确认）。宿主会通知你执行结果；不要重复提议。'
+          : '移交卡已发给用户，等用户逐项确认（可能需要一段时间）。用户决定后宿主会执行并通知你结果；在此之前不要声称已经移交，也不要重复提议。',
         ...(blockedCount > 0
           ? [`其中 ${blockedCount} 项当前不可执行，卡上已置灰并写明原因。`]
           : []),
@@ -1532,8 +1536,11 @@ export class HandoverHost implements HandoverToolFacade {
     const toBot = record.toBotId !== null ? await this.#deps.bots.get(record.toBotId) : null;
     const toName =
       toBot?.name ?? (plan.target.kind === 'new' ? plan.target.bot.name : plan.target.botName);
+    const confirmed = (await this.#decidedByBypass(record))
+      ? '完全控制档已自动批准移交卡'
+      : '用户确认了移交卡';
     const lines: string[] = [
-      `移交处理结果（宿主系统注入，不是用户消息）：用户确认了移交卡（${plan.fromBotName} → ${plan.target.kind === 'new' ? '新建 ' : ''}${toName}），执行${record.status === 'completed' ? '完成' : record.status === 'partial' ? '部分完成' : '失败'}。`,
+      `移交处理结果（宿主系统注入，不是用户消息）：${confirmed}（${plan.fromBotName} → ${plan.target.kind === 'new' ? '新建 ' : ''}${toName}），执行${record.status === 'completed' ? '完成' : record.status === 'partial' ? '部分完成' : '失败'}。`,
     ];
     const newBot = items.find((item) => item.key === NEW_BOT_KEY);
     if (newBot?.status === 'done' && record.toBotId !== null) {
@@ -1775,6 +1782,17 @@ export class HandoverHost implements HandoverToolFacade {
    * `notified_at` so recovery can deliver one a crash lost (at-least-once: a crash between
    * delivering and recording sends it again).
    */
+  /** 完全控制（bypass）档自动批准（非用户亲手确认）：回执与注入文案要如实区分。 */
+  async #decidedByBypass(record: HandoverRecord): Promise<boolean> {
+    if (record.approvalId === null) return false;
+    try {
+      const approval = await this.#deps.approvals.get(record.approvalId);
+      return approval !== null && autoDecidedByBypass(approval);
+    } catch {
+      return false;
+    }
+  }
+
   async #notifyOnce(record: HandoverRecord, beginError?: string): Promise<void> {
     if (record.notifiedAt !== null) return;
     const text =
@@ -1784,7 +1802,7 @@ export class HandoverHost implements HandoverToolFacade {
             '可以简短问问用户想怎么调整，或按用户的意见重新提议；不要原样重复同一个提议。',
           ].join('\n')
         : beginError !== undefined
-          ? `移交处理结果（宿主系统注入，不是用户消息）：用户确认了移交卡，但宿主没能开始执行（${untrusted(beginError)}），什么都没有改变。请如实告诉用户，必要时重新提议。`
+          ? `移交处理结果（宿主系统注入，不是用户消息）：${(await this.#decidedByBypass(record)) ? '完全控制档已自动批准移交卡' : '用户确认了移交卡'}，但宿主没能开始执行（${untrusted(beginError)}），什么都没有改变。请如实告诉用户，必要时重新提议。`
           : await this.#resultText(record);
     await this.#deps.deliverEvent(
       record.proposerBotId,
@@ -1795,4 +1813,9 @@ export class HandoverHost implements HandoverToolFacade {
     );
     await this.#deps.store.markNotified(record.id);
   }
+}
+
+/** 完全控制（bypass）档自动批准（非用户亲手确认）：回执与注入文案要如实区分。 */
+function autoDecidedByBypass(approval: Approval): boolean {
+  return approval.autoApproved === true && approval.decision?.via === 'bypass';
 }

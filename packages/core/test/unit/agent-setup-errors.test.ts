@@ -115,7 +115,7 @@ describe('assertAgentSelectable (three-state task engine sentinels)', () => {
 describe('agent_tool targetUncertain (schema field, unattended floor)', () => {
   it('is part of the shared payload schema and read through it by the floor', async () => {
     const { agentToolApprovalPayloadSchema } = await import('@kepcup/shared');
-    const { agentToolUnattendedRefusal } = await import('../../src/permissions/approvals.js');
+    const { agentToolFloorRefusal } = await import('../../src/permissions/approvals.js');
     const payload = agentToolApprovalPayloadSchema.parse({
       agentId: 'codex-acp',
       kind: 'write',
@@ -123,12 +123,12 @@ describe('agent_tool targetUncertain (schema field, unattended floor)', () => {
       targetUncertain: true,
     });
     expect(payload.targetUncertain).toBe(true);
-    expect(agentToolUnattendedRefusal(payload)).toBe(true);
-    expect(agentToolUnattendedRefusal({ ...payload, targetUncertain: false })).toBe(false);
+    expect(agentToolFloorRefusal(payload)).toBe(true);
+    expect(agentToolFloorRefusal({ ...payload, targetUncertain: false })).toBe(false);
     // A payload the schema rejects is refused (fail closed).
     expect(
-      agentToolUnattendedRefusal({ kind: 'write', locations: ['/p/a'], targetUncertain: 'yes' }),
+      agentToolFloorRefusal({ kind: 'write', locations: ['/p/a'], targetUncertain: 'yes' }),
     ).toBe(true);
-    expect(agentToolUnattendedRefusal({ kind: 'bogus', locations: ['/p/a'] })).toBe(true);
+    expect(agentToolFloorRefusal({ kind: 'bogus', locations: ['/p/a'] })).toBe(true);
   });
 });

@@ -165,7 +165,6 @@ async function harness(answer: { duration?: ApprovalDuration } = {}, tool = deci
     } as unknown as GatewayDeps['approvals'],
     grants: {} as GatewayDeps['grants'],
     allowlist: {} as GatewayDeps['allowlist'],
-    unattended: {} as GatewayDeps['unattended'],
     workdirs: {} as GatewayDeps['workdirs'],
     platform: 'linux',
     readOnlyRootsOverride: [],

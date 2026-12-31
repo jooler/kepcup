@@ -352,10 +352,14 @@ describe('exposure and approvals', () => {
     );
   }, 120_000);
 
-  it('unattended mode approves every tier and the audit carries risk + account identity', async () => {
+  it('bypass mode approves every tier and the audit carries risk + account identity', async () => {
     const env = await start();
     const { core, llm } = env.stack;
-    await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: env.conversationId,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     llm.script('mock-main', [
       ...taskOf(env, [
         step().replyToolCall('app_notes_create_note', { title: 'a' }),
@@ -373,14 +377,14 @@ describe('exposure and approvals', () => {
     expect(
       calls.map((a) => [a.detail['toolName'], a.detail['risk'], a.detail['approval']]).sort(),
     ).toEqual([
-      ['create_note', 'write', 'unattended'],
-      ['delete_all', 'destructive', 'unattended'],
+      ['create_note', 'write', 'bypass'],
+      ['delete_all', 'destructive', 'bypass'],
     ]);
     for (const call of calls) {
       expect(call.detail).toMatchObject({
         accountLabel: 'jyy@example.com',
         connectionId: env.connectionId,
-        unattendedAutoApproved: true,
+        unattendedAutoApproved: false,
       });
     }
     const autos = audit.filter(

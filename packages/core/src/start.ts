@@ -18,7 +18,6 @@ import {
   systemInfoOutputSchema,
   systemPingOutputSchema,
   systemShutdownOutputSchema,
-  unattendedGetOutputSchema,
   remoteStatusOutputSchema,
   remoteCreatePairingOutputSchema,
   remoteConfigSetInputSchema,
@@ -132,7 +131,6 @@ import { BrowserProfilesService } from './browser/profiles.js';
 import { BrowserTaskLeases } from './browser/leases.js';
 import { ApprovalsService } from './permissions/approvals.js';
 import { AllowlistService } from './permissions/allowlist.js';
-import { UnattendedService } from './permissions/unattended.js';
 import { PermissionModeService } from './permissions/mode.js';
 import { PermissionModeStore } from './permissions/mode-store.js';
 import { DECISION_LOG_FILE_NAME, DecisionLog } from './decision/log.js';
@@ -730,7 +728,6 @@ export interface CoreDomainServices {
   grants: GrantsService;
   approvals: ApprovalsService;
   allowlist: AllowlistService;
-  unattended: UnattendedService;
   /** 对话级权限级别（manual / auto / bypass）；按对话持久化（main 0090）。 */
   permissionMode: PermissionModeService;
   workdirs: WorkdirsService;
@@ -2007,22 +2004,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
 
     // Port-B events travel on the same bus; the process entry forwards the
     // platform.* names to the main process (startCoreProcess wires this).
-    const unattended = new UnattendedService({
-      settings,
-      clock,
-      logger,
-      // 62.11 C14：宿主注入主体目录 = 全局无人值守失效（effective 恒关、写入
-      // FORBIDDEN）。缺省（不传 principals）= 现状。
-      ...(options.principals !== undefined ? { principalsActive: true } : {}),
-      publish: (state) => {
-        events.emit('unattended.changed', { state });
-        events.emit('platform.unattended', { active: state.enabled, until: state.until });
-      },
-    });
+    // 全局无人值守模式已移除（其效果等价于把会话设为完全控制）。
     const permissionMode = new PermissionModeService({
       clock,
       logger,
-      unattended,
       // 按对话持久化（main 0090）：启动载入、写入即落库，重启不回落 manual。
       store: new PermissionModeStore(mainDb),
       // 62.11 C14：授权级别上限（如禁用会脱离沙箱的 bypass）。缺省 = 无上限。
@@ -2068,6 +2053,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         filePath: path.join(paths.logsDir, DECISION_LOG_FILE_NAME),
       }),
     });
+    // D152/2026-12-31: 完全控制（bypass）黑名单要过 SSH 围栏；effectivePluginSetFor
+    // 在 gateway 装配段才赋值，这里晚绑定。
+    let sshFenceActiveFor:
+      | ((
+          botId: string | null | undefined,
+          conversationId: string | null | undefined,
+        ) => Promise<boolean>)
+      | null = null;
     const approvals = new ApprovalsService({
       db: mainDb,
       clock,
@@ -2088,6 +2081,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       secrets,
       permissionMode,
       permissionDecision,
+      // D152/2026-12-31: 完全控制（bypass）黑名单要过 SSH 围栏；effectivePluginSetFor
+      // 在 gateway 装配段才定义，晚绑定。
+      sshFence: {
+        activeFor: async (identity) =>
+          (await sshFenceActiveFor?.(identity.botId, identity.conversationId)) === true,
+      },
       // Bound workdir path for decision-model context (lazy: workdirRuntime is
       // constructed below).
       workdirPath: async (identity) =>
@@ -2401,6 +2400,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           : [];
       return effectivePluginIds(bot.profile, overlay);
     };
+    sshFenceActiveFor = async (botId, conversationId) =>
+      isSshFenceActive(await effectivePluginSetFor(botId, conversationId));
     const gateway = new ToolGateway({
       paths,
       sandbox,
@@ -2418,7 +2419,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       approvals,
       grants,
       allowlist,
-      unattended,
       permissionMode,
       workdirs: workdirRuntime,
       // D154: Bot Home path guard (structurally typed; the gateway does not
@@ -3077,7 +3077,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         peekTool: async (connectionId, toolName) =>
           appConnections.peekCatalogTool(connectionId, toolName),
       },
-      unattended,
       agentCatalog: () => agentCatalog,
       agentOptions: (agentId) => agentsService.optionsCached(agentId),
       embedding: {
@@ -5150,7 +5149,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       grants,
       approvals,
       allowlist,
-      unattended,
       permissionMode,
       workdirs: workdirsService,
       effects,
@@ -5906,11 +5904,6 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
         }
         return services.share.consume(input as ShareConsumeInput);
       },
-    },
-    'unattended.disable': {
-      input: voidInput,
-      output: unattendedGetOutputSchema,
-      handle: async () => services.domain!.unattended.disable('tray'),
     },
     // D96 远程遥控：托盘读状态 / 切开关 / 发起配对（端口 B）。与 app 侧同一 hub。
     'remote.status': {

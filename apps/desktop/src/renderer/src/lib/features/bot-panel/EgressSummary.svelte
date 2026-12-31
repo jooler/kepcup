@@ -1,15 +1,14 @@
 <script lang="ts">
   /**
-   * D73 P2（design 29 §8.3）Bot 详情里的「污点外发」汇总：读取过连接应用的数据后，无人值守设置
-   * 下自动放行的外发操作（审计 `egress_tainted`）的次数与最近几条。没有记录时不占位。
-   * 只统计 `via === 'unattended'`（及无 `via` 的旧行）；「自动授权 / 完全控制」权限级别触发的
-   * 自动批准保留审计但不计入。右上角关闭 = 调 `apps.egressClear` 删除这些计入汇总的记录
-   * （持久生效），新的无人值守外发记录会重新累计展示。
+   * D73 P2（design 29 §8.3）Bot 详情里的「污点外发」汇总：读取过连接应用的数据后自动放行的
+   * 外发操作（审计 `egress_tainted`）的次数与最近几条。没有记录时不占位。
+   * 只统计已移除的无人值守模式留下的历史行（`via === 'unattended'` 或无 `via` 的旧行）；
+   * 「自动授权 / 完全控制」权限级别触发的自动批准保留审计但不计入。右上角关闭 = 调
+   * `apps.egressClear` 删除这些计入汇总的记录（持久生效）。
    */
   import { X } from '@lucide/svelte';
   import { t, errorText } from '$lib/i18n';
   import { core } from '$lib/rpc/client.svelte';
-  import { permissions } from '$lib/stores/permissions.svelte';
   import { toast } from 'svelte-sonner';
 
   let { botId }: { botId: string } = $props();
@@ -48,7 +47,6 @@
   // 换 Bot、或无人值守开关变化（刚关闭时产生了新记录）时重取。
   $effect(() => {
     const id = botId;
-    void permissions.unattended.enabled;
     let cancelled = false;
     void core
       .call('apps.egressSummary', { botId: id })

@@ -279,7 +279,6 @@
       chat.refresh(),
       contacts.refresh(),
       settingsStore.refresh(),
-      permissions.refreshUnattended(),
       permissions.refreshSandbox(),
       workdirs.refresh(),
       stickies.load(),
@@ -442,7 +441,7 @@
       <CoreStatusBar />
     {/if}
 
-    <!-- 全局顶部浮层通知（重连 / 无模型 / 无人值守）：固定定位、不占布局高度，
+    <!-- 全局顶部浮层通知（重连 / 无模型）：固定定位、不占布局高度，
        挂在主布局之后压过各栏顶部的窗口拖拽矩形；z-40 仍低于全屏浮层（z-50）。 -->
     <TopBanners />
 

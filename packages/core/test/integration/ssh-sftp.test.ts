@@ -1187,18 +1187,20 @@ describe('ssh_sftp: bypass (完全控制) auto-approval', () => {
     ).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
   });
 
-  it('a tainted conversation still cards the transfer in bypass mode (D140-3)', async () => {
+  it('a tainted conversation auto-approves the transfer in bypass mode (blacklist mode, no card)', async () => {
     const harness = await setup();
     await setBypass(harness);
     await harness.core.services.taint!.mark(harness.botId, harness.conversationId);
-    const running = readSftp(harness, { remotePath: '/pub/hello.txt' });
-    const approval = await harness.pendingApproval();
-    expect(approval.kind).toBe('ssh_sftp');
-    expect(approval.payload['tainted']).toBe(true);
-    expect(approval.autoApproved).toBe(false);
-    const rejected = expect(running).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
-    await harness.decide(approval, false);
-    await rejected;
+    const result = await readSftp(harness, { remotePath: '/pub/hello.txt' });
+    expect(result.approvedBy).toBe('bypass');
+    const rows = await harness.approvalsOfKind();
+    expect(rows.filter((a) => a.status === 'pending')).toEqual([]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      status: 'approved',
+      autoApproved: true,
+      decision: { via: 'bypass' },
+    });
   });
 });
 

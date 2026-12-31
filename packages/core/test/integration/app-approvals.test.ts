@@ -144,13 +144,17 @@ describe('decide(): duration degradation table', () => {
   });
 });
 
-describe('unattended mode', () => {
+describe('bypass mode', () => {
   it('auto-approves every risk tier of an app tool; approval_auto audit carries risk + account identity', async () => {
     const stack = await start();
     const { core } = stack;
     const bot = await makeBot(core, '小控');
     const conv = await openDirect(core, bot.id);
-    await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     const approvals = core.services.domain!.approvals;
     const identity = {
       runId: 'run_app_unattended',
@@ -189,16 +193,20 @@ describe('unattended mode', () => {
       (a) => a.action === 'approval_auto' && a.detail['approvalId'] === plainOutcome.approval.id,
     )!;
     expect(last.detail).not.toHaveProperty('connectionId');
-    // Unattended decisions never record a duration (no grant outlives the mode).
-    expect(outcomes[1]!.approval.decision).toBeNull();
+    // bypass 自动批准只记 via，不带用户选择的时长（不产生持续授权）。
+    expect(outcomes[1]!.approval.decision).toEqual({ via: 'bypass' });
   });
 
-  it('butler proposals still always wait for the user (NEVER_AUTO_DECIDED unchanged)', async () => {
+  it('auto level: butler proposals still wait for the user', async () => {
     const stack = await start();
     const { core } = stack;
     const bot = await makeBot(core, '小管');
     const conv = await openDirect(core, bot.id);
-    await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'auto',
+      acknowledgeRisk: true,
+    });
     const approvals = core.services.domain!.approvals;
     void approvals.request(
       { runId: 'run_b', botId: bot.id, conversationId: conv.id, loopType: 'task' },

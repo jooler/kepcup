@@ -196,7 +196,7 @@ describe('随附技能提示与安装', () => {
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
   }, 60_000);
 
-  it('无人值守：沿用 skill_import 既有规则（自动批准并装入）；没有开关时绝不自动安装', async () => {
+  it('完全控制档：沿用 skill_import 既有规则（自动批准并装入）；没开时绝不自动安装', async () => {
     const { env, offers, botId } = await setup();
     const connectionId = (await env.connect({ grantBotId: botId })).last.connectionId!;
     await waitFor(() => (offers.length > 0 ? offers : null), { label: 'skills offer event' });
@@ -204,7 +204,14 @@ describe('随附技能提示与安装', () => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(await skillsOf(env, botId)).toEqual([]);
 
-    await env.core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    const direct = (await env.core.rpc.call('conversations.openDirect', { botId })) as {
+      conversation: { id: string };
+    };
+    await env.core.rpc.call('permissions.mode.set', {
+      conversationId: direct.conversation.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     const install = (await env.core.rpc.call('apps.skills.install', { connectionId, botId })) as {
       results: Array<{ status: string }>;
     };

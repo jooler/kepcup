@@ -21,7 +21,7 @@ export type SettingsSectionId =
   | 'profile'
   | 'contacts'
   | 'team'
-  | 'unattended'
+  | 'schedules'
   | 'remote'
   /** 「团队服务器」独立分区（连接远程执行中心；桌面端点动态插入）。 */
   | 'team-server'
@@ -65,7 +65,7 @@ const SECTION_FALLBACK_ORDER: ReadonlyArray<
   'power',
   'contacts',
   'team',
-  'unattended',
+  'schedules',
   'remote',
   'team-server',
   'environment',

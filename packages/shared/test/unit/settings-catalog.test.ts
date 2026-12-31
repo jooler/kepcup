@@ -90,8 +90,6 @@ describe('settings catalog integrity', () => {
       'general.about',
       'general.task-loop',
       'general.task-concurrency',
-      'unattended.enable',
-      'unattended.disable',
       'environment.toolchains',
       'environment.sandbox',
       'environment.allowlist',
@@ -144,7 +142,6 @@ describe('settings catalog integrity', () => {
         'remote.devices',
         'workdir.ports',
         'workdir.protect-rules',
-        'unattended.enable',
       ].sort(),
     );
     // 放开 Bot 网络 / 放宽工具策略 / 放宽智能体权限：值相关的 user-only。
@@ -328,7 +325,7 @@ describe('catalog queries', () => {
     expect(itemIdsForBotPaths(['runtime.model'])).toEqual(['bot.model']);
     expect(itemIdsForBotPaths(['runtime'])).toContain('bot.network');
     expect(itemIdsForServiceMethod('projects.update')).toEqual(['project.title', 'project.goal']);
-    expect(itemIdsForServiceMethod('unattended.enable')).toEqual(['unattended.enable']);
+    expect(itemIdsForServiceMethod('environment.reinstall')).toEqual(['environment.toolchains']);
   });
 
   it('declares settings paths that exist in settingsSchema', () => {

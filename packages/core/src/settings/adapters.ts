@@ -32,7 +32,6 @@ import {
   type SettingItemStatus,
   type SettingOption,
   type SettingValues,
-  type UnattendedState,
 } from '@kepcup/shared';
 import { homedir } from 'node:os';
 import type { Bot } from '@kepcup/shared';
@@ -238,10 +237,6 @@ export interface AdapterDeps {
   appConnections?: {
     list(): Promise<ReadonlyArray<{ id: string; label: string; connectorId: string }>>;
     peekTool(connectionId: string, toolName: string): Promise<CatalogToolPolicyView | null>;
-  };
-  unattended?: {
-    effective(): Promise<UnattendedState>;
-    disable(reason?: string): Promise<UnattendedState>;
   };
   agentCatalog?: () => readonly AgentCatalogEntry[];
   /** 最近一次探测缓存的模型 / 推理强度选项（未探测 = null）。 */
@@ -1323,33 +1318,6 @@ export function taintGuardAdapter(deps: AdapterDeps): ItemAdapter {
       });
     },
     valuesWiden: (_item, _before, proposed) => bool(proposed.enabled) === false,
-  };
-}
-
-export function unattendedAdapter(deps: AdapterDeps, kind: 'enable' | 'disable'): ItemAdapter {
-  const state = async (): Promise<UnattendedState | null> =>
-    (await deps.unattended?.effective()) ?? null;
-  return {
-    read: async () => {
-      const current = await state();
-      if (current === null) return snapshot('unknown', null, '状态未知');
-      const values = { enabled: current.enabled };
-      return snapshot(
-        kind === 'enable' ? (current.enabled ? 'configured' : 'unconfigured') : 'configured',
-        values,
-        current.enabled ? '无人值守进行中' : '未开启无人值守',
-      );
-    },
-    // 开启只能由用户在设置页亲手完成（风险确认在组件里）；关闭可以由宿主执行。
-    ...(kind === 'disable'
-      ? {
-          write: async () => {
-            if (deps.unattended === undefined)
-              throw new AppError('NOT_IMPLEMENTED', '无人值守服务未就绪');
-            await deps.unattended.disable('用户在设置卡上关闭');
-          },
-        }
-      : {}),
   };
 }
 

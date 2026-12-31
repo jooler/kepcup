@@ -1386,9 +1386,9 @@ describe('settings catalog host: settings_change and cards', () => {
   it('user-only: a blank card, the bot values are not used', async () => {
     const rig = await makeRig();
     const result = await rig.host.forRun(runCtx(rig)).change({
-      id: 'unattended.enable',
-      values: { until: '18:00' },
-      reason: '用户要离开一下午',
+      id: 'general.bot-home-trust',
+      values: { enabled: false },
+      reason: '员工文件夹内自由操作',
     });
     expect(result.ok).toBe(true);
     expect(result.content).toContain('没有采用');

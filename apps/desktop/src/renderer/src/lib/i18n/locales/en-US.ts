@@ -947,14 +947,14 @@ export const enUS = {
   'contacts.browserProfileSharedWarning':
     'Digital employees that share a profile also share sign-in state for all sites, and any of them can act on those sites as you.',
   'contacts.mcpUnattendedNotice':
-    'In unattended mode, MCP tool calls are approved automatically (including write and delete operations). Proceed with caution.',
+    'In full control mode, MCP tool calls are approved automatically (including write and delete operations). Proceed with caution.',
   'contacts.appsUnattendedNotice': 'App tools run under the account you authorized.',
   'contacts.appsUnattendedActive':
-    'Unattended mode is on: irreversible actions on third-party accounts will also run automatically.',
+    'Full control mode is on: irreversible actions on third-party accounts will also run automatically.',
   'contacts.mcpUnattendedActive':
-    'Unattended mode is on: {count} write/destructive tools will run automatically.',
+    'Full control mode is on: {count} write/destructive tools will run automatically.',
   'contacts.mcpUnattendedUnknown':
-    "Unattended mode is on: tool risk can't be verified (the server is unreachable). Assume these may include write or delete tools.",
+    "Full control mode is on: tool risk can't be verified (the server is unreachable). Assume these may include write or delete tools.",
   'contacts.apps': 'Apps',
   'contacts.appsHint':
     'Choose at most one account per app: this digital employee calls app tools as that account (read-only tools run directly; write or irreversible actions need approval). To connect a new app, go to Extension Center → Connections. Manage connected accounts in Settings → Apps.',
@@ -1616,9 +1616,6 @@ export const enUS = {
   'rightPanel.grantTask': 'For this task',
   'rightPanel.grantConversation': 'In this chat',
   'rightPanel.revoke': 'Revoke',
-  'unattended.banner':
-    'Unattended mode is on: all actions that need approval are approved automatically.',
-  'unattended.bannerOff': 'Turn off',
   'permissionMode.aria': 'Permission level: {mode}',
   'permissionMode.leadOnlyTitle': 'Only the project lead can change this',
   'permissionMode.leadOnlyBody':
@@ -1632,8 +1629,6 @@ export const enUS = {
   'permissionMode.bypass': 'Full control',
   'permissionMode.bypassDesc':
     'Skips every permission prompt and leaves the sandbox when policy allows (catastrophic commands are still refused)',
-  'permissionMode.unattendedNote':
-    'Unattended mode is on: every conversation runs at full control.',
   'permissionMode.enableAutoTitle': 'Turn on auto approve',
   'permissionMode.enableAutoBody':
     'File access in this chat (including writes outside the workspace), environment installs and skill imports are approved automatically. Commands still follow the sandbox rules; unsandboxed execution, git remote operations, MCP writes and external agents still ask. Applies to this chat only (a project chat applies it to every digital employee in it, and delegated chats inherit the level of the chat that delegated). The choice is saved per chat and restored after a restart; it returns to manual when it expires or you turn it off.',
@@ -1647,32 +1642,14 @@ export const enUS = {
   'permissionMode.confirm': 'Turn on',
   'permissionMode.untilManual': 'Until I turn it off',
   'permissionMode.hoursOff': 'Turns off automatically after {hours} hours',
-  'unattended.settingsSection': 'Unattended mode',
   'settings.taintGuard': 'Taint egress protection (advanced)',
   'settings.taintGuardHint':
-    "For 24 hours after a digital employee reads data from a connected app, every outbound action requires approval: network access, the browser, write-type app tools, commands that can reach the network (except built-in read-only allowlist commands), and sandboxed commands and network requests from external agents. In unattended mode these are approved automatically and summarized in employee details. On by default; turning it off weakens protection against prompt injection (commands inside an external agent's sandbox also stop being judged by KepCup).",
-  'bot.egressSummary':
-    'After reading app data, {count} outbound actions were auto-allowed in unattended mode',
+    "For 24 hours after a digital employee reads data from a connected app, every outbound action requires approval: network access, the browser, write-type app tools, commands that can reach the network (except built-in read-only allowlist commands), and sandboxed commands and network requests from external agents. In full control mode these are approved automatically and kept in the audit trail. On by default; turning it off weakens protection against prompt injection (commands inside an external agent's sandbox also stop being judged by KepCup).",
+  'bot.egressSummary': 'After reading app data, {count} outbound actions were auto-allowed',
   'bot.egressSummaryRefused': '{count} more were denied',
   'bot.egressApproved': 'Allowed',
   'bot.egressRefused': 'Denied',
   'bot.egressRecentTitle': 'Recent outbound actions',
-  'unattended.statusOff': 'Off',
-  'unattended.statusOn': 'On',
-  'unattended.untilManual': 'Turn off manually',
-  'unattended.untilHours': 'Turns off automatically after {hours} hours',
-  'unattended.enable': 'Turn on unattended mode',
-  'unattended.enableTitle': 'Turn on unattended mode',
-  'unattended.enableBody':
-    'When on, every conversation runs at the full-control level: all actions that need your approval are approved automatically (access grants, unsandboxed execution, commands in confirm-each-command mode, environment installs, and skill installs—including external skill repositories the digital employee finds and asks to import). Catastrophic commands are still refused outright, and the app data directory always stays inaccessible. Every automatic approval is logged for audit and summarized after the mode is turned off.',
-  'unattended.acknowledge': "I understand these risks while it's on",
-  'unattended.manualOff': 'Turn off manually',
-  'unattended.hoursOff': 'Turns off automatically after {hours} hours',
-  'unattended.confirmEnable': 'Turn on',
-  'unattended.disable': 'Turn off unattended mode',
-  'unattended.summaryTitle': 'Unattended mode auto-approval log',
-  'unattended.summaryEmpty': 'No actions were auto-approved while it was on.',
-  'unattended.summaryJump': 'View chat',
   'allowlist.settingsSection': 'Read-only command allowlist',
   'allowlist.note':
     "In confirm-each-command mode (sandbox unavailable), commands that match the allowlist run outside the sandbox without asking. Built-in entries cover only read-only commands and version probes. Custom entries aren't guaranteed to be read-only; they don't run in read-only tasks and are still confirmed in chats that have read connected-app data. Matching is strict: better to miss a match than to match wrongly.",
@@ -3933,7 +3910,7 @@ export const enUS = {
   'settings.backToChats': 'Back to chats',
   'settings.navProfile': 'Profile',
   'settings.navContacts': 'Contacts',
-  'settings.navUnattended': 'Unattended',
+  'settings.navSchedules': 'Schedules & watches',
   'settings.navEnvironment': 'Environment',
   'settings.navUsage': 'Usage',
   'settings.navStorage': 'Storage',
@@ -5713,13 +5690,6 @@ export const enUS = {
   'settingsItem.general.about.title': 'About',
   'settingsItem.general.about.summary':
     'View the version and update status, and open the website, changelog, and GitHub repository',
-  'settingsItem.unattended.enable.title': 'Turn on unattended mode',
-  'settingsItem.unattended.enable.summary':
-    'Put every conversation at the full-control level during a set period (you must confirm the risk yourself)',
-  'settingsItem.unattended.enable.field.until': 'Until',
-  'settingsItem.unattended.disable.title': 'Turn off unattended mode',
-  'settingsItem.unattended.disable.summary':
-    'End unattended mode and return to per-action confirmation',
   'settingsItem.environment.toolchains.title': 'Toolchains',
   'settingsItem.environment.toolchains.summary':
     'Languages and tools digital employees use to run commands (Python, Node, and more)',

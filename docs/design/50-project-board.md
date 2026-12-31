@@ -299,7 +299,7 @@ CREATE UNIQUE INDEX conversations_one_open_per_card
 - 读权限恒为项目组全员；`PROJECT_MODULES.board.write='lead'`（用户恒可写）。本期**只有用户**经界面写，RPC 调用方即用户；`BoardService` 的写方法统一过 `canWriteModule('board', actor)`，为将来负责人写入留缝（Q7）。
 - **卡片对话仅用户与该 Bot 可见**，其他成员看不到（同 D9 / 单聊隔离）；对其他成员公开的只有卡片文本、分栏、指派与派生状态。
 - Bot 不能改卡片、分栏、指派、时间；事项 / 管家工具对看板事项只读（`list_todos` 默认排除看板事项；`update_todo` / `close_todo` 返回 `BOARD_MANAGED`）。
-- 派发回合 `triggerFromUser=false`：敏感写入仍出审批卡（用户可能不在场）；无人值守模式的自动批准规则不变。
+- 派发回合 `triggerFromUser=false`：敏感写入仍出审批卡（用户可能不在场）；自动授权 / 完全控制档的自动批准规则不变（完全控制为黑名单模式，见 13）。
 
 ## 9 界面
 
@@ -591,7 +591,7 @@ BoardCard = {
 3. **项目口径判断点分散**：漏改一处 = 卡片对话在那一处按「单聊」表现（wiki 落到个人库、记忆 origin 为 private）。对策：`projectScopeOf` 收口 + §13「项目作用域」专测 + §14 代码核对清单。
 4. **事项服务被复用而非新写**：看板事项带来的特例（`#targetOf`、`#dropExecutor`、`BOARD_MANAGED`、`list` 过滤）都在 `TodoService` 内，要保证不改变既有事项行为；对策：特例以「是否存在侧表行」为唯一开关，既有工作台测试原样通过。
 5. **隐藏会话泄漏进侧栏**：`conversation.updated` 事件是盲 upsert，且审批通知曾调用 `showConversation`。对策：核心侧列表过滤 + 渲染层 upsert 显式忽略 `card` + 通知按类型改走卡片深链（§9.1）。
-6. **审批被漏**：派发回合永远不是用户触发，必然有审批；用户在沟通 / Wiki tab 时只能靠徽标发现。对策：看板 tab 徽标 + 卡面徽标 + 通知；无人值守模式规则不变。
+6. **审批被漏**：派发回合永远不是用户触发，必然有审批；用户在沟通 / Wiki tab 时只能靠徽标发现。对策：看板 tab 徽标 + 卡面徽标 + 通知；权限档位规则不变（完全控制为黑名单模式，见 13）。
 7. **写租约串行**：多卡同时写同一目录会排队，已用「排队中 · 等写入租约」可视化；根治靠路径作用域写租约（独立设计，Q6）。
 8. **第三方 DnD 库的适配风险**：`svelte-dnd-action` 的影子项与 Svelte 响应式、嵌套区域、两个滚动容器、`$state` 条目、点击与拖动共存、Enter / Space 键位。对策：§9.6 的逐条对策（已读 0.9.80 源码核对）；items 用 `$state.raw`；`consider` 不发 RPC；`setKeyboardDragTrigger('space')`；拖动结束后短暂忽略 click；e2e 覆盖点击 / 拖动 / 键盘 / 边缘滚动；单一维护者的库——精确锁定版本，升级单独评估；回退为自研 Pointer Events（`board-dnd.ts` 与 store 乐观更新可复用）。
 9. **`position` 浮点耗尽**：间隙 < 1e-3 即整栏重排，同事务完成；单测覆盖连续同缝插入。

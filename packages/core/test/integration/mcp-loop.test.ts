@@ -581,9 +581,13 @@ describe('read-only MCP tools on the turn (W5, D91: via the capability pair)', (
     expect(approvals.approvals).toHaveLength(0);
   }, 60_000);
 
-  it('unattended: a write MCP tool runs through the real gateway + approvals, auto-approved with risk + audit note', async () => {
+  it('bypass: a write MCP tool runs through the real gateway + approvals, auto-approved with risk + audit note', async () => {
     const { core, llm, conv } = await annotatedStack();
-    await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     llm.script(
       'mock-main',
       viaTask({
@@ -622,9 +626,9 @@ describe('read-only MCP tools on the turn (W5, D91: via the capability pair)', (
     expect(audit.find((a) => a.action === 'mcp_tool_call')?.detail).toMatchObject({
       toolName: 'create_note',
       risk: 'write',
-      approval: 'unattended',
-      unattendedAutoApproved: true,
-      note: '无人值守自动批准（写入）',
+      approval: 'bypass',
+      unattendedAutoApproved: false,
+      note: '完全控制档自动批准（写入）',
     });
     expect(
       audit.find((a) => a.action === 'approval_auto' && a.detail['kind'] === 'mcp_tool')?.detail[

@@ -123,7 +123,6 @@
       chat.refresh(),
       contacts.refresh(),
       settingsStore.refresh(),
-      permissions.refreshUnattended(),
       permissions.refreshSandbox(),
       workdirs.refresh(),
       stickies.load(),

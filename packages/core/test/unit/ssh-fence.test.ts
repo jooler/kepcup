@@ -423,7 +423,6 @@ async function harness(options: { fenced: boolean; bypass?: boolean }): Promise<
       noteGrantUsed() {},
     },
     allowlist: { match: async () => ({ exempt: false }) },
-    unattended: { effective: () => ({ enabled: false }) },
     permissionMode: { isBypass: async () => options.bypass === true },
     workdirs: {
       writeDenial: () => null,
@@ -627,9 +626,9 @@ describe('gateway SSH fence', () => {
       blocked: false,
       githubSsh: true,
     });
-    expect(
-      gitSshTransportVerdict(['ssh://git@github.com/a/b.git'], { allowGithub: true }),
-    ).toEqual({ blocked: false, githubSsh: true });
+    expect(gitSshTransportVerdict(['ssh://git@github.com/a/b.git'], { allowGithub: true })).toEqual(
+      { blocked: false, githubSsh: true },
+    );
     for (const args of [
       ['git@gitlab.com:a/b.git'],
       ['ssh://git@github.com.evil.example/a/b.git'],

@@ -160,7 +160,7 @@ propose_handover({
 
 ### 5.2 审批
 
-- `bot_handover` 走 `submitNonBlocking`；`cancelPendingForRun` 排除该 kind（同 `butler_proposal`）；`#autoDecideSync` 排除（无人值守下照常等用户）；重启时待定卡照旧 `cancelAllPending`，对应 handover 落 `cancelled`。
+- `bot_handover` 走 `submitNonBlocking`；`cancelPendingForRun` 排除该 kind（同 `butler_proposal`）；`#autoDecideSync` 在 `auto` 档排除（自动授权档照常等用户；完全控制档为黑名单模式，免卡自动批准）；重启时待定卡照旧 `cancelAllPending`，对应 handover 落 `cancelled`。
 - `approvalDecisionSchema` 增 `handoverSelection: string[]`（被勾选的 key，含 `resp:to` / `resp:from` 两个职责改写键），core 对照 payload 校验，不得出现 payload 之外的 key。
 
 ### 5.3 执行顺序
@@ -212,14 +212,14 @@ P2 在接口上增加两项：`background`（后台条目：确认后的同步�
 - 不提供「从 A 删除」记忆 / Wiki（拍板：一律复制；需要清理时用户照旧在 A 的详情页处理）。承诺随定时任务迁移是唯一的例外（§3.1）。
 - 不移交授权、登录态与网络策略（§3「不移交」）。
 - 不做跨用户 / 跨设备的 Bot 导出导入。
-- 模型不直接写库：没有「无卡移交」的快捷路径，包括管家。移交必须经用户在移交卡上确认一次（2026-10-13 用户确认保留）；无人值守模式也不自动批准。
+- 模型不直接写库：没有「无卡移交」的快捷路径，包括管家。移交必须经用户在移交卡上确认一次（2026-10-13 用户确认保留）；2026-12-31 起完全控制（bypass）档改为黑名单模式，不再弹卡（自动批准），自动授权档仍等用户确认。
 
 ## 8 验收锚点
 
 1. **触发事件**：管家绑定邮箱 M；用户说「新建一个 Bot 管邮件，把你的邮箱交给它」→ 出现一张「管家 → 新建 X」移交卡（含邮箱 M、职责改写）→ 确认后 X 存在、M 只绑 X、X 私聊有交接说明、管家私聊有「已移交」、管家的 `<mail_accounts>` 段消失，新信只唤醒 X。
 2. 已有 B：「把 A 的 Notion 连接和日报定时交给 B」→ B 获得连接（A 保留）、日报定时在 B 私聊重建并出回执卡、A 的原回执卡标已移交。
 3. 卡上勾掉某项 → 该项不执行；拒绝 → 什么都不变，发起方收到「未采纳」。
-4. 无人值守模式下移交卡不被自动批准。
+4. 自动授权档下移交卡不被自动批准；完全控制档按黑名单模式免卡自动批准（2026-12-31 起）。
 5. 执行中崩溃 → 重启后继续剩余项，已完成项不重复（邮箱不重复绑定、定时任务不重复建）。
 6. 编造的 key、不属于来源 Bot 的资产、`self_note` 记忆出现在提议里 → 工具直接拒绝。
 7. 用户说「把这封邮件转给 B 处理」→ 仍走委派，不出移交卡（不误判）。

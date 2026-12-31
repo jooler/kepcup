@@ -6,7 +6,6 @@
   import ContactsSection from '$lib/features/contacts/ContactsSection.svelte';
   import TeamSection from '$lib/features/team/TeamSection.svelte';
   import SandboxSection from './SandboxSection.svelte';
-  import UnattendedSection from './UnattendedSection.svelte';
   import AllowlistSection from './AllowlistSection.svelte';
   import EnvironmentSection from './EnvironmentSection.svelte';
   import ProfileSection from './ProfileSection.svelte';
@@ -130,9 +129,8 @@
   <div data-settings-section="team" class="space-y-6">
     <TeamSection />
   </div>
-{:else if section === 'unattended'}
-  <div data-settings-section="unattended" class="space-y-6">
-    <UnattendedSection />
+{:else if section === 'schedules'}
+  <div data-settings-section="schedules" class="space-y-6">
     <div data-settings-anchor="schedules">
       <SchedulesSection />
     </div>

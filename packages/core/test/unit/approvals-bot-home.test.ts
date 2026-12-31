@@ -45,9 +45,8 @@ function taskRow(taskCwd: string | null): Run {
 }
 
 /**
- * Unattended auto-decisions route through `#autoDecideSync`; `bypass` is the
- * tier that decides `command` kinds, and `source: 'unattended'` keeps the
- * decision path identical to the real unattended switch.
+ * 完全控制（bypass）档走黑名单模式：不在黑名单的直接免卡放行，命中黑名单的直接
+ * 拒绝并返回原因（抛错，不建卡）。
  */
 async function services(getTaskCwd: (identity: RunIdentity) => string | null, trusted = false) {
   const data = createSqliteDatabase(sharedDb);
@@ -77,7 +76,7 @@ async function services(getTaskCwd: (identity: RunIdentity) => string | null, tr
     // D154 补充 2: strict D154 §5.3 unless the case opts into trust.
     botHomeTrusted: async () => trusted,
     secrets: { redact: (input: string) => input } as never,
-    permissionMode: { effective: async () => ({ mode: 'bypass', source: 'unattended' }) },
+    permissionMode: { effective: async () => ({ mode: 'bypass', source: 'conversation' }) },
     publish: () => {},
     notify: () => {},
     audit: () => {},
@@ -85,7 +84,7 @@ async function services(getTaskCwd: (identity: RunIdentity) => string | null, tr
   return { approvals, identity, bot };
 }
 
-describe('unattended command / agent_tool decisions around the data directory (D155 / D154)', () => {
+describe('bypass blacklist decisions around the data directory (D155 / D154)', () => {
   it('auto-approves a workdir task’s command that touches the home (D155: no command floor)', async () => {
     const workdir = path.join(dir, 'user-workdir');
     mkdirSync(workdir, { recursive: true });
@@ -177,18 +176,19 @@ describe('unattended command / agent_tool decisions around the data directory (D
     mkdirSync(workdir, { recursive: true });
     const scoped = await services(() => workdir);
     const homeForBot = botHomePath(resolvePaths(dir), scoped.bot.id);
-    const outcome = await scoped.approvals.request(scoped.identity, 'agent_tool', {
-      agentId: 'agent_1',
-      agentName: 'Agent',
-      title: 'Edit',
-      kind: 'read',
-      toolKind: 'read',
-      access: 'read',
-      locations: [path.join(homeForBot, 'notes.txt')],
-      cwd: workdir,
-      reason: '测试',
-    });
-    expect(outcome.decision).toBe('denied');
+    await expect(
+      scoped.approvals.request(scoped.identity, 'agent_tool', {
+        agentId: 'agent_1',
+        agentName: 'Agent',
+        title: 'Edit',
+        kind: 'read',
+        toolKind: 'read',
+        access: 'read',
+        locations: [path.join(homeForBot, 'notes.txt')],
+        cwd: workdir,
+        reason: '测试',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMAND_GUARD_BLOCKED' });
   });
 
   it('auto-approves an unsandboxed command that touches the data directory (D155)', async () => {
@@ -209,14 +209,14 @@ describe('unattended command / agent_tool decisions around the data directory (D
   it('keeps the git_remote data-directory floor (D155: other channels unchanged)', async () => {
     const workdir = mkdtempSync(path.join(tmpdir(), 'user-workdir-git-remote-'));
     const { approvals, identity } = await services(() => workdir);
-    const outcome = await approvals.request(identity, 'git_remote', {
-      operation: 'clone',
-      args: [path.join(resolvePaths(dir).home, 'repo')],
-      cwd: workdir,
-      reason: '检查',
-    });
-    expect(outcome.decision).toBe('denied');
-    expect(outcome.approval.status).toBe('denied');
+    await expect(
+      approvals.request(identity, 'git_remote', {
+        operation: 'clone',
+        args: [path.join(resolvePaths(dir).home, 'repo')],
+        cwd: workdir,
+        reason: '检查',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMAND_GUARD_BLOCKED' });
   });
 
   it('auto-approves a command from a cwd outside the data directory (D155)', async () => {
@@ -291,7 +291,7 @@ describe('unattended command / agent_tool decisions around the data directory (D
         reason: '测试',
       });
     expect(existsSync(homeForBot)).toBe(false);
-    expect((await request()).decision).toBe('denied');
+    await expect(request()).rejects.toMatchObject({ code: 'COMMAND_GUARD_BLOCKED' });
     mkdirSync(homeForBot, { recursive: true });
     expect((await request()).decision).toBe('approved');
   });
@@ -307,21 +307,19 @@ describe('unattended command / agent_tool decisions around the data directory (D
     rmSync(homeForBot, { recursive: true, force: true });
     symlinkSync(wiki, homeForBot);
     try {
-      expect(
-        (
-          await trusted.approvals.request(trusted.identity, 'agent_tool', {
-            agentId: 'agent_1',
-            agentName: 'Agent',
-            title: 'Edit',
-            kind: 'read',
-            toolKind: 'read',
-            access: 'read',
-            locations: [path.join(homeForBot, 'notes.txt')],
-            cwd: workdir,
-            reason: '测试',
-          })
-        ).decision,
-      ).toBe('denied');
+      await expect(
+        trusted.approvals.request(trusted.identity, 'agent_tool', {
+          agentId: 'agent_1',
+          agentName: 'Agent',
+          title: 'Edit',
+          kind: 'read',
+          toolKind: 'read',
+          access: 'read',
+          locations: [path.join(homeForBot, 'notes.txt')],
+          cwd: workdir,
+          reason: '测试',
+        }),
+      ).rejects.toMatchObject({ code: 'COMMAND_GUARD_BLOCKED' });
     } finally {
       rmSync(homeForBot, { force: true });
       mkdirSync(homeForBot, { recursive: true });
