@@ -15,7 +15,8 @@
    * - 内容直接复用右栏「配置 → 详情」二级页面的同一组件 BotMenu（view='details'），
    *   行条目、分组、移除员工入口与右栏一致；行点击交给上层跳右栏下钻；
    * - 顶部卡片右侧「发送消息」图标 = 原点击条目的进会话行为（由上层注入）；
-   * - 分组负责人开关与右栏同一套（BotGroupLoader + sidebarSections.setBotLeader）。
+   * - 分组负责人开关与右栏同一套（BotGroupLoader + sidebarSections.setBotLeader）：
+   *   右栏已把开关提升到配置首页，这里只渲染详情页，传 groupLeaderInDetails 保留该开关。
    * 团队来源（team-server 端）下 teamConversation=true：隐藏本机能力的行、只读由
    * BotMenu / 右栏既有判定承担；deletable 由上层按来源（本机 / 团队 canDelete）给。
    */
@@ -105,6 +106,7 @@
   <BotMenu
     view="details"
     hideDetailsHeader
+    groupLeaderInDetails
     profile={bot.profile}
     botId={bot.id}
     {source}

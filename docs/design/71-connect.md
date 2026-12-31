@@ -1434,7 +1434,7 @@ type PresignOptions struct {
 **联系人详情（features/contacts/）**
 
 - 条目点击（三者共用原地详情，不直接进会话；点 tab 回到列表）：
-  - 数字员工（含 team-server 端团队 Bot）→ BotContactDetail.svelte：顶部返回 + 名称 / 简介卡，内容直接复用右栏「配置 → 详情」同一组件 BotMenu（`view="details"`，新增 `hideDetailsHeader` 由详情页自绘返回头）——分组、行摘要、移除员工入口与右栏一致；团队来源传 `source = team:<hash>`、`teamConversation = true`（web 团队端点 tab 下为 `local` + teamContext.active）。分组负责人开关与右栏同套（BotGroupLoader + sidebarSections.setBotLeader）。
+  - 数字员工（含 team-server 端团队 Bot）→ BotContactDetail.svelte：顶部返回 + 名称 / 简介卡，内容直接复用右栏「配置 → 详情」同一组件 BotMenu（`view="details"`，新增 `hideDetailsHeader` 由详情页自绘返回头）——分组、行摘要、移除员工入口与右栏一致；团队来源传 `source = team:<hash>`、`teamConversation = true`（web 团队端点 tab 下为 `local` + teamContext.active）。分组负责人开关与右栏同套（BotGroupLoader + sidebarSections.setBotLeader）；右栏已把该开关提升到配置首页，详情页复用传 `groupLeaderInDetails` 保留这一行。
   - 项目组（含 team-server 端）→ ProjectContactDetail.svelte：复用 ProjectSettingsContent.svelte（从 ProjectSettingsPage 抽出的导航 + 分区内容本体，ProjectSettingsPage 改为同一内容的聊天区包装）——概览 / 成员 / 插件 / 授权 / 定时任务·触发器·网页监看 / 危险区；成员名册按 conversationId 经会话来源拉取（`conversations.members`），成员变更后重拉；「授权」分区按会话加载（`permissions.loadForConversation(id, { foreground: false })`，ProjectSettingsGrants 支持显式 conversationId 用 `permissions.grantsOf`）；ProjectMembersEditor 支持显式 members / leadBotId / onChanged（缺省仍取 chat.current，聊天区设置页行为不变）。
   - 真人联系人 → ContactEditView.svelte（不变）：删除联系人从页面动作区收进右上角「更多」下拉菜单（bits-ui DropdownMenu，键盘可操作、Esc / 外点关闭；菜单项 → 既有二次确认 → 删除），页面动作区只留拉黑 / 解除拉黑；自己条目无「更多」菜单（不提供删除）。
 - 「发送消息」= 原点击条目的进会话行为（contacts-actions.ts），按钮统一放在详情顶部卡片右侧：只显示 `MessageSquareText` 图标（`aria-label` / `title` 为「发送消息」），底部旧按钮已移除；真人联系人详情（含自己条目）的顶部卡片右侧同样有该图标（自己条目与其它真人共用同一按钮与 testid，仅触发动作不同）：

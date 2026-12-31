@@ -113,6 +113,11 @@
     view = 'home',
     /** 详情二级页面是否自绘顶部返回头（通讯录「数字员工详情」外置自己的返回头时传 false）。 */
     hideDetailsHeader = false,
+    /**
+     * 详情二级页面里是否仍渲染「设为分组负责人」行：右栏已把它提升到配置首页，
+     * 但通讯录「数字员工详情」只复用 details 页（没有首页），传 true 保留该开关。
+     */
+    groupLeaderInDetails = false,
     onOpenDetails,
     onBackHome,
     onOpenSection,
@@ -151,6 +156,7 @@
     accessCount?: number | null;
     view?: 'home' | 'details';
     hideDetailsHeader?: boolean;
+    groupLeaderInDetails?: boolean;
     onOpenDetails?: () => void;
     onBackHome?: () => void;
     onOpenSection: (section: BotConfigSection) => void;
@@ -350,6 +356,42 @@
   const workdirBusy = $derived(workdirDisabled || workdirRunning);
 </script>
 
+{#snippet groupLeaderConfig()}
+  <div class="flex items-start justify-between gap-3 px-3 py-2" data-testid="bot-group-leader-row">
+    <div class="min-w-0">
+      <div class="flex items-center gap-1.5 text-sm">
+        <Crown class="size-3.5 shrink-0 text-muted-foreground" />
+        <span>{t('rightPanel.groupLeader.label')}</span>
+      </div>
+      {#if !teamConversation}
+        <p class="mt-0.5 text-[11px] text-muted-foreground" data-testid="bot-group-leader-group">
+          {t('rightPanel.groupLeader.currentGroup', { group: groupLabel })}
+        </p>
+      {/if}
+      <p class="mt-0.5 text-[11px] text-muted-foreground">
+        {t(groupLeaderRow.hintKey, groupLeaderRow.hintParams)}
+      </p>
+      {#if showGroupLeaderRetry}
+        <button
+          type="button"
+          class="mt-0.5 text-[11px] font-medium text-primary underline-offset-2 hover:underline"
+          data-testid="bot-group-leader-retry"
+          onclick={onRetryGroupLeader}
+        >
+          {t('rightPanel.groupLeader.retry')}
+        </button>
+      {/if}
+    </div>
+    <Switch
+      checked={groupLeader}
+      disabled={groupLeaderRow.disabled || groupLeaderBusy}
+      onCheckedChange={(checked) => void onToggleGroupLeader(checked === true)}
+      aria-label={t('rightPanel.groupLeader.label')}
+      data-testid="bot-group-leader-switch"
+    />
+  </div>
+{/snippet}
+
 <div class="space-y-4" data-testid="bot-menu">
   {#if view === 'details'}
     <!-- 「详情」二级页面：顶部返回 + 标题，下方按原分组列出其余低频配置项。 -->
@@ -463,46 +505,6 @@
                     testid="bot-menu-row-access"
                     onclick={onOpenAccess}
                   />
-                {:else if row === 'groupLeader'}
-                  <div
-                    class="flex items-start justify-between gap-3 px-3 py-2"
-                    data-testid="bot-group-leader-row"
-                  >
-                    <div class="min-w-0">
-                      <div class="flex items-center gap-1.5 text-sm">
-                        <Crown class="size-3.5 shrink-0 text-muted-foreground" />
-                        <span>{t('rightPanel.groupLeader.label')}</span>
-                      </div>
-                      {#if !teamConversation}
-                        <p
-                          class="mt-0.5 text-[11px] text-muted-foreground"
-                          data-testid="bot-group-leader-group"
-                        >
-                          {t('rightPanel.groupLeader.currentGroup', { group: groupLabel })}
-                        </p>
-                      {/if}
-                      <p class="mt-0.5 text-[11px] text-muted-foreground">
-                        {t(groupLeaderRow.hintKey, groupLeaderRow.hintParams)}
-                      </p>
-                      {#if showGroupLeaderRetry}
-                        <button
-                          type="button"
-                          class="mt-0.5 text-[11px] font-medium text-primary underline-offset-2 hover:underline"
-                          data-testid="bot-group-leader-retry"
-                          onclick={onRetryGroupLeader}
-                        >
-                          {t('rightPanel.groupLeader.retry')}
-                        </button>
-                      {/if}
-                    </div>
-                    <Switch
-                      checked={groupLeader}
-                      disabled={groupLeaderRow.disabled || groupLeaderBusy}
-                      onCheckedChange={(checked) => void onToggleGroupLeader(checked === true)}
-                      aria-label={t('rightPanel.groupLeader.label')}
-                      data-testid="bot-group-leader-switch"
-                    />
-                  </div>
                 {:else if row === 'remove'}
                   <MenuRow
                     icon={Trash2}
@@ -513,6 +515,9 @@
                   />
                 {/if}
               {/each}
+              {#if groupLeaderInDetails && group.id === 'security'}
+                {@render groupLeaderConfig()}
+              {/if}
             </ConfigMenuGroup>
           {/if}
         {/each}
@@ -579,6 +584,11 @@
           />
         {/if}
       {/each}
+    </ConfigMenuGroup>
+
+    <!-- 分组负责人（提升到配置首页；原在「详情 → 安全与授权」）：开关挂在 Bot 所在左栏命名分组上。 -->
+    <ConfigMenuGroup>
+      {@render groupLeaderConfig()}
     </ConfigMenuGroup>
 
     <!-- 其余低频配置项的入口行：右侧 chevron（MenuRow 自带），点击进「详情」二级页面。 -->

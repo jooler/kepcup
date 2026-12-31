@@ -90,6 +90,9 @@ describe('分组负责人右栏接线', () => {
     expect(botDetail).toContain(
       'onSetGroupLeader={(enabled) => botGroupLeader.setLeader(enabled)}',
     );
+    // 开关在右栏已提升到配置首页；通讯录详情复用 details 页，需显式保留该行。
+    expect(botDetail).toContain('view="details"');
+    expect(botDetail).toContain('groupLeaderInDetails');
   });
 
   it('controller 中切换 Bot 时归属/负责人以 loader 的 ownerBotId 判定，不沿用上一个 Bot 的分组', () => {

@@ -1,6 +1,7 @@
 /**
  * 右栏 Bot 详情「配置」tab 的菜单结构（纯数据 + 纯函数，便于 node 环境单测）：
- * 首页只保留高频三项——工作目录（BotMenu 按来源单独渲染）、模型与智能体、插件；
+ * 首页只保留高频三项——工作目录（BotMenu 按来源单独渲染）、模型与智能体、插件——
+ * 以及提升到首页的「设为分组负责人」行；
  * 其余低频配置项按原分组顺序收进「详情」二级页面（首页「详情」行点击进入，
  * 页内返回回到配置首页），展开后行为与下钻详情保持不变。
  */
@@ -24,7 +25,6 @@ export type BotConfigDetailRow =
   | 'network'
   | 'browser'
   | 'access'
-  | 'groupLeader'
   | 'remove';
 
 export type BotConfigDetailGroupId = 'persona' | 'knowledge' | 'tasks' | 'security' | 'other';
@@ -63,7 +63,7 @@ export const BOT_CONFIG_DETAIL_GROUPS: readonly BotConfigDetailGroup[] = [
   {
     id: 'security',
     labelKey: 'rightPanel.configSectionSecurity',
-    rows: ['network', 'browser', 'access', 'groupLeader'],
+    rows: ['network', 'browser', 'access'],
   },
   {
     id: 'other',
