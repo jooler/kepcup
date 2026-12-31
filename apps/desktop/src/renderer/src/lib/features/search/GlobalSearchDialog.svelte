@@ -109,6 +109,7 @@
     type SearchScopeKind,
     type SearchScopeState,
   } from './search-scope';
+  import { QUICK_SETTING_IDS, dedupeRowsByKey, uniqueStrings } from './search-rows';
 
   /**
    * 全局搜索弹框（侧栏搜索按钮 / Cmd+K）：检索 Bot、会话、消息内容与设置条目。
@@ -471,22 +472,11 @@
     return all.filter((target) => !isTeamHidden(target.section));
   });
 
-  /** 高频设置（产品钦定的 9 条，顺序固定）。 */
-  const quickSettingsIds = [
-    'settings',
-    'default-models',
-    'nav-schedules',
-    'theme-auto',
-    'theme-light',
-    'theme-dark',
-    'nav-schedules',
-    'nav-taint-guard',
-    'profile',
-    'nav-diagnostics',
-  ] as const;
+  /** 高频设置（产品钦定的 9 条，顺序固定；见 search-rows.ts）。 */
+  const quickSettingsIds = QUICK_SETTING_IDS;
 
   const quickSettings = $derived(
-    quickSettingsIds
+    uniqueStrings(quickSettingsIds)
       .map((id) => settingsTargets.find((target) => target.id === id))
       .filter((target) => target !== undefined),
   );
@@ -697,21 +687,25 @@
 
   const quickBotRows = $derived(
     scopeAllowsRow(scope, { kind: 'bot' })
-      ? allBots.slice(0, QUICK_BOT_CAP).map(({ source, bot }): Row => ({
-          kind: 'bot',
-          key: source === 'local' ? `bot-${bot.id}` : `bot-${source}-${bot.id}`,
-          bot,
-          source,
-        }))
+      ? dedupeRowsByKey(
+          allBots.slice(0, QUICK_BOT_CAP).map(({ source, bot }): Row => ({
+            kind: 'bot',
+            key: source === 'local' ? `bot-${bot.id}` : `bot-${source}-${bot.id}`,
+            bot,
+            source,
+          })),
+        )
       : [],
   );
 
   const quickSettingRows = $derived(
-    quickSettings.map((target): Row => ({
-      kind: 'settings',
-      key: `settings-${target.id}`,
-      target,
-    })),
+    dedupeRowsByKey(
+      quickSettings.map((target): Row => ({
+        kind: 'settings',
+        key: `settings-${target.id}`,
+        target,
+      })),
+    ),
   );
 
   /** 当前查询对应的消息命中（旧查询的命中在输入变化后立即隐藏，不拿旧片段配新词高亮）。 */
@@ -1110,7 +1104,7 @@
         })),
       });
     }
-    return groups;
+    return groups.map((group) => ({ ...group, rows: dedupeRowsByKey(group.rows) }));
   });
 
   const searchRows = $derived(searchGroups.flatMap((group) => group.rows));
@@ -1418,7 +1412,7 @@
         <span class="flex size-10 shrink-0 items-center justify-center">
           {#if ids !== null}
             <span class="flex -space-x-2">
-              {#each ids as botId, idx (botId)}
+              {#each ids as botId, idx (`${botId}-${idx}`)}
                 {@const bot = contacts.bots.find((item) => item.id === botId)}
                 <BotAvatar
                   {botId}
