@@ -245,7 +245,6 @@ import {
   taskViewSchema,
   taskRunUsageSchema,
   toolEffectSchema,
-  effectStatusSchema,
   conversationSchema,
   conversationTypeSchema,
   providerInstanceSchema,

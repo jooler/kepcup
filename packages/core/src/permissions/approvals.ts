@@ -63,7 +63,6 @@ import { tierAutoDecides } from './tiers.js';
 import {
   blacklistCommandVerdict,
   blacklistSshFenceVerdict,
-  type BlacklistCategory,
   type BlacklistVerdict,
 } from './blacklist.js';
 import type {
@@ -1087,7 +1086,7 @@ export class ApprovalsService {
     if ((kind === 'command' || kind === 'unsandboxed') && this.#deps.sshFence !== undefined) {
       const command = payload['command'];
       if (typeof command === 'string' && command.trim().length > 0) {
-        let active = false;
+        let active: boolean;
         try {
           active = (await this.#deps.sshFence.activeFor(identity)) === true;
         } catch (error) {

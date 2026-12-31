@@ -17,7 +17,7 @@ import {
   waitForRun,
 } from '@kepcup/testkit';
 import { createMemoryKeystore } from '@kepcup/core';
-import { TASK_MAX_WALL_MS, type Approval, type Run } from '@kepcup/shared';
+import type { Approval, Run } from '@kepcup/shared';
 import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
 
 // D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，

@@ -29,6 +29,7 @@ import type {
   ImageGenerationResult,
   RealtimeSession,
   RealtimeSessionParams,
+  RealtimeWebSocketCtor,
   RerankParams,
   RerankResult,
   SpeechParams,
@@ -208,7 +209,7 @@ export class MediaService {
   /** Test seam: injected fetch for adapter unit tests. */
   readonly #fetchImpl?: typeof fetch;
   /** Test seam: injected WebSocket constructor for realtime session tests. */
-  readonly #webSocketImpl?: import('./types.js').RealtimeWebSocketCtor;
+  readonly #webSocketImpl?: RealtimeWebSocketCtor;
   /**
    * 条目仓库（D124）：start.ts 在插件装配后注入。未注入（单测 / 未装配）=
    * 恒走全局槽位路径——未装任何能力模型插件的环境行为与从前逐字节一致。
@@ -222,7 +223,7 @@ export class MediaService {
     /** 缺省不记账（单测与无账本的装配）。 */
     usage?: UsageService;
     fetchImpl?: typeof fetch;
-    webSocketImpl?: import('./types.js').RealtimeWebSocketCtor;
+    webSocketImpl?: RealtimeWebSocketCtor;
   }) {
     this.#settings = deps.settings;
     this.#secrets = deps.secrets;
