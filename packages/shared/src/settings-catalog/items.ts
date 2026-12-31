@@ -1,3 +1,9 @@
+import {
+  TASK_CONCURRENCY_GLOBAL,
+  TASK_CONCURRENCY_MAX,
+  TASK_CONCURRENCY_MIN,
+  TASK_CONCURRENCY_PER_CONVERSATION,
+} from '../constants.js';
 import { TASK_LOOP_DEFAULTS } from '../domain/types.js';
 import type { SettingItem } from './types.js';
 import {
@@ -41,6 +47,7 @@ export const CAPABILITY_SETTING_IDS = {
   multimodal: 'capability.multimodal',
   asr: 'capability.asr',
   tts: 'capability.tts',
+  realtime: 'capability.realtime',
   decision: 'capability.decision',
 } as const;
 
@@ -80,6 +87,13 @@ const CAPABILITY_ITEMS: readonly SettingItem[] = (
       '把文字读出来、生成语音',
       ['朗读', '生成语音', '配音'],
       ['tts', '语音合成', '朗读'],
+    ],
+    [
+      'realtime',
+      '实时语音模型',
+      '用于实时语音对话（双向流式语音输入与语音回复）',
+      ['实时语音', '实时对话', '语音通话', '语音助手'],
+      ['realtime', 'live', '实时语音', '语音对话'],
     ],
     [
       'decision',
@@ -1356,6 +1370,39 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     card: 'field-editor',
     deepLink: { surface: 'settings', section: 'general', anchor: 'general-task-loop' },
     store: { kind: 'settings', paths: ['taskLoop'] },
+  }),
+
+  item({
+    id: 'general.task-concurrency',
+    group: 'general',
+    title: '任务并发上限',
+    summary:
+      '所有对话合计与单个对话内可同时运行的任务数上限；超出后新任务排队等待，调大后已排队的任务自动启动',
+    enables: ['控制同时运行的任务数量', '调整任务排队', '修改并发上限即时生效'],
+    keywords: ['并发', '任务并发', '并发上限', '并发额度', '排队', 'concurrency', 'parallel'],
+    scope: 'global',
+    fields: [
+      field('global', '全局并发上限', 'number', {
+        path: 'taskConcurrency.global',
+        min: TASK_CONCURRENCY_MIN,
+        max: TASK_CONCURRENCY_MAX,
+        step: 1,
+        defaultValue: TASK_CONCURRENCY_GLOBAL,
+        hint: `所有对话合计同时在跑的任务数上限（${TASK_CONCURRENCY_MIN}–${TASK_CONCURRENCY_MAX}），默认 ${TASK_CONCURRENCY_GLOBAL}。`,
+      }),
+      field('perConversation', '本对话并发上限', 'number', {
+        path: 'taskConcurrency.perConversation',
+        min: TASK_CONCURRENCY_MIN,
+        max: TASK_CONCURRENCY_MAX,
+        step: 1,
+        defaultValue: TASK_CONCURRENCY_PER_CONVERSATION,
+        hint: `单个对话内同时在跑的任务数上限（${TASK_CONCURRENCY_MIN}–${TASK_CONCURRENCY_MAX}），默认 ${TASK_CONCURRENCY_PER_CONVERSATION}。`,
+      }),
+    ],
+    write: write('confirm'),
+    card: 'field-editor',
+    deepLink: { surface: 'settings', section: 'general', anchor: 'general-task-concurrency' },
+    store: { kind: 'settings', paths: ['taskConcurrency'] },
   }),
 
   item({
