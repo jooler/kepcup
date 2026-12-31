@@ -2,7 +2,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { AppError, PLUGIN_PACKAGE_MAX_BYTES, type PluginManifest } from '@kepcup/shared';
+import {
+  AppError,
+  PLUGIN_PACKAGE_MAX_BYTES,
+  missingDeclaredPluginEntries,
+  pluginRuntimeEntryUnderDist,
+  type PluginManifest,
+} from '@kepcup/shared';
 import { buildZipBuffer, safeEntryPath, type ZipWriteEntry } from '@kepcup/package-guard';
 import { parsePluginManifestText } from './manifest-loader.js';
 
@@ -11,7 +17,9 @@ import { parsePluginManifestText } from './manifest-loader.js';
  *
  * 排除规则与 \`kepcup-app pack\`（packages/app-validator/src/plugin/pack.ts）保持一致：
  * \`.git\` / \`node_modules\` / \`.DS_Store\` / 旧 \`.kepcup\` / \`.kepcup-ignore\` 自身，
- * 以及 \`.kepcup-ignore\` 声明的相对路径与目录；符号链接与非常规文件一律拒绝。
+ * 以及 \`.kepcup-ignore\` 声明的相对路径与目录；顶层 \`dist/\` 是插件打包产物目录，
+ * 非执行型插件整目录忽略（仅当 plugin.json 的 \`runtime.entry\` 位于 \`dist/\` 之下时保留）；
+ * 只写文件条目（不写目录条目）。符号链接与非常规文件一律拒绝。
  * 打包产物按内容 sha256 存入缓存目录（\`{cacheDir}/plugin-submission/{sha256}.kepcup\`），
  * 同一份源码重复预审不会重复写盘；命中缓存时校验内容哈希，不一致则原子重写。
  * 缓存目录随打包顺手清理：删除超过 24 小时的旧缓存，并最多保留最近 20 个包。
@@ -65,19 +73,34 @@ function ignored(relative: string, rules: IgnoreRules): boolean {
 
 async function collectEntries(root: string): Promise<ZipWriteEntry[]> {
   const rules = await readIgnoreRules(root);
+  // plugin.json 只读一次：既用于判定顶层 dist 是否保留，也作为包内条目数据复用。
+  let manifestText: string | null = null;
+  try {
+    manifestText = await readFile(path.join(root, 'plugin.json'), 'utf8');
+  } catch {
+    manifestText = null;
+  }
+  const keepDist = pluginRuntimeEntryUnderDist(manifestText);
   const entries: ZipWriteEntry[] = [];
   let unpacked = 0;
   const walk = async (relative: string): Promise<void> => {
     const absolute = relative === '' ? root : path.join(root, ...relative.split('/'));
     const info = await lstat(absolute);
+    // 顶层 dist（大小写不敏感，`Dist/` 同属 dist）是打包产物目录：非执行型插件整目录忽略，
+    // 即使它是指向外部目录的符号链接也直接跳过（不报错、不进包）；执行型插件（runtime.entry
+    // 在 dist/ 下）仍按原规则拒绝符号链接 / 非常规文件。
+    const skippedBuildDir = relative.toLowerCase() === 'dist' && !keepDist;
     if (info.isSymbolicLink()) {
+      if (skippedBuildDir) return;
       throw new AppError(
         'PLUGIN_INVALID',
         `源码目录不能包含符号链接（拒绝打包）：${relative === '' ? '.' : relative}`,
       );
     }
     if (info.isDirectory()) {
-      if (relative !== '') entries.push({ name: `${safeEntryPath(relative)}/` });
+      if (skippedBuildDir) return;
+      // 只写文件条目：目录由文件路径隐式表达（解包 / 服务端校验都会跳过目录条目，
+      // 且服务端 zip 路径校验不接受带尾斜杠的条目名，例如 `dist/`）。
       const children = (await readdir(absolute)).sort();
       for (const child of children) {
         const childRelative = relative === '' ? child : `${relative}/${child}`;
@@ -102,7 +125,10 @@ async function collectEntries(root: string): Promise<ZipWriteEntry[]> {
         `插件包超过 ${Math.floor(PLUGIN_PACKAGE_MAX_BYTES / 1024 / 1024)}MiB 上限`,
       );
     }
-    const data = await readFile(absolute);
+    const data =
+      relative === 'plugin.json' && manifestText !== null
+        ? Buffer.from(manifestText, 'utf8')
+        : await readFile(absolute);
     unpacked += data.length;
     if (unpacked > PLUGIN_PACKAGE_MAX_BYTES) {
       throw new AppError(
@@ -120,33 +146,12 @@ async function collectEntries(root: string): Promise<ZipWriteEntry[]> {
   return entries;
 }
 
-/** 校验 plugin.json 声明的包内文件确实在包里（对齐 pack 的贡献文件存在性检查）。 */
+/** 校验 plugin.json 声明的包内文件确实在包里（与 pack 的贡献文件存在性检查共用判定）。 */
 function assertDeclaredEntriesPresent(manifest: PluginManifest, entries: ZipWriteEntry[]): void {
-  const files = new Set<string>();
-  const dirs = new Set<string>();
-  for (const entry of entries) {
-    if (entry.name.endsWith('/')) dirs.add(entry.name.slice(0, -1));
-    else files.add(entry.name);
-  }
-  const missing: string[] = [];
-  if (manifest.icon !== undefined && !files.has(manifest.icon)) {
-    missing.push(`图标 ${manifest.icon}`);
-  }
-  for (const skill of manifest.contributions.skills) {
-    const dir = skill.dir.replace(/\/$/, '');
-    if (!dirs.has(dir)) missing.push(`技能目录 ${dir}`);
-    const skillFile = `${dir}/SKILL.md`;
-    if (!files.has(skillFile)) missing.push(skillFile);
-  }
-  for (const connector of manifest.contributions.connectors) {
-    if (!files.has(connector.file)) missing.push(connector.file);
-  }
-  for (const mcp of manifest.contributions.mcp) {
-    if (mcp.kind === 'mcpb' && !files.has(mcp.file)) missing.push(mcp.file);
-  }
-  if (manifest.runtime !== undefined && !files.has(manifest.runtime.entry)) {
-    missing.push(`runtime.entry ${manifest.runtime.entry}`);
-  }
+  const missing = missingDeclaredPluginEntries(
+    manifest,
+    entries.map((entry) => entry.name),
+  );
   if (missing.length > 0) {
     throw new AppError(
       'PLUGIN_INVALID',

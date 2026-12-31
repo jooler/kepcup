@@ -101,7 +101,7 @@ Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再�
 
 - 上限 200MiB（`209715200` 字节）；`sha256` 必须与上传内容一致；必须是合法 `.kepcup` ZIP 且含合法 `plugin.json`（复用服务端现有插件校验逻辑，如无则新建最小校验器）。
 - 「单文件 ≤5000 行」：服务端对包内文本源码文件做复审（超限拒绝 400 `PLUGIN_PACKAGE_LINE_LIMIT`）；客户端预审同步新增该规则，两侧使用同一源码扩展名白名单（仅源码扩展名计入；md / txt / json / yaml 等文档与配置不计）。
-- 客户端投稿选择「插件源码目录」（或兼容旧 `.kepcup` 文件）：core 按与 `kepcup-app pack` 相同的排除规则（`.git` / `node_modules` / `.DS_Store` / `*.kepcup` / `.kepcup-ignore`）本地打包为 `.kepcup`（缓存于 `~/.kepcup/cache/plugin-submission/`，不执行插件目录内构建脚本）；静态预检通过后再由独立预审 agent（复用内置 pi loop，只读 read/ls/grep，无写/执行/联网）按内置预审标准检查解包源码是否含恶意代码，结构化结论 `pass` / `block`；block 级发现抛 `PLUGIN_REVIEW_BLOCKED`，模型不可用 / 调用失败 / 无有效结论抛 `PLUGIN_REVIEW_FAILED`（均 fail-closed 禁止投稿）。
+- 客户端投稿选择「插件源码目录」（或兼容旧 `.kepcup` 文件）：core 按与 `kepcup-app pack` 相同的排除规则（`.git` / `node_modules` / `.DS_Store` / `*.kepcup` / `.kepcup-ignore`；顶层 `dist/` 视为打包产物目录默认忽略，仅当 `plugin.json` 的 `runtime.entry` 位于 `dist/` 之下时保留；包内只写文件条目、不写目录条目）本地打包为 `.kepcup`（缓存于 `~/.kepcup/cache/plugin-submission/`，不执行插件目录内构建脚本）；静态预检通过后再由独立预审 agent（复用内置 pi loop，只读 read/ls/grep，无写/执行/联网）按内置预审标准检查解包源码是否含恶意代码，结构化结论 `pass` / `block`；block 级发现抛 `PLUGIN_REVIEW_BLOCKED`，模型不可用 / 调用失败 / 无有效结论抛 `PLUGIN_REVIEW_FAILED`（均 fail-closed 禁止投稿）。
   - 缓存目录：按内容寻址 `<sha256>.kepcup`，命中时校验内容哈希，不一致则原子重写；每次打包顺手清理 >24h 的旧缓存并最多保留最近 20 个包。
   - 打包校验与 `kepcup-app pack` 的差异：客户端只做 ZIP 结构 / manifest schema / 清单声明的包内文件存在性 / 单文件 ≤5000 行（不强制 `plugin.icon`，也不产出 warn / info 报告），完整市场规则由 `kepcup-app validate --plugin` 与服务端复审兜底。
   - 预审 agent 隔离与限额：每次运行生成随机 nonce 的 `<untrusted_…>` 边界标签并转义不可信文本里的闭合标签前缀，manifest 字段用 JSON 编码；`submit_review` 首次提交定局（同轮后续调用忽略）；grep 累计扫描预算 5000 文件 / 64MiB，超限 fail-closed 中止；60 轮 / 300 秒超时。

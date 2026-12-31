@@ -15,12 +15,7 @@ import {
   type PluginSubmissionReviewResult,
   type PluginsSubmissionPrecheckOutput,
 } from '@kepcup/shared';
-import {
-  extractZip,
-  ZipArchive,
-  safeEntryPath,
-  type ZipErrorFactory,
-} from '@kepcup/package-guard';
+import { extractZip, ZipArchive, safeEntryPath, type ZipErrorFactory } from '@kepcup/package-guard';
 import type { LlmRoute } from '../agent/llm-router.js';
 import { parsePluginManifestText } from './manifest-loader.js';
 import { packPluginSourceDirectory } from './submission-pack.js';
@@ -99,6 +94,16 @@ export async function inspectPluginPackage(filePath: string): Promise<PluginPack
   try {
     const names = new Set<string>();
     for (const entry of zip.entries) {
+      // 与服务端 normalizeZipEntryPath 同口径：目录条目（尾斜杠）与空路径段一律拒绝，
+      // 否则本地预审 PASS、上传后才被 Connect 以 PLUGIN_PACKAGE_INVALID 拒绝。
+      // 方向说明：服务端会先 TrimPrefix("./")，本地这里更严——`./plugin.json` 这类带 `./`
+      // 前缀的条目会被本地拒绝（不会漏拦服务端会拒的条目）；如要放宽需同步服务端口径。
+      if (entry.name.endsWith('/') || entry.name.split('/').includes('')) {
+        throw new AppError(
+          'PLUGIN_INVALID',
+          `包内含目录条目或非法路径（不允许尾斜杠 / 空路径段）：${entry.name}`,
+        );
+      }
       const safe = safeEntryPath(entry.name, zipError);
       if (entry.isSymlink)
         throw new AppError('PLUGIN_INVALID', `包内含符号链接，已拒绝：${entry.name}`);
@@ -227,11 +232,9 @@ export async function precheckPluginSubmission(
   const inspected = await inspectPluginPackage(packagePath);
   const reviewResult = await reviewExtractedPackage(packagePath, deps, inspected.manifest);
   if (reviewResult.verdict === 'block') {
-    throw new AppError(
-      'PLUGIN_REVIEW_BLOCKED',
-      formatPluginReviewBlockedMessage(reviewResult),
-      { review: reviewResult },
-    );
+    throw new AppError('PLUGIN_REVIEW_BLOCKED', formatPluginReviewBlockedMessage(reviewResult), {
+      review: reviewResult,
+    });
   }
 
   return {

@@ -375,6 +375,70 @@ export const pluginRelPathSchema = z
   .refine(isSafePluginRelPath, { message: 'unsafe relative path' });
 
 /**
+ * 顶层 `dist/` 是插件打包产物目录：非执行型插件整目录忽略；仅当 manifest 的
+ * `runtime.entry` 位于顶层 `dist/` 之下时才保留（执行型插件如 `dist/main.js`）。
+ * 路径比较大小写不敏感（macOS 默认 APFS 等文件系统不区分大小写，`Dist/` 同属 dist）。
+ * `kepcup-app pack` 与 core 投稿打包共用这一判定，避免两处口径漂移；读取 / 解析失败
+ * 按非执行型处理（后续 manifest 校验兜底）。
+ */
+export function pluginRuntimeEntryUnderDist(manifestText: string | null): boolean {
+  if (manifestText === null) return false;
+  try {
+    const parsed: unknown = JSON.parse(manifestText);
+    if (typeof parsed !== 'object' || parsed === null) return false;
+    const runtime = (parsed as { runtime?: unknown }).runtime;
+    if (typeof runtime !== 'object' || runtime === null) return false;
+    const entry = (runtime as { entry?: unknown }).entry;
+    if (typeof entry !== 'string') return false;
+    const normalized = entry.replace(/^(?:\.\/)+/, '').toLowerCase();
+    return normalized.startsWith('dist/');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 校验 plugin.json 声明的包内路径是否都真实存在于归档的文件条目中（精确大小写匹配）。
+ * 返回缺失项的人类可读列表（空 = 全部存在）。
+ * 供 core 投稿打包（`submission-pack.ts`）与 `kepcup-app pack`（`app-validator`）共用，
+ * 避免两边声明文件存在性判定的口径漂移（归档只写文件条目，目录由文件路径推导）。
+ */
+export function missingDeclaredPluginEntries(
+  manifest: PluginManifest,
+  entryNames: Iterable<string>,
+): string[] {
+  const files = new Set<string>();
+  const dirs = new Set<string>();
+  for (const name of entryNames) {
+    files.add(name);
+    const parts = name.split('/');
+    for (let index = 1; index < parts.length; index += 1) {
+      dirs.add(parts.slice(0, index).join('/'));
+    }
+  }
+  const missing: string[] = [];
+  if (manifest.icon !== undefined && !files.has(manifest.icon)) {
+    missing.push(`图标 ${manifest.icon}`);
+  }
+  for (const skill of manifest.contributions.skills) {
+    const dir = skill.dir.replace(/\/$/, '');
+    if (!dirs.has(dir)) missing.push(`技能目录 ${dir}`);
+    const skillFile = `${dir}/SKILL.md`;
+    if (!files.has(skillFile)) missing.push(skillFile);
+  }
+  for (const connector of manifest.contributions.connectors) {
+    if (!files.has(connector.file)) missing.push(connector.file);
+  }
+  for (const mcp of manifest.contributions.mcp) {
+    if (mcp.kind === 'mcpb' && !files.has(mcp.file)) missing.push(mcp.file);
+  }
+  if (manifest.runtime !== undefined && !files.has(manifest.runtime.entry)) {
+    missing.push(`runtime.entry ${manifest.runtime.entry}`);
+  }
+  return missing;
+}
+
+/**
  * Plugin icon file (top-level `icon`): a plain in-package path ending in `.svg` or
  * `.png`. The host reads it for `PluginSummary.iconDataUri` and falls back to its
  * built-in default icon when the field is absent or the file is unusable.

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ZipArchive } from '@kepcup/package-guard';
 import { buildPluginDir, buildPluginFixture } from '@kepcup/testkit';
 import { AppError, type PluginSubmissionReviewResult } from '@kepcup/shared';
 import { precheckPluginSubmission } from '../../src/plugins/submission-precheck.js';
@@ -106,6 +107,245 @@ describe('precheckPluginSubmission', () => {
     // 解包出的临时审查目录在审查结束后被清理。
     expect(seenRoot.length).toBeGreaterThan(0);
     expect(existsSync(seenRoot)).toBe(false);
+  });
+
+  it('packs only file entries (no directory entries such as dist/) so Connect accepts the zip', async () => {
+    const dir = tempDir('precheck-dir-entries-');
+    await buildPluginDir({
+      dir,
+      manifest: {
+        id: 'io.a/dir-entries',
+        version: '1.0.0',
+        name: 'Dir Entries',
+        runtime: { entry: 'dist/index.js', hostApi: '^1' },
+      },
+      skills: [{ name: 'demo' }],
+    });
+    mkdirSync(path.join(dir, 'dist'), { recursive: true });
+    writeFileSync(path.join(dir, 'dist', 'index.js'), 'export default 1;\n');
+    const cacheDir = tempDir('precheck-cache-');
+    const result = await precheckPluginSubmission(dir, {
+      cacheDir,
+      review: vi.fn(async () => PASS_REVIEW),
+    });
+    expect(result.packagePath).toBeDefined();
+    const zip = await ZipArchive.open(result.packagePath!, {
+      error: (message) => new AppError('PLUGIN_INVALID', message),
+      label: '.kepcup',
+    });
+    try {
+      const names = zip.entries.map((entry) => entry.name);
+      expect(names).toContain('dist/index.js');
+      expect(zip.entries.some((entry) => entry.isDirectory)).toBe(false);
+      expect(names.some((name) => name.endsWith('/'))).toBe(false);
+      for (const name of names) {
+        // 与服务端 normalizeZipEntryPath 同口径：不允许空路径段（含尾斜杠，如 `dist/`）。
+        expect(name.split('/')).not.toContain('');
+      }
+    } finally {
+      await zip.close();
+    }
+  });
+
+  it('ignores the top-level dist/ directory for non-executing plugins (keeps nested dist)', async () => {
+    const dir = tempDir('precheck-dist-ignored-');
+    await buildPluginDir({
+      dir,
+      manifest: { id: 'io.a/data-dist', version: '1.0.0', name: 'Data Dist' },
+      skills: [{ name: 'demo' }],
+    });
+    mkdirSync(path.join(dir, 'dist'), { recursive: true });
+    writeFileSync(path.join(dir, 'dist', 'demo.kepcup'), 'old build output');
+    writeFileSync(path.join(dir, 'dist', 'build.txt'), 'build log');
+    mkdirSync(path.join(dir, 'skills', 'demo', 'dist'), { recursive: true });
+    writeFileSync(path.join(dir, 'skills', 'demo', 'dist', 'keep.txt'), 'keep me');
+    const cacheDir = tempDir('precheck-cache-');
+    const result = await precheckPluginSubmission(dir, {
+      cacheDir,
+      review: vi.fn(async () => PASS_REVIEW),
+    });
+    const zip = await ZipArchive.open(result.packagePath!, {
+      error: (message) => new AppError('PLUGIN_INVALID', message),
+      label: '.kepcup',
+    });
+    try {
+      const names = zip.entries.map((entry) => entry.name);
+      expect(names.some((name) => name === 'dist' || name.startsWith('dist/'))).toBe(false);
+      expect(names).toContain('skills/demo/dist/keep.txt');
+      expect(names).toContain('plugin.json');
+    } finally {
+      await zip.close();
+    }
+  });
+
+  it('keeps top-level dist/ for executing plugins when runtime.entry is under dist/', async () => {
+    const dir = tempDir('precheck-dist-runtime-');
+    await buildPluginDir({
+      dir,
+      manifest: {
+        id: 'io.a/runtime-dist',
+        version: '1.0.0',
+        name: 'Runtime Dist',
+        runtime: { entry: 'dist/main.js', hostApi: '^1' },
+      },
+      skills: [{ name: 'demo' }],
+    });
+    mkdirSync(path.join(dir, 'dist'), { recursive: true });
+    writeFileSync(path.join(dir, 'dist', 'main.js'), 'export default 1;\n');
+    writeFileSync(path.join(dir, 'dist', 'chunk.js'), 'export const chunk = 1;\n');
+    const cacheDir = tempDir('precheck-cache-');
+    const result = await precheckPluginSubmission(dir, {
+      cacheDir,
+      review: vi.fn(async () => PASS_REVIEW),
+    });
+    const zip = await ZipArchive.open(result.packagePath!, {
+      error: (message) => new AppError('PLUGIN_INVALID', message),
+      label: '.kepcup',
+    });
+    try {
+      const names = zip.entries.map((entry) => entry.name);
+      expect(names).toContain('dist/main.js');
+      expect(names).toContain('dist/chunk.js');
+      expect(names.some((name) => name.endsWith('/'))).toBe(false);
+    } finally {
+      await zip.close();
+    }
+  });
+
+  it('ignores case-variant top-level Dist/ (same as dist/) for non-executing plugins', async () => {
+    const dir = tempDir('precheck-dist-case-');
+    await buildPluginDir({
+      dir,
+      manifest: { id: 'io.a/data-dist-case', version: '1.0.0', name: 'Data Dist Case' },
+      skills: [{ name: 'demo' }],
+    });
+    mkdirSync(path.join(dir, 'Dist'), { recursive: true });
+    writeFileSync(path.join(dir, 'Dist', 'stale.txt'), 'stale build output');
+    const cacheDir = tempDir('precheck-cache-');
+    const result = await precheckPluginSubmission(dir, {
+      cacheDir,
+      review: vi.fn(async () => PASS_REVIEW),
+    });
+    const zip = await ZipArchive.open(result.packagePath!, {
+      error: (message) => new AppError('PLUGIN_INVALID', message),
+      label: '.kepcup',
+    });
+    try {
+      const names = zip.entries.map((entry) => entry.name);
+      expect(
+        names.some(
+          (name) => name.toLowerCase() === 'dist' || name.toLowerCase().startsWith('dist/'),
+        ),
+      ).toBe(false);
+      expect(names).toContain('plugin.json');
+    } finally {
+      await zip.close();
+    }
+  });
+
+  it('fails closed when .kepcup-ignore hides dist/ declared by runtime.entry', async () => {
+    const dir = tempDir('precheck-runtime-missing-');
+    await buildPluginDir({
+      dir,
+      manifest: {
+        id: 'io.a/runtime-missing',
+        version: '1.0.0',
+        name: 'Runtime Missing',
+        runtime: { entry: 'dist/main.js', hostApi: '^1' },
+      },
+      skills: [{ name: 'demo' }],
+    });
+    mkdirSync(path.join(dir, 'dist'), { recursive: true });
+    writeFileSync(path.join(dir, 'dist', 'main.js'), 'export default 1;\n');
+    writeFileSync(path.join(dir, '.kepcup-ignore'), 'dist/\n');
+    await expect(
+      precheckPluginSubmission(dir, passDeps(tempDir('precheck-cache-'))),
+    ).rejects.toThrow('runtime.entry dist/main.js');
+    let caught: unknown;
+    try {
+      await precheckPluginSubmission(dir, passDeps(tempDir('precheck-cache-')));
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ code: 'PLUGIN_INVALID' });
+  });
+
+  it('fails closed when runtime.entry casing does not match the shipped entry', async () => {
+    const dir = tempDir('precheck-runtime-casing-');
+    await buildPluginDir({
+      dir,
+      manifest: {
+        id: 'io.a/runtime-casing',
+        version: '1.0.0',
+        name: 'Runtime Casing',
+        runtime: { entry: 'DIST/main.js', hostApi: '^1' },
+      },
+      skills: [{ name: 'demo' }],
+    });
+    mkdirSync(path.join(dir, 'dist'), { recursive: true });
+    writeFileSync(path.join(dir, 'dist', 'main.js'), 'export default 1;\n');
+    await expect(
+      precheckPluginSubmission(dir, passDeps(tempDir('precheck-cache-'))),
+    ).rejects.toThrow('runtime.entry DIST/main.js');
+  });
+
+  it('ignores a top-level dist symlink for non-executing plugins but rejects it for executing plugins', async () => {
+    const sharedDist = tempDir('precheck-shared-dist-');
+    writeFileSync(path.join(sharedDist, 'main.js'), 'export default 1;\n');
+
+    const nonExec = tempDir('precheck-dist-symlink-data-');
+    await buildPluginDir({
+      dir: nonExec,
+      manifest: { id: 'io.a/dist-link-data', version: '1.0.0', name: 'Dist Link Data' },
+      skills: [{ name: 'demo' }],
+    });
+    symlinkSync(sharedDist, path.join(nonExec, 'dist'));
+    const result = await precheckPluginSubmission(nonExec, passDeps(tempDir('precheck-cache-')));
+    const zip = await ZipArchive.open(result.packagePath!, {
+      error: (message) => new AppError('PLUGIN_INVALID', message),
+      label: '.kepcup',
+    });
+    try {
+      const names = zip.entries.map((entry) => entry.name);
+      expect(names.some((name) => name.toLowerCase().startsWith('dist'))).toBe(false);
+    } finally {
+      await zip.close();
+    }
+
+    const execDir = tempDir('precheck-dist-symlink-exec-');
+    await buildPluginDir({
+      dir: execDir,
+      manifest: {
+        id: 'io.a/dist-link-exec',
+        version: '1.0.0',
+        name: 'Dist Link Exec',
+        runtime: { entry: 'dist/main.js', hostApi: '^1' },
+      },
+      skills: [{ name: 'demo' }],
+    });
+    symlinkSync(sharedDist, path.join(execDir, 'dist'));
+    await expect(
+      precheckPluginSubmission(execDir, passDeps(tempDir('precheck-cache-'))),
+    ).rejects.toMatchObject({ code: 'PLUGIN_INVALID' });
+  });
+
+  it('rejects prebuilt packages containing directory entries or empty path segments', async () => {
+    const withDirEntry = await buildPluginFixture({
+      dir: tempDir('precheck-dir-entry-'),
+      skills: [{ name: 'demo' }],
+      extraEntries: [{ name: 'dist/', data: '' }],
+    });
+    await expect(
+      precheckPluginSubmission(withDirEntry.path, passDeps(tempDir('precheck-cache-'))),
+    ).rejects.toMatchObject({ code: 'PLUGIN_INVALID' });
+    const withEmptySegment = await buildPluginFixture({
+      dir: tempDir('precheck-empty-segment-'),
+      skills: [{ name: 'demo' }],
+      extraEntries: [{ name: 'skills//extra.txt', data: 'x' }],
+    });
+    await expect(
+      precheckPluginSubmission(withEmptySegment.path, passDeps(tempDir('precheck-cache-'))),
+    ).rejects.toMatchObject({ code: 'PLUGIN_INVALID' });
   });
 
   it('blocks packages with a text source file over 5000 lines', async () => {
