@@ -169,6 +169,7 @@
   } from './sidebar-activity';
   import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
   import { sidebarLayout } from './sidebar-layout.svelte';
+  import { windowCornerRadiusPx } from './sidebar-window-corners';
   import { botRowMenuAction, teamPlusSource } from './sidebar-team-group.svelte';
   import { plugins } from '$lib/features/plugins/plugins.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
@@ -209,6 +210,14 @@
   /** 图标模式（拖到最小宽 = 红绿灯占位）：顶部搜索隐藏、「+」落底部、对话只显示头像。 */
   const narrow = $derived(narrowLayout.narrow);
   const collapsed = $derived(narrow ? false : sidebarLayout.collapsed);
+
+  /**
+   * 左栏右侧窗口圆角半径（右上 / 右下两角，与宿主系统窗口圆角同大，见
+   * sidebar-window-corners.ts）：圆角处露出右侧内容区背景，视觉上左栏像一张
+   * 盖在内容区上层的圆角面板。窄屏（本组件复用为对话 tab 列表页）不做；
+   * Linux / Web 返回 0，根元素不加圆角类。
+   */
+  const windowCornerRadius = $derived(narrow ? 0 : windowCornerRadiusPx(window.kepcup?.osPlatform));
 
   /**
    * 团队 Web 端（remote 端点）宽屏：扩展中心与更新都由服务端管理，左栏底部
@@ -2105,7 +2114,10 @@
      容器自己挂 app-no-drag。 -->
 <Sidebar.Root
   collapsible="none"
-  class="sidebar-no-select app-drag relative border-r {sidebarLayout.transitionClass}"
+  class="sidebar-no-select app-drag relative border-r {windowCornerRadius > 0
+    ? 'sidebar-window-corners'
+    : ''} {sidebarLayout.transitionClass}"
+  style="--sidebar-window-corner-radius: {windowCornerRadius}px"
   data-testid="sidebar"
 >
   <!-- 头部：拖拽区 + 搜索/新增。macOS 红绿灯让出左侧空间；win/linux 左上放
