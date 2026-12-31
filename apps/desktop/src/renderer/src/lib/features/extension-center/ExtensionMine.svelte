@@ -32,13 +32,17 @@
     canUnpublishMyPlugin,
     canWithdrawMyPlugin,
     hostingExpiresText,
-    isPluginPackagePath,
     myPluginStatusLabelKey,
     readmeMediaReasonKey,
     shortReadmeMediaUrl,
     sortMyPlugins,
+    mineDialogCloseComplete,
+    mineDialogInitialState,
+    mineDialogOpen,
+    mineDialogRequestClose,
     validateMinePassword,
     withTransferredReadme,
+    type MineDialogState,
   } from './mine-view';
 
   /**
@@ -46,17 +50,12 @@
    * 已下架插件（含托管到期时间），提供投稿入口、编辑、撤回投稿、自主下架、投稿新版本；
    * 对应 Connect 用户端点（Bearer）。未登录 / 非桌面环境时给出提示。
    *
-   * 投稿前先走本地预审（`plugins.submission.precheck`：ZIP / manifest / 单文件 ≤500 行，
-   * 并计算 sha256 与大小），通过后主进程按预签名 PUT 直传 OSS 再提交。
+   * 投稿前先走本地预审（`plugins.submission.precheck`：选择插件源码目录或 .kepcup 包，
+   * 目录在 core 本地打包成 .kepcup；静态预检 ZIP / manifest / 单文件 ≤5000 行后由独立
+   * 预审 agent 做防恶意代码审查），通过后主进程按预签名 PUT 直传 OSS 再提交。
    */
 
   let { bleed = false }: { bleed?: boolean } = $props();
-
-  type FormMode =
-    | { kind: 'submit' }
-    | { kind: 'version'; plugin: MyPlugin }
-    | { kind: 'edit'; plugin: MyPlugin }
-    | null;
 
   let auth = $state<'loading' | 'signed-out' | 'ready' | 'unavailable'>('loading');
   let api = $state<ConnectPluginsApi | null>(null);
@@ -65,7 +64,11 @@
   let error = $state<string | null>(null);
   let busy = $state<string | null>(null);
 
-  let form = $state<FormMode>(null);
+  // open 与 form 分离：关闭时先收起弹框，等退场动画结束（onOpenChangeComplete(false)）
+  // 再清空 form，避免动画期间内容已被卸载、只剩空壳淡出。
+  let dialog = $state<MineDialogState>(mineDialogInitialState());
+  let dialogOpen = $derived(dialog.open);
+  let form = $derived(dialog.form);
   let saving = $state(false);
   let transferringMedia = $state(false);
   let formError = $state<string | null>(null);
@@ -156,12 +159,12 @@
 
   function openSubmit(): void {
     resetForm();
-    form = { kind: 'submit' };
+    dialog = mineDialogOpen({ kind: 'submit' });
   }
 
   function openVersion(plugin: MyPlugin): void {
     resetForm();
-    form = { kind: 'version', plugin };
+    dialog = mineDialogOpen({ kind: 'version', plugin });
   }
 
   function openEdit(plugin: MyPlugin): void {
@@ -169,16 +172,25 @@
     editName = plugin.name;
     editDescription = plugin.description;
     editReadme = plugin.readmeMarkdown ?? '';
-    form = { kind: 'edit', plugin };
+    dialog = mineDialogOpen({ kind: 'edit', plugin });
   }
 
+  /** 请求关闭：只收起弹框，表单内容保留到退场动画结束后再清空。 */
   function closeForm(): void {
-    form = null;
+    dialog = mineDialogRequestClose(dialog);
+  }
+
+  function handleOpenChangeComplete(next: boolean): void {
+    const cleared = mineDialogCloseComplete(dialog, next);
+    if (cleared === dialog) return;
+    dialog = cleared;
     resetForm();
   }
 
   async function pickPackage(): Promise<void> {
-    const picked = await window.kepcup?.platform?.selectFile?.(['kepcup']);
+    const picked = await window.kepcup?.platform?.selectDirectory?.({
+      message: t('plugins.mine.pickPackage'),
+    });
     if (picked !== null && picked !== undefined) {
       path = picked;
       precheck = null;
@@ -190,13 +202,6 @@
   async function runPrecheck(): Promise<void> {
     const filePath = path.trim();
     if (filePath.length === 0) return;
-    if (!isPluginPackagePath(filePath)) {
-      precheck = null;
-      precheckError = t('plugins.mine.precheckFailed', {
-        reason: t('plugins.mine.precheckHint'),
-      });
-      return;
-    }
     prechecking = true;
     precheckError = null;
     precheck = null;
@@ -251,7 +256,7 @@
   }
 
   async function submitPackage(): Promise<void> {
-    if (api === null || form === null || precheck === null) return;
+    if (api === null || !dialog.open || form === null || precheck === null) return;
     if (form.kind !== 'submit' && form.kind !== 'version') return;
     const passwordProblem = validateMinePassword(encrypted, password, passwordConfirm);
     if (passwordProblem !== null) {
@@ -270,9 +275,11 @@
         pluginsApi.transferReadmeMedia?.bind(pluginsApi),
         async (finalReadme) => {
           transferringMedia = false;
+          const uploadPath = currentPrecheck.packagePath ?? path.trim();
           if (currentForm.kind === 'submit') {
             return pluginsApi.submitPlugin({
-              filePath: path.trim(),
+              filePath: uploadPath,
+              fileName: currentPrecheck.fileName,
               pluginId: currentPrecheck.pluginId,
               version: currentPrecheck.version,
               sha256: currentPrecheck.sha256,
@@ -285,7 +292,8 @@
           return pluginsApi.submitPluginVersion({
             pluginId: currentForm.plugin.id,
             version: currentPrecheck.version,
-            filePath: path.trim(),
+            filePath: uploadPath,
+            fileName: currentPrecheck.fileName,
             sha256: currentPrecheck.sha256,
             sizeBytes: currentPrecheck.sizeBytes,
             encrypted,
@@ -296,7 +304,7 @@
       );
       notifyReadmeMedia(transferResult);
       toast.success(t('plugins.mine.submitted'));
-      closeForm();
+      if (dialog.form === currentForm) closeForm();
       await load();
     } catch (caught) {
       formError = t('plugins.mine.actionFailed', { reason: reasonOf(caught) });
@@ -309,7 +317,7 @@
   }
 
   async function saveEdit(): Promise<void> {
-    if (api === null || form === null || form.kind !== 'edit') return;
+    if (api === null || !dialog.open || form === null || form.kind !== 'edit') return;
     const currentForm = form;
     const pluginsApi = api;
     saving = true;
@@ -331,7 +339,7 @@
       );
       notifyReadmeMedia(transferResult);
       toast.success(t('plugins.mine.updated'));
-      closeForm();
+      if (dialog.form === currentForm) closeForm();
       await load();
     } catch (caught) {
       formError = t('plugins.mine.actionFailed', { reason: reasonOf(caught) });
@@ -527,10 +535,11 @@
 </div>
 
 <Dialog
-  open={form !== null}
+  open={dialogOpen}
   onOpenChange={(next) => {
     if (!next) closeForm();
   }}
+  onOpenChangeComplete={handleOpenChangeComplete}
 >
   <DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-xl" data-testid="plugins-mine-dialog">
     {#if form !== null}
@@ -577,10 +586,10 @@
                 id="plugins-mine-package-path"
                 class="h-9 flex-1"
                 bind:value={path}
-                placeholder=".kepcup"
+                placeholder={t('plugins.mine.packagePathPlaceholder')}
                 data-testid="plugins-mine-package-path"
               />
-              {#if window.kepcup?.platform?.selectFile !== undefined}
+              {#if window.kepcup?.platform?.selectDirectory !== undefined}
                 <Button
                   size="sm"
                   variant="outline"
@@ -618,6 +627,13 @@
                 sha: precheck.sha256.slice(0, 12),
               })}
             </p>
+            {#if precheck.review !== undefined}
+              <p class="text-xs text-muted-foreground" data-testid="plugins-mine-precheck-review">
+                {t('plugins.mine.precheckReviewSummary', {
+                  summary: precheck.review.summary,
+                })}
+              </p>
+            {/if}
           {/if}
           <label class="flex items-center gap-2 text-xs">
             <input type="checkbox" bind:checked={encrypted} data-testid="plugins-mine-encrypted" />

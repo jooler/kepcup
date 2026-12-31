@@ -678,11 +678,16 @@ describe('bot asset handover (D88 P0)', () => {
     expect(await followUps()).toHaveLength(2);
   }, 40_000);
 
-  it('勾掉一项只执行剩余项；拒绝什么都不变并通知「未采纳」；无人值守不自动批', async () => {
+  it('勾掉一项只执行剩余项；拒绝什么都不变并通知「未采纳」；自动授权档不自动批', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const { conversationId } = await ensureButler(stack);
-    await core.rpc.call('unattended.enable', { acknowledgeRisk: true });
+    // 自动授权档（auto）：bot_handover 仍挂起等用户（bypass 档才免卡自动批准）。
+    await core.rpc.call('permissions.mode.set', {
+      conversationId,
+      mode: 'auto',
+      acknowledgeRisk: true,
+    });
     const alpha = await makeBot(core, '阿尔法');
     const beta = await makeBot(core, '贝塔');
     await seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
@@ -698,7 +703,7 @@ describe('bot asset handover (D88 P0)', () => {
     llm.script('mock-main', [propose()]);
     await sendBatch(core, conversationId, ['把阿尔法的两个邮箱交给贝塔']);
     const first = await pendingHandover(stack, conversationId);
-    // 无人值守：照常挂起等用户。
+    // 自动授权档：照常挂起等用户。
     expect(first.autoApproved).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect((await core.services.domain!.approvals.get(first.id))!.status).toBe('pending');
@@ -746,6 +751,50 @@ describe('bot asset handover (D88 P0)', () => {
       handoverSelection: [],
     })) as { approval: Approval };
     expect(empty.approval.status).toBe('denied');
+  }, 40_000);
+
+  it('完全控制档（bypass）：bot_handover 自动批准并执行，通知写「完全控制档已自动批准移交卡」', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const { conversationId } = await ensureButler(stack);
+    await core.rpc.call('permissions.mode.set', {
+      conversationId,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
+    const alpha = await makeBot(core, '阿尔法');
+    const beta = await makeBot(core, '贝塔');
+    await seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
+    llm.script('mock-main', [
+      step().replyToolCall('propose_handover', {
+        from_bot_id: alpha.id,
+        to: { bot_id: beta.id },
+        items: [{ key: 'mail:mal_a' }],
+        handover_note: '一个邮箱。',
+      }),
+      step().replyText('已交给贝塔。'),
+    ]);
+    await sendBatch(core, conversationId, ['把阿尔法的邮箱交给贝塔']);
+    const approval = await waitFor(
+      async () =>
+        (await handoverApprovals(stack, conversationId)).find(
+          (item) => item.status === 'approved' && item.autoApproved,
+        ) ?? null,
+      { label: 'auto-approved handover' },
+    );
+    expect(approval.decision).toMatchObject({ via: 'bypass' });
+    const view = await settled(stack, approval.id);
+    expect(view.status).toBe('completed');
+    const followUps = await waitFor(async () => {
+      const messages = eventsOf(
+        await listAllMessages(core, conversationId),
+        BOT_HANDOVER_FOLLOWUP_EVENT,
+      );
+      return messages.length > 0 ? messages : null;
+    });
+    const text = (followUps[0]!.content as { text: string }).text;
+    expect(text).toContain('完全控制档已自动批准移交卡');
+    expect(text).not.toContain('用户确认了移交卡');
   }, 40_000);
 
   it('编造的 key 被退回；同一对话已有待定卡时不能叠加；普通员工的对话轮也有移交工具（P1，没有 new_bot）', async () => {

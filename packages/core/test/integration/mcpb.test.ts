@@ -208,12 +208,16 @@ describe('mcpb integration', () => {
     60_000,
   );
 
-  it('unattended mode follows D41: the environment-kind card is auto-approved', async () => {
+  it('bypass mode follows D41: the environment-kind card is auto-approved', async () => {
     const { core } = await setup();
     const fixture = await buildMcpbFixture({ dir: await fixtureDir(), manifest });
     const bot = await makeBot(core, '小无人');
     const conv = await openDirect(core, bot.id);
-    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     const { serverId } = (await core.rpc.call('mcpb.install', {
       path: fixture.path,
       sha256: fixture.sha256,

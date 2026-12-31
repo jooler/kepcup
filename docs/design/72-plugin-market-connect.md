@@ -1,7 +1,7 @@
 # 72 插件市场迁入 Connect（一期索引迁移 + 二期投稿 / 加密分发 / 托管年费）
 
 > 状态：方案与契约已定，地基已落（迁移 0022、OpenAPI 契约、`internal/pluginmarket` 骨架与加密容器实现）；业务实现待并行补齐。
-> 用户拍板（2026-12-30）：
+> 用户拍板（2026-12-30，2026-12-31 修订域名策略）：
 > 1. 信任根：由 Connect 直接下发索引，不再使用 Ed25519 签名索引。
 > 2. 加密包格式：外层 AES-256-GCM 分块容器（不用 ZIP AES），格式由本设计定。
 > 3. 插件包上限 200MiB（209715200 字节），客户端经预签名 PUT 直传 OSS，不经 Connect 中转。
@@ -10,17 +10,19 @@
 
 ## 1. 现状与目标
 
-- 官方市场现状：`https://dl.kepcup.com/plugins/v1/index.json` + `index.json.sig`（Ed25519），内容寻址包 `{downloadUrl}` 在 Cloudflare R2；无后端服务、无下载统计、无 README / 截图分发；客户端每日拉取索引并验签、防回滚。
+- 迁入前官方市场现状：`https://dl.kepcup.com/plugins/v1/index.json` + `index.json.sig`（Ed25519），内容寻址包 `{downloadUrl}` 在 Cloudflare R2；无后端服务、无下载统计、无 README / 截图分发；客户端每日拉取索引并验签、防回滚。迁入后该地址保留冻结的最后一版（不更新），新版客户端直连 Connect。
 - 迁入 Connect 的目标：
-  - 一期：Connect 直接下发索引 / 详情 / 包下载 / 媒体，保留旧域名与已安装插件 `endpointId` 兼容；导入既有官方条目。
+  - 一期：Connect 直接下发索引 / 详情 / 包下载 / 媒体，**新版客户端直接切换到 Connect 域名**（不再经过旧域名 / 反代），旧 `dl.kepcup.com/plugins/v1/` 保留冻结运行一段时间只服务旧版客户端（不再更新）；已安装插件 `endpointId` 以别名兼容；导入既有官方条目。
   - 二期：注册用户在扩展中心「我的」tab 投稿、编辑、撤回投稿、自主下架、投稿新版本；管理员审核上架 / 下架 / 销毁；加密插件（密码解锁）；README 与截图媒体服务端转存 OSS + 临时令牌访问；加密分发插件收 300 元/年托管年费（Jeepay）。
-- Connect 现状缺口（已核对代码）：无插件 / 投稿 / 订单表与接口；扩展中心无「我的」tab，市场卡片仍有直接安装按钮，详情页不展示 README；「单文件 ≤500 行」规则无校验（客户端预审新增，服务端复审再校验一次）。
+- Connect 现状缺口（已核对代码）：无插件 / 投稿 / 订单表与接口；扩展中心无「我的」tab，市场卡片仍有直接安装按钮，详情页不展示 README；「单文件 ≤5000 行」规则无校验（客户端预审新增，服务端复审再校验一次）。
 
 ## 2. 关键约束与兼容性
 
-### 2.1 旧域名、`endpointId` 与索引棘轮
+### 2.1 官方端点、`endpointId` 与旧服务冻结
 
-- `PLUGIN_INDEX_BASE_URL = https://dl.kepcup.com/plugins/v1` 编译进客户端；已安装插件的 `marketplace` 记录的是 `endpointId`（官方 = `official`，其绑定域名 `dl.kepcup.com`）。**不得直接更换官方市场域名**：保留 `dl.kepcup.com/plugins/v1/*`，通过反向代理（Nginx/Cloudflare）转到 Connect 的 `/api/v1/plugins/*`；JSON 字段形状与路径保持兼容。
+- **新版客户端直连 Connect**：`PLUGIN_INDEX_BASE_URL = https://connect.yihu.team/api/v1/plugins`，索引 `{base}/index`（即 `/api/v1/plugins/index`），详情 `{base}/{encodeURIComponent(id)}`。官方端点不验签、不拉 `index.json.sig`，保留 `generatedAt` 严格递增棘轮（见 §2.2）。
+- **旧服务端保留但冻结**：`https://dl.kepcup.com/plugins/v1/` 维持为纯静态托管，继续提供最后一版签名索引 `index.json` + `index.json.sig`，**不再更新**，只服务仍指向旧域名的旧版客户端（≤ v0.6.35 仍验签；v0.6.36 直连旧域名且不验签，看到的也只是冻结的旧条目；v0.6.37 起直连 Connect）。`dl.kepcup.com` Worker 不承担插件市场反代，恢复为纯静态资源。
+- **`endpointId` 兼容别名**：已安装官方插件行的 `marketplace` 曾记录旧域名 `https://dl.kepcup.com/plugins/v1`。新版 `endpointId()` 返回 Connect 基址；`matchesEndpointId(stored)` 在官方端点下把旧域名值视为当前官方端点的别名（自建端点不享受别名），保证升级后已装插件的更新检查、撤销、更新与重装正常。旧行不改写，下一次更新写入新 endpointId；官方端点判断只认这两个值，其它地址仍按「另一个市场」处理。
 - 客户端 `SignedIndexSync` 有 `generatedAt` 严格递增棘轮：新索引 `generatedAt` 必须 **大于** 本地已采纳值，否则被拒绝。
   - Connect 生成索引时 `generatedAt = now_ms`，并保证严格大于 `plugin_market_state.last_generated_at`（单行表）；任何一次发布/下架/审核通过都会推进 `generatedAt`。
   - 从旧静态索引切换时：先导入线上最后一条 `index.json` 的条目，把 `last_generated_at` 初始化为线上最后一条的 `generatedAt`，Connect 首次下发必须晚于它（`max(now_ms, last_generated_at + 1)`）。
@@ -30,7 +32,7 @@
 
 Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再校验 Ed25519 签名。客户端需要改：
 
-1. 官方端点（`official`）跳过 `index.json.sig` 拉取与验签，但 **保留 `generatedAt` 严格递增棘轮**（这是防回滚的关键，不可删）；自定义端点如仍走签名索引，逻辑不变。
+1. 官方端点（`official`）直连 Connect：索引请求 `{PLUGIN_INDEX_BASE_URL}/index`，详情请求 `{PLUGIN_INDEX_BASE_URL}/{encodeURIComponent(id)}`；跳过 `index.json.sig` 拉取与验签，但 **保留 `generatedAt` 严格递增棘轮**（这是防回滚的关键，不可删）；自定义端点仍走 `{base}/index.json` 签名索引，逻辑不变。
 2. 索引 envelope 保持 `{version:1, generatedAt, entries, revoked}`，Connect 额外返回 `keyId: "connect-direct"` 仅用于兼容旧 Zod 解析（`keyId` 客户端改为可选并忽略；不再读 `PLUGIN_INDEX_PUBLIC_KEYS` 验签）。
 3. 条目新增 `encrypted: boolean`（默认 `false`）；旧客户端不识别该字段时按未加密处理（需要客户端发版支持加密包，见 §7）。
 4. 索引 HTTP 响应头：`Cache-Control: public, max-age=300`；客户端拉取失败按现有 1 小时重试、3 天算过期。索引体积 / 条目上限沿用 `PLUGIN_INDEX_MAX_BYTES=8MiB` / `PLUGIN_INDEX_MAX_ENTRIES=5000`。
@@ -61,7 +63,7 @@ Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再�
 | --- | --- | --- |
 | GET | `/api/v1/me/plugins` | 本人投稿 / 已上架插件列表（含状态、审核中版本、托管到期时间）。 |
 | POST | `/api/v1/me/plugins/uploads` | 申请直传：`{pluginId, version, fileName, sizeBytes, sha256, encrypted?}` → 201 `{uploadId, uploadUrl, uploadMethod:"PUT", uploadHeaders?, expiresAt}`；校验 ≤200MiB、id/版本格式、sha256 64 hex。`uploadUrl` 为 OSS 预签名 PUT，对象写入暂存前缀 `plugins/uploads/{uploadId}`。 |
-| POST | `/api/v1/me/plugins` | 用 `uploadId` 提交新插件投稿：`{uploadId, encrypted?, password?, readmeMarkdown?}` → 201 投稿记录（进入 `pending_review`）。服务端校验暂存包 sha256/size、ZIP 结构、manifest、单文件 ≤500 行；加密时服务端流式加密写入最终对象并保存 verifier。 |
+| POST | `/api/v1/me/plugins` | 用 `uploadId` 提交新插件投稿：`{uploadId, encrypted?, password?, readmeMarkdown?}` → 201 投稿记录（进入 `pending_review`）。服务端校验暂存包 sha256/size、ZIP 结构、manifest、单文件 ≤5000 行；加密时服务端流式加密写入最终对象并保存 verifier。 |
 | PATCH | `/api/v1/me/plugins/{pluginId}` | 修改简介 / README / 图标等可编辑字段。 |
 | POST | `/api/v1/me/plugins/{pluginId}/withdraw` | 撤回待审核投稿（仅 `pending_review`；否则 409 `PLUGIN_STATE_CONFLICT`）。 |
 | POST | `/api/v1/me/plugins/{pluginId}/unpublish` | 自主下架已上架插件；加密插件已交年费不退（见 §6.5）。 |
@@ -97,8 +99,13 @@ Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再�
 
 ### 4.3 包与版本校验
 
-- 上限 200MiB（`209715200` 字节）；`sha256` 必须与上传内容一致；必须是合法 `.kepcup` ZIP 且含合法 `manifest.json`（复用服务端现有插件校验逻辑，如无则新建最小校验器）。
-- 「单文件 ≤500 行」：服务端对包内文本源码文件做复审（超限拒绝 400 `PLUGIN_PACKAGE_LINE_LIMIT`）；客户端预审同步新增该规则。
+- 上限 200MiB（`209715200` 字节）；`sha256` 必须与上传内容一致；必须是合法 `.kepcup` ZIP 且含合法 `plugin.json`（复用服务端现有插件校验逻辑，如无则新建最小校验器）。
+- 「单文件 ≤5000 行」：服务端对包内文本源码文件做复审（超限拒绝 400 `PLUGIN_PACKAGE_LINE_LIMIT`）；客户端预审同步新增该规则，两侧使用同一源码扩展名白名单（仅源码扩展名计入；md / txt / json / yaml 等文档与配置不计）。
+- 客户端投稿选择「插件源码目录」（或兼容旧 `.kepcup` 文件）：core 按与 `kepcup-app pack` 相同的排除规则（`.git` / `node_modules` / `.DS_Store` / `*.kepcup` / `.kepcup-ignore`；顶层 `dist/` 视为打包产物目录默认忽略，仅当 `plugin.json` 的 `runtime.entry` 位于 `dist/` 之下时保留；包内只写文件条目、不写目录条目）本地打包为 `.kepcup`（缓存于 `~/.kepcup/cache/plugin-submission/`，不执行插件目录内构建脚本）；静态预检通过后再由独立预审 agent（复用内置 pi loop，只读 read/ls/grep，无写/执行/联网）按内置预审标准检查解包源码是否含恶意代码，结构化结论 `pass` / `block`；block 级发现抛 `PLUGIN_REVIEW_BLOCKED`，模型不可用 / 调用失败 / 无有效结论抛 `PLUGIN_REVIEW_FAILED`（均 fail-closed 禁止投稿）。
+  - 缓存目录：按内容寻址 `<sha256>.kepcup`，命中时校验内容哈希，不一致则原子重写；每次打包顺手清理 >24h 的旧缓存并最多保留最近 20 个包。
+  - 打包校验与 `kepcup-app pack` 的差异：客户端只做 ZIP 结构 / manifest schema / 清单声明的包内文件存在性 / 单文件 ≤5000 行（不强制 `plugin.icon`，也不产出 warn / info 报告），完整市场规则由 `kepcup-app validate --plugin` 与服务端复审兜底。
+  - 预审 agent 隔离与限额：每次运行生成随机 nonce 的 `<untrusted_…>` 边界标签并转义不可信文本里的闭合标签前缀，manifest 字段用 JSON 编码；`submit_review` 首次提交定局（同轮后续调用忽略）；grep 累计扫描预算 5000 文件 / 64MiB，超限 fail-closed 中止；60 轮 / 300 秒超时。
+  - 投稿上传票据的 `fileName` 使用预审返回的可读文件名（如 `io.a__demo-1.0.0.kepcup`），不再退化为 `<sha256>.kepcup`。
 - 同一插件同一版本不可重复；新版本必须大于当前 latest（semver 比较，禁止回滚）。
 - 加密包：服务端在提交时把暂存明文流式加密为 `.kepcup.enc` 容器写入最终对象，删除暂存对象；只保存 `password_verifier` 与容器 header，不保存密码和明文密钥（详见 §5）。
 - 失效清理：过期未提交的 `plugin_uploads` 与暂存对象由 `jobs purges` 清理（新增清理项，TTL 默认 24h）。
@@ -239,9 +246,10 @@ Go 侧参考实现与断言：`apps/connect/internal/pluginmarket/crypto.go` / `
 2. 扩展中心顶部横排页签新增「我的」tab（与「设置」同组，靠 tab 条右端相邻；DOM 顺序在「设置」左侧）：展示本人插件（投稿中 / 已上架 / 被拒绝 / 已下架）、投稿入口、编辑、撤回投稿、自主下架、投稿新版本。
 3. 市场卡片：移除直接安装按钮（改为详情页内操作），详情页展示 README markdown 与截图媒体（通过 media 临时令牌 URL）。
 4. 加密插件：详情页增加「输入密码解锁下载」；下载容器后按 §5 用 `crypto.scryptSync` + AES-256-GCM 分块解密（worker 内执行）；解密失败提示密码错误 / 包损坏；安装完成后清理明文临时文件。
-5. 预审新增「单文件 ≤500 行」检查；投稿前计算 `sha256`、大小并走直传（预签名 PUT，≤200MiB）。
+5. 预审新增「单文件 ≤5000 行」检查；投稿选择插件源码目录（core 本地打包成 `.kepcup`，兼容旧的 `.kepcup` 文件），静态预检后跑独立预审 agent（pi loop 只读防恶意代码审查，结论 `pass` / `block`，失败或拦截都禁止投稿）；通过后计算 `sha256`、大小并用返回的打包路径走直传（预签名 PUT，≤200MiB）。
 6. 包大小上限从 512MiB 下调至 200MiB（`PLUGIN_PACKAGE_MAX_BYTES = 209715200`），与服务端一致。
 7. 取消对旧签名公钥的依赖（可保留常量但官方端点不再使用）。
+8. 官方市场基址改为 Connect 插件 API（`https://connect.yihu.team/api/v1/plugins`，索引 `/index`）；旧官方 `endpointId`（`https://dl.kepcup.com/plugins/v1`）按官方端点别名兼容已装插件，更新时自动改写为 Connect endpointId。
 
 ## 8. 数据库表结构（迁移 `migrations/0022_plugin_market.up.sql`）
 
@@ -260,7 +268,7 @@ Go 侧参考实现与断言：`apps/connect/internal/pluginmarket/crypto.go` / `
 | --- | --- | --- |
 | 400 | `INVALID_REQUEST` | 参数 / 包校验失败（沿用现有码，details 带 field） |
 | 400 | `PLUGIN_PACKAGE_INVALID` | 上传包不是合法 `.kepcup` ZIP / manifest 缺失 |
-| 400 | `PLUGIN_PACKAGE_LINE_LIMIT` | 包内单文件超过 500 行 |
+| 400 | `PLUGIN_PACKAGE_LINE_LIMIT` | 包内单文件超过 5000 行 |
 | 401 | `UNAUTHORIZED` | 未登录 / 令牌无效（沿用） |
 | 403 | `PLUGIN_FORBIDDEN` | 非投稿人或管理员执行操作 |
 | 403 | `PLUGIN_PACKAGE_ENCRYPTED` | 加密包需先解锁（下载入口提示） |

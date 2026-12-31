@@ -23,6 +23,12 @@
   import ProjectAvatarStack from '$lib/avatars/ProjectAvatarStack.svelte';
   import { SIDEBAR_ROW_ACTIVE_CLASS } from '$lib/features/sidebar/sidebar-active-class';
   import { resolveSidebarSelection } from '$lib/features/sidebar/sidebar-selection';
+  import { sidebarHidden } from '$lib/features/sidebar/sidebar-hidden.svelte';
+  import {
+    visibleTeamConversations,
+    visibleTeamRosterEntries,
+    type TeamSidebarMenuTarget,
+  } from '$lib/features/sidebar/sidebar-hidden';
   import { safeConversationPreview } from '$lib/features/search/conversation-search';
   import { stripMarkdown } from '$lib/strip-markdown';
   import { parseConversationPreview } from '$lib/conversation-preview';
@@ -41,7 +47,14 @@
    *
    * 休眠：没有已配置的服务器时整个分组不渲染（客户端与现状一致）。
    */
-  let { collapsed = false }: { collapsed?: boolean } = $props();
+  let {
+    collapsed = false,
+    onRowContextMenu = undefined,
+  }: {
+    collapsed?: boolean;
+    /** 行右键（由 AppSidebar 统一渲染菜单）；未接线时不提供右键操作。 */
+    onRowContextMenu?: (event: MouseEvent, target: TeamSidebarMenuTarget, label: string) => void;
+  } = $props();
 
   interface TeamServerGroup {
     serverHash: string;
@@ -63,18 +76,36 @@
       const source = teamSourceId(server.serverHash);
       const status = connections.get(source).status;
       const slice = chat.team.slices[server.serverHash];
-      const rows = (slice?.conversations ?? []).map((row) => ({ source, row }));
+      // 全部会话（含已从对话列表移除的隐藏行）：名册去重以它为准，隐藏的会话
+      // 不会以「名册行」形态复活。
+      const allRows = (slice?.conversations ?? []).map((row) => ({ source, row }));
+      const rows = visibleTeamConversations(
+        server.serverHash,
+        allRows.map((entry) => entry.row),
+        (key) => sidebarHidden.isHidden(key),
+      ).map((row) => ({ source, row }));
       let roster: TeamServerGroup['roster'] = { bots: [], members: [], projects: [] };
       if (status === 'connected') {
         const sourceSlice = contacts.teamSources[server.serverHash];
         const friendSlice = friends.slices[server.serverHash];
+        const isHidden = (key: string): boolean => sidebarHidden.isHidden(key);
         roster = teamRosterOf({
-          bots: sourceSlice?.bots ?? [],
-          members: friendSlice?.friends ?? [],
+          bots: visibleTeamRosterEntries(
+            server.serverHash,
+            'bot',
+            sourceSlice?.bots ?? [],
+            isHidden,
+          ),
+          members: visibleTeamRosterEntries(
+            server.serverHash,
+            'member',
+            friendSlice?.friends ?? [],
+            isHidden,
+          ),
           projects: (sourceSlice?.conversations ?? []).filter(
             (conversation) => conversation.type === 'project',
           ),
-          conversations: rows.map((entry) => entry.row),
+          conversations: allRows.map((entry) => entry.row),
         });
       }
       result.push({
@@ -119,6 +150,30 @@
 
   function isActive(source: SourceId, id: string): boolean {
     return activeTeamRef?.source === source && activeTeamRef.id === id;
+  }
+
+  /** team-server 会话行右键：只给 Bot（direct）/ 真人（dm）条目提供「从对话列表移除」。 */
+  function openConversationMenu(
+    event: MouseEvent,
+    serverHash: string,
+    source: SourceId,
+    conversation: ConversationView,
+  ): void {
+    if (onRowContextMenu === undefined) return;
+    if (conversation.type !== 'dm' && conversation.type !== 'direct') return;
+    event.preventDefault();
+    onRowContextMenu(
+      event,
+      { kind: 'conversation', serverHash, conversationId: conversation.id },
+      isNamePending(source, conversation) ? '' : nameOf(source, conversation),
+    );
+  }
+
+  /** team-server 名册行（尚无会话的 Bot / 真人）右键：同样可「从对话列表移除」。 */
+  function openRosterMenu(event: MouseEvent, target: TeamSidebarMenuTarget, label: string): void {
+    if (onRowContextMenu === undefined) return;
+    event.preventDefault();
+    onRowContextMenu(event, target, label);
   }
 
   function select(source: SourceId, id: string): void {
@@ -201,7 +256,7 @@
     'flex h-auto min-w-0 w-full cursor-pointer items-center gap-2 rounded-lg p-1 text-left transition-colors hover:bg-sidebar-accent';
 </script>
 
-{#snippet rosterBotRow(bot: Bot, source: SourceId)}
+{#snippet rosterBotRow(bot: Bot, source: SourceId, serverHash: string)}
   {#if collapsed}
     <li>
       <button
@@ -209,6 +264,8 @@
         class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl transition-colors hover:bg-sidebar-accent"
         title={bot.name}
         onclick={() => void openRosterBot(source, bot.id)}
+        oncontextmenu={(event) =>
+          openRosterMenu(event, { kind: 'bot', serverHash, botId: bot.id }, bot.name)}
         data-testid={`team-roster-bot-${bot.id}`}
       >
         <BotAvatar
@@ -230,6 +287,8 @@
         class={rosterRowClass}
         title={t('contacts.openChat')}
         onclick={() => void openRosterBot(source, bot.id)}
+        oncontextmenu={(event) =>
+          openRosterMenu(event, { kind: 'bot', serverHash, botId: bot.id }, bot.name)}
         data-testid={`team-roster-bot-${bot.id}`}
       >
         <BotAvatar
@@ -255,7 +314,7 @@
   {/if}
 {/snippet}
 
-{#snippet rosterMemberRow(member: TeamMember, source: SourceId)}
+{#snippet rosterMemberRow(member: TeamMember, source: SourceId, serverHash: string)}
   {@const displayName = rosterNameOf(source, member)}
   {@const displayAvatar = rosterAvatarOf(source, member)}
   {#if collapsed}
@@ -265,6 +324,8 @@
         class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl transition-colors hover:bg-sidebar-accent"
         title={displayName}
         onclick={() => void openRosterMember(source, member.id)}
+        oncontextmenu={(event) =>
+          openRosterMenu(event, { kind: 'member', serverHash, memberId: member.id }, displayName)}
         data-testid={`team-roster-member-${member.id}`}
       >
         <MemberAvatar
@@ -282,6 +343,8 @@
         class={rosterRowClass}
         title={t('contacts.openChat')}
         onclick={() => void openRosterMember(source, member.id)}
+        oncontextmenu={(event) =>
+          openRosterMenu(event, { kind: 'member', serverHash, memberId: member.id }, displayName)}
         data-testid={`team-roster-member-${member.id}`}
       >
         <MemberAvatar
@@ -401,6 +464,8 @@
                     class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl transition-colors hover:bg-sidebar-accent {SIDEBAR_ROW_ACTIVE_CLASS}"
                     data-active={isActive(entry.source, view.id) ? 'true' : undefined}
                     onclick={() => select(entry.source, view.id)}
+                    oncontextmenu={(event) =>
+                      openConversationMenu(event, group.serverHash, entry.source, view)}
                     data-testid={`conversation-item-${view.id}`}
                     title={isNamePending(entry.source, view) ? '' : nameOf(entry.source, view)}
                   >
@@ -454,6 +519,8 @@
                       hover:bg-sidebar-accent {SIDEBAR_ROW_ACTIVE_CLASS}"
                     data-active={isActive(entry.source, view.id) ? 'true' : undefined}
                     onclick={() => select(entry.source, view.id)}
+                    oncontextmenu={(event) =>
+                      openConversationMenu(event, group.serverHash, entry.source, view)}
                     data-testid={`conversation-row-${view.id}`}
                   >
                     <span class="relative shrink-0">
@@ -559,7 +626,7 @@
               {/if}
               <ul class={collapsed ? 'flex flex-col items-center gap-1' : 'space-y-0.5'}>
                 {#each group.roster.bots as bot (bot.id)}
-                  {@render rosterBotRow(bot, teamSourceId(group.serverHash))}
+                  {@render rosterBotRow(bot, teamSourceId(group.serverHash), group.serverHash)}
                 {/each}
               </ul>
             {/if}
@@ -574,7 +641,11 @@
               {/if}
               <ul class={collapsed ? 'flex flex-col items-center gap-1' : 'space-y-0.5'}>
                 {#each group.roster.members as member (member.id)}
-                  {@render rosterMemberRow(member, teamSourceId(group.serverHash))}
+                  {@render rosterMemberRow(
+                    member,
+                    teamSourceId(group.serverHash),
+                    group.serverHash,
+                  )}
                 {/each}
               </ul>
             {/if}

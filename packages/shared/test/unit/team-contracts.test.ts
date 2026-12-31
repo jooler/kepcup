@@ -414,7 +414,7 @@ describe('team domain schemas', () => {
     const bootstrap = teamBootstrapSchema.parse({
       member: member({ avatar: null, lastSeenAt: 1736937000000 }),
       server: { name: 'KepCup 团队服务器', version: '0.1.0' },
-      surfaces: { hidden: ['unattended', 'open-external', 'workdir-pick'] },
+      surfaces: { hidden: ['schedules', 'open-external', 'workdir-pick'] },
       conversations: [
         {
           id: 'conv_1',
@@ -435,7 +435,7 @@ describe('team domain schemas', () => {
       permissionCeiling: 'auto',
     });
     expect(bootstrap.member.state).toBe('online');
-    expect(bootstrap.surfaces.hidden).toEqual(['unattended', 'open-external', 'workdir-pick']);
+    expect(bootstrap.surfaces.hidden).toEqual(['schedules', 'open-external', 'workdir-pick']);
     expect(
       teamBootstrapSchema.safeParse({
         member: member(),

@@ -4,6 +4,7 @@ import {
   ASK_USER_FIELDS_MAX,
   ASK_USER_OPTION_MAX_CHARS,
   askUserFieldsSchema,
+  TASK_ATTACHMENTS_MAX,
   TASK_CAPABILITIES_MAX,
   TASK_CLAIM_PATHS_MAX,
   TASK_INSTRUCTION_MAX_CHARS,
@@ -18,6 +19,9 @@ import {
   type RunStatus,
 } from '@kepcup/shared';
 import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js';
+import type { AttachmentsService } from '../domain/attachments.js';
+import type { ToolGateway } from '../gateway/index.js';
+import { detachUploadedAttachments, uploadAttachmentPaths } from './attachment-paths.js';
 
 /**
  * 任务管理工具（D75，docs/design/30-supervisor-and-tasks.md §4.1）：对话层用
@@ -124,6 +128,8 @@ export interface SendToTaskInput {
   taskId: string;
   text: string;
   sourceMessageIds?: string[] | undefined;
+  /** Files uploaded into the conversation and bound to the delivered peer_message entry. */
+  attachmentIds?: string[] | undefined;
 }
 
 /** D123: `wait_for_task` — block on a sibling task's terminal state. */
@@ -529,6 +535,50 @@ function sourceIds(value: unknown): string[] | string {
   return ids;
 }
 
+/** `inject_task` / `send_to_task` 的附件路径参数：非空字符串数组、去重、≤ TASK_ATTACHMENTS_MAX。 */
+function attachmentPathsArg(value: unknown): string[] | string {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((p) => typeof p !== 'string' || p.trim() === '')) {
+    return 'attachment_paths 必须是文件路径字符串数组';
+  }
+  const paths = [...new Set((value as string[]).map((p) => p.trim()))];
+  if (paths.length > TASK_ATTACHMENTS_MAX) {
+    return `attachment_paths 最多 ${TASK_ATTACHMENTS_MAX} 个`;
+  }
+  return paths;
+}
+
+async function uploadTaskAttachmentPaths(input: {
+  identity: RunIdentity;
+  gateway: ToolGateway | undefined;
+  attachments: AttachmentsService | undefined;
+  paths: readonly string[];
+  signal?: AbortSignal | undefined;
+}): Promise<{ ok: true; ids: string[] } | { ok: false; result: ToolResult }> {
+  if (input.paths.length === 0) return { ok: true, ids: [] };
+  if (
+    input.gateway === undefined ||
+    input.attachments === undefined ||
+    input.identity.conversationId === null
+  ) {
+    return {
+      ok: false,
+      result: fail('INVALID_INPUT', '当前环境不支持通过 attachment_paths 上传附件'),
+    };
+  }
+  const outcome = await uploadAttachmentPaths({
+    identity: input.identity,
+    conversationId: input.identity.conversationId,
+    gateway: input.gateway,
+    attachments: input.attachments,
+    filePaths: input.paths,
+    ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    approvalReason: '向任务追加附件需要读取该路径',
+  });
+  if (!outcome.ok) return { ok: false, result: fail(outcome.errorCode, outcome.content) };
+  return { ok: true, ids: outcome.uploaded.map((attachment) => attachment.id) };
+}
+
 /** D91: `start_task.capabilities` — a string array, trimmed + deduped, at most TASK_CAPABILITIES_MAX. */
 function capabilityIds(value: unknown): string[] | string {
   if (value === undefined || value === null) return [];
@@ -630,6 +680,9 @@ function ownStateLine(summary: OwnTaskSummary): string {
 export function buildTaskTools(input: {
   identity: RunIdentity;
   tasks: TaskToolFacade;
+  /** 附件路径上传（`inject_task.attachment_paths`）；缺省 = 不支持路径上传。 */
+  gateway?: ToolGateway | undefined;
+  attachments?: AttachmentsService | undefined;
   /**
    * D153: this turn is a background transaction. It can only dispatch
    * background tasks (an explicit `background: false` is ignored) and its
@@ -644,7 +697,7 @@ export function buildTaskTools(input: {
       }
     | undefined;
 }): ToolDefinition[] {
-  const { identity, tasks, updateNotice } = input;
+  const { identity, tasks, updateNotice, gateway, attachments } = input;
   const backgroundTurn = input.background === true;
 
   const startTask: ToolDefinition<{
@@ -824,22 +877,36 @@ export function buildTaskTools(input: {
 
   const injectTask: ToolDefinition<{
     task_id: string;
-    text: string;
+    text?: string;
     source_message_ids?: string[];
+    attachment_paths?: string[];
     continue_turn?: boolean;
   }> = {
     name: 'inject_task',
     description:
       '把新的指令或用户的补充转给一条排队中或进行中的任务（例如用户改了要求、回答了任务的问题）。返回 delivered（任务会收到）或 queued（任务正在收尾、没能转入，需要时等结果回来后接续）。' +
+      '要一并追加本地文件 / 图片时用 attachment_paths（workspace / workdir / home 中可读的文件，也可先用 get_attachment 把附件落到 workspace 的副本路径，最多 ' +
+      TASK_ATTACHMENTS_MAX +
+      ' 个）；text、source_message_ids、attachment_paths 至少填一项（只转原消息或附件时 text 可省略）。' +
       '转入成功（delivered）后本轮自动结束，不必再写「已转给哪条任务」——任务还在跑，结果出来一次性汇报。调用前的状态句只临时显示、不留在对话里。' +
       '这条消息里还有要直接回答用户的内容，或转入后还要做别的事，把 continue_turn 填 true。' +
       '没能转入（queued）时本轮不结束，在最终回复里说明。工作台事项更新那一轮也不自动结束，仍要回复一两句。',
     parameters: Type.Object(
       {
         task_id: Type.String({ description: '目标任务 id' }),
-        text: Type.String({ description: '要转给任务的指令' }),
+        text: Type.Optional(
+          Type.String({
+            description:
+              '要转给任务的指令；只追加原消息（source_message_ids）或附件（attachment_paths）时可省略（三项至少填一项）',
+          }),
+        ),
         source_message_ids: Type.Optional(
-          Type.Array(Type.String(), { description: '相关的用户原消息 id，任务会看到原文' }),
+          Type.Array(Type.String(), { description: '相关的用户原消息 id，任务会看到原文与附件' }),
+        ),
+        attachment_paths: Type.Optional(
+          Type.Array(Type.String(), {
+            description: `要追加的本地文件路径（workspace / workdir / home 内可读，最多 ${TASK_ATTACHMENTS_MAX} 个）`,
+          }),
         ),
         continue_turn: Type.Optional(
           Type.Boolean({
@@ -850,26 +917,51 @@ export function buildTaskTools(input: {
       },
       { additionalProperties: false },
     ),
-    execute: async (params) =>
+    execute: async (params, ctx) =>
       guarded(async () => {
         const given = sourceIds(params.source_message_ids);
         if (typeof given === 'string') return fail('INVALID_INPUT', given);
+        const paths = attachmentPathsArg(params.attachment_paths);
+        if (typeof paths === 'string') return fail('INVALID_INPUT', paths);
+        const rawText = typeof params.text === 'string' ? params.text : '';
+        const text = rawText.trim();
+        if (text.length > TASK_INSTRUCTION_MAX_CHARS) {
+          return fail('INVALID_INPUT', `text 最多 ${TASK_INSTRUCTION_MAX_CHARS} 字`);
+        }
         // D90: relaying a 「事项更新」 — the notice itself travels with the injection (original text and
         // its <untrusted> marking), so the task never gets the executor's paraphrase alone.
         const ids = [...new Set([...given, ...(updateNotice?.messageIds ?? [])])].slice(
           0,
           TASK_SOURCE_MESSAGES_MAX,
         );
-        const result = await tasks.inject(
+        if (text.length === 0 && ids.length === 0 && paths.length === 0) {
+          return fail('INVALID_INPUT', 'text、source_message_ids、attachment_paths 至少填写一项');
+        }
+        const uploaded = await uploadTaskAttachmentPaths({
           identity,
-          {
-            taskId: nonEmpty(params.task_id, 'task_id', 200),
-            text: nonEmpty(params.text, 'text', TASK_INSTRUCTION_MAX_CHARS),
-            sourceMessageIds: ids,
-          },
-          // D153: a background turn may only steer background tasks.
-          { backgroundOnly: backgroundTurn },
-        );
+          gateway,
+          attachments,
+          paths,
+          signal: ctx.signal,
+        });
+        if (!uploaded.ok) return uploaded.result;
+        let result: InjectTaskResult;
+        try {
+          result = await tasks.inject(
+            identity,
+            {
+              taskId: nonEmpty(params.task_id, 'task_id', 200),
+              text,
+              sourceMessageIds: ids,
+              ...(uploaded.ids.length > 0 ? { attachmentIds: uploaded.ids } : {}),
+            },
+            // D153: a background turn may only steer background tasks.
+            { backgroundOnly: backgroundTurn },
+          );
+        } catch (error) {
+          await detachUploadedAttachments(attachments, uploaded.ids);
+          throw error;
+        }
         const delivered = result.delivery === 'delivered';
         // 事项更新轮要留一两句处理说明（工作台规则），不在这里结束。
         const endsTurn = delivered && params.continue_turn !== true && updateNotice === undefined;
@@ -987,19 +1079,26 @@ function describeWait(result: WaitForTaskResult): string {
 export function buildPeerTaskTools(input: {
   identity: RunIdentity;
   tasks: TaskToolFacade;
+  /** 附件路径上传（`send_to_task.attachment_paths`）；缺省 = 不支持路径上传。 */
+  gateway?: ToolGateway | undefined;
+  attachments?: AttachmentsService | undefined;
 }): ToolDefinition[] {
-  const { identity, tasks } = input;
+  const { identity, tasks, gateway, attachments } = input;
   if (tasks.send === undefined || tasks.wait === undefined) return [];
 
   const sendToTask: ToolDefinition<{
     task_id: string;
     text: string;
     source_message_ids?: string[];
+    attachment_paths?: string[];
   }> = {
     name: 'send_to_task',
     description:
       '给同一对话里的另一个任务发一条消息（任务之间的协商，例如询问它的写域、约定先后）。' +
       `每次任务最多发 ${TASK_PEER_SEND_MAX_PER_RUN} 条、每条 ≤ ${TASK_PEER_MESSAGE_MAX_CHARS} 字；对方已结束会失败（TASK_PEER_FINISHED）。` +
+      '可用 attachment_paths 附带本地文件 / 图片（workspace / workdir / home 中可读的文件，也可先用 get_attachment 把附件落到 workspace 的副本路径，最多 ' +
+      TASK_ATTACHMENTS_MAX +
+      ' 个）。' +
       '这不等于派活或取消任务——需要改派请让对话轮处理。',
     parameters: Type.Object(
       {
@@ -1008,21 +1107,43 @@ export function buildPeerTaskTools(input: {
         source_message_ids: Type.Optional(
           Type.Array(Type.String(), { description: '相关用户原消息 id（对方会看到原文）' }),
         ),
+        attachment_paths: Type.Optional(
+          Type.Array(Type.String(), {
+            description: `要附带的本地文件路径（workspace / workdir / home 内可读，最多 ${TASK_ATTACHMENTS_MAX} 个）`,
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
-    execute: async (params) =>
+    execute: async (params, ctx) =>
       guarded(async () => {
         if (identity.loopType !== 'task') {
           return fail('NOT_SUPPORTED', '只有任务之间可以互发消息');
         }
         const ids = sourceIds(params.source_message_ids);
         if (typeof ids === 'string') return fail('INVALID_INPUT', ids);
-        const result = await tasks.send!(identity, {
-          taskId: nonEmpty(params.task_id, 'task_id', 200),
-          text: nonEmpty(params.text, 'text', TASK_PEER_MESSAGE_MAX_CHARS),
-          ...(ids.length > 0 ? { sourceMessageIds: ids } : {}),
+        const paths = attachmentPathsArg(params.attachment_paths);
+        if (typeof paths === 'string') return fail('INVALID_INPUT', paths);
+        const uploaded = await uploadTaskAttachmentPaths({
+          identity,
+          gateway,
+          attachments,
+          paths,
+          signal: ctx.signal,
         });
+        if (!uploaded.ok) return uploaded.result;
+        let result: InjectTaskResult;
+        try {
+          result = await tasks.send!(identity, {
+            taskId: nonEmpty(params.task_id, 'task_id', 200),
+            text: nonEmpty(params.text, 'text', TASK_PEER_MESSAGE_MAX_CHARS),
+            ...(ids.length > 0 ? { sourceMessageIds: ids } : {}),
+            ...(uploaded.ids.length > 0 ? { attachmentIds: uploaded.ids } : {}),
+          });
+        } catch (error) {
+          await detachUploadedAttachments(attachments, uploaded.ids);
+          throw error;
+        }
         return {
           ok: true,
           content: `${

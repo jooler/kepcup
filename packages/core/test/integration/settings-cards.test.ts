@@ -252,26 +252,25 @@ describe('conversational app settings', () => {
     expect((await settingsOf(core)).defaultMainModel).toBe('custom:mock/mock-main');
   }, 30_000);
 
-  it('(6) 「开启无人值守」: a blank card for the user, the bot values are ignored', async () => {
+  it('(6) 「污点外发保护开关」: a blank card for the user, the bot values are ignored', async () => {
     const { core, llm } = await start();
     llm.script('mock-main', [
       step().replyToolCall('settings_change', {
-        id: 'unattended.enable',
-        values: { until: '18:00' },
-        reason: '你说下午要离开',
+        id: 'connections.taint-guard',
+        values: { enabled: false },
+        reason: '想关掉污点外发保护',
       }),
-      step().replyText('请在卡片里亲手开启'),
+      step().replyText('请在卡片里亲手关闭'),
     ]);
     const bot = await makeBot(core, '小艾');
     const conv = await openDirect(core, bot.id);
-    await sendBatch(core, conv.id, ['帮我开启无人值守到下午六点']);
+    await sendBatch(core, conv.id, ['帮我关掉污点保护']);
     await waitForRun(core, conv.id, 'completed');
     const { card } = await waitForCard(core, conv.id);
     expect(card.proposed).toBeNull();
-    // user-only; with no embedded component yet the host falls back to a link card (§4.3).
     expect(['user-only', 'link']).toContain(card.mode);
     expect(JSON.stringify(llm.requestsFor('mock-main')[1]!.body.messages)).toContain('没有采用');
-    expect(((await core.rpc.call('unattended.get')) as { enabled: boolean }).enabled).toBe(false);
+    expect((await settingsOf(core)).apps.taintGuard).toBe(true);
   }, 30_000);
 
   it('the pre-existing save paths broadcast settings.changed with the affected catalog items', async () => {
@@ -310,11 +309,11 @@ describe('conversational app settings', () => {
     await core.rpc.call('websearch.setKey', { provider: 'tavily', key: 'tvly-x' });
     expect((await search).itemIds).toEqual(['search.provider']);
 
-    const unattended = waitForEvent<{ itemIds: string[] }>(core, 'settings.changed', (payload) =>
-      payload.itemIds.includes('unattended.disable'),
+    const allowlist = waitForEvent<{ itemIds: string[] }>(core, 'settings.changed', (payload) =>
+      payload.itemIds.includes('environment.allowlist'),
     );
-    await core.rpc.call('unattended.disable');
-    await unattended;
+    await core.rpc.call('allowlist.add', { pattern: 'echo settings-catalog-test' });
+    await allowlist;
 
     const bot = await makeBot(core, '小艾');
     const botModel = waitForEvent<{ itemIds: string[] }>(core, 'settings.changed', (payload) =>

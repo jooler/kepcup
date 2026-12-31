@@ -1024,6 +1024,17 @@ export async function validatePlugin(
 
     checkDeclarativeFields(manifest, checks);
     await checkPluginIcon(root, rootReal, manifest, checks);
+    // Executing plugins declare `runtime.entry`: the file must ship in the package (the
+    // installer rejects a missing / non-file entry). Covers both `pack` self-validation of
+    // the archive and plain `validate`, aligned with core `assertDeclaredEntriesPresent`.
+    if (manifest.runtime !== undefined) {
+      await checkRequiredPath(
+        root,
+        rootReal,
+        { relative: manifest.runtime.entry, expect: 'file' },
+        checks,
+      );
+    }
 
     const permissions: PermissionFacts = {
       hosts: new Set<string>(),

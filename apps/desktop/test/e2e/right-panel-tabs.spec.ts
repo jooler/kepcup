@@ -56,7 +56,7 @@ async function openRightPanel(page: Page): Promise<void> {
   await expect(page.locator('[data-testid="right-panel"]')).toBeVisible({ timeout: 15_000 });
 }
 
-type PanelTabId = 'detail' | 'widgets' | 'tasks' | 'notes';
+type PanelTabId = 'detail' | 'widgets' | 'tasks';
 
 function panelTab(page: Page, id: PanelTabId) {
   return page.locator(`[data-testid="right-panel-tab-${id}"]`);
@@ -89,18 +89,18 @@ test('bot detail remembers the active tab per conversation across switches, remo
     await openRightPanel(page);
     await expectActiveTab(page, 'widgets');
 
-    // 另一个对话没有记录：默认任务；在它上面打开便签。
+    // 另一个对话没有记录：默认任务；在它上面打开配置。
     await createBotAndOpenChat(page, '标签乙');
     await openRightPanel(page);
     await expectActiveTab(page, 'tasks');
-    await panelTab(page, 'notes').click();
-    await expectActiveTab(page, 'notes');
+    await panelTab(page, 'detail').click();
+    await expectActiveTab(page, 'detail');
 
-    // 切回甲恢复组件，再切到乙恢复便签——各记各的。
+    // 切回甲恢复组件，再切到乙恢复配置——各记各的。
     await openConversationByName(page, '标签甲');
     await expectActiveTab(page, 'widgets');
     await openConversationByName(page, '标签乙');
-    await expectActiveTab(page, 'notes');
+    await expectActiveTab(page, 'detail');
     await openConversationByName(page, '标签甲');
     await expectActiveTab(page, 'widgets');
 

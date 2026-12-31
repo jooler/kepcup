@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestStack, makeBot, openDirect, step } from '@kepcup/testkit';
-import type { CoreHarness, TestStack } from '@kepcup/testkit';
+import type { CoreHarness, MockUsage, TestStack } from '@kepcup/testkit';
 
 import { rawMain } from '../support/raw-db.js';
 
@@ -101,6 +101,42 @@ describe('microApps.ai（模型平面）', () => {
       .get(app.widgetId) as { ai_calls: number; ai_tokens: number };
     expect(usage.ai_calls).toBe(1);
     expect(usage.ai_tokens).toBeGreaterThan(0);
+  });
+
+  it('记账带缓存：usage_ledger 写入 cache_read / cache_write 两列', async () => {
+    const cachedUsage = {
+      prompt_tokens: 1_000,
+      completion_tokens: 50,
+      prompt_tokens_details: { cached_tokens: 800, cache_write_tokens: 50 },
+    } as unknown as MockUsage;
+    stack.llm.script('mock-light', [step().replyText('Cached!', cachedUsage)]);
+    const app = await createMicroApp(['ai.chat']);
+    const resourceId = await openResource(app.messageId);
+    const reply = (await core.rpc.call('microApps.ai.chat', {
+      resourceId,
+      instanceId: 'mai_t_cache',
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: false,
+    })) as { text: string };
+    expect(reply.text).toBe('Cached!');
+    const db = rawMain(core.services);
+    const row = db
+      .prepare(
+        "select input_tokens, output_tokens, cache_read_tokens, cache_write_tokens from usage_ledger where rowid = (select max(rowid) from usage_ledger) and loop_type = 'micro_app' and bot_id = ?",
+      )
+      .get(botId) as {
+      input_tokens: number;
+      output_tokens: number;
+      cache_read_tokens: number;
+      cache_write_tokens: number;
+    };
+    // pi-ai 把缓存 token 从 prompt 里拆出：input = 1000 - 800 - 50 = 150。
+    expect(row).toMatchObject({
+      input_tokens: 150,
+      output_tokens: 50,
+      cache_read_tokens: 800,
+      cache_write_tokens: 50,
+    });
   });
 
   it('上下文隔离：对话里不产生任何消息（ai.chat 不进主对话）', async () => {

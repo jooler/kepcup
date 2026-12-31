@@ -214,7 +214,7 @@ describe('response loop', () => {
           name: 'Mock LLM',
           baseUrl: llm.url,
           enabled: true,
-          models: [{ id: 'mock-main', name: 'Mock Main' }],
+          models: [{ id: 'mock-main', name: 'Mock Main', input: ['text'], output: ['text'] }],
         },
       ],
       defaultMainModel: 'custom:mock/mock-main',

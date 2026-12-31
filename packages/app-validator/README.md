@@ -100,8 +100,10 @@ kepcup-app validate ./my-plugin.kepcup
   directory unless `--force` is given; the id defaults to `io.github.your-name/<directory name>`.
 - `pack` collects the directory minus `.git/`, `node_modules/`, `.DS_Store`, `*.kepcup`,
   `.kepcup-ignore` and the paths listed in `.kepcup-ignore` (one relative path or `directory/`
-  per line, `#` comments, no wildcards), builds the archive with sorted entries and fixed
-  timestamps, and validates **the archive** through the same package-guard path the installer
+  per line, `#` comments, no wildcards). The top-level `dist/` build-output directory is
+  skipped unless the manifest's `runtime.entry` lives under `dist/` (executing plugins); only
+  file entries are written (no directory entries such as `dist/`). It builds the archive with
+  sorted entries and fixed timestamps, and validates **the archive** through the same package-guard path the installer
   uses before writing it. Nothing is written when that validation reports an error, and the
   excluded trees may contain anything (symlinks, junk) — only what ships is judged. Packing the
   same directory twice yields the same sha256 (on the same Node / zlib version).

@@ -1302,32 +1302,38 @@ describe('SshExecService: read-only command grading', () => {
     );
   });
 
-  it('bypass mode: a tainted conversation still cards write commands (D140-3)', async () => {
+  it('bypass mode: a tainted conversation auto-approves write commands (blacklist mode, no card)', async () => {
     const harness = await setup();
     await setPermissionMode(harness, 'bypass');
     await harness.core.services.taint!.mark(harness.botId, harness.conversationId);
-    const running = execSsh(harness, { command: CARDED_COMMAND });
-    const approval = await harness.pendingApproval();
-    expect(approval.payload['tainted']).toBe(true);
-    expect(approval.autoApproved).toBe(false);
-    await harness.decide(approval, true, 'once');
-    const result = await running;
-    expect(result.approvedBy).toBe('user');
+    const result = await execSsh(harness, { command: CARDED_COMMAND });
+    expect(result.approvedBy).toBe('bypass');
     expect(result.tainted).toBe(true);
+    const rows = await harness.approvalsOfKind();
+    expect(rows.filter((a) => a.status === 'pending')).toEqual([]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      status: 'approved',
+      autoApproved: true,
+      decision: { via: 'bypass' },
+    });
   });
 
-  it('tainted conversation: read-only commands still card even in bypass mode', async () => {
+  it('tainted conversation: bypass auto-approves read-only commands too (no card)', async () => {
     const harness = await setup();
     await setPermissionMode(harness, 'bypass');
     await harness.core.services.taint!.mark(harness.botId, harness.conversationId);
-    const running = execSsh(harness, { command: 'ls -la /tmp' });
-    const approval = await harness.pendingApproval();
-    expect(approval.payload['tainted']).toBe(true);
-    expect(approval.autoApproved).toBe(false);
-    await harness.decide(approval, true, 'once');
-    const result = await running;
-    expect(result.approvedBy).toBe('user');
+    const result = await execSsh(harness, { command: 'ls -la /tmp' });
+    expect(result.approvedBy).toBe('bypass');
     expect(result.tainted).toBe(true);
+    const rows = await harness.approvalsOfKind();
+    expect(rows.filter((a) => a.status === 'pending')).toEqual([]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      status: 'approved',
+      autoApproved: true,
+      decision: { via: 'bypass' },
+    });
   });
 
   it('permissionMode lookup failure: read-only still auto-runs with audit manual; write still cards', async () => {

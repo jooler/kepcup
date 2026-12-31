@@ -34,7 +34,9 @@ describe('provider icons for instances', () => {
     for (const template of PROVIDER_TEMPLATES) {
       const icon = providerIconForInstance({ id: template.id });
       expect(icon, template.id).toBeDefined();
-      expect(icon, template.id).toEqual(providerIcon(template.logo));
+      const logoIcon = providerIcon(template.logo);
+      // 模板带 logo 字段时按 logo 解析；未带 logo 的模板（如 typesafe）走按 id 登记的内置图标。
+      if (logoIcon !== undefined) expect(icon, template.id).toEqual(logoIcon);
     }
   });
 

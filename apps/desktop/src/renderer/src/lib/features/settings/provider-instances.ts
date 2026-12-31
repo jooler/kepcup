@@ -2,13 +2,24 @@ import type {
   CapabilityModelKey,
   FetchedProviderModel,
   ModelCapability,
+  ModelInput,
+  ModelOutput,
   ProviderApi,
   ProviderInfo,
   ProviderInstance,
   ProviderModel,
   Settings,
 } from '@kepcup/shared';
-import { VENDOR_DESCRIPTORS } from '@kepcup/shared';
+import {
+  DASHSCOPE_WORKSPACE_ID_PATTERN,
+  deriveCapabilities,
+  isChatModel,
+  isModelInput,
+  isModelOutput,
+  matchesCapabilitySlot,
+  migrateLegacyModel,
+  VENDOR_DESCRIPTORS,
+} from '@kepcup/shared';
 
 /**
  * 供应商实例（settings.modelProviders）的设置页纯逻辑：左栏导航投影、
@@ -25,6 +36,15 @@ export const PROVIDER_API_OPTIONS: readonly ProviderApi[] = [
   'openai-responses',
   'anthropic-messages',
 ];
+
+/**
+ * 阿里云百炼业务空间 ID 校验（与 shared `dashscopeWorkspaceIdSchema` 同一正则）：
+ * 非空值必须是合法 DNS 标签（小写字母 / 数字 / 连字符，首尾不能是连字符），
+ * 空串表示不填（清除，回退实例 baseUrl）。
+ */
+export function isValidDashscopeWorkspaceId(value: string): boolean {
+  return DASHSCOPE_WORKSPACE_ID_PATTERN.test(value);
+}
 
 /** 状态点判定：停用 = 灰；有 Key 且登记了模型 = 绿；其余 = 黄（不完整）。 */
 export function providerNavStatus(instance: ProviderInstance, hasKey: boolean): ProviderNavStatus {
@@ -81,8 +101,8 @@ export function buildProviderNavGroups(
  * 特例：用户已添加的任意供应商实例（含自定义 / 模板 / pi 内置目录）只要模型
  * 候选里存在对应能力的模型即可选。与 core 侧 capabilityAdapter 的
  * capableProviders 同一语义；hasKeyById 用于把已配 Key 的实例排前面，infos
- * （providers.list 的 ProviderInfo）提供 builtinCatalog 模型清单与 core 回填的
- * vision 标记。
+ * （providers.list 的 ProviderInfo）提供 builtinCatalog 模型清单与派生的
+ * 两区声明 / vision 标记。
  */
 export function capabilityProviderCandidates(
   providers: readonly ProviderInstance[],
@@ -109,26 +129,57 @@ export function capabilityProviderCandidates(
     .sort((a, b) => Number(hasKeyById.get(b.id) ?? false) - Number(hasKeyById.get(a.id) ?? false));
 }
 
-interface VisionModelLike {
+/** 模型（登记模型 / ProviderInfo 投影）的两区声明面。 */
+export interface ModelIoLike {
   id: string;
-  capabilities?: readonly string[];
   input?: readonly string[];
+  output?: readonly string[];
+  /** 旧形状（仅兼容迁移；新写入不再落盘 capabilities）。 */
+  capabilities?: readonly string[];
+  /** 派生的图片识别标记（input∋image ∧ output∋text）；判定只认 input / output。 */
   vision?: boolean;
 }
 
-/** 模型是否具备图片识别能力：显式 multimodal / 声明 image 输入 / core 回填的 vision。 */
-export function supportsImageRecognition(model: VisionModelLike): boolean {
-  return (
-    model.vision === true ||
-    (model.capabilities?.includes('multimodal') ?? false) ||
-    (model.input?.includes('image') ?? false)
-  );
+function modelIoOf(model: Omit<ModelIoLike, 'id'>): { input: ModelInput[]; output: ModelOutput[] } {
+  const migrated = migrateLegacyModel({
+    ...(model.input !== undefined ? { input: model.input } : {}),
+    ...(model.output !== undefined ? { output: model.output } : {}),
+    ...(model.capabilities !== undefined ? { capabilities: model.capabilities } : {}),
+  }) as { input?: unknown; output?: unknown };
+  const input = (Array.isArray(migrated.input) ? migrated.input : []).filter(isModelInput);
+  const output = (Array.isArray(migrated.output) ? migrated.output : []).filter(isModelOutput);
+  const uniqueOutput = [...new Set(output)];
+  return {
+    input: [...new Set(input)],
+    // 历史异常混合输出按互斥类型优先归一（决策优先，其次实时语音；与 model-capabilities 同口径）。
+    output: uniqueOutput.includes('decision')
+      ? ['decision']
+      : uniqueOutput.includes('realtime')
+        ? ['realtime']
+        : uniqueOutput,
+  };
+}
+
+/**
+ * 模型是否匹配某能力槽位：唯一判定是 shared `matchesCapabilitySlot`（输入条件 ∧
+ * 输出条件）；`input` 是图片能力的唯一事实源（vision 只是它的派生展示）。
+ * 决策模型输出为 decision，即使勾了图片输入也不会匹配 multimodal。
+ */
+function modelMatchesSlot(model: ModelIoLike, capability: CapabilityModelKey): boolean {
+  const io = modelIoOf(model);
+  return matchesCapabilitySlot(capability, io.input, io.output);
+}
+
+/** 模型是否具备图片识别能力：输入含 image ∧ 输出含 text。 */
+export function supportsImageRecognition(model: ModelIoLike): boolean {
+  return modelMatchesSlot(model, 'multimodal');
 }
 
 /**
  * 一个实例在某能力下的模型候选：登记的声明模型优先，预置 id 补后（排重）。
- * 图片识别（multimodal）取所有具备图片识别能力的模型（不限于专门的 multimodal
- * 模型，支持图片输入的对话模型如 deepseek-flash、glm-5.3-flash 同样可选）；
+ * 所有槽位（对话除外）统一按两区声明经 shared `matchesCapabilitySlot` 筛选——
+ * 图片识别 = input∋image ∧ output∋text（支持图片输入的对话模型如 deepseek-flash、
+ * glm-5.3-flash 同样可选，决策模型被排除）；决策 = output∋decision；向量 = output∋vector。
  * info 缺省时退回实例登记的模型（builtinCatalog 实例需要 ProviderInfo 清单）。
  */
 export function capabilityModelChoices(
@@ -136,15 +187,9 @@ export function capabilityModelChoices(
   capability: CapabilityModelKey,
   info?: ProviderInfo | null,
 ): string[] {
-  const models: VisionModelLike[] =
+  const models: readonly ModelIoLike[] =
     info !== undefined && info !== null ? info.models : instance.models;
-  const declared = models
-    .filter((m) =>
-      capability === 'multimodal'
-        ? supportsImageRecognition(m)
-        : (m.capabilities ?? []).includes(capability),
-    )
-    .map((m) => m.id);
+  const declared = models.filter((m) => modelMatchesSlot(m, capability)).map((m) => m.id);
   const presets =
     instance.vendor !== null ? VENDOR_DESCRIPTORS[instance.vendor].presets[capability] : [];
   return [...new Set([...declared, ...presets])];
@@ -163,9 +208,50 @@ export function formatContextWindow(tokens: number): string {
   return String(tokens);
 }
 
-/** 实例上单个模型的能力 badge（chat 不显示 badge，模型列表默认即对话）。 */
-export function modelCapabilityBadges(capabilities: readonly ModelCapability[]): ModelCapability[] {
-  return capabilities.filter((c) => c !== 'chat');
+/** 实例上单个模型的能力 badge：由两区声明派生的能力（chat 不显示，模型列表默认即对话）。 */
+export function modelCapabilityBadges(model: Omit<ModelIoLike, 'id'>): ModelCapability[] {
+  const io = modelIoOf(model);
+  return deriveCapabilities(io.input, io.output).filter((c) => c !== 'chat');
+}
+
+/** 供应商表单里已登记的对话模型 id（按两区声明 isChatModel 判定）。 */
+export function vendorChatModelIds(instance: ProviderInstance | null | undefined): string[] {
+  return (instance?.models ?? []).filter((m) => isChatModel(m.input, m.output)).map((m) => m.id);
+}
+
+/**
+ * 供应商表单保存时的模型合并：编辑过的对话模型 id 清单替换 chat 模型，专有模型
+ * （决策 / 向量 / 语音等）保留；同 id 的既有对话模型整条沿用（不冲掉用户已编辑的
+ * 展示名 / 上下文 / 输入 / 输出），新 id 落默认两区声明 text/text。
+ */
+export function mergeVendorChatModels(
+  instance: ProviderInstance,
+  chatModelIds: readonly string[],
+): ProviderModel[] {
+  const existing = new Map(instance.models.map((m) => [m.id, m] as const));
+  const seen = new Set<string>();
+  const nextChat: ProviderModel[] = [];
+  for (const raw of chatModelIds) {
+    const id = raw.trim();
+    if (id.length === 0 || seen.has(id)) continue;
+    seen.add(id);
+    const current = existing.get(id);
+    if (current !== undefined && isChatModel(current.input, current.output)) {
+      nextChat.push(current);
+    } else {
+      nextChat.push({
+        id,
+        ...(current?.name !== undefined ? { name: current.name } : {}),
+        contextWindow: current?.contextWindow ?? 128_000,
+        input: ['text'],
+        output: ['text'],
+      });
+    }
+  }
+  const preserved = instance.models.filter(
+    (m) => !isChatModel(m.input, m.output) && !seen.has(m.id),
+  );
+  return [...preserved, ...nextChat];
 }
 
 /**
@@ -185,14 +271,15 @@ export function settingsWithoutInstance(settings: Settings, id: string): Partial
 
 /**
  * 拉取条目 → 模型登记：contextWindow 取 core 已补全的值（远端提示 > pi-ai
- * 目录），两者都缺省时落 128k；能力恒为 chat（向量等在模型行里再编辑）。
+ * 目录），两者都缺省时落 128k；缺省两区声明 = 文本输入 / 文本输出（对话模型）。
  */
 export function fetchedToProviderModel(m: FetchedProviderModel): ProviderModel {
   return {
     id: m.id,
     ...(m.name !== undefined ? { name: m.name } : {}),
     contextWindow: m.contextWindow ?? 128_000,
-    capabilities: ['chat'],
+    input: ['text'],
+    output: ['text'],
   };
 }
 

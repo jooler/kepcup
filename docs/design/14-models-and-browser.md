@@ -9,6 +9,8 @@
 - pi 内置的厂商与模型列表（含上下文长度、价格等元数据）。
 - 国内厂商（阿里云百炼、火山方舟）：对话走各家 OpenAI 兼容根（见下文「国内厂商与能力模型」）。
 - 自定义接口：OpenAI 兼容接口、Ollama 等本地模型，通过 `baseUrl` 接入。
+- 模型登记统一使用**输入支持 / 输出支持两区声明**（`input` / `output`，视频、音频输入当前仅元数据），能力槽位（对话 / 图像识别 / 决策 / 向量 / 重排 / 语音）由共用谓词派生；详见 [16-capability-models.md](16-capability-models.md#输入--输出两区模型2026-12-31)。
+- 决策模型（`output` 含 `decision`）走统一决策中间件：协议注册表 + pi-ai 原生 classifier（TypeSafe / OpenCode System One、OpenAI Decisions 等），无可用分类协议时回退 chat-JSON；详见 [68-command-guard-and-decision-model.md](68-command-guard-and-decision-model.md)。
 
 ### API key
 
@@ -47,9 +49,9 @@ pi 返回的每次调用用量，结合模型价格元数据，写入用量账�
 
 设置页「用量」是图表看板（`usage.stats` + `usage.summary` 两个 RPC）：
 
-- **KPI**：累计 / 峰值 token、最长聊天时长、当前与最长连续天数、活跃天数；缓存读写与累计费用有值时补在页脚。
+- **KPI**：累计 / 峰值 token、最长聊天时长、当前与最长连续天数、活跃天数。Token 口径为总消耗 = `input + output + cacheRead + cacheWrite`（与厂商用量口径一致，缓存读写作为其中分量在页脚与逐日明细单列）；累计费用有值时补在页脚。
 - **Token 活动**：一年日历热力图（每日）；「每周」「累计」分别切换为周柱状图与累计面积图，三种口径不混塞进同一张日历。
-- **所选范围**（近 7 / 30 日）：按模型的每日折线与占比环图；「使用构成」按 loop 或 Bot 拆分输入 / 输出。
+- **所选范围**（近 7 / 30 日）：按模型的每日折线与占比环图；「使用构成」按 loop 或 Bot 拆分输入 / 输出 / 缓存。
 - **视图切换**：页面顶部「统计 / 逐日明细」平级切换；明细用原「Bot / loop / 本地日期」表替换整块图表，D72 P5 的订阅 / 外部 Agent 在所属 Bot 下单列一表。
 
 聚合全部在 SQL 里按本地日期 `localtime` 分桶（不在主进程逐行搬运账本）。「最长聊天时长」把同一会话内相邻文本消息间隔 ≤30 分钟的片段视为一次聊天，取最长跨度；「当前连续天数」今天尚无用量时从昨天起算。
@@ -64,14 +66,14 @@ pi 返回的每次调用用量，结合模型价格元数据，写入用量账�
 
 国内主流平台（阿里云百炼、火山方舟）的对话接口都兼容 OpenAI `/chat/completions`；其余模型能力（向量、重排、多模态、语音、图片、视频）的配置与逐厂商适配见 [16-capability-models.md](16-capability-models.md)。要点：
 
-- **按能力配置**：设置页每种能力一个 section（厂商 + 模型 + key），一种能力至多一条生效配置；厂商下拉只列已适配该能力的厂商，端点差异全部下沉到适配层。
+- **按能力配置**：设置页每种能力一个 section（厂商 + 模型 + key），一种能力至多一条生效配置（`embedding / rerank / multimodal / asr / tts / decision` 六槽不变）；候选由模型两区声明 `input` / `output` 经共用 `matchesCapabilitySlot` 谓词筛选（再加厂商预置 id）。厂商下拉只列已适配该能力的厂商，端点差异全部下沉到适配层。
 - **两层实现**：描述层（`packages/shared/src/domain/vendors.ts`）承载厂商 id、默认 baseUrl、能力矩阵与各能力预置模型，设置 UI 与 core 路由共享同一份事实；适配层（`packages/core/src/media/`）每家厂商一个 adapter，`MediaService` 按能力配置解析厂商后路由。新增厂商 = 描述符 + 适配器 + ADAPTERS 表登记一行。
 - **API key 按厂商共享**：对话与各能力复用 `provider:{厂商id}` 这一条 key，在任意 section 设置后全局生效；厂商条目可覆盖 OpenAI 兼容根（如切换地域），能力配置不单独存 baseUrl。
 - 暴露的 RPC：`media.generateImage / synthesizeSpeech / transcribeSpeech / generateVideo / videoStatus / rerank / understandImage`；向量能力供 memory 的向量来源（`GatewayEmbedder`）与 embedding 探测共用。
 
 ### 连通性测试按能力路由
 
-每个能力 section 与厂商卡片都可「测试连接」（`providers.test`），按能力发一次最小真实请求（对话 = pi ping；向量 = 一次单词 embed；重排 = query + 2 条文档；多模态 = 内置纯色 PNG；图片/语音 = 最小生成；视频 = 提交即取消）。详见 [16-capability-models.md](16-capability-models.md#连通性测试providerstest-带-capability)。
+每个能力 section 与厂商卡片都可「测试连接」（`providers.test`），按能力发一次最小真实请求（对话 = pi ping；向量 = 一次单词 embed；重排 = query + 2 条文档；多模态 = 内置纯色 PNG；图片/语音 = 最小生成；视频 = 提交即取消；决策 = 一次最小分类 / 回退探测并校验 verdict 答案，chat-JSON 回退兼容旧行为）。详见 [16-capability-models.md](16-capability-models.md#连通性测试providerstest-带-capability)。
 
 ## 浏览器工具
 

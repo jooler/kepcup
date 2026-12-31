@@ -187,7 +187,17 @@ export function installWebShim(version: string): void {
         message: 'desktop-only',
       }),
     screenshotOverlayInit: () => Promise.resolve(null),
+    onScreenshotOverlayBegin: () => unbind,
+    onScreenshotOverlayEnd: () => unbind,
+    screenshotOverlayReady: noop,
+    screenshotOverlayWindows: () => Promise.resolve([]),
+    screenshotOverlaySave: () =>
+      Promise.resolve({ ok: false as const, canceled: false as const, error: 'desktop-only' }),
+    screenshotOverlayPin: () => Promise.resolve({ ok: false as const, error: 'desktop-only' }),
     screenshotOverlayDone: () => {},
+    screenshotPinInit: () => Promise.resolve(null),
+    screenshotPinClose: () => Promise.resolve(),
+    screenshotPinReady: noop,
     // 传感器权限（web 桥）：浏览器标准权限面 + getUserMedia 探测（见顶部注释）。
     sensorPermissionStatus: (kind) => sensorPermissionStatus(kind),
     sensorPermissionRequest: (kind) => sensorPermissionRequest(kind),

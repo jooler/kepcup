@@ -363,3 +363,82 @@ function stripHtml(html: string): string {
 export function formatAddressList(values: readonly string[]): string {
   return values.length > 0 ? values.join(', ') : '（无）';
 }
+
+/** 条件搜索的本地降级：窗口内最多扫描多少封（按 UID 从新到旧）、每批 FETCH 多少封。 */
+export const MAIL_SEARCH_LOCAL_SCAN_MAX = 1000;
+export const MAIL_SEARCH_LOCAL_BATCH_SIZE = 100;
+
+/** 检索文本里是否有非 ASCII 字符（服务器对 UTF-8 搜索的支持参差不齐，非 ASCII 一律本地筛）。 */
+export function hasNonAsciiMailSearchText(value: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return /[^\x00-\x7f]/.test(value);
+}
+
+const ENCODED_WORD = /=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?=/g;
+
+/**
+ * 解码邮件头里的 RFC 2047 编码词（只覆盖本地筛选常用的 UTF-8 / ASCII / Latin-1 的 B、Q 编码）。
+ * 服务器 ENVELOPE 里的主题 / 显示名常是编码词原文，直接子串匹配中文会漏；解不出来就保留原文。
+ */
+export function decodeMailHeaderText(value: string): string {
+  if (!value.includes('=?')) return value;
+  const joined = value.replace(/\?=\s+=\?/g, '?==?');
+  return joined.replace(ENCODED_WORD, (word, charset: string, encoding: string, payload: string) => {
+    try {
+      const bytes =
+        encoding.toLowerCase() === 'b'
+          ? Buffer.from(payload, 'base64')
+          : Buffer.from(
+              payload
+                .replace(/_/g, ' ')
+                .replace(/=([0-9A-Fa-f]{2})/g, (_match, hex: string) =>
+                  String.fromCharCode(Number.parseInt(hex, 16)),
+                ),
+              'latin1',
+            );
+      const normalized = charset.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (normalized === 'utf8') return bytes.toString('utf8');
+      if (normalized === 'usascii' || normalized === 'ascii' || normalized === 'iso88591' || normalized === 'latin1') {
+        return bytes.toString('latin1');
+      }
+      return word;
+    } catch {
+      return word;
+    }
+  });
+}
+
+function searchTextIncludes(haystack: string, needle: string): boolean {
+  return decodeMailHeaderText(haystack).toLowerCase().includes(needle.toLowerCase());
+}
+
+/**
+ * 本地筛选：服务器拒绝条件 SEARCH（或对非 ASCII 无能为力）时，在同一 UID 窗口内
+ * 按信封与 flags 复现 from / to / subject / since / unseen / keyword / minUid 条件。
+ * - 文本条件：大小写不敏感子串（先解码 RFC 2047 编码词），与 IMAP 服务器语义方向一致；
+ * - since：用信封日期（缺日期时用 INTERNALDATE）的日期部分比较，与服务器按内部日期比较
+ *   可能有边界差异（只在本地降级路径生效）；
+ * - unseen / keyword：看 flags。
+ */
+export function matchesMailSearch(mail: FetchedMail, query: MailSearchQuery): boolean {
+  if (query.minUid !== undefined && mail.uid < query.minUid) return false;
+  const flags = mail.flags ?? [];
+  if (query.unseen === true && flags.some((flag) => flag.toLowerCase() === '\\seen')) return false;
+  if (
+    query.keyword !== undefined &&
+    !flags.some((flag) => flag.toLowerCase() === query.keyword!.toLowerCase())
+  ) {
+    return false;
+  }
+  if (query.from !== undefined && !searchTextIncludes(mail.from, query.from)) return false;
+  if (query.to !== undefined && !searchTextIncludes(mail.to.join(', '), query.to)) return false;
+  if (query.subject !== undefined && !searchTextIncludes(mail.subject, query.subject)) return false;
+  if (
+    query.since !== undefined &&
+    mail.date.length > 0 &&
+    mail.date.slice(0, 10) < query.since
+  ) {
+    return false;
+  }
+  return true;
+}

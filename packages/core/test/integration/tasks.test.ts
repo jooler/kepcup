@@ -3,7 +3,13 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { TASK_MAX_WALL_MS, type Message, type Run, type TaskEventContent } from '@kepcup/shared';
+import {
+  TASK_MAX_WALL_MS,
+  TASK_REDELIVER_AFTER_MS,
+  type Message,
+  type Run,
+  type TaskEventContent,
+} from '@kepcup/shared';
 import {
   createTestCore,
   createTestStack,
@@ -860,18 +866,38 @@ describe('D75 task recovery (§3.2 修复, §7.4)', () => {
         expect((await after(c.id)).status).toBe('failed');
         expect((await after(r.id)).status).toBe('interrupted');
 
-        // Reconciliation woke the bot with A, B and C; all end up consumed.
+        // 审查 I-3：对账把 A、B、C 三条终态条目合进同一批（一轮）——同批多条结果走
+        // 消费门。第一轮只回「收到 1」、既没接续也没宣告 → 三条都暂缓（不消费）。
+        await waitFor(
+          async () => {
+            const runs = await wakeRuns(second, conv.id);
+            return runs.some((r) => r.status === 'completed') ? true : null;
+          },
+          { label: 'first wake turn completed', timeoutMs: 20_000 },
+        );
+        await waitFor(
+          () => (second.core.services.orchestrator!.isMailboxIdle(bot.id, conv.id) ? true : null),
+          { label: 'mailbox idle after first wake', timeoutMs: 20_000 },
+        );
+        expect((await wakeRuns(second, conv.id)).length).toBeGreaterThan(0);
+        const seen = JSON.stringify(second.llm.requestsFor('mock-main').map((q) => q.body));
+        expect(seen).toContain('RESULT-A');
+        expect(seen).toContain('FAILED-C');
+        expect(seen).toContain('应用退出，任务中断');
+        for (const id of [a.id, b.id, c.id]) {
+          expect((await after(id)).resultConsumedAt).toBeNull();
+        }
+        // 延迟提醒（对账在 TASK_REDELIVER_AFTER_MS 后重投一次）仍不宣告 → 到达暂缓
+        // 上限（TASK_RESULT_GATE_MAX_DEFERRALS=1）强制消费并记 warn，不反复重投。
+        await second.core.services.orchestrator!.tasks.sweep(
+          Date.now() + TASK_REDELIVER_AFTER_MS + 60_000,
+        );
         for (const id of [a.id, b.id, c.id]) {
           await waitFor(async () => ((await after(id)).resultConsumedAt !== null ? true : null), {
             label: `task ${id} consumed`,
             timeoutMs: 20_000,
           });
         }
-        expect((await wakeRuns(second, conv.id)).length).toBeGreaterThan(0);
-        const seen = JSON.stringify(second.llm.requestsFor('mock-main').map((q) => q.body));
-        expect(seen).toContain('RESULT-A');
-        expect(seen).toContain('FAILED-C');
-        expect(seen).toContain('应用退出，任务中断');
       } finally {
         await second.close();
       }

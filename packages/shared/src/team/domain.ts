@@ -172,7 +172,7 @@ export const TEAM_SURFACE_IDS = [
   'agents',
   'profile',
   'contacts',
-  'unattended',
+  'schedules',
   'remote',
   'environment',
   'usage',

@@ -153,6 +153,7 @@ export interface Copy {
     docs: string;
     releases: string;
     source: string;
+    help: string;
     issues: string;
     discussions: string;
     privacy: string;

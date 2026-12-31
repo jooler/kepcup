@@ -123,7 +123,7 @@
   const selfApplying = $derived(embedKey !== null && SELF_APPLYING_CARD_KEYS.has(embedKey));
   const componentSaves = $derived(embedKey !== null && COMPONENT_SAVE_CARD_KEYS.has(embedKey));
   const showHostApply = $derived(item !== null && pending && hostApplies(item, view, after));
-  /** 没有可编辑字段的 confirm 卡（如关闭无人值守）直接展开组件。 */
+  /** 没有可编辑字段的 confirm 卡直接展开组件。 */
   const embedImmediately = $derived(item !== null && view === 'confirm' && !confirmHasFields(item));
   /** 组件区：自带应用的卡与 form / user-only 直接展开；confirm 的其余组件点「改一下」才展开。 */
   const showEmbed = $derived(

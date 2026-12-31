@@ -1282,6 +1282,48 @@ describe('validation and widening fixes (D89 review)', () => {
     expect(rig.settings().providerConcurrency.default).toBe(4);
   });
 
+  it('general.task-concurrency validates 1–64 integers and writes taskConcurrency', async () => {
+    const rig = harness();
+    const entry = item('general.task-concurrency');
+    const adapter = rig.adapters(entry);
+    expect((await adapter.read(entry, rig.target, {})).values).toEqual({
+      global: 8,
+      perConversation: 6,
+    });
+    for (const bad of [
+      { global: 0 },
+      { global: 65 },
+      { global: -1 },
+      { global: 1.5 },
+      { global: Number.NaN },
+      { global: '8' },
+      { global: null },
+      { perConversation: 0 },
+      { perConversation: 65 },
+      { perConversation: -3 },
+      { perConversation: Number.NaN },
+      { perConversation: null },
+    ]) {
+      expect(await adapter.normalize!(entry, bad, rig.target), JSON.stringify(bad)).toMatchObject({
+        ok: false,
+      });
+    }
+    expect(
+      await adapter.normalize!(entry, { global: 1, perConversation: 64 }, rig.target),
+    ).toMatchObject({ ok: true });
+    // 只改全局上限：本对话上限保持已存值，其它设置不受影响。
+    const checked = await adapter.normalize!(entry, { global: 12 }, rig.target);
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) throw new Error(checked.message);
+    await adapter.write!(entry, { next: checked.values, secrets: {} }, rig.target);
+    expect(rig.settings().taskConcurrency).toEqual({ global: 12, perConversation: 6 });
+    await expect(
+      adapter.write!(entry, { next: { global: 0 }, secrets: {} }, rig.target),
+    ).rejects.toThrow(/全局并发上限应为 1–64 的整数/);
+    expect(rig.settings().taskConcurrency).toEqual({ global: 12, perConversation: 6 });
+    expect(rig.settings().providerConcurrency.default).toBe(4);
+  });
+
   it('general.workbench write toggles freely (not gated by schedule count)', async () => {
     const rig = harness({ workbenchEnabled: false });
     const entry = item('general.workbench');

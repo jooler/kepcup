@@ -51,6 +51,7 @@ Digital employees are designed to be like real people. Collaboration should feel
 - Engineering guidance: [docs/dev/](docs/dev/README.md)
 - Release notes: [docs/releases/](docs/releases/v0.1.0.md)
 - Homepage: [https://kepcup.app](https://kepcup.app)
+- Listed on Stepthrough (AI agents directory): [KepCup on Stepthrough](https://learn.ynteractive.com/content/ai-tools/ai-agents#tool-kepcup)
 - License: [GPL-3.0](LICENSE)
 
 ## Dual loop design

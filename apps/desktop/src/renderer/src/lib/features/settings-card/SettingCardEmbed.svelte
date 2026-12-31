@@ -31,7 +31,7 @@
   import FieldEditorCard from './FieldEditorCard.svelte';
   import EmbeddingSection from '$lib/features/settings/EmbeddingSection.svelte';
   import AppearanceSection from '$lib/features/settings/AppearanceSection.svelte';
-  import UnattendedSection from '$lib/features/settings/UnattendedSection.svelte';
+  import TaintGuardSection from '$lib/features/settings/TaintGuardSection.svelte';
   import ProjectTitleCard from './ProjectTitleCard.svelte';
   import ProjectGoalCard from './ProjectGoalCard.svelte';
   import ProjectLeadCard from './ProjectLeadCard.svelte';
@@ -164,16 +164,8 @@
     {messageId}
     onSaved={() => onSaved()}
   />
-{:else if item.card === 'unattended' || item.card === 'taint-guard'}
-  <UnattendedSection
-    embedded
-    focus={item.id === 'unattended.disable'
-      ? 'disable'
-      : item.id === 'connections.taint-guard'
-        ? 'taint'
-        : 'enable'}
-    onSaved={() => onSaved()}
-  />
+{:else if item.card === 'taint-guard'}
+  <TaintGuardSection embedded onSaved={() => onSaved()} />
 {:else if item.card === 'bot-config' && botId !== null}
   <BotConfigCard
     itemId={item.id}

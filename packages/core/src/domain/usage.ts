@@ -37,7 +37,7 @@ export interface UsageDailyTotal {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
-  /** input + output. */
+  /** Total consumed tokens: input + output + cacheRead + cacheWrite. */
   tokens: number;
   calls: number;
   costUsd: number | null;
@@ -48,6 +48,8 @@ export interface UsageModelTotalRow {
   model: string;
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
   tokens: number;
   calls: number;
   costUsd: number | null;
@@ -59,6 +61,8 @@ export interface UsageDailyModelRow {
   model: string;
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
   tokens: number;
 }
 
@@ -66,6 +70,8 @@ export interface UsageLoopTotalRow {
   loopType: LoopType;
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
   tokens: number;
   calls: number;
 }
@@ -74,6 +80,8 @@ export interface UsageBotTotalRow {
   botId: string | null;
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
   tokens: number;
   calls: number;
 }
@@ -639,13 +647,15 @@ export class UsageService {
       provider: string;
       inputTokens: number;
       outputTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
       costUsd: number | null;
       createdAt: number;
     }>
   > {
     const rows = (await this.db
       .prepare(
-        'select bot_id, loop_type, provider, input_tokens, output_tokens, cost_usd, created_at from usage_ledger where created_at >= ? order by created_at',
+        'select bot_id, loop_type, provider, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, created_at from usage_ledger where created_at >= ? order by created_at',
       )
       .all(since)) as Array<{
       bot_id: string | null;
@@ -653,6 +663,8 @@ export class UsageService {
       provider: string;
       input_tokens: number;
       output_tokens: number;
+      cache_read_tokens: number;
+      cache_write_tokens: number;
       cost_usd: number | null;
       created_at: number;
     }>;
@@ -662,6 +674,8 @@ export class UsageService {
       provider: row.provider,
       inputTokens: row.input_tokens,
       outputTokens: row.output_tokens,
+      cacheReadTokens: row.cache_read_tokens,
+      cacheWriteTokens: row.cache_write_tokens,
       costUsd: row.cost_usd,
       createdAt: row.created_at,
     }));
@@ -700,7 +714,7 @@ export class UsageService {
       outputTokens: row.o,
       cacheReadTokens: row.cr,
       cacheWriteTokens: row.cw,
-      tokens: row.i + row.o,
+      tokens: row.i + row.o + row.cr + row.cw,
       calls: row.calls,
       costUsd: row.cost,
     }));
@@ -714,18 +728,22 @@ export class UsageService {
                 model,
                 ${sumOf(this.db.dialect, 'input_tokens')} as i,
                 ${sumOf(this.db.dialect, 'output_tokens')} as o,
+                ${sumOf(this.db.dialect, 'cache_read_tokens')} as cr,
+                ${sumOf(this.db.dialect, 'cache_write_tokens')} as cw,
                 count(*) as calls,
                 sum(cost_usd) as cost
            from usage_ledger
           where created_at >= ?
           group by provider, model
-          order by (sum(input_tokens) + sum(output_tokens)) desc, provider, model`,
+          order by (sum(input_tokens) + sum(output_tokens) + sum(cache_read_tokens) + sum(cache_write_tokens)) desc, provider, model`,
       )
       .all(since)) as Array<{
       provider: string;
       model: string;
       i: number;
       o: number;
+      cr: number;
+      cw: number;
       calls: number;
       cost: number | null;
     }>;
@@ -734,7 +752,9 @@ export class UsageService {
       model: row.model,
       inputTokens: row.i,
       outputTokens: row.o,
-      tokens: row.i + row.o,
+      cacheReadTokens: row.cr,
+      cacheWriteTokens: row.cw,
+      tokens: row.i + row.o + row.cr + row.cw,
       calls: row.calls,
       costUsd: row.cost,
     }));
@@ -748,7 +768,9 @@ export class UsageService {
                 provider,
                 model,
                 ${sumOf(this.db.dialect, 'input_tokens')} as i,
-                ${sumOf(this.db.dialect, 'output_tokens')} as o
+                ${sumOf(this.db.dialect, 'output_tokens')} as o,
+                ${sumOf(this.db.dialect, 'cache_read_tokens')} as cr,
+                ${sumOf(this.db.dialect, 'cache_write_tokens')} as cw
            from usage_ledger
           where created_at >= ?
           group by day, provider, model
@@ -760,6 +782,8 @@ export class UsageService {
       model: string;
       i: number;
       o: number;
+      cr: number;
+      cw: number;
     }>;
     return rows.map((row) => ({
       date: row.day,
@@ -767,7 +791,9 @@ export class UsageService {
       model: row.model,
       inputTokens: row.i,
       outputTokens: row.o,
-      tokens: row.i + row.o,
+      cacheReadTokens: row.cr,
+      cacheWriteTokens: row.cw,
+      tokens: row.i + row.o + row.cr + row.cw,
     }));
   }
 
@@ -778,18 +804,29 @@ export class UsageService {
         `select loop_type,
                 ${sumOf(this.db.dialect, 'input_tokens')} as i,
                 ${sumOf(this.db.dialect, 'output_tokens')} as o,
+                ${sumOf(this.db.dialect, 'cache_read_tokens')} as cr,
+                ${sumOf(this.db.dialect, 'cache_write_tokens')} as cw,
                 count(*) as calls
            from usage_ledger
           where created_at >= ?
           group by loop_type
-          order by (sum(input_tokens) + sum(output_tokens)) desc, loop_type`,
+          order by (sum(input_tokens) + sum(output_tokens) + sum(cache_read_tokens) + sum(cache_write_tokens)) desc, loop_type`,
       )
-      .all(since)) as Array<{ loop_type: LoopType; i: number; o: number; calls: number }>;
+      .all(since)) as Array<{
+      loop_type: LoopType;
+      i: number;
+      o: number;
+      cr: number;
+      cw: number;
+      calls: number;
+    }>;
     return rows.map((row) => ({
       loopType: row.loop_type,
       inputTokens: row.i,
       outputTokens: row.o,
-      tokens: row.i + row.o,
+      cacheReadTokens: row.cr,
+      cacheWriteTokens: row.cw,
+      tokens: row.i + row.o + row.cr + row.cw,
       calls: row.calls,
     }));
   }
@@ -801,18 +838,29 @@ export class UsageService {
         `select bot_id,
                 ${sumOf(this.db.dialect, 'input_tokens')} as i,
                 ${sumOf(this.db.dialect, 'output_tokens')} as o,
+                ${sumOf(this.db.dialect, 'cache_read_tokens')} as cr,
+                ${sumOf(this.db.dialect, 'cache_write_tokens')} as cw,
                 count(*) as calls
            from usage_ledger
           where created_at >= ?
           group by bot_id
-          order by (sum(input_tokens) + sum(output_tokens)) desc, bot_id`,
+          order by (sum(input_tokens) + sum(output_tokens) + sum(cache_read_tokens) + sum(cache_write_tokens)) desc, bot_id`,
       )
-      .all(since)) as Array<{ bot_id: string | null; i: number; o: number; calls: number }>;
+      .all(since)) as Array<{
+      bot_id: string | null;
+      i: number;
+      o: number;
+      cr: number;
+      cw: number;
+      calls: number;
+    }>;
     return rows.map((row) => ({
       botId: row.bot_id,
       inputTokens: row.i,
       outputTokens: row.o,
-      tokens: row.i + row.o,
+      cacheReadTokens: row.cr,
+      cacheWriteTokens: row.cw,
+      tokens: row.i + row.o + row.cr + row.cw,
       calls: row.calls,
     }));
   }

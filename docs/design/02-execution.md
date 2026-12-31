@@ -15,7 +15,7 @@
 | 项 | 对话轮（turn） | 任务（task） |
 |---|---|---|
 | 触发 | 用户消息批、`@` / 回复、项目组路由（续接 / 网关）、定时、事件、D71 委派、任务结果 / 失败条目、设置完成后重试 | 对话轮的 `start_task`（唯一入口）；失败任务经设置卡重试、或用户在任务卡上重试失败 / 中断的任务时由宿主派出接续任务 |
-| 串行 / 并发 | 每（Bot, 对话）同时最多一个（mailbox） | 对话级 `TASK_CONCURRENCY_PER_CONVERSATION`（3）、全局 `TASK_CONCURRENCY_GLOBAL`（8）、单个对话轮最多派 `TASK_START_MAX_PER_TURN`（2）个；**写任务默认并行（D140-1）**——内置写任务一律共享写租约，互斥下沉到文件级自动认领；写域（`writes: ['…']`）保留为执行期硬边界与展示（见下文「写互斥」） |
+| 串行 / 并发 | 每（Bot, 对话）同时最多一个（mailbox） | 对话级 / 全局并发上限（默认 `TASK_CONCURRENCY_PER_CONVERSATION`=6、`TASK_CONCURRENCY_GLOBAL`=8；设置 → 通用 → 任务并发上限 `general.task-concurrency` 可改 1–64）、单个对话轮最多派 `TASK_START_MAX_PER_TURN`（2）个；**写任务默认并行（D140-1）**——内置写任务一律共享写租约，互斥下沉到文件级自动认领；写域（`writes: ['…']`）保留为执行期硬边界与展示（见下文「写互斥」） |
 | 引擎 | 固定内置（无内置模型时见「无内置模型的 Bot」） | 内置 pi 或该 Bot 的外部智能体 |
 | 轮数 / 时限 | 不设步数上限（`TURN_MAX_TURNS=0`）。提示词要求 Bot 自行估计工作量：轻的直接答，重的用 `start_task`；没派任务也不因步数失败 | 无步数上限（`TASK_MAX_TURNS=0`）；用量默认不设上限，D93 起可开启软预算；`taskLoop.maxWallMinutes`（默认 240 分钟，0 = 不限制；等用户回答问题卡的时间不计入）超限或内置任务超过 `taskLoop.stallTimeoutMinutes` 无活动时由 reaper 强制 `failed`。内置 pi 任务另有自动上下文压缩与空转检测，见 [43](43-task-loop-harness.md) |
 | 工具面 | 对话核心 + 只读查询（含只读且免审批的 MCP 工具）+ 任务管理 + 异步托管动作（[dev/04](../dev/04-agent-runtime.md#工具目录)）+ `ask_user`（发问答卡后结束本轮，不阻塞） | 完整工具面，去掉任务管理、跨 Bot 委派与管家提议；`ask_user` 阻塞到用户回答 |

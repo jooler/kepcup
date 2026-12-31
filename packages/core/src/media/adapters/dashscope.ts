@@ -4,9 +4,12 @@ import { openAICompatibleEmbed } from '../embeddings.js';
 import { parseRerankResults } from '../rerank.js';
 import { openAICompatibleUnderstandImage } from '../vision.js';
 import { speechMimeType } from '../types.js';
+import { createRealtimeSession } from '../realtime.js';
 import type {
   RerankParams,
   RerankResult,
+  RealtimeSession,
+  RealtimeSessionParams,
   SpeechParams,
   SpeechResult,
   TranscriptionParams,
@@ -15,6 +18,7 @@ import type {
   VendorAdapter,
   VendorCallContext,
 } from '../types.js';
+import { createDashscopeRealtimeProtocol } from './dashscope-realtime.js';
 
 /**
  * 阿里云百炼（DashScope）。对话走 OpenAI 兼容根（…/compatible-mode/v1，
@@ -26,8 +30,19 @@ import type {
  * - 重排：`{apiRoot}/api/v1/services/rerank/text-rerank/text-rerank`
  *   （gte-rerank-v2 / qwen3.7-text-rerank；qwen3-rerank 的独立兼容端点不适配）
  * - 图片理解：兼容根 chat/completions + image_url 内容块（vision.ts）
- * - TTS：`{apiRoot}/api/v1/services/audio/tts/SpeechSynthesizer`（CosyVoice）
- * - ASR：兼容根 chat/completions + input_audio（qwen3-asr-flash）
+ * - 语音合成（TTS）：按模型族分协议（resolveTtsRoute）——
+ *   qwen-audio-4-tts / qwen4-tts → SpeechSynthesizer，参数在 input 下（text/voice/format/rate）；
+ *   qwen-audio-3.x-tts-* 音频生成系 → SpeechSynthesizer，input.text_prompt（无音色）；
+ *   qwen3-tts / qwen-tts → multimodal-generation，parameters.voice（Qwen 音色）；
+ *   cosyvoice → SpeechSynthesizer，parameters.voice（代际音色）。
+ * - 语音识别（ASR）：按模型族分协议（resolveAsrRoute）——
+ *   qwen-audio-*-asr / qwen4-asr → 原生 multimodal-generation（input.messages +
+ *   input_audio 内容块，parameters.format 必填）；
+ *   qwen3-asr-flash → 兼容根 chat/completions + input_audio。
+ * - 实时语音（realtime）：qwen-audio-4-live / qwen-audio-3.1-live 走
+ *   `wss://{host}/api-ws/v1/live?model={model}`（需业务空间专属域名），协议差异在
+ *   dashscope-realtime.ts 描述，会话生命周期（事件标准化 / ready / 关闭握手 / 错误
+ *   归类）走通用实时语音中间层 media/realtime.ts。
  *
  * DEV-133：图片生成 / 编辑与视频生成的内置实现已移除（generateImage /
  * submitVideo / videoStatus / cancelVideo）——图像 / 视频生成统一由能力
@@ -114,6 +129,60 @@ function isQwenTts(model: string): boolean {
 }
 
 /**
+ * qwen-audio-4-tts 系列（及别名 qwen4-tts）：SpeechSynthesizer + 参数在 input 下
+ * （input.text / input.voice / input.format / input.rate），区别于 3.x 音频生成系
+ * 的 text_prompt 与 qwen3-tts 的 multimodal-generation。
+ */
+function isQwenAudio4Tts(model: string): boolean {
+  return /^qwen-audio-4[\w.-]*tts/i.test(model) || /^qwen4-tts/i.test(model);
+}
+
+/**
+ * qwen-audio-*-asr 系列（及别名 qwen4-asr）：原生 DashScope 同步端点
+ * `multimodal-generation`（input.messages + input_audio，parameters.format 必填）；
+ * 响应顶层 `text`（qwen-audio-4-asr）或 `output.text`（qwen-audio-3.x-asr-flash）。
+ */
+function isQwenAudioNativeAsr(model: string): boolean {
+  return /^qwen-audio-[\w.-]*asr/i.test(model) || /^qwen4-asr/i.test(model);
+}
+
+/** TTS 协议路由表（模型族 → 协议）；新增型号只改这里与对应分支。 */
+type TtsRoute = 'qwen-audio-4' | 'qwen-audio' | 'qwen-tts' | 'cosyvoice';
+
+function resolveTtsRoute(model: string): TtsRoute {
+  if (isQwenAudio4Tts(model)) return 'qwen-audio-4';
+  if (isQwenAudioTts(model)) return 'qwen-audio';
+  if (isQwenTts(model)) return 'qwen-tts';
+  return 'cosyvoice';
+}
+
+/** ASR 协议路由表（模型族 → 协议）。 */
+type AsrRoute = 'dashscope-native' | 'compatible-chat';
+
+function resolveAsrRoute(model: string): AsrRoute {
+  return isQwenAudioNativeAsr(model) ? 'dashscope-native' : 'compatible-chat';
+}
+
+/** audioMime（可含 data URI 前缀）→ 百炼原生 ASR 的 parameters.format。 */
+function audioFormatOf(audioMime: string): 'wav' | 'mp3' | 'opus' | null {
+  const raw = audioMime.startsWith('data:') ? (audioMime.slice(5).split(';')[0] ?? '') : audioMime;
+  switch (raw.toLowerCase()) {
+    case 'audio/wav':
+    case 'audio/x-wav':
+    case 'audio/wave':
+      return 'wav';
+    case 'audio/mpeg':
+    case 'audio/mp3':
+      return 'mp3';
+    case 'audio/ogg':
+    case 'audio/opus':
+      return 'opus';
+    default:
+      return null;
+  }
+}
+
+/**
  * qwen-audio-tts 系列（音频生成，声音由参考音频驱动而非音色 id）：挂原生
  * SpeechSynthesizer 端点但请求体不同——文本放 `input.text_prompt`，不接
  * 受 voice/parameters（传了反而报错）。注意 flash 变体（如
@@ -190,41 +259,64 @@ export const dashscopeAdapter: VendorAdapter = {
     model: string,
     params: SpeechParams,
   ): Promise<SpeechResult> {
-    // 三路分流（响应结构一致：output.audio.data 或 24h 有效下载直链）：
+    // 四路分流（响应结构一致：output.audio.data 或 24h 有效下载直链）：
+    // qwen-audio-4-tts → SpeechSynthesizer + input.{text,voice,format,rate}；
+    // qwen-audio-3.x 音频生成系 → SpeechSynthesizer + input.text_prompt（无 voice）；
     // qwen3-tts 音色系 → multimodal-generation + parameters.voice；
-    // qwen-audio-tts 音频生成系 → SpeechSynthesizer + input.text_prompt（无 voice）；
     // cosyvoice → SpeechSynthesizer + parameters.voice（按代际默认音色）。
     const realtimeHint = realtimeOnlyTtsHint(model);
     if (realtimeHint !== null) throw new AppError('INVALID_INPUT', realtimeHint);
     const format = params.format ?? 'mp3';
-    const isQwenAudio = isQwenAudioTts(model);
-    // 音频生成系优先判定（isQwenTts 的模式同样能匹配 qwen-audio-*-tts-*）。
-    const endpoint =
-      !isQwenAudio && isQwenTts(model)
-        ? `${trimTrailingSlash(apiRoot(ctx.baseUrl))}/api/v1/services/aigc/multimodal-generation/generation`
-        : `${trimTrailingSlash(apiRoot(ctx.baseUrl))}/api/v1/services/audio/tts/SpeechSynthesizer`;
+    const root = trimTrailingSlash(apiRoot(ctx.baseUrl));
+    const route = resolveTtsRoute(model);
+    let endpoint: string;
+    let body: Record<string, unknown>;
+    switch (route) {
+      case 'qwen-audio-4':
+        endpoint = `${root}/api/v1/services/audio/tts/SpeechSynthesizer`;
+        body = {
+          model,
+          input: {
+            text: params.text,
+            voice: params.voice ?? 'longanhuan_v4',
+            format,
+            ...(params.speed !== undefined ? { rate: params.speed } : {}),
+          },
+        };
+        break;
+      case 'qwen-audio':
+        endpoint = `${root}/api/v1/services/audio/tts/SpeechSynthesizer`;
+        body = { model, input: { text_prompt: params.text, format } };
+        break;
+      case 'qwen-tts':
+        endpoint = `${root}/api/v1/services/aigc/multimodal-generation/generation`;
+        body = {
+          model,
+          input: { text: params.text },
+          parameters: {
+            voice: params.voice ?? 'Cherry',
+            format,
+            ...(params.speed !== undefined ? { rate: params.speed } : {}),
+          },
+        };
+        break;
+      case 'cosyvoice':
+        endpoint = `${root}/api/v1/services/audio/tts/SpeechSynthesizer`;
+        body = {
+          model,
+          input: { text: params.text },
+          parameters: {
+            voice: params.voice ?? defaultVoice(model),
+            format,
+            ...(params.speed !== undefined ? { rate: params.speed } : {}),
+          },
+        };
+        break;
+    }
     const response = await vendorFetch(
       endpoint,
       ctx.apiKey,
-      {
-        json: {
-          model,
-          input: isQwenAudio
-            ? { text_prompt: params.text, format }
-            : { text: params.text },
-          // 音色 / 格式 / 语速在 parameters 下（qwen-audio-tts 系不接收）。
-          ...(isQwenAudio
-            ? {}
-            : {
-                parameters: {
-                  voice: params.voice ?? (isQwenTts(model) ? 'Cherry' : defaultVoice(model)),
-                  format,
-                  ...(params.speed !== undefined ? { rate: params.speed } : {}),
-                },
-              }),
-        },
-        timeoutMs: 120_000,
-      },
+      { json: body, timeoutMs: 120_000 },
       ctx.fetchImpl,
     );
     const data = response.json() as {
@@ -249,12 +341,56 @@ export const dashscopeAdapter: VendorAdapter = {
     model: string,
     params: TranscriptionParams,
   ): Promise<TranscriptionResult> {
-    // qwen3-asr-flash 兼容模式：音频作为 input_audio 内容块发给对话接口，
-    // 回复即转写文本。paraformer 等文件转写模型走异步任务 + 公网 URL，
-    // 本地音频不适用，预置模型只列 qwen3-asr 系列。
     const dataUri = params.audioMime.startsWith('data:')
       ? params.audioMime
       : `data:${params.audioMime};base64,${params.audioBase64}`;
+    const route = resolveAsrRoute(model);
+    if (route === 'dashscope-native') {
+      // qwen-audio-4-asr / qwen-audio-3.x-asr-flash：原生同步端点
+      // multimodal-generation，parameters.format 必填（wav / mp3 / opus）。
+      const format = audioFormatOf(params.audioMime);
+      if (format === null) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `${model} 仅支持 wav / mp3 / opus 音频输入（当前 ${params.audioMime}）`,
+        );
+      }
+      const response = await vendorFetch(
+        `${trimTrailingSlash(apiRoot(ctx.baseUrl))}/api/v1/services/aigc/multimodal-generation/generation`,
+        ctx.apiKey,
+        {
+          json: {
+            model,
+            input: {
+              messages: [
+                {
+                  role: 'user',
+                  content: [{ type: 'input_audio', input_audio: { data: dataUri } }],
+                },
+              ],
+            },
+            parameters: {
+              format,
+              ...(params.language !== undefined ? { language_hints: [params.language] } : {}),
+            },
+          },
+          timeoutMs: 120_000,
+        },
+        ctx.fetchImpl,
+      );
+      const data = response.json() as {
+        text?: unknown;
+        output?: { text?: unknown };
+      };
+      const text =
+        typeof data.text === 'string'
+          ? data.text
+          : typeof data.output?.text === 'string'
+            ? data.output.text
+            : '';
+      return { text };
+    }
+    // qwen3-asr-flash 兼容模式：音频作为 input_audio 内容块发给对话接口，回复即转写文本。
     const response = await vendorFetch(
       `${trimTrailingSlash(ctx.baseUrl)}/chat/completions`,
       ctx.apiKey,
@@ -277,5 +413,15 @@ export const dashscopeAdapter: VendorAdapter = {
     const content = data.choices?.[0]?.message?.content;
     const text = typeof content === 'string' ? content : '';
     return { text };
+  },
+
+  async openRealtime(
+    ctx: VendorCallContext,
+    model: string,
+    params: RealtimeSessionParams,
+  ): Promise<RealtimeSession> {
+    // 厂商差异（wss 端点推导、鉴权、会话帧、事件映射）在 dashscope-realtime.ts 的
+    // 协议描述里；会话生命周期由通用驱动 createRealtimeSession 统一处理。
+    return createRealtimeSession(ctx, createDashscopeRealtimeProtocol(ctx, model), params);
   },
 };

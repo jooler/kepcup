@@ -233,9 +233,9 @@ describe('P09 Wiki：URL 来源在沙箱中抓取（本地 http 夹具）', () =
     120_000,
   );
 
-  it('二进制内容被明确拒绝（BR-P09-006）：任务失败、raw 无文件、只发 app.notice', async () => {
+  it('二进制内容被明确拒绝（BR-P09-006）：任务失败、raw 无文件、不发 app.notice', async () => {
     const url = `${server.url}/blob.bin`;
-    // BR-P09-005（2026-11 修订）：终态失败只发 app.notice，不进对话。
+    // 2026-12 修订：远端内容不合入库条件属外部不可抗力，终态静默留痕、不发通知。
     const notices: Array<{ key: string; level: string; text: string }> = [];
     stack.core.onEvent('app.notice', (payload) =>
       notices.push(payload as { key: string; level: string; text: string }),
@@ -259,13 +259,10 @@ describe('P09 Wiki：URL 来源在沙箱中抓取（本地 http 夹具）', () =
     // raw/ 仍只有第一个用例的 spec 文件，没有二进制文件。
     const files = readdirSync(path.join(wikiRoot(stack.core, botId), 'raw'));
     expect(files.some((f) => f.endsWith('.bin'))).toBe(false);
-    // 失败只发一条 app.notice；具体拒绝理由由 fetchableTextVerdict 的单元测试
-    // 固定，重负载下沙箱抓取可能先撞上瞬时错误，这里只固定提示与安静。
-    await waitFor(
-      () => (notices.some((n) => n.key.startsWith('wiki-ingest-failed:')) ? true : null),
-      { label: 'binary ingest failure app.notice', timeoutMs: 30_000 },
-    );
-    expect(notices.filter((n) => n.key.startsWith('wiki-ingest-failed:'))).toHaveLength(1);
+    // 终态不发 app.notice（2026-12 修订）；具体拒绝理由由 fetchableTextVerdict
+    // 的单元测试固定，重负载下沙箱抓取可能先撞上瞬时错误，这里只固定静默。
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(notices.filter((n) => n.key.startsWith('wiki-ingest-failed:'))).toEqual([]);
     // 对话保持安静：没有失败系统事件，也没有 Bot 的失败应答（不唤起对话轮）。
     const all = await listAllMessages(stack.core, conversationId);
     expect(
@@ -283,4 +280,177 @@ describe('P09 Wiki：URL 来源在沙箱中抓取（本地 http 夹具）', () =
       ),
     ).toBe(false);
   }, 120_000);
+});
+
+/**
+ * 2026-12 修订：外部来源「不可抗力」失败（远端抓取失败 / 内容不合入库条件 /
+ * 沙箱不可用 / 来源附件排队后被删除）终态只留 jobs 行与日志，不再发
+ * app.notice；可修正 / 应用内部错误（如粘贴文本为空）仍照常通知。
+ */
+describe('P09 Wiki：不可抗力失败静默、可行动失败仍通知', () => {
+  const itLoopback = it.skipIf(process.platform === 'linux' || process.platform === 'win32');
+
+  interface JobRowLite {
+    status: string;
+    attempts: number;
+    last_error: string | null;
+  }
+
+  async function waitJobFailed(
+    stack: Awaited<ReturnType<typeof createTestStack>>,
+    jobId: string,
+  ): Promise<JobRowLite> {
+    return await waitFor(
+      () => {
+        const row = rawMain(stack.core.services)
+          .prepare('select status, attempts, last_error from jobs where id = ?')
+          .get(jobId) as JobRowLite | undefined;
+        return row?.status === 'failed' ? row : null;
+      },
+      { label: 'wiki_ingest job failed', timeoutMs: 60_000 },
+    );
+  }
+
+  async function enqueueUrlIngest(
+    stack: Awaited<ReturnType<typeof createTestStack>>,
+    botId: string,
+    conversationId: string,
+    ref: string,
+  ): Promise<string> {
+    return await stack.core.services.domain!.jobs.enqueue({
+      type: 'wiki_ingest',
+      botId,
+      conversationId,
+      payload: {
+        owner: { kind: 'bot', id: botId },
+        createdBy: { kind: 'bot', id: botId },
+        sourceType: 'url',
+        ref,
+        note: '',
+      },
+      priority: 2,
+    });
+  }
+
+  itLoopback(
+    'HTTP 404 抓取失败：任务重试耗尽后失败留痕，但不发 app.notice',
+    async () => {
+      const stack = await createTestStack();
+      const server = await startFileServer({});
+      try {
+        const bot = await makeBot(stack.core, '阿静');
+        const conversationId = (await openDirect(stack.core, bot.id)).id;
+        const notices: Array<{ key: string }> = [];
+        stack.core.onEvent('app.notice', (payload) => notices.push(payload as { key: string }));
+        const jobId = await enqueueUrlIngest(
+          stack,
+          bot.id,
+          conversationId,
+          `${server.url}/missing.html`,
+        );
+        const row = await waitJobFailed(stack, jobId);
+        expect(row.attempts).toBe(3);
+        expect(row.last_error ?? '').toContain('HTTP 404');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(notices.filter((n) => n.key.startsWith('wiki-ingest-failed:'))).toEqual([]);
+      } finally {
+        await stack.cleanup();
+        await server.stop();
+      }
+    },
+    60_000,
+  );
+
+  it('沙箱不可用：任务失败留痕，但不发 app.notice', async () => {
+    const stack = await createTestStack();
+    try {
+      const bot = await makeBot(stack.core, '阿沙');
+      const conversationId = (await openDirect(stack.core, bot.id)).id;
+      // 注入不可用探针：非 loopback 目标走沙箱分支，probe 失败即抛 SANDBOX_UNAVAILABLE。
+      const sandbox = stack.core.services.sandbox as unknown as {
+        probe: () => Promise<{ available: boolean; reason?: string }>;
+      };
+      sandbox.probe = async () => ({ available: false, reason: '测试注入不可用' });
+      const notices: Array<{ key: string }> = [];
+      stack.core.onEvent('app.notice', (payload) => notices.push(payload as { key: string }));
+      const jobId = await enqueueUrlIngest(
+        stack,
+        bot.id,
+        conversationId,
+        'https://example.com/wiki-sandbox-unavailable',
+      );
+      const row = await waitJobFailed(stack, jobId);
+      expect(row.attempts).toBe(3);
+      expect(row.last_error ?? '').toContain('沙箱不可用');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(notices.filter((n) => n.key.startsWith('wiki-ingest-failed:'))).toEqual([]);
+    } finally {
+      await stack.cleanup();
+    }
+  }, 60_000);
+
+  it('来源附件排队后被删除：任务失败留痕，但不发 app.notice', async () => {
+    const stack = await createTestStack();
+    try {
+      const bot = await makeBot(stack.core, '阿删');
+      const conversationId = (await openDirect(stack.core, bot.id)).id;
+      const notices: Array<{ key: string }> = [];
+      stack.core.onEvent('app.notice', (payload) => notices.push(payload as { key: string }));
+      const jobId = await stack.core.services.domain!.jobs.enqueue({
+        type: 'wiki_ingest',
+        botId: bot.id,
+        conversationId,
+        payload: {
+          owner: { kind: 'bot', id: bot.id },
+          createdBy: { kind: 'bot', id: bot.id },
+          sourceType: 'attachment',
+          ref: 'att_deleted_before_claim',
+          note: '',
+        },
+        priority: 2,
+      });
+      const row = await waitJobFailed(stack, jobId);
+      expect(row.attempts).toBe(3);
+      expect(row.last_error ?? '').toContain('不存在');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(notices.filter((n) => n.key.startsWith('wiki-ingest-failed:'))).toEqual([]);
+    } finally {
+      await stack.cleanup();
+    }
+  }, 60_000);
+
+  it('可修正错误（粘贴文本为空）：终态仍发一条 app.notice', async () => {
+    const stack = await createTestStack();
+    try {
+      const bot = await makeBot(stack.core, '阿空');
+      const conversationId = (await openDirect(stack.core, bot.id)).id;
+      const notices: Array<{ key: string; level: string; text: string }> = [];
+      stack.core.onEvent('app.notice', (payload) =>
+        notices.push(payload as { key: string; level: string; text: string }),
+      );
+      const jobId = await stack.core.services.domain!.jobs.enqueue({
+        type: 'wiki_ingest',
+        botId: bot.id,
+        conversationId,
+        payload: {
+          owner: { kind: 'bot', id: bot.id },
+          createdBy: { kind: 'bot', id: bot.id },
+          sourceType: 'text',
+          ref: '   ',
+          note: '',
+        },
+        priority: 2,
+      });
+      const row = await waitJobFailed(stack, jobId);
+      expect(row.attempts).toBe(3);
+      expect(row.last_error ?? '').toContain('文本内容为空');
+      const failureNotices = notices.filter((n) => n.key.startsWith('wiki-ingest-failed:'));
+      expect(failureNotices).toHaveLength(1);
+      expect(failureNotices[0]!.level).toBe('warning');
+      expect(failureNotices[0]!.text).toContain('入库失败');
+      expect(failureNotices[0]!.text).toContain('文本内容为空');
+    } finally {
+      await stack.cleanup();
+    }
+  }, 60_000);
 });

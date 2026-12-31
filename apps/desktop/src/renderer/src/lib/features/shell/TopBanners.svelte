@@ -2,14 +2,12 @@
   import { core } from '$lib/rpc/client.svelte';
   import ReconnectBanner from './ReconnectBanner.svelte';
   import NoModelBanner from '$lib/features/onboarding/NoModelBanner.svelte';
-  import UnattendedBanner from '$lib/features/approvals/UnattendedBanner.svelte';
   import { narrowLayout } from './narrow-layout.svelte';
-  import { permissions } from '$lib/stores/permissions.svelte';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
 
   /**
-   * 全局顶部浮层通知（重连 / 无模型 / 无人值守）：固定定位、不参与主布局高度，
-   * 避免把 h-screen 的应用撑出滚动条。三条同时成立时纵向堆叠，不互相遮挡。
+   * 全局顶部浮层通知（重连 / 无模型）：固定定位、不参与主布局高度，
+   * 避免把 h-screen 的应用撑出滚动条。两条同时成立时纵向堆叠，不互相遮挡。
    *
    * 「无模型」只在核心真正可用时提示：锁屏 / 核心错误页 / 断连重连期间
    * 设置快照可能仍是旧值，药丸浮在全屏状态页之上只会误导（这些页面自身
@@ -22,9 +20,7 @@
   const showNoModel = $derived(
     coreUsable && (!narrowLayout.narrow || narrowLayout.tab === 'chats'),
   );
-  const hasBanner = $derived(
-    core.connection === 'reconnecting' || showNoModel || permissions.unattended.enabled,
-  );
+  const hasBanner = $derived(core.connection === 'reconnecting' || showNoModel);
 </script>
 
 <!-- web / 原生壳（移动端）：通知条按普通流排在应用顶部（order-first），不悬浮在
@@ -42,5 +38,4 @@
   {#if showNoModel}
     <NoModelBanner />
   {/if}
-  <UnattendedBanner />
 </div>

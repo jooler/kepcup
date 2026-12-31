@@ -213,7 +213,9 @@
           state[field.name] = texts[field.name] ?? '';
           break;
         case 'number':
-          state[field.name] = numbers[field.name] ?? (controlDefault(field) as number);
+          // 保留空输入（Svelte 数字框清空为 null），由 valuesFromState 提交 NaN 交给
+          // 适配器拒绝：不能回落到字段默认值静默保存。
+          state[field.name] = numbers[field.name] as never;
           break;
         case 'select-static':
           state[field.name] = selects[field.name] ?? '';

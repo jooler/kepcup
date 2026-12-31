@@ -288,7 +288,7 @@ describe('settings and provider key persistence', () => {
           baseUrl: llm.url,
           enabled: true,
           api: 'openai-completions',
-          models: [{ id: 'mock-main' }],
+          models: [{ id: 'mock-main', input: ['text'], output: ['text'] }],
         },
       ],
     });
@@ -319,7 +319,7 @@ describe('settings and provider key persistence', () => {
           name: '阿里云百炼',
           baseUrl: 'http://127.0.0.1:9',
           enabled: true,
-          models: [{ id: 'qwen-plus' }],
+          models: [{ id: 'qwen-plus', input: ['text'], output: ['text'] }],
         },
       ],
     })) as { modelProviders?: Array<Record<string, unknown>> };
@@ -332,7 +332,14 @@ describe('settings and provider key persistence', () => {
         enabled: true,
         api: 'openai-completions',
         builtinCatalog: false,
-        models: [{ id: 'qwen-plus', contextWindow: 128_000, capabilities: ['chat'] }],
+        models: [
+          {
+            id: 'qwen-plus',
+            contextWindow: 128_000,
+            input: ['text'],
+            output: ['text'],
+          },
+        ],
       },
     ]);
     await core.rpc.call('providers.setKey', { provider: 'dashscope', key: 'sk-dash' });
@@ -343,13 +350,27 @@ describe('settings and provider key persistence', () => {
         kind: string;
         enabled: boolean;
         hasKey: boolean;
-        models: Array<{ id: string; name: string; contextWindow: number; capabilities: string[] }>;
+        models: Array<{
+          id: string;
+          name: string;
+          contextWindow: number;
+          input: string[];
+          output: string[];
+          capabilities: string[];
+        }>;
       }>;
     };
     const dashscope = list.providers.find((p) => p.id === 'dashscope');
     expect(dashscope).toMatchObject({ kind: 'vendor', hasKey: true, enabled: true });
     expect(dashscope?.models).toEqual([
-      { id: 'qwen-plus', name: 'qwen-plus', contextWindow: 128_000, capabilities: ['chat'] },
+      {
+        id: 'qwen-plus',
+        name: 'qwen-plus',
+        contextWindow: 128_000,
+        input: ['text'],
+        output: ['text'],
+        capabilities: ['chat'],
+      },
     ]);
 
     // 显式 capability=chat → 注册表对话探测：连接被拒（PROVIDER_UNAVAILABLE），

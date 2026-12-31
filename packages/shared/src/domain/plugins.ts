@@ -493,7 +493,16 @@ export const pluginCapabilityEntryGroupSchema = z.object({
   entries: z.array(
     z.object({
       entryId: z.string(),
-      capability: z.enum(['image', 'video', 'tts', 'asr', 'embedding', 'rerank', 'multimodal']),
+      capability: z.enum([
+        'image',
+        'video',
+        'tts',
+        'asr',
+        'realtime',
+        'embedding',
+        'rerank',
+        'multimodal',
+      ]),
       model: z.string(),
       displayName: z.string().nullable(),
       /** 数据型条目的绑定引擎 id；执行型条目 `source: 'plugin'`（`engine` 恒 null，61 §2）。 */
@@ -705,13 +714,34 @@ export const pluginsMarketplaceDetailOutputSchema = z.object({
 export type PluginsMarketplaceDetailOutput = z.infer<typeof pluginsMarketplaceDetailOutputSchema>;
 
 /**
- * `plugins.submission.precheck`（设计 72 §4.3 / §7 第 5 条）：投稿前本地预审——读取
- * `.kepcup` 包校验 ZIP 结构 / manifest / 单文件 ≤500 行，并计算 sha256 与大小。
+ * `plugins.submission.precheck`（设计 72 §4.3 / §7 第 5 条）：投稿前本地预审——入参
+ * `path` 可为插件源码目录（本地打包成 `.kepcup`）或既有 `.kepcup` 文件；校验 ZIP 结构 /
+ * manifest / 单文件 ≤5000 行，再由独立预审 agent（pi loop）做防恶意代码审查，全部通过后
+ * 返回 sha256、大小与可直接上传的包路径。
  */
 export const pluginsSubmissionPrecheckInputSchema = z.object({
   path: z.string().min(1).max(4096),
 });
 export type PluginsSubmissionPrecheckInput = z.infer<typeof pluginsSubmissionPrecheckInputSchema>;
+
+/** 独立预审 agent 的发现条目（按严重度 block / warn 区分；block 阻止投稿）。 */
+export const pluginSubmissionReviewFindingSchema = z.object({
+  severity: z.enum(['block', 'warn']),
+  category: z.string().min(1).max(100),
+  file: z.string().min(1).max(500),
+  line: z.number().int().min(1).optional(),
+  issue: z.string().min(1).max(1000),
+  evidence: z.string().max(1000).optional(),
+});
+export type PluginSubmissionReviewFinding = z.infer<typeof pluginSubmissionReviewFindingSchema>;
+
+/** 独立预审 agent 的结构化结论：pass = 未发现 block 级问题，block = 禁止投稿。 */
+export const pluginSubmissionReviewResultSchema = z.object({
+  verdict: z.enum(['pass', 'block']),
+  summary: z.string().min(1).max(2000),
+  findings: z.array(pluginSubmissionReviewFindingSchema).max(50),
+});
+export type PluginSubmissionReviewResult = z.infer<typeof pluginSubmissionReviewResultSchema>;
 
 export const pluginsSubmissionPrecheckOutputSchema = z.object({
   fileName: z.string().min(1).max(255),
@@ -722,6 +752,14 @@ export const pluginsSubmissionPrecheckOutputSchema = z.object({
   name: z.string().min(1).max(100),
   description: z.string().max(500),
   author: z.string().max(100).nullable(),
+  /**
+   * 实际用于上传的 `.kepcup` 包绝对路径：入参是源码目录时为本地打包产物（缓存于
+   * `~/.kepcup/cache/plugin-submission/`）；入参是 `.kepcup` 文件时与入参一致。旧客户端
+   * 不读此字段时继续上传入参路径（仅目录场景必须使用本字段）。
+   */
+  packagePath: z.string().min(1).max(4096).optional(),
+  /** 独立预审 agent 的通过结论（含 warn 级发现）；仅在预审通过时返回。 */
+  review: pluginSubmissionReviewResultSchema.optional(),
 });
 export type PluginsSubmissionPrecheckOutput = z.infer<typeof pluginsSubmissionPrecheckOutputSchema>;
 

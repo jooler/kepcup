@@ -10,6 +10,7 @@
   import { Checkbox } from '$lib/components/ui/checkbox';
   import { Label } from '$lib/components/ui/label';
   import SettingsCatalogFields from './SettingsCatalogFields.svelte';
+  import TaintGuardSection from './TaintGuardSection.svelte';
   import { generalSettingsViewForAnchor, type GeneralSettingsView } from './general-section-view';
   import {
     CHAT_DISPLAY_LOCKED_KEYS,
@@ -285,8 +286,16 @@
         </span>
       </label>
     {/if}
+    <div data-settings-anchor="general-taint-guard">
+      <TaintGuardSection />
+    </div>
     <div data-settings-anchor="general-bot-home-trust">
       <SettingsCatalogFields itemIds={['general.bot-home-trust']} />
+    </div>
+    <!-- 任务并发上限（设置 → 通用）：全局 / 本对话两个整数上限，改完即时生效
+         （目录条目 general.task-concurrency）。 -->
+    <div data-settings-anchor="general-task-concurrency">
+      <SettingsCatalogFields itemIds={['general.task-concurrency']} />
     </div>
     <!-- 收敛条目：点击整区切换内容，通用列表只留一行。
          锚点由页面静态写（覆盖率扫描只认字面量）。任务 Loop / 对话信息展示的深链

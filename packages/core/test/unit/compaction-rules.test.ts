@@ -3,10 +3,12 @@ import {
   buildRounds,
   computeCompactEnd,
   isRoundClosed,
+  isRoundPinnedByActiveTask,
   shouldCompact,
   type CompactionMessage,
   type CompactionRunEvidence,
 } from '../../src/agent/context/compaction-rules.js';
+import { TASK_PIN_MAX_AGE_MS, TASK_PIN_MAX_ROUNDS } from '../../src/agent/context/task-pin.js';
 
 /**
  * D151 P1 压缩规则（纯函数）：用户轮切分、闭环判定、放弃阈值、keepRecentRounds、
@@ -425,5 +427,121 @@ describe('shouldCompact / 阈值', () => {
     // > 1 夹到 1：只有满窗才按占比触发。
     expect(at(1.5, 999)).toBe(false);
     expect(at(1.5, 1000)).toBe(true);
+  });
+});
+
+describe('P0-B 未收尾任务链的来源轮不压缩', () => {
+  it('active task whose originRunId matches the round keeps the round open after a bot reply', () => {
+    const messages = [user(1), bot(2), user(3), bot(4)];
+    const runs: CompactionRunEvidence[] = [
+      run('run_turn_1', 'completed', ['msg_1']),
+      {
+        ...run('run_t1', 'running', [], 'task'),
+        originRunId: 'run_turn_1',
+        chainOriginRunId: 'run_turn_1',
+      },
+    ];
+    const [round] = buildRounds(messages);
+    expect(isRoundPinnedByActiveTask(round!, runs)).toBe(true);
+    expect(isRoundClosed(round!, runs)).toBe(false);
+    expect(plan(messages, runs)).toMatchObject({ endSeq: 0, rounds: 0 });
+  });
+
+  it('active continuation task pins the chain-root round through chainOriginRunId', () => {
+    const messages = [user(1), bot(2), user(3), bot(4)];
+    const runs: CompactionRunEvidence[] = [
+      run('run_turn_1', 'completed', ['msg_1']),
+      {
+        ...run('run_t2', 'queued', [], 'task'),
+        originRunId: 'run_turn_wake',
+        chainOriginRunId: 'run_turn_1',
+      },
+    ];
+    const [round] = buildRounds(messages);
+    expect(isRoundPinnedByActiveTask(round!, runs)).toBe(true);
+    expect(plan(messages, runs).endSeq).toBe(0);
+  });
+
+  it('keeps a pinned round open while the pin is fresh (no abandoned threshold)', () => {
+    const old = BASE;
+    const messages = [user(1, { createdAt: old }), bot(2, { createdAt: old })];
+    const runs: CompactionRunEvidence[] = [
+      run('run_turn_1', 'completed', ['msg_1']),
+      {
+        ...run('run_t1', 'running', [], 'task'),
+        originRunId: 'run_turn_1',
+        chainOriginRunId: 'run_turn_1',
+      },
+    ];
+    // 钉住期内不按放弃阈值移出（abandonedMs 已过，但远未到 TASK_PIN_MAX_AGE_MS）。
+    const result = plan(messages, runs, { now: old + 2 * HOUR, abandonedMs: HOUR });
+    expect(result.endSeq).toBe(0);
+    expect(result.abandoned).toBe(false);
+  });
+
+  it('审查 I-1：钉住超过 TASK_PIN_MAX_AGE_MS 后释放，长任务期间仍能压缩', () => {
+    const old = BASE;
+    const messages = [
+      user(1, { createdAt: old }),
+      bot(2, { createdAt: old }),
+      user(3, { createdAt: old }),
+      bot(4, { createdAt: old }),
+    ];
+    const runs: CompactionRunEvidence[] = [
+      run('run_turn_1', 'completed', ['msg_1']),
+      {
+        ...run('run_t1', 'running', [], 'task'),
+        originRunId: 'run_turn_1',
+        chainOriginRunId: 'run_turn_1',
+      },
+    ];
+    // 钉住时效内（差 1ms 不到上限）：仍不压缩。
+    const fresh = plan(messages, runs, { now: old + TASK_PIN_MAX_AGE_MS - 1 });
+    expect(fresh.endSeq).toBe(0);
+    // 超过时间上限：来源轮按普通轮判定（已有 Bot 回复 → 闭环），可压缩。
+    const expired = plan(messages, runs, { now: old + TASK_PIN_MAX_AGE_MS });
+    expect(expired.endSeq).toBe(4);
+    expect(expired.rounds).toBe(2);
+    expect(expired.abandoned).toBe(false);
+  });
+
+  it('审查 I-1：钉住轮之后出现超过 TASK_PIN_MAX_ROUNDS 轮闲聊后释放', () => {
+    const chatterRounds = (count: number): CompactionMessage[] => {
+      const messages = [user(1), bot(2)];
+      for (let i = 0; i < count; i += 1) {
+        messages.push(user(3 + i * 2), bot(4 + i * 2));
+      }
+      return messages;
+    };
+    const runs: CompactionRunEvidence[] = [
+      run('run_turn_1', 'completed', ['msg_1']),
+      {
+        ...run('run_t1', 'queued', [], 'task'),
+        originRunId: 'run_turn_1',
+        chainOriginRunId: 'run_turn_1',
+      },
+    ];
+    // 其后恰好 TASK_PIN_MAX_ROUNDS 轮：仍在钉住期内。
+    const boundary = plan(chatterRounds(TASK_PIN_MAX_ROUNDS), runs);
+    expect(boundary.endSeq).toBe(0);
+    // 超过一轮：释放，整段可压缩。
+    const messages = chatterRounds(TASK_PIN_MAX_ROUNDS + 1);
+    const released = plan(messages, runs);
+    expect(released.endSeq).toBe(messages[messages.length - 1]!.seq);
+    expect(released.rounds).toBe(TASK_PIN_MAX_ROUNDS + 2);
+  });
+
+  it('lets the round compact once the task chain is terminal', () => {
+    const messages = [user(1), bot(2)];
+    const runs: CompactionRunEvidence[] = [
+      run('run_turn_1', 'completed', ['msg_1']),
+      {
+        ...run('run_t1', 'completed', [], 'task'),
+        originRunId: 'run_turn_1',
+        chainOriginRunId: 'run_turn_1',
+      },
+    ];
+    expect(isRoundPinnedByActiveTask(buildRounds(messages)[0]!, runs)).toBe(false);
+    expect(plan(messages, runs).endSeq).toBe(2);
   });
 });

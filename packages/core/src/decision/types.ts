@@ -63,11 +63,53 @@ export interface PermissionDecisionResult {
   model: string;
   latencyMs: number;
   cached: boolean;
+  /** 实际使用的决策协议（结构化调用或 chat-json 回退）。 */
+  protocol?: string;
 }
 
 /** How one decision-model call ended (the JSONL log's `outcome`). */
 export type PermissionDecisionLogOutcome =
   'ok' | 'parse_error' | 'timeout' | 'cancelled' | 'error' | 'cache_hit';
+
+/** 决策协议的统一题目形态（choice / score / bool）。 */
+export type DecisionQuestion =
+  | { type: 'choice'; instructions: string; criteria: Record<string, string> }
+  | { type: 'score'; instructions: string; criteria: string[] }
+  | { type: 'bool'; instructions: string; criteria: { true: string; false: string } };
+
+/** 各协议的题面答案（与 pi classifier 结果同构）。 */
+export type DecisionAnswer =
+  | {
+      type: 'choice';
+      choice: string;
+      probabilities: Record<string, number>;
+      confidence: number;
+    }
+  | { type: 'score'; score: number; confidence: number }
+  | { type: 'bool'; probability: number };
+
+/** 用量摘要（协议返回时记录）。 */
+export interface DecisionUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  costUsd?: number;
+}
+
+/** 一次决策模型调用的结构化结果（协议无关）。 */
+export interface DecisionResult {
+  /** 实际使用的协议 id（chat-json 为回退）。 */
+  protocol: string;
+  answers: Record<string, DecisionAnswer>;
+  /** 本地拼装的判定理由（chat-json 为模型 JSON 里的 reason）。 */
+  reason?: string;
+  /** chat-json 回退的原始文本（脱敏前由服务处理）。 */
+  rawOutput?: string;
+  /** chat-json 回退输出无法解析为判定契约。 */
+  parseError?: boolean;
+  usage?: DecisionUsage;
+  latencyMs: number;
+}
 
 /**
  * One line of `{logsDir}/decision-model.jsonl` (docs/design/68 §5.5): the full
@@ -104,6 +146,12 @@ export interface PermissionDecisionLogRecord {
   userPrompt?: string;
   /** Raw model text (redacted, bounded); omitted on cache hits and when no text was produced. */
   rawOutput?: string;
+  /** 实际使用的决策协议（typesafe-system-one / openai-decisions / chat-json ...）。 */
+  protocol?: string;
+  /** 结构化协议返回的答案摘要（选中的 choice / 概率 / 置信度等，已脱敏）。 */
+  answers?: Record<string, unknown>;
+  /** 模型用量摘要（协议上报时记录）。 */
+  usage?: DecisionUsage;
   /** Parsed model JSON before the confidence degrade; null when unparseable. */
   parsed?: { verdict: PermissionDecisionVerdict; confidence?: number; reason?: string } | null;
   /** Error message (redacted) for `error` outcomes. */

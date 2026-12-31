@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 const NOW = Date.parse('2026-12-30T12:00:00.000Z');
-const BASE = 'https://dl.kepcup.com/plugins/v1';
+const BASE = 'https://connect.yihu.team/api/v1/plugins';
 const PASSWORD = 'kepcup-test-password';
 
 function events() {
@@ -59,6 +59,7 @@ function makeSync(options: {
     baseUrl: BASE,
     keys: [],
     endpoint: 'official',
+    indexFile: 'index',
     unsigned: options.unsigned ?? true,
     fetch: options.fetch as never,
     downloadFetch: (options.downloadFetch ?? options.fetch) as never,
@@ -91,13 +92,14 @@ describe('official direct index (design 72 §2.2)', () => {
       updatedAt: NOW,
     };
     files.set(
-      `${BASE}/index.json`,
+      `${BASE}/index`,
       Buffer.from(JSON.stringify({ version: 1, generatedAt: NOW, entries: [entry], revoked: [] })),
     );
     expect((await sync.sync()).state).toBe('ok');
+    expect(server.requests.includes(`${BASE}/index`)).toBe(true);
     expect(server.requests.includes(`${BASE}/index.json.sig`)).toBe(false);
     expect(sync.entries()[0]!.downloadUrl).toBe(
-      'https://dl.kepcup.com/api/v1/plugins/io.a%2Fb/versions/1.0.0/package',
+      'https://connect.yihu.team/api/v1/plugins/io.a%2Fb/versions/1.0.0/package',
     );
     expect(sync.entries()[0]!.encrypted).toBe(false);
 
@@ -112,6 +114,19 @@ describe('official direct index (design 72 §2.2)', () => {
       dir,
     });
     expect((await replay.sync()).error).toContain('rollback');
+  });
+
+  it('rejects a future-dated unsigned index (future_dated guard kept)', async () => {
+    const files = new Map<string, Buffer>();
+    const server = memoryMarketFetch(files);
+    files.set(
+      `${BASE}/index`,
+      Buffer.from(
+        JSON.stringify({ version: 1, generatedAt: NOW + 25 * 3600_000, entries: [], revoked: [] }),
+      ),
+    );
+    const sync = makeSync({ fetch: server.fetch, packagesDir: await fixtureDir('pkg-') });
+    expect((await sync.sync()).error).toContain('future_dated');
   });
 });
 
@@ -234,7 +249,7 @@ describe('normalizePluginDetail', () => {
     expect(detail).not.toBeNull();
     expect(detail!.categories).toEqual(['skill']);
     expect(detail!.media[0]!.url).toBe(
-      'https://dl.kepcup.com/api/v1/plugins/io.a%2Fb/media/shot-1?token=abc',
+      'https://connect.yihu.team/api/v1/plugins/io.a%2Fb/media/shot-1?token=abc',
     );
     expect(detail!.versions[0]!.publishedAt).toBe(Date.parse('2026-12-30T00:00:00Z'));
     expect(detail!.updatedAt).toBe(Date.parse('2026-12-30T01:00:00Z'));

@@ -189,67 +189,64 @@ test('left sidebar shows the pending marker while an approval waits; Esc denies'
   }
 });
 
-test('unattended mode: enable dialog requires the risk checkbox, banner shows, summary on close', async () => {
-  test.setTimeout(180_000);
-  const session = await startSession('kepcup-e2e-unattended-');
+test('bypass mode: enable dialog requires the risk checkbox; non-blacklisted writes auto-approve; blacklisted commands are refused with a reason', async () => {
+  test.setTimeout(240_000);
+  const session = await startSession('kepcup-e2e-bypass-');
   const { page, llm } = session;
   try {
     await waitReady(page);
-    await page.locator('[data-testid="user-menu-trigger"]').click();
-    await page.locator('[data-testid="menu-settings"]').click();
-    await expect(page.locator('[data-testid="settings-page-content"]')).toBeVisible();
-    await page.locator('[data-testid="settings-nav-unattended"]').click();
+    await createBotAndOpenChat(page, '小控');
 
-    await page.locator('[data-testid="unattended-open-dialog"]').click();
-    const dialog = page.locator('[data-testid="unattended-enable-dialog"]');
+    // 对话头部的权限级别入口：切到完全控制（黑名单模式），升档必须勾选风险确认。
+    const menu = page.locator('[data-testid="permission-mode-menu"]');
+    await expect(menu).toHaveAttribute('data-mode', 'manual', { timeout: 15_000 });
+    await menu.click();
+    await page.locator('[data-testid="permission-mode-item-bypass"]').click();
+    const dialog = page.locator('[data-testid="permission-mode-dialog"]');
     await expect(dialog).toBeVisible();
-
-    // 未勾选风险确认时不能开启。
-    const confirm = page.locator('[data-testid="unattended-confirm-enable"]');
+    const confirm = page.locator('[data-testid="permission-mode-confirm"]');
     await expect(confirm).toBeDisabled();
-    await page.locator('[data-testid="unattended-acknowledge"]').click();
+    await page.locator('[data-testid="permission-mode-acknowledge"]').click();
     await expect(confirm).toBeEnabled();
     await confirm.click();
+    await expect(dialog).toBeHidden({ timeout: 15_000 });
+    await expect(menu).toHaveAttribute('data-mode', 'bypass', { timeout: 15_000 });
 
-    // 横幅出现（全局）。
-    await expect(page.locator('[data-testid="unattended-banner"]')).toBeVisible({
-      timeout: 15_000,
-    });
-
-    // 开启期间审批自动批准：让 Bot 的任务发起一次越界写入授权。
-    await page.keyboard.press('Escape');
-    await expect(page.locator('[data-testid="settings-page"]')).toBeHidden();
-    await createBotAndOpenChat(page, '小无');
-    const target = externalFile('kepcup-e2e-unattended-');
+    // 非黑名单操作直接放行：任务里越界写文件不弹卡，折叠记录标注自动批准。
+    const target = externalFile('kepcup-e2e-bypass-');
     llm.script('mock-main', writeOutsideInTask(target, '自动批准了'));
     const composer = page.locator('[data-testid="composer-input"]');
-    await composer.fill('读外部文件');
+    await composer.fill('写外部文件');
     await composer.press('ControlOrMeta+Enter');
     await expect(page.locator('[data-testid="chat-view"]').getByText('自动批准了')).toBeVisible({
       timeout: 120_000,
     });
-    // 弹窗不会留在对话里，但系统代用户放行的这一次要留一行折叠记录（用户亲手回答的
-    // 弹窗才不留记录，见上一个用例）；汇总仍在关闭无人值守时弹出。
     const autoRecord = page.locator('[data-testid^="approval-record-"]');
     await expect(autoRecord).toHaveCount(1);
     await expect(autoRecord).toHaveAttribute('data-approval-status', 'approved');
     await expect(autoRecord).toContainText('自动批准');
-    // 自动批准不只发生在无人值守模式（自动授权 / 完全控制也会自动批准），折叠文案不再标注原因。
-    await expect(autoRecord).not.toContainText('无人值守');
     await expect(page.locator('[data-testid^="approval-card-"]')).toHaveCount(0);
 
-    // 关闭后弹出汇总（设置弹框仍开着：先关再从菜单重开到无人值守分组）。
-    await page.keyboard.press('Escape');
-    await expect(page.locator('[data-testid="settings-page"]')).toBeHidden();
-    await page.locator('[data-testid="user-menu-trigger"]').click();
-    await page.locator('[data-testid="menu-settings"]').click();
-    await page.locator('[data-testid="settings-nav-unattended"]').click();
-    await page.locator('[data-testid="unattended-disable"]').click();
-    await expect(page.locator('[data-testid="unattended-summary-dialog"]')).toBeVisible({
-      timeout: 15_000,
-    });
-    await page.locator('[data-testid="unattended-summary-close"]').click();
-    await expect(page.locator('[data-testid="unattended-banner"]')).toBeHidden();
+    // 黑名单命令直接拒绝并带回拒绝原因（不弹卡）。
+    llm.script(
+      'mock-main',
+      viaTask({
+        title: '跑黑名单命令',
+        writes: false,
+        ack: '好的，我去跑',
+        taskSteps: [
+          step().replyToolCall('bash', { command: 'rm -rf /' }),
+          step().replyText('命令被拒绝'),
+        ],
+        relay: '被安全策略拒绝了',
+      }),
+    );
+    await composer.fill('删根目录');
+    await composer.press('ControlOrMeta+Enter');
+    await expect(
+      page.locator('[data-testid="chat-view"]').getByText('被安全策略拒绝了'),
+    ).toBeVisible({ timeout: 120_000 });
+    await expect(page.locator('[data-testid^="approval-card-"]')).toHaveCount(0);
   } finally {
     await closeSession(session);
   }

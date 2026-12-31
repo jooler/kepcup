@@ -97,10 +97,9 @@ export const SETTING_CARD_CONTRIBUTIONS: readonly SettingCardContribution[] = [
   // --- 目录字段编辑 --------------------------------------------------------
   { key: 'field-editor', componentName: 'FieldEditorCard', embeddable: always },
 
-  // --- 通用 / 后台 / 无人值守 ----------------------------------------------
+  // --- 通用 / 后台 ----------------------------------------------------------
   { key: 'appearance', componentName: 'AppearanceSection', embeddable: always },
-  { key: 'unattended', componentName: 'UnattendedSection', embeddable: always },
-  { key: 'taint-guard', componentName: 'UnattendedSection', embeddable: always },
+  { key: 'taint-guard', componentName: 'TaintGuardSection', embeddable: always },
 
   // --- 项目组 ---------------------------------------------------------------
   {

@@ -130,7 +130,21 @@ describe('capabilityModelKind（CAPABILITY_KINDS 固定契约）', () => {
     expect(adapter.hasContribution(emptyManifest)).toBe(false);
     // dashscope 与 volcengine-ark 的 apiKey 字段同名：去重保序，只出现一次。
     const fields = adapter.instanceFields(dashscopeManifest);
-    expect(fields.map((field) => field.key)).toEqual(['apiKey', 'baseUrl']);
+    expect(fields.map((field) => field.key)).toEqual([
+      'apiKey',
+      'baseUrl',
+      'workspaceId',
+      'region',
+    ]);
+    expect(fields.find((field) => field.key === 'workspaceId')).toMatchObject({
+      required: false,
+      sensitive: false,
+    });
+    expect(fields.find((field) => field.key === 'region')).toMatchObject({
+      required: false,
+      sensitive: false,
+      options: ['cn-beijing', 'ap-southeast-1', 'us-east-1'],
+    });
     expect(adapter.instanceFields(emptyManifest)).toEqual([]);
   });
 

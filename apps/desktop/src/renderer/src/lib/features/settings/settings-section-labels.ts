@@ -31,7 +31,7 @@ export const settingsSectionSources: SettingsSectionSource[] = [
   { id: 'power', labelKey: 'settings.navPower' },
   { id: 'agents', labelKey: 'settings.navModelsAgents' },
   { id: 'contacts', labelKey: 'settings.navContacts' },
-  { id: 'unattended', labelKey: 'settings.navUnattended' },
+  { id: 'schedules', labelKey: 'settings.navSchedules' },
   { id: 'remote', labelKey: 'settings.navRemote' },
   { id: 'environment', labelKey: 'settings.navEnvironment' },
   { id: 'usage', labelKey: 'settings.navUsage' },

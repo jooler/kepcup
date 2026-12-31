@@ -61,6 +61,7 @@ const row = (id: string, status: Delegation['status'] = 'working') =>
     errorText: null,
     intent: 'request',
     taskIds: [],
+    attachmentIds: [],
     createdAt: 1,
     updatedAt: 1,
   }) as Delegation;

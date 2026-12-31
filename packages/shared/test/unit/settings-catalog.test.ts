@@ -89,8 +89,7 @@ describe('settings catalog integrity', () => {
       'general.launch-at-login',
       'general.about',
       'general.task-loop',
-      'unattended.enable',
-      'unattended.disable',
+      'general.task-concurrency',
       'environment.toolchains',
       'environment.sandbox',
       'environment.allowlist',
@@ -143,7 +142,6 @@ describe('settings catalog integrity', () => {
         'remote.devices',
         'workdir.ports',
         'workdir.protect-rules',
-        'unattended.enable',
       ].sort(),
     );
     // 放开 Bot 网络 / 放宽工具策略 / 放宽智能体权限：值相关的 user-only。
@@ -327,7 +325,7 @@ describe('catalog queries', () => {
     expect(itemIdsForBotPaths(['runtime.model'])).toEqual(['bot.model']);
     expect(itemIdsForBotPaths(['runtime'])).toContain('bot.network');
     expect(itemIdsForServiceMethod('projects.update')).toEqual(['project.title', 'project.goal']);
-    expect(itemIdsForServiceMethod('unattended.enable')).toEqual(['unattended.enable']);
+    expect(itemIdsForServiceMethod('environment.reinstall')).toEqual(['environment.toolchains']);
   });
 
   it('declares settings paths that exist in settingsSchema', () => {
@@ -644,6 +642,75 @@ describe('general.task-loop catalog + settings schema (D93)', () => {
     });
     expect(parsed.taskLoop).toMatchObject({ idleWarnAfter: 4, idleStopAfter: 8 });
     expect(() => settingsUpdateInputSchema.parse({ taskLoop: { idleWarnAfter: 99 } })).toThrow();
+  });
+});
+
+describe('general.task-concurrency catalog + settings schema', () => {
+  it('registers the task-concurrency item, fields and deep link under general', () => {
+    const item = getSettingItem('general.task-concurrency');
+    expect(item).not.toBeNull();
+    expect(item?.group).toBe('general');
+    expect(item?.store).toEqual({ kind: 'settings', paths: ['taskConcurrency'] });
+    expect(item?.card).toBe('field-editor');
+    expect(item?.write.maxMode).toBe('confirm');
+    expect(item?.deepLink).toEqual({
+      surface: 'settings',
+      section: 'general',
+      anchor: 'general-task-concurrency',
+    });
+    expect(item?.fields.map((field) => [field.name, field.type, field.path])).toEqual([
+      ['global', 'number', 'taskConcurrency.global'],
+      ['perConversation', 'number', 'taskConcurrency.perConversation'],
+    ]);
+    for (const field of item!.fields) {
+      expect(field).toMatchObject({ min: 1, max: 64, step: 1 });
+    }
+    expect(item?.fields[0]).toMatchObject({ defaultValue: 8 });
+    expect(item?.fields[1]).toMatchObject({ defaultValue: 6 });
+    expect(itemIdsForSettingsPaths(['taskConcurrency'])).toContain('general.task-concurrency');
+  });
+
+  it('defaults missing values and falls back to defaults on broken stored data', () => {
+    expect(settingsSchema.parse({}).taskConcurrency).toEqual({ global: 8, perConversation: 6 });
+    expect(settingsSchema.parse({ taskConcurrency: { global: 12 } }).taskConcurrency).toEqual({
+      global: 12,
+      perConversation: 6,
+    });
+    // 读取容错：损坏 / 越界的旧数据逐字段回落默认值（兄弟字段保留），不让整份设置解析失败。
+    expect(
+      settingsSchema.parse({ taskConcurrency: { global: 0, perConversation: 999 } })
+        .taskConcurrency,
+    ).toEqual({ global: 8, perConversation: 6 });
+    expect(
+      settingsSchema.parse({ taskConcurrency: { global: 12, perConversation: 0 } }).taskConcurrency,
+    ).toEqual({ global: 12, perConversation: 6 });
+    // 非对象才整份回落默认值。
+    expect(settingsSchema.parse({ taskConcurrency: 'broken' as never }).taskConcurrency).toEqual({
+      global: 8,
+      perConversation: 6,
+    });
+  });
+
+  it('keeps the update input strict (integer, 1–64, no silent clamping)', () => {
+    expect(
+      settingsUpdateInputSchema.parse({ taskConcurrency: { global: 12, perConversation: 4 } })
+        .taskConcurrency,
+    ).toEqual({ global: 12, perConversation: 4 });
+    expect(
+      settingsUpdateInputSchema.parse({ taskConcurrency: { global: 64 } }).taskConcurrency,
+    ).toEqual({ global: 64 });
+    for (const bad of [
+      { global: 0 },
+      { global: 65 },
+      { global: -1 },
+      { global: 1.5 },
+      { global: null },
+      { perConversation: 0 },
+      { perConversation: 65 },
+      { perConversation: 2.5 },
+    ]) {
+      expect(() => settingsUpdateInputSchema.parse({ taskConcurrency: bad })).toThrow();
+    }
   });
 });
 

@@ -14,6 +14,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   AppError,
+  isMarketplaceEndpointMatch,
   pluginManifestSchema,
   type PluginConflict,
   type PluginManifest,
@@ -419,9 +420,14 @@ function runtimePluginSource(id: string, version = '1.0.0'): string {
 }
 
 /** 市场服务桩：`current()` / `endpointId()`，find 恒返回 entry，download 给出指定文件。 */
-function makeMarketFake(id: string, endpointId: string) {
+function makeMarketFake(
+  id: string,
+  endpointId: string,
+  matches: (stored: string | null) => boolean = (stored) => stored === endpointId,
+) {
   let entry: Record<string, unknown> | null = null;
   let downloadPath = '';
+  let revocation: 'warn' | 'disable' | null = null;
   return {
     setEntry(next: Record<string, unknown> | null): void {
       entry = next;
@@ -429,10 +435,13 @@ function makeMarketFake(id: string, endpointId: string) {
     setDownload(path: string): void {
       downloadPath = path;
     },
+    setRevocation(next: 'warn' | 'disable' | null): void {
+      revocation = next;
+    },
     service: {
       current: () => ({
         find: () => entry,
-        revocationOf: () => null,
+        revocationOf: () => revocation,
         download: async () => downloadPath,
         downloadPackage: async () => ({
           filePath: downloadPath,
@@ -442,6 +451,8 @@ function makeMarketFake(id: string, endpointId: string) {
         incompatibleReason: () => null,
       }),
       endpointId: () => endpointId,
+      isOfficial: () => true,
+      matchesEndpointId: async (stored: string | null) => matches(stored),
     } as never,
   };
 }
@@ -1463,9 +1474,14 @@ describe('PluginRegistry updates (P1-2)', () => {
     expect(existsSync(oldDir)).toBe(true); // 拒绝路径不碰旧目录
   });
 
-  it('市场来源更新成功：版本升高走完整事务（fake 市场提供更高版本）', async () => {
+  it('市场来源更新成功：版本升高走完整事务（fake 市场提供更高版本；旧官方 endpointId 行按别名识别并迁到新地址）', async () => {
     const rig = await makeRig();
-    const market = makeMarketFake(MARKET_ID, MARKET);
+    const LEGACY_OFFICIAL = 'https://dl.kepcup.com/plugins/v1';
+    const market = makeMarketFake(
+      MARKET_ID,
+      MARKET,
+      (stored) => stored === MARKET || stored === LEGACY_OFFICIAL,
+    );
     const registry = new PluginRegistry({
       store: rig.store,
       packager: rig.packager,
@@ -1483,7 +1499,7 @@ describe('PluginRegistry updates (P1-2)', () => {
       rowOf(MARKET_ID, {
         origin: 'marketplace',
         tier: 'community',
-        marketplace: MARKET,
+        marketplace: LEGACY_OFFICIAL,
         dir: `${MARKET_ID}@1.0.0`.toLowerCase(),
       }),
     );
@@ -1531,6 +1547,73 @@ describe('PluginRegistry updates (P1-2)', () => {
         from: '1.0.0',
         to: '3.0.0',
       },
+    });
+  });
+
+  it('旧官方 endpointId 别名：updateAvailable / revoked / inspect 与更新共用同一判据', async () => {
+    const rig = await makeRig();
+    const LEGACY_OFFICIAL = 'https://dl.kepcup.com/plugins/v1';
+    const market = makeMarketFake(
+      MARKET_ID,
+      MARKET,
+      (stored) => isMarketplaceEndpointMatch(stored, MARKET, true),
+    );
+    const registry = new PluginRegistry({
+      store: rig.store,
+      packager: rig.packager,
+      projectors: [rig.fakes.skill, rig.fakes.mcp, rig.fakes.connector, rig.fakes.mail],
+      marketplace: market.service,
+      pluginsDir: rig.pluginsDir,
+      pluginDataDir: rig.pluginDataDir,
+      clock: { now: () => 7_200_000 },
+      logger: noopLogger,
+      events: { emit: () => {} },
+      audit: { recordSystem: () => null },
+    });
+    seedDir(rig.pluginsDir, MARKET_ID, '1.0.0');
+    await rig.store.insert(
+      rowOf(MARKET_ID, {
+        origin: 'marketplace',
+        tier: 'community',
+        marketplace: LEGACY_OFFICIAL,
+        dir: `${MARKET_ID}@1.0.0`.toLowerCase(),
+      }),
+    );
+    const next = await makeFixture({ id: MARKET_ID, version: '2.0.0' });
+    market.setDownload(next.path);
+    market.setEntry({
+      id: MARKET_ID,
+      version: '2.0.0',
+      tier: 'community',
+      sha256: next.sha256,
+      size: next.sha256.length,
+      downloadUrl: '',
+      manifestDigest: '',
+      engines: null,
+      platforms: [],
+      categories: [],
+      summary: { name: 'M', description: '', author: null, iconUrl: null },
+      updatedAt: 1,
+    });
+
+    // updateAvailable 经旧别名识别。
+    let listed = await registry.list();
+    expect(listed.find((row) => row.id === MARKET_ID)).toMatchObject({
+      marketplace: LEGACY_OFFICIAL,
+      updateAvailable: { version: '2.0.0' },
+      revoked: null,
+    });
+    // inspect 预览不判「另一个市场」。
+    const view = await registry.inspect({ kind: 'marketplace', id: MARKET_ID });
+    expect(view.existing).toEqual({ version: '1.0.0' });
+    expect(view.update).toMatchObject({ from: '1.0.0' });
+    expect(view.installable).toBe(true);
+    // 撤销标记同样经旧别名透出。
+    market.setRevocation('warn');
+    listed = await registry.list();
+    expect(listed.find((row) => row.id === MARKET_ID)).toMatchObject({
+      revoked: 'warn',
+      updateAvailable: null,
     });
   });
 

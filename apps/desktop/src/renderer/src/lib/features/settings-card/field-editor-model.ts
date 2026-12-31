@@ -89,9 +89,10 @@ export function seedValues(
 
 /**
  * 提交给 `settings.items.apply` 的值：只含非敏感字段；通用控件的值直接来自 state，
- * 专用分支（provider/limit 等）由组件写入 state 后同样从这里带出。数字控件给空 /
- * 非有限数时回落到字段默认，不让 `null` 混进 values；没有控件的字段（不支持的类型，
- * 卡上已提示去设置页改）不提交。
+ * 专用分支（provider/limit 等）由组件写入 state 后同样从这里带出。数字控件被清空
+ * （state 为 null）时提交 NaN，交给共享校验与适配器拒绝并提示，不静默回落默认值；
+ * 缺失（undefined）才回落字段默认。没有控件的字段（不支持的类型，卡上已提示去设置页改）
+ * 不提交。
  */
 export function valuesFromState(item: SettingItem, state: SettingValues): SettingValues {
   const out: SettingValues = {};
@@ -99,8 +100,10 @@ export function valuesFromState(item: SettingItem, state: SettingValues): Settin
     if (field.sensitive) continue;
     const value = state[field.name];
     if (value === undefined && field.type !== 'number') continue;
-    if (field.type === 'number' && typeof value !== 'number') {
-      out[field.name] = controlDefault(field) as never;
+    if (field.type === 'number') {
+      if (typeof value === 'number') out[field.name] = value as never;
+      else if (value === null) out[field.name] = Number.NaN as never;
+      else out[field.name] = controlDefault(field) as never;
       continue;
     }
     out[field.name] = value as never;

@@ -11,7 +11,8 @@
 
 - 附件存储/RPC 早已备好：`attachments.upload`（base64 ≤40MB，core 侧 30MB 校验）、`attachments.get`、`{home}/conversations/{id}/attachments/`、草稿预挂（`draftId`）与 flush 转正（`attachToMessage`）——但渲染层没有任何上传入口，`drafts.add` 也没有附件参数，整条链路无人使用。
 - `MessageAttachments.svelte` 只有「图标 + 文件名」chip；组件注释预留了 inline 预览扩展点。无灯箱。
-- Bot 发附件的通道已通：`send_message.attachment_paths`（读 workspace 文件 → upload → attach）；生成类工具的产物落盘（执行型插件条目 → 插件私有目录 `artifacts/`（DEV-131），数据型条目 / 全局槽位 → `.generated/`；任务可用 `output_dir` 显式指定 workspace / 工作目录内的目录）后由工具自身经同一组原语立即发出（`GeneratedMediaDelivery`），`send_message` 仍是模型主动发任意 workspace 文件的通道。
+- Bot 发附件的通道已通：`send_message.attachment_paths`（读 workspace 文件 → upload → attach）；
+- **跨员工 / 任务追加附件（2026-12-31）**：跨员工工具（`relay_to_bot` / `delegate_to_bot` / `message_bot`）的 `source_message_ids` 把源消息全文与附件**复制**到目标对话（新附件 id，源附件在目标对话不可读；单次总大小 ≤100MB、单文件 ≤30MB，跨实例目标含附件拒绝）；`inject_task` / `send_to_task` 的 `attachment_paths` 把本地文件上传到当前对话再 claim 到注入 / `peer_message` 条目（≤8，图片进视觉通道）；委派行的复制附件 id 落 `delegations.attachments_json`（main 0103）。生成类工具的产物落盘（执行型插件条目 → 插件私有目录 `artifacts/`（DEV-131），数据型条目 / 全局槽位 → `.generated/`；任务可用 `output_dir` 显式指定 workspace / 工作目录内的目录）后由工具自身经同一组原语立即发出（`GeneratedMediaDelivery`），`send_message` 仍是模型主动发任意 workspace 文件的通道。
 - 上下文里附件只是一行文本 `（附件：att_x 文件名 12KB）`；用户上传的图片**不会**进入模型——引擎唯一的 image 通道是 `ToolResult.images`（browser_screenshot），且不持久化。
 - 模型侧 `MediaService` 已有语音 / 图像 / 视频的调用面（16 文档）；**DEV-133（2026-11-17）现状**：图像 / 视频生成的应用内实现（内置引擎方法、`capabilityModels.image/video` 全局槽位、`media.generateImage / generateVideo / videoStatus` RPC）已删除，由能力模型插件条目提供（唯一通道）；ASR / TTS 保留全局槽位——语音输入 / 语音回复（`media.transcribeSpeech` / `media.synthesizeSpeech`，26 号）是无 Bot 上下文的前台功能，插件条目（Bot 绑定域）无法接管。
 

@@ -12,14 +12,12 @@ import {
   PLUGIN_INDEX_BASE_URL,
   PLUGIN_INDEX_MAX_BYTES,
   SETTING_CARD_RESOLVED_EVENT,
-  TASK_CONCURRENCY_GLOBAL,
   TASK_SETTLE_SWEEP_MS,
   findAgentEntry,
   connectorMetaOf,
   systemInfoOutputSchema,
   systemPingOutputSchema,
   systemShutdownOutputSchema,
-  unattendedGetOutputSchema,
   remoteStatusOutputSchema,
   remoteCreatePairingOutputSchema,
   remoteConfigSetInputSchema,
@@ -114,7 +112,6 @@ import { MessagesService } from './domain/messages.js';
 import { ReportService } from './domain/reports.js';
 import { ReactionsService } from './domain/reactions.js';
 import { StickiesService } from './domain/stickies.js';
-import { ConversationNotesService } from './domain/conversation-notes.js';
 import { SidebarService } from './domain/sidebar.js';
 import { AttachmentsService } from './domain/attachments.js';
 import { JobsService } from './domain/jobs.js';
@@ -134,7 +131,6 @@ import { BrowserProfilesService } from './browser/profiles.js';
 import { BrowserTaskLeases } from './browser/leases.js';
 import { ApprovalsService } from './permissions/approvals.js';
 import { AllowlistService } from './permissions/allowlist.js';
-import { UnattendedService } from './permissions/unattended.js';
 import { PermissionModeService } from './permissions/mode.js';
 import { PermissionModeStore } from './permissions/mode-store.js';
 import { DECISION_LOG_FILE_NAME, DecisionLog } from './decision/log.js';
@@ -716,8 +712,6 @@ export interface CoreDomainServices {
   reactions: ReactionsService;
   /** 辅助阅读便签（main.db stickies）。 */
   stickies: StickiesService;
-  /** 对话便签（main.db conversation_notes，右栏 Bot 详情「便签」tab）。 */
-  conversationNotes: ConversationNotesService;
   /** 左栏对话分组（main.db sidebar_sections / conversation_sidebar）。 */
   sidebar: SidebarService;
   attachments: AttachmentsService;
@@ -734,7 +728,6 @@ export interface CoreDomainServices {
   grants: GrantsService;
   approvals: ApprovalsService;
   allowlist: AllowlistService;
-  unattended: UnattendedService;
   /** 对话级权限级别（manual / auto / bypass）；按对话持久化（main 0090）。 */
   permissionMode: PermissionModeService;
   workdirs: WorkdirsService;
@@ -1741,7 +1734,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         : {}),
     });
     const reactions = new ReactionsService(mainDb, clock);
-    const conversationNotes = new ConversationNotesService(mainDb, clock);
     const sidebar = new SidebarService(mainDb, clock);
     const delegations = new DelegationsService(mainDb, clock);
     const remoteDelegations = new RemoteDelegationsService(mainDb, clock);
@@ -2012,22 +2004,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
 
     // Port-B events travel on the same bus; the process entry forwards the
     // platform.* names to the main process (startCoreProcess wires this).
-    const unattended = new UnattendedService({
-      settings,
-      clock,
-      logger,
-      // 62.11 C14：宿主注入主体目录 = 全局无人值守失效（effective 恒关、写入
-      // FORBIDDEN）。缺省（不传 principals）= 现状。
-      ...(options.principals !== undefined ? { principalsActive: true } : {}),
-      publish: (state) => {
-        events.emit('unattended.changed', { state });
-        events.emit('platform.unattended', { active: state.enabled, until: state.until });
-      },
-    });
+    // 全局无人值守模式已移除（其效果等价于把会话设为完全控制）。
     const permissionMode = new PermissionModeService({
       clock,
       logger,
-      unattended,
       // 按对话持久化（main 0090）：启动载入、写入即落库，重启不回落 manual。
       store: new PermissionModeStore(mainDb),
       // 62.11 C14：授权级别上限（如禁用会脱离沙箱的 bypass）。缺省 = 无上限。
@@ -2073,6 +2053,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         filePath: path.join(paths.logsDir, DECISION_LOG_FILE_NAME),
       }),
     });
+    // D152/2026-12-31: 完全控制（bypass）黑名单要过 SSH 围栏；effectivePluginSetFor
+    // 在 gateway 装配段才赋值，这里晚绑定。
+    let sshFenceActiveFor:
+      | ((
+          botId: string | null | undefined,
+          conversationId: string | null | undefined,
+        ) => Promise<boolean>)
+      | null = null;
     const approvals = new ApprovalsService({
       db: mainDb,
       clock,
@@ -2093,6 +2081,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       secrets,
       permissionMode,
       permissionDecision,
+      // D152/2026-12-31: 完全控制（bypass）黑名单要过 SSH 围栏；effectivePluginSetFor
+      // 在 gateway 装配段才定义，晚绑定。
+      sshFence: {
+        activeFor: async (identity) =>
+          (await sshFenceActiveFor?.(identity.botId, identity.conversationId)) === true,
+      },
       // Bound workdir path for decision-model context (lazy: workdirRuntime is
       // constructed below).
       workdirPath: async (identity) =>
@@ -2406,6 +2400,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           : [];
       return effectivePluginIds(bot.profile, overlay);
     };
+    sshFenceActiveFor = async (botId, conversationId) =>
+      isSshFenceActive(await effectivePluginSetFor(botId, conversationId));
     const gateway = new ToolGateway({
       paths,
       sandbox,
@@ -2423,7 +2419,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       approvals,
       grants,
       allowlist,
-      unattended,
       permissionMode,
       workdirs: workdirRuntime,
       // D154: Bot Home path guard (structurally typed; the gateway does not
@@ -2554,13 +2549,27 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     });
     // D145 M2（Phase B）：codemode worker 上限。pi 全进程共享 worker 池（缺省 2，
     // 每次 codemode 调用时读 env）——脚本等审批期间占着 worker，并行任务各自跑
-    // 脚本时 2 个上限会让第 3 个脚本排队 60 秒后失败。按并行任务上限取值：
-    // codemode 只进任务 run（O2），同时跑的任务 ≤ TASK_CONCURRENCY_GLOBAL(8)，
-    // 加上同 run 嵌套的子代理 / 组件制作 run（不另占调度名额）也在该值内——
-    // 8 是并发脚本数的精确上界。已显式设置的 env 不覆盖；pi 每次调用都重读，
-    // 运行期改 env 即生效。
-    env.PI_CODEMODE_MAX_WORKERS ??= String(TASK_CONCURRENCY_GLOBAL);
-    process.env.PI_CODEMODE_MAX_WORKERS ??= env.PI_CODEMODE_MAX_WORKERS;
+    // 脚本时 2 个上限会让第 3 个脚本排队 60 秒后失败。按任务并发上限（设置
+    // general.task-concurrency 的全局值，默认 TASK_CONCURRENCY_GLOBAL=8）取值：
+    // codemode 只进任务 run（O2），加上同 run 嵌套的子代理 / 组件制作 run（不另占
+    // 调度名额），同时跑的 codemode 脚本数不超过全局并发上限。已显式设置的 env
+    // 不覆盖；pi 每次调用都重读 env，设置改动时同步写回（见 settings.changed
+    // 的 general.task-concurrency 分支）即生效。
+    const codemodeWorkersExplicit =
+      env.PI_CODEMODE_MAX_WORKERS !== undefined ||
+      process.env.PI_CODEMODE_MAX_WORKERS !== undefined;
+    const syncCodemodeWorkerLimit = (globalLimit: number): void => {
+      if (codemodeWorkersExplicit) return;
+      const value = String(globalLimit);
+      env.PI_CODEMODE_MAX_WORKERS = value;
+      process.env.PI_CODEMODE_MAX_WORKERS = value;
+    };
+    if (codemodeWorkersExplicit) {
+      // 显式设置的 env（宿主注入 / 用户环境）照旧透传给 pi。
+      process.env.PI_CODEMODE_MAX_WORKERS ??= env.PI_CODEMODE_MAX_WORKERS;
+    } else {
+      syncCodemodeWorkerLimit((await settings.get()).taskConcurrency.global);
+    }
     // 厂商限流 / 并发上限错误通知：模型请求最终失败（重试耗尽 / fail-fast）时弹
     // app.notice（level=error），同一厂商 60 秒内只弹一条。
     const rateLimitNotifier = new ModelRateLimitNotifier({
@@ -3068,7 +3077,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         peekTool: async (connectionId, toolName) =>
           appConnections.peekCatalogTool(connectionId, toolName),
       },
-      unattended,
       agentCatalog: () => agentCatalog,
       agentOptions: (agentId) => agentsService.optionsCached(agentId),
       embedding: {
@@ -5127,7 +5135,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       reports,
       reactions,
       stickies,
-      conversationNotes,
       sidebar,
       attachments,
       jobs,
@@ -5142,7 +5149,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       grants,
       approvals,
       allowlist,
-      unattended,
       permissionMode,
       workdirs: workdirsService,
       effects,
@@ -5151,6 +5157,23 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       worktrees,
     };
     services.orchestrator = orchestrator;
+    // 任务并发上限（设置 → 通用 → 任务并发上限）改动后立刻重算任务队列：
+    // 调大上限时已排队任务不必等下一趟 sweep（≤60s）就能启动，排队原因同步刷新；
+    // codemode worker 池上限（未显式设置 env 时）也随全局上限同步。
+    events.on('settings.changed', ({ itemIds }) => {
+      if (!itemIds.includes('general.task-concurrency')) return;
+      void (async () => {
+        try {
+          syncCodemodeWorkerLimit((await settings.get()).taskConcurrency.global);
+          await orchestrator.refreshTaskConcurrency();
+        } catch (error: unknown) {
+          logger.warn(
+            { error: error instanceof Error ? error.message : String(error) },
+            'task concurrency refresh failed',
+          );
+        }
+      })();
+    });
     // D140-1：执行器之外关闭任务影子窗口的路径（强制收回 RPC / 驱逐）也拿得到
     // 每 run 的写入归属（自己的文件工具写入 + 并行开窗任务的写入）。
     workdirRuntime.setWriteAttributionSource((runId) => orchestrator.writeAttributionOf(runId));
@@ -5601,9 +5624,15 @@ async function seedMockLlm(
       name: 'Mock Main',
       contextWindow: 128_000,
       input: ['text', 'image'],
-      capabilities: ['chat'],
+      output: ['text'],
     },
-    { id: 'mock-light', name: 'Mock Light', contextWindow: 32_000, capabilities: ['chat'] },
+    {
+      id: 'mock-light',
+      name: 'Mock Light',
+      contextWindow: 32_000,
+      input: ['text'],
+      output: ['text'],
+    },
   ];
   const existing = current.modelProviders.find((p) => p.id === 'custom:mock');
   const unchanged =
@@ -5875,11 +5904,6 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
         }
         return services.share.consume(input as ShareConsumeInput);
       },
-    },
-    'unattended.disable': {
-      input: voidInput,
-      output: unattendedGetOutputSchema,
-      handle: async () => services.domain!.unattended.disable('tray'),
     },
     // D96 远程遥控：托盘读状态 / 切开关 / 发起配对（端口 B）。与 app 侧同一 hub。
     'remote.status': {

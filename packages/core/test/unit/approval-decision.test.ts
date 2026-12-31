@@ -98,10 +98,7 @@ async function harness(
     runs: { get: () => null, update: () => null } as never,
     secrets: { redact: (input: string) => input } as never,
     permissionMode: {
-      effective: async () => ({
-        mode: options.mode ?? 'manual',
-        source: options.source ?? 'conversation',
-      }),
+      effective: async () => ({ mode: options.mode ?? 'manual', source: 'conversation' }),
     },
     botHomeTrusted: async () => options.botHomeTrusted === true,
     ...(options.taskCwd !== undefined
@@ -349,33 +346,28 @@ describe('decision model: tool permission card suppression', () => {
     expect(h.decisionRequests).toHaveLength(0);
   });
 
-  it('bypass: tainted ssh_exec keeps the card (D140-3)', async () => {
+  it('bypass: tainted ssh_exec is auto-approved without a card (blacklist mode)', async () => {
     const h = await harness({ mode: 'bypass', verdict: 'safe' });
-    const running = h.approvals.request(h.identity, 'ssh_exec', {
+    const outcome = await h.approvals.request(h.identity, 'ssh_exec', {
       ...sshExecPayload('touch /tmp/deploy-marker'),
       tainted: true,
       taintedSince: 1,
     });
-    const card = await pending(h.approvals, h.identity);
-    expect(card.kind).toBe('ssh_exec');
-    expect(card.autoApproved).toBe(false);
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.decision).toMatchObject({ via: 'bypass' });
     expect(h.decisionRequests).toHaveLength(0);
-    await h.approvals.decide(card.id, false);
-    await expect(running).resolves.toMatchObject({ decision: 'denied' });
   });
 
-  it('bypass with requireHuman still keeps the ssh_exec card', async () => {
+  it('bypass ignores requireHuman for ssh_exec (except app_ui MCP writes)', async () => {
     const h = await harness({ mode: 'bypass', verdict: 'safe' });
-    const running = h.approvals.request(
+    const outcome = await h.approvals.request(
       h.identity,
       'ssh_exec',
       sshExecPayload('touch /tmp/deploy-marker'),
       { requireHuman: true },
     );
-    const card = await pending(h.approvals, h.identity);
-    expect(card.autoApproved).toBe(false);
-    await h.approvals.decide(card.id, false);
-    await expect(running).resolves.toMatchObject({ decision: 'denied' });
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.autoApproved).toBe(true);
     expect(h.decisionRequests).toHaveLength(0);
   });
 
@@ -391,24 +383,6 @@ describe('decision model: tool permission card suppression', () => {
     expect(card.autoApproved).toBe(false);
     await h.approvals.decide(card.id, false);
     await expect(running).resolves.toMatchObject({ decision: 'denied' });
-    expect(h.decisionRequests).toHaveLength(0);
-  });
-
-  it('unattended (bypass source): ssh_exec and ssh_sftp keep the card and never call the model', async () => {
-    const h = await harness({ mode: 'bypass', source: 'unattended', verdict: 'safe' });
-    const runningExec = h.approvals.request(h.identity, 'ssh_exec', sshExecPayload('ls'));
-    const execCard = await pending(h.approvals, h.identity);
-    expect(execCard.kind).toBe('ssh_exec');
-    expect(execCard.autoApproved).toBe(false);
-    await h.approvals.decide(execCard.id, false);
-    await expect(runningExec).resolves.toMatchObject({ decision: 'denied' });
-
-    const runningSftp = h.approvals.request(h.identity, 'ssh_sftp', sshSftpPayload());
-    const sftpCard = await pending(h.approvals, h.identity);
-    expect(sftpCard.kind).toBe('ssh_sftp');
-    expect(sftpCard.autoApproved).toBe(false);
-    await h.approvals.decide(sftpCard.id, false);
-    await expect(runningSftp).resolves.toMatchObject({ decision: 'denied' });
     expect(h.decisionRequests).toHaveLength(0);
   });
 
@@ -452,7 +426,7 @@ describe('decision model: tool permission card suppression', () => {
   });
 
   it('non-tool workflow cards (mail_send) never go to the decision model', async () => {
-    const h = await harness({ mode: 'bypass', verdict: 'safe' });
+    const h = await harness({ mode: 'manual', verdict: 'safe' });
     const running = h.approvals.request(h.identity, 'mail_send', { to: ['a@b.c'] });
     const card = await pending(h.approvals, h.identity);
     await h.approvals.decide(card.id, false);

@@ -205,7 +205,10 @@ export function errorText(code: string | undefined, fallback: string): string {
   // 兼容性 / 升级类错误的 message 带具体原因（未知清单字段路径、应用版本号）；
   // 只显示通用文案会让开发者在「升级应用」与「清单写错」之间猜——追加为明细。
   if (
-    (code === 'PLUGIN_UPGRADE_REQUIRED' || code === 'PLUGIN_INCOMPATIBLE') &&
+    (code === 'PLUGIN_UPGRADE_REQUIRED' ||
+      code === 'PLUGIN_INCOMPATIBLE' ||
+      code === 'PLUGIN_REVIEW_BLOCKED' ||
+      code === 'PLUGIN_REVIEW_FAILED') &&
     fallback !== '' &&
     fallback !== mapped &&
     !mapped.includes(fallback)

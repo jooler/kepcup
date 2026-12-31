@@ -14,6 +14,7 @@ import xaiMono from '@lobehub/icons-static-svg/icons/xai.svg?url';
 import siliconCloudColor from '@lobehub/icons-static-svg/icons/siliconcloud-color.svg?url';
 import openrouterColor from '@lobehub/icons-static-svg/icons/openrouter-color.svg?url';
 import opencodeMono from '@lobehub/icons-static-svg/icons/opencode.svg?url';
+import typesafeAiMono from '@lobehub/icons-static-svg/icons/typesafeai.svg?url';
 import geminiColor from '@lobehub/icons-static-svg/icons/gemini-color.svg?url';
 import mistralColor from '@lobehub/icons-static-svg/icons/mistral-color.svg?url';
 import groqMono from '@lobehub/icons-static-svg/icons/groq.svg?url';
@@ -90,6 +91,14 @@ export function providerIcon(key: string | undefined): ProviderIconAsset | undef
   return ICONS[key];
 }
 
+/**
+ * 模板未带 `logo` 字段时的按模板 id 图标兜底（目前只有决策模型模板 TypeSafe）。
+ * 按 id 精确命中，不参与 `logo` 键解析。
+ */
+const TEMPLATE_ID_ICONS: Readonly<Record<string, ProviderIconAsset>> = {
+  typesafe: { url: typesafeAiMono, mono: true },
+};
+
 /** 接口根比对口径：忽略尾部斜杠（模板目录与用户手填的写法常差一个 `/`）。 */
 function normalizedBaseUrl(url: string | undefined): string | undefined {
   if (url === undefined || url.length === 0) return undefined;
@@ -109,7 +118,8 @@ function templateIconFor(instance: {
   const byId =
     PROVIDER_TEMPLATES.find((template) => template.id === instance.id) ??
     PROVIDER_TEMPLATES.find((template) => template.id === /^(.+)-(\d+)$/.exec(instance.id)?.[1]);
-  const byIdIcon = providerIcon(byId?.logo);
+  const byIdIcon =
+    providerIcon(byId?.logo) ?? (byId !== undefined ? TEMPLATE_ID_ICONS[byId.id] : undefined);
   if (byIdIcon !== undefined) return byIdIcon;
   const baseUrl = normalizedBaseUrl(instance.baseUrl);
   if (baseUrl === undefined) return undefined;

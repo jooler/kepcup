@@ -44,8 +44,9 @@ Commands:
   validate <target>      Connector mode for a server.json path / https URL; plugin
                          mode when <target> is a directory or ends with .kepcup
   init plugin <dir>      Write a minimal plugin skeleton into <dir>
-  pack <dir>             Pack <dir> (minus .git / node_modules / .kepcup-ignore paths) into a
-                         reproducible .kepcup, validating the archive before writing it
+  pack <dir>             Pack <dir> (minus .git / node_modules / .kepcup-ignore paths and top-level
+                         dist/ unless runtime.entry is under it) into a reproducible .kepcup,
+                         validating the archive before writing it
 
 Options:
   --auth           Authorize once in a browser with KepCup's client identity, then

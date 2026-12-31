@@ -69,12 +69,7 @@ describe('initPluginDirectory', () => {
     const dir = path.join(await tmp(), 'demo-plugin');
     const result = await initPluginDirectory({ dir });
     expect(result.id).toBe('io.github.your-name/demo-plugin');
-    expect(result.files).toEqual([
-      'plugin.json',
-      'README.md',
-      'icon.svg',
-      'skills/hello/SKILL.md',
-    ]);
+    expect(result.files).toEqual(['plugin.json', 'README.md', 'icon.svg', 'skills/hello/SKILL.md']);
     const report = await validatePlugin(dir);
     expect(report.checks.filter((check) => check.severity === 'error')).toEqual([]);
     expect(report.checks.some((check) => check.id === 'plugin.manifest-metadata')).toBe(true);
@@ -196,14 +191,8 @@ describe('packPluginDirectory', () => {
     await writeFile(path.join(dir, '.kepcup-ignore'), 'build/\n');
     const result = await packPluginDirectory({ dir, out: path.join(await tmp(), 'out.kepcup') });
     const names = await zipNames(result.path);
-    expect(names).toEqual([
-      'README.md',
-      'icon.svg',
-      'plugin.json',
-      'skills/',
-      'skills/hello/',
-      'skills/hello/SKILL.md',
-    ]);
+    expect(names).toEqual(['README.md', 'icon.svg', 'plugin.json', 'skills/hello/SKILL.md']);
+    expect(names.some((name) => name.endsWith('/'))).toBe(false);
     // The raw directory would NOT validate (symlinks) — pack judges what ships instead.
     expect((await validatePlugin(dir)).exitCode).toBe(1);
     expect((await validatePlugin(result.path)).exitCode).toBe(0);
@@ -245,6 +234,121 @@ describe('packPluginDirectory', () => {
       report: { exitCode: 1 },
     });
     await expect(readFile(out)).rejects.toThrow();
+  });
+
+  it('skips top-level dist/ for non-executing plugins but keeps it when runtime.entry is under dist/', async () => {
+    const nonExec = await minimalPlugin(await tmp());
+    await mkdir(path.join(nonExec, 'dist'), { recursive: true });
+    await writeFile(path.join(nonExec, 'dist', 'build.txt'), 'build output');
+    await writeFile(path.join(nonExec, 'dist', 'old.kepcup'), 'old package');
+    const dataPlugin = await packPluginDirectory({
+      dir: nonExec,
+      out: path.join(await tmp(), 'data.kepcup'),
+    });
+    const dataNames = await zipNames(dataPlugin.path);
+    expect(dataNames.some((name) => name === 'dist' || name.startsWith('dist/'))).toBe(false);
+
+    const execDir = await minimalPlugin(await tmp());
+    const manifest = JSON.parse(
+      await readFile(path.join(execDir, 'plugin.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    manifest['runtime'] = { entry: 'dist/main.js', hostApi: '^1' };
+    await writeFile(path.join(execDir, 'plugin.json'), JSON.stringify(manifest));
+    await mkdir(path.join(execDir, 'dist'), { recursive: true });
+    await writeFile(path.join(execDir, 'dist', 'main.js'), 'export default 1;\n');
+    await writeFile(path.join(execDir, 'dist', 'chunk.js'), 'export const chunk = 1;\n');
+    const execPlugin = await packPluginDirectory({
+      dir: execDir,
+      out: path.join(await tmp(), 'exec.kepcup'),
+    });
+    const execNames = await zipNames(execPlugin.path);
+    expect(execNames).toContain('dist/main.js');
+    expect(execNames).toContain('dist/chunk.js');
+    expect(execNames.some((name) => name.endsWith('/'))).toBe(false);
+  });
+
+  it('ignores top-level Dist/ case-insensitively but keeps nested dist/ directories', async () => {
+    const dir = await minimalPlugin(await tmp());
+    await mkdir(path.join(dir, 'Dist'), { recursive: true });
+    await writeFile(path.join(dir, 'Dist', 'stale.txt'), 'stale build output');
+    await mkdir(path.join(dir, 'skills', 'hello', 'dist'), { recursive: true });
+    await writeFile(path.join(dir, 'skills', 'hello', 'dist', 'keep.txt'), 'keep me');
+    const result = await packPluginDirectory({ dir, out: path.join(await tmp(), 'out.kepcup') });
+    const names = await zipNames(result.path);
+    expect(
+      names.some((name) => name.toLowerCase() === 'dist' || name.toLowerCase().startsWith('dist/')),
+    ).toBe(false);
+    expect(names).toContain('skills/hello/dist/keep.txt');
+  });
+
+  it('fails closed when runtime.entry is missing or hidden by .kepcup-ignore', async () => {
+    const dir = await minimalPlugin(await tmp());
+    const manifest = JSON.parse(await readFile(path.join(dir, 'plugin.json'), 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    manifest['runtime'] = { entry: 'dist/main.js', hostApi: '^1' };
+    await writeFile(path.join(dir, 'plugin.json'), JSON.stringify(manifest));
+    await mkdir(path.join(dir, 'dist'), { recursive: true });
+    await writeFile(path.join(dir, 'dist', 'main.js'), 'export default 1;\n');
+    await writeFile(path.join(dir, '.kepcup-ignore'), 'dist/\n');
+    const out = path.join(await tmp(), 'out.kepcup');
+    const failure = packPluginDirectory({ dir, out });
+    await expect(failure).rejects.toMatchObject({ report: { exitCode: 1 } });
+    const report = await failure.catch((error: PluginPackError) => error.report);
+    expect(
+      report?.checks.some(
+        (check) => check.id === 'plugin.files-path' && check.message.includes('dist/main.js'),
+      ),
+    ).toBe(true);
+    await expect(readFile(out)).rejects.toThrow();
+  });
+
+  it('fails closed when runtime.entry casing does not match the shipped entry', async () => {
+    const dir = await minimalPlugin(await tmp());
+    const manifest = JSON.parse(await readFile(path.join(dir, 'plugin.json'), 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    manifest['runtime'] = { entry: 'DIST/main.js', hostApi: '^1' };
+    await writeFile(path.join(dir, 'plugin.json'), JSON.stringify(manifest));
+    await mkdir(path.join(dir, 'dist'), { recursive: true });
+    await writeFile(path.join(dir, 'dist', 'main.js'), 'export default 1;\n');
+    const out = path.join(await tmp(), 'out.kepcup');
+    const failure = packPluginDirectory({ dir, out });
+    await expect(failure).rejects.toMatchObject({ report: { exitCode: 1 } });
+    const report = await failure.catch((error: PluginPackError) => error.report);
+    expect(report?.checks.some((check) => check.message.includes('DIST/main.js'))).toBe(true);
+    await expect(readFile(out)).rejects.toThrow();
+  });
+
+  it('ignores a top-level dist symlink for non-executing plugins but still rejects it when executing', async () => {
+    const nonExec = await minimalPlugin(await tmp());
+    const sharedDist = path.join(await tmp(), 'shared-dist');
+    await mkdir(sharedDist, { recursive: true });
+    await writeFile(path.join(sharedDist, 'main.js'), 'export default 1;\n');
+    await symlink(sharedDist, path.join(nonExec, 'dist'));
+    const dataPlugin = await packPluginDirectory({
+      dir: nonExec,
+      out: path.join(await tmp(), 'data.kepcup'),
+    });
+    const dataNames = await zipNames(dataPlugin.path);
+    expect(
+      dataNames.some(
+        (name) => name.toLowerCase() === 'dist' || name.toLowerCase().startsWith('dist/'),
+      ),
+    ).toBe(false);
+
+    const execDir = await minimalPlugin(await tmp());
+    const manifest = JSON.parse(
+      await readFile(path.join(execDir, 'plugin.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    manifest['runtime'] = { entry: 'dist/main.js', hostApi: '^1' };
+    await writeFile(path.join(execDir, 'plugin.json'), JSON.stringify(manifest));
+    await symlink(sharedDist, path.join(execDir, 'dist'));
+    await expect(
+      packPluginDirectory({ dir: execDir, out: path.join(await tmp(), 'exec.kepcup') }),
+    ).rejects.toMatchObject({ report: { exitCode: 1 } });
   });
 
   it('uses <id with __>-<version>.kepcup by default', async () => {

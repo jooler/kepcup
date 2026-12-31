@@ -4,7 +4,7 @@ import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { AppError, WIKI_SOURCE_MAX_BYTES } from '@kepcup/shared';
+import { AppError, WIKI_SOURCE_MAX_BYTES, externalUnavailableError } from '@kepcup/shared';
 
 import { canonicalPath, type AppPaths } from '../infra/paths.js';
 import { shQuote } from '../infra/shell.js';
@@ -147,7 +147,7 @@ async function fetchViaHostHttp(originalUrl: string): Promise<Buffer> {
   try {
     target = new URL(originalUrl);
   } catch {
-    throw new AppError('INVALID_INPUT', 'URL 无法解析');
+    throw externalUnavailableError('INVALID_INPUT', 'URL 无法解析');
   }
   for (let redirects = 0; redirects <= HOST_HTTP_REDIRECTS; redirects += 1) {
     const chunk = await new Promise<{ status: number; location: string | null; bytes: Buffer }>(
@@ -164,7 +164,9 @@ async function fetchViaHostHttp(originalUrl: string): Promise<Buffer> {
                 parts.push(piece);
                 return;
               }
-              res.destroy(new AppError('INVALID_INPUT', '网页内容超过大小上限，已放弃入库'));
+              res.destroy(
+                externalUnavailableError('INVALID_INPUT', '网页内容超过大小上限，已放弃入库'),
+              );
             });
             res.on('end', () =>
               resolve({
@@ -175,34 +177,36 @@ async function fetchViaHostHttp(originalUrl: string): Promise<Buffer> {
             );
           },
         );
-        request.on('timeout', () => request.destroy(new AppError('INVALID_INPUT', '网页抓取超时')));
+        request.on('timeout', () =>
+          request.destroy(externalUnavailableError('INVALID_INPUT', '网页抓取超时')),
+        );
         request.on('error', (error) =>
-          reject(new AppError('INVALID_INPUT', `网页抓取失败：${error.message}`)),
+          reject(externalUnavailableError('INVALID_INPUT', `网页抓取失败：${error.message}`)),
         );
       },
     );
     if (chunk.status >= 300 && chunk.status < 400 && chunk.location) {
       target = new URL(chunk.location, target);
       if (target.protocol !== 'http:' && target.protocol !== 'https:') {
-        throw new AppError('INVALID_INPUT', '重定向目标协议必须是 http/https');
+        throw externalUnavailableError('INVALID_INPUT', '重定向目标协议必须是 http/https');
       }
       continue;
     }
     if (chunk.status >= 400) {
-      throw new AppError('INVALID_INPUT', `网页抓取失败（HTTP ${chunk.status}）`);
+      throw externalUnavailableError('INVALID_INPUT', `网页抓取失败（HTTP ${chunk.status}）`);
     }
     return chunk.bytes;
   }
-  throw new AppError('INVALID_INPUT', '网页重定向次数过多，已放弃入库');
+  throw externalUnavailableError('INVALID_INPUT', '网页重定向次数过多，已放弃入库');
 }
 
 /** Shared gates for a fetched body: text-only, non-empty, bounded. */
 function wikiBodyOrThrow(body: Buffer): Buffer {
   const reason = fetchableTextVerdict(body.toString('utf8'));
-  if (reason !== null) throw new AppError('INVALID_INPUT', reason);
-  if (body.length === 0) throw new AppError('INVALID_INPUT', '网页抓取结果为空');
+  if (reason !== null) throw externalUnavailableError('INVALID_INPUT', reason);
+  if (body.length === 0) throw externalUnavailableError('INVALID_INPUT', '网页抓取结果为空');
   if (body.length > WIKI_SOURCE_MAX_BYTES) {
-    throw new AppError('INVALID_INPUT', '网页内容超过大小上限，已放弃入库');
+    throw externalUnavailableError('INVALID_INPUT', '网页内容超过大小上限，已放弃入库');
   }
   return body;
 }
@@ -243,7 +247,7 @@ export async function fetchUrlInSandbox(input: {
   const availability = await input.sandbox.probe();
   if (!availability.available) {
     // Fail-closed (design/13): fetching never happens outside the sandbox.
-    throw new AppError(
+    throw externalUnavailableError(
       'SANDBOX_UNAVAILABLE',
       `沙箱不可用（${availability.reason ?? '未知原因'}），无法安全抓取网页`,
     );
@@ -269,7 +273,7 @@ export async function fetchUrlInSandbox(input: {
       .filter((s) => s.length > 0)
       .join('\n')
       .trim();
-    throw new AppError(
+    throw externalUnavailableError(
       'INVALID_INPUT',
       `网页抓取失败（curl 退出码 ${result.exitCode ?? 'unknown'}）：${detail.slice(0, 300) || '无输出'}`,
     );

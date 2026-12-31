@@ -55,12 +55,6 @@ export const enUS = {
   // T5: avatar-sent bubble badge (62.06, reserved for T10; render-only now).
   'chats.avatarOriginBadge': 'Avatar · {name}',
   'chats.resizeHandleDrag': 'Drag to resize',
-  'chats.deleteConversation': 'Delete conversation',
-  'chats.deleteConversationTitle': 'Delete conversation with {name}',
-  'chats.deleteConversationBody':
-    "This conversation's messages, attachments, and run history will be deleted. This can't be undone.",
-  'chats.deleteConversationKeepsBot':
-    'The digital employee will stay in your contacts and you can chat with it again later. To delete the digital employee, go to Settings > Contacts.',
   'chats.retry': 'Retry',
   'chats.runFailed': 'Run failed: {reason}',
   'chats.setupCustomPlaceholder': 'Or type your answer…',
@@ -179,6 +173,9 @@ export const enUS = {
     'This item is managed by a plugin; uninstall the plugin under Installed',
   'chats.errorCode.PLUGIN_UPGRADE_REQUIRED':
     'This plugin needs a newer KepCup; please upgrade the app first',
+  'chats.errorCode.PLUGIN_REVIEW_BLOCKED': 'Plugin precheck rejected the submission',
+  'chats.errorCode.PLUGIN_REVIEW_FAILED':
+    'Plugin precheck could not be completed; please try again later',
   // D125 P3: plugin runtime error codes (61 §6; shared by the activity drawer and tool failures)
   'chats.errorCode.PLUGIN_CRASHED': 'The plugin crashed and is restarting automatically',
   'chats.errorCode.PLUGIN_TIMEOUT': 'The plugin timed out',
@@ -215,13 +212,32 @@ export const enUS = {
   'composer.plusMenu': 'Add attachment or emoji',
   'composer.pickLocalFile': 'Choose local file',
   'composer.pickScreenshot': 'Take screenshot',
-  'composer.screenshotOverlayHint': 'Drag to select an area · Esc or right-click to cancel',
+  'composer.screenshotOverlayHint':
+    'Hover a window and click to select, or drag to frame · Esc or right-click to cancel',
   'composer.screenshotFailed': 'Screenshot failed: {reason}',
   'composer.screenshotPermissionDenied':
     'Screen capture requires KepCup Screen Recording permission in System Settings',
   'composer.screenshotOpenSettings': 'Open System Settings',
   'composer.screenshotBusy': 'A screenshot is already in progress',
   'composer.screenshotUnavailable': 'Screenshot is not available here',
+  'composer.screenshotToolbar': 'Screenshot annotation tools',
+  'composer.screenshotToolRect': 'Rectangle',
+  'composer.screenshotToolEllipse': 'Ellipse',
+  'composer.screenshotToolArrow': 'Arrow',
+  'composer.screenshotToolPen': 'Pen',
+  'composer.screenshotToolText': 'Text',
+  'composer.screenshotToolBlock': 'Solid block',
+  'composer.screenshotToolColor': 'Switch color',
+  'composer.screenshotUndo': 'Undo ({shortcut})',
+  'composer.screenshotSave': 'Save as image',
+  'composer.screenshotPin': 'Pin on top',
+  'composer.screenshotConfirm': 'Confirm and insert',
+  'composer.screenshotCancel': 'Cancel screenshot',
+  'composer.screenshotTextPlaceholder': 'Type text, Enter to confirm',
+  'composer.screenshotSaved': 'Screenshot saved',
+  'composer.screenshotSaveFailed': 'Save failed: {reason}',
+  'composer.screenshotPinFailed': 'Pin failed: {reason}',
+  'composer.screenshotPinClose': 'Close pinned image',
   'composer.emojiInsert': 'Insert emoji',
   'composer.moreEmojis': 'More emoji',
   'composer.emojiPicker': 'Choose emoji',
@@ -456,6 +472,7 @@ export const enUS = {
   'settings.capabilityTitle.multimodal': 'Image recognition model',
   'settings.capabilityTitle.asr': 'Speech recognition model',
   'settings.capabilityTitle.tts': 'Speech generation model',
+  'settings.capabilityTitle.realtime': 'Realtime voice model',
   'settings.capabilityTitle.decision': 'Decision model',
   'settings.capabilityHint.embedding':
     'Used for memory retrieval when Vector source is set to Vendor API. Changing the model rebuilds the vector index.',
@@ -465,6 +482,8 @@ export const enUS = {
     'Recognizes images as a fallback when the conversation model does not accept image input, and for standalone image understanding calls. Both multimodal models and chat models that accept image input (such as deepseek-flash or glm-5.3-flash) can be selected.',
   'settings.capabilityHint.asr': 'Converts voice messages to text.',
   'settings.capabilityHint.tts': 'Text to speech.',
+  'settings.capabilityHint.realtime':
+    'Realtime voice conversation (full-duplex streaming): voice input and voice replies, e.g. Qwen qwen-audio-4-live on DashScope.',
   'settings.capabilityHint.decision':
     'Model used for judgment and decision-making capabilities (more capabilities coming later).',
   'settings.capability.chat': 'Chat',
@@ -475,6 +494,7 @@ export const enUS = {
   'settings.capability.video': 'Video generation',
   'settings.capability.tts': 'Speech synthesis',
   'settings.capability.asr': 'Speech recognition',
+  'settings.capability.realtime': 'Realtime voice',
   'settings.capability.decision': 'Decision',
   'settings.modelPlaceholder': 'Select a model (provider/model ID)',
   'settings.concurrency': 'Per-vendor concurrency limit',
@@ -514,6 +534,17 @@ export const enUS = {
   'settings.providerBaseUrlHint':
     'OpenAI-compatible root; different instances of a vendor can use different URLs',
   'settings.providerBaseUrlInvalid': 'Base URL must be a valid URL',
+  'settings.dashscopeWorkspaceId': 'Workspace ID (workspaceId)',
+  'settings.dashscopeWorkspaceIdPlaceholder': 'e.g. llm-xxxxxxxx',
+  'settings.dashscopeWorkspaceIdHint':
+    'Alibaba Cloud Model Studio workspace ID: once set, the API root automatically switches to the workspace-dedicated domain (https://<workspaceId>.<region>.maas.aliyuncs.com/compatible-mode/v1), which realtime voice models require; a custom base URL entered above still takes precedence.',
+  'settings.dashscopeWorkspaceIdInvalid':
+    'Workspace ID may only contain lowercase letters, digits and hyphens, and cannot start or end with a hyphen',
+  'settings.dashscopeRegion': 'Workspace region',
+  'settings.dashscopeRegionOption.cn-beijing': 'Beijing (cn-beijing)',
+  'settings.dashscopeRegionOption.ap-southeast-1': 'Singapore (ap-southeast-1)',
+  'settings.dashscopeRegionOption.us-east-1': 'United States (us-east-1)',
+  'settings.dashscopeEffectiveBaseUrl': 'Effective base URL: {url}',
   'settings.providerBuiltinCatalogHint':
     'pi catalog instance: the model list comes from pi-ai; just configure an API key.',
   'settings.providerTestNote': 'Tests chat when chat models exist, otherwise probes by capability',
@@ -553,16 +584,34 @@ export const enUS = {
   'settings.modelDialogNamePlaceholder': 'Defaults to the model ID',
   'settings.modelDialogContext': 'Context window (tokens)',
   'settings.modelDialogContextInvalid': 'Context window must be a positive integer',
-  'settings.modelDialogCapability': 'Capabilities',
-  'settings.modelDialogCapabilityHint':
-    'Declared capabilities become candidates in the "Model Config" slots; chat models must keep "Chat". "Decision" is exclusive: checking it clears and locks all other capabilities.',
-  'settings.modelDialogCapabilityRequired': 'Declare at least one capability',
-  'settings.modelDialogInputImage': 'Accepts image input',
-  'settings.modelDialogInputImageHint':
-    'Receives browser screenshots and other image blocks; checked models can also be selected as the image recognition model',
+  'settings.modelDialogInputs': 'Input support',
+  'settings.modelDialogInputsHint': 'Content types the model accepts (at least one)',
+  'settings.modelDialogOutputs': 'Output support',
+  'settings.modelDialogOutputsHint':
+    'Content types the model produces; choosing Decision or Realtime voice disables other outputs',
+  'settings.modelDialogInputVideoNote':
+    'Video and audio inputs are metadata only for now and not wired into the runtime yet',
+  'settings.modelDialogIssue.inputRequired': 'Select at least one input type',
+  'settings.modelDialogIssue.outputRequired': 'Select at least one output type',
+  'settings.modelDialogIssue.decisionExclusive':
+    'Decision is exclusive and cannot be combined with other output types',
+  'settings.modelDialogIssue.realtimeExclusive':
+    'Realtime voice is exclusive and cannot be combined with other output types',
+  'settings.modelIo.input.text': 'Text',
+  'settings.modelIo.input.image': 'Image',
+  'settings.modelIo.input.video': 'Video',
+  'settings.modelIo.input.audio': 'Audio',
+  'settings.modelIo.output.text': 'Text',
+  'settings.modelIo.output.image': 'Image',
+  'settings.modelIo.output.video': 'Video',
+  'settings.modelIo.output.audio': 'Audio',
+  'settings.modelIo.output.realtime': 'Realtime voice',
+  'settings.modelIo.output.vector': 'Vector',
+  'settings.modelIo.output.rerank': 'Rerank',
+  'settings.modelIo.output.decision': 'Decision',
   'settings.modelDialogVendorNote': 'Capabilities this vendor actually offers: {capabilities}',
   'settings.capabilitySlotsHint':
-    'At most one active config per capability; candidates come from models declared on provider instances (for image recognition this also includes image-capable models and vendor presets).',
+    'At most one active config per capability; candidates come from models on provider instances matching input conditions and output conditions (image recognition = image input and text output, decision = decision output), plus vendor presets.',
   'settings.capabilitySlotPlaceholder': 'Select a model…',
   'settings.capabilitySlotKeyMissing': 'API key missing',
   'settings.capabilitySlotGoProvider': 'Open provider',
@@ -909,14 +958,14 @@ export const enUS = {
   'contacts.browserProfileSharedWarning':
     'Digital employees that share a profile also share sign-in state for all sites, and any of them can act on those sites as you.',
   'contacts.mcpUnattendedNotice':
-    'In unattended mode, MCP tool calls are approved automatically (including write and delete operations). Proceed with caution.',
+    'In full control mode, MCP tool calls are approved automatically (including write and delete operations). Proceed with caution.',
   'contacts.appsUnattendedNotice': 'App tools run under the account you authorized.',
   'contacts.appsUnattendedActive':
-    'Unattended mode is on: irreversible actions on third-party accounts will also run automatically.',
+    'Full control mode is on: irreversible actions on third-party accounts will also run automatically.',
   'contacts.mcpUnattendedActive':
-    'Unattended mode is on: {count} write/destructive tools will run automatically.',
+    'Full control mode is on: {count} write/destructive tools will run automatically.',
   'contacts.mcpUnattendedUnknown':
-    "Unattended mode is on: tool risk can't be verified (the server is unreachable). Assume these may include write or delete tools.",
+    "Full control mode is on: tool risk can't be verified (the server is unreachable). Assume these may include write or delete tools.",
   'contacts.apps': 'Apps',
   'contacts.appsHint':
     'Choose at most one account per app: this digital employee calls app tools as that account (read-only tools run directly; write or irreversible actions need approval). To connect a new app, go to Extension Center → Connections. Manage connected accounts in Settings → Apps.',
@@ -967,19 +1016,10 @@ export const enUS = {
   'rightPanel.tabSkills': 'Skills',
   'rightPanel.tabWidgets': 'Widgets',
   'rightPanel.tabWiki': 'Wiki',
-  // --- D116 tabs (docs/design/56 §2): widgets / tasks / git / notes / configuration ---
+  // --- D116 tabs (docs/design/56 §2): widgets / tasks / git / configuration ---
   'rightPanel.tabDetail': 'Configuration',
   'rightPanel.tabTasks': 'Tasks',
   'rightPanel.tabGit': 'Git',
-  'rightPanel.tabNotes': 'Notes',
-  'rightPanel.notesAdd': 'New note',
-  'rightPanel.notesPlaceholder': 'Write down something worth keeping…',
-  'rightPanel.notesDelete': 'Delete note',
-  'rightPanel.notesCollapse': 'Collapse',
-  'rightPanel.notesExpand': 'Expand',
-  'rightPanel.notesLoadFailed': 'Failed to load notes',
-  'rightPanel.notesSaveFailed': 'Failed to save note',
-  'rightPanel.notesDeleteFailed': 'Failed to delete note',
   // D154 Bot folder occupancy copy (the "~" prefix for delete confirmations; tab copy removed with the tab).
   'botHome.approx': '~',
   // Git tab (shown when the workdir is a git repository, VS Code source-control style) + full-screen diff page.
@@ -1435,6 +1475,7 @@ export const enUS = {
   'botPanel.plugins.entryGroup.video': 'Video generation',
   'botPanel.plugins.entryGroup.tts': 'Speech synthesis',
   'botPanel.plugins.entryGroup.asr': 'Speech recognition',
+  'botPanel.plugins.entryGroup.realtime': 'Realtime voice',
   'botPanel.plugins.entryGroup.multimodal': 'Image understanding',
   'botPanel.plugins.entryGroup.embedding': 'Embedding',
   'botPanel.plugins.entryGroup.rerank': 'Rerank',
@@ -1586,9 +1627,6 @@ export const enUS = {
   'rightPanel.grantTask': 'For this task',
   'rightPanel.grantConversation': 'In this chat',
   'rightPanel.revoke': 'Revoke',
-  'unattended.banner':
-    'Unattended mode is on: all actions that need approval are approved automatically.',
-  'unattended.bannerOff': 'Turn off',
   'permissionMode.aria': 'Permission level: {mode}',
   'permissionMode.leadOnlyTitle': 'Only the project lead can change this',
   'permissionMode.leadOnlyBody':
@@ -1602,8 +1640,6 @@ export const enUS = {
   'permissionMode.bypass': 'Full control',
   'permissionMode.bypassDesc':
     'Skips every permission prompt and leaves the sandbox when policy allows (catastrophic commands are still refused)',
-  'permissionMode.unattendedNote':
-    'Unattended mode is on: every conversation runs at full control.',
   'permissionMode.enableAutoTitle': 'Turn on auto approve',
   'permissionMode.enableAutoBody':
     'File access in this chat (including writes outside the workspace), environment installs and skill imports are approved automatically. Commands still follow the sandbox rules; unsandboxed execution, git remote operations, MCP writes and external agents still ask. Applies to this chat only (a project chat applies it to every digital employee in it, and delegated chats inherit the level of the chat that delegated). The choice is saved per chat and restored after a restart; it returns to manual when it expires or you turn it off.',
@@ -1617,32 +1653,14 @@ export const enUS = {
   'permissionMode.confirm': 'Turn on',
   'permissionMode.untilManual': 'Until I turn it off',
   'permissionMode.hoursOff': 'Turns off automatically after {hours} hours',
-  'unattended.settingsSection': 'Unattended mode',
   'settings.taintGuard': 'Taint egress protection (advanced)',
   'settings.taintGuardHint':
-    "For 24 hours after a digital employee reads data from a connected app, every outbound action requires approval: network access, the browser, write-type app tools, commands that can reach the network (except built-in read-only allowlist commands), and sandboxed commands and network requests from external agents. In unattended mode these are approved automatically and summarized in employee details. On by default; turning it off weakens protection against prompt injection (commands inside an external agent's sandbox also stop being judged by KepCup).",
-  'bot.egressSummary':
-    'After reading app data, {count} outbound actions were auto-allowed in unattended mode',
+    "For 24 hours after a digital employee reads data from a connected app, every outbound action requires approval: network access, the browser, write-type app tools, commands that can reach the network (except built-in read-only allowlist commands), and sandboxed commands and network requests from external agents. In full control mode these are approved automatically and kept in the audit trail. On by default; turning it off weakens protection against prompt injection (commands inside an external agent's sandbox also stop being judged by KepCup).",
+  'bot.egressSummary': 'After reading app data, {count} outbound actions were auto-allowed',
   'bot.egressSummaryRefused': '{count} more were denied',
   'bot.egressApproved': 'Allowed',
   'bot.egressRefused': 'Denied',
   'bot.egressRecentTitle': 'Recent outbound actions',
-  'unattended.statusOff': 'Off',
-  'unattended.statusOn': 'On',
-  'unattended.untilManual': 'Turn off manually',
-  'unattended.untilHours': 'Turns off automatically after {hours} hours',
-  'unattended.enable': 'Turn on unattended mode',
-  'unattended.enableTitle': 'Turn on unattended mode',
-  'unattended.enableBody':
-    'When on, every conversation runs at the full-control level: all actions that need your approval are approved automatically (access grants, unsandboxed execution, commands in confirm-each-command mode, environment installs, and skill installs—including external skill repositories the digital employee finds and asks to import). Catastrophic commands are still refused outright, and the app data directory always stays inaccessible. Every automatic approval is logged for audit and summarized after the mode is turned off.',
-  'unattended.acknowledge': "I understand these risks while it's on",
-  'unattended.manualOff': 'Turn off manually',
-  'unattended.hoursOff': 'Turns off automatically after {hours} hours',
-  'unattended.confirmEnable': 'Turn on',
-  'unattended.disable': 'Turn off unattended mode',
-  'unattended.summaryTitle': 'Unattended mode auto-approval log',
-  'unattended.summaryEmpty': 'No actions were auto-approved while it was on.',
-  'unattended.summaryJump': 'View chat',
   'allowlist.settingsSection': 'Read-only command allowlist',
   'allowlist.note':
     "In confirm-each-command mode (sandbox unavailable), commands that match the allowlist run outside the sandbox without asking. Built-in entries cover only read-only commands and version probes. Custom entries aren't guaranteed to be read-only; they don't run in read-only tasks and are still confirmed in chats that have read connected-app data. Matching is strict: better to miss a match than to match wrongly.",
@@ -1941,7 +1959,6 @@ export const enUS = {
   'messages.copied': 'Copied',
   'messages.copyFailed': 'Copy failed. Select the text and copy it manually.',
   'messages.pinMessage': 'Pin entire message',
-  'messages.appendToNotes': 'Add to notes',
   'messages.insertToComposer': 'Insert into message box',
   'messages.selectionInsertTooLong': 'Selected text is too long to insert into the message box',
   'messages.selectionInsertUnavailable': 'Message box is unavailable; text was not inserted',
@@ -2227,7 +2244,7 @@ export const enUS = {
   'settings.usageSection': 'Usage',
   'settings.usageViewStats': 'Statistics',
   'settings.usageNote':
-    'Totals come from the local usage ledger; trends, model shares, and composition follow the 7-day / 30-day range.',
+    'Tokens include input, output, cache read and cache write (matching vendor usage); totals come from the local usage ledger, and trends, model shares, and composition follow the 7-day / 30-day range.',
   'settings.usageEmpty': 'No model usage yet.',
   'settings.usageCompaction': 'Conversation compaction',
   'settings.usageCompactionHint':
@@ -2245,7 +2262,7 @@ export const enUS = {
   'settings.usageCompactionSource':
     'Conversation main loop (turn) only; context is an approximate prompt token count (input + cache read + cache write).',
   'settings.usageLoadFailed': 'Failed to load usage: {reason}',
-  'settings.usageTotalTokens': 'Total tokens',
+  'settings.usageTotalTokens': 'Total tokens (incl. cache)',
   'settings.usagePeakTokens': 'Peak tokens',
   'settings.usageLongestChat': 'Longest chat',
   'settings.usageCurrentStreak': 'Current streak',
@@ -2254,8 +2271,8 @@ export const enUS = {
   'settings.usageCalls': '{n} calls',
   'settings.usageActiveDays': '{n} active days',
   'settings.usageLastActive': 'Last active {date}',
-  'settings.usageCacheRead': 'Cache read {tokens}',
-  'settings.usageCacheWrite': 'Cache write {tokens}',
+  'settings.usageCacheRead': 'incl. cache read {tokens}',
+  'settings.usageCacheWrite': 'incl. cache write {tokens}',
   'settings.usageCost': 'Total cost {amount}',
   'settings.usageDayUnit': 'days',
   'settings.usageCallsUnit': 'calls',
@@ -2281,8 +2298,9 @@ export const enUS = {
   'settings.usageComposition': 'Composition',
   'settings.usageByLoop': 'By task',
   'settings.usageByBot': 'By employee',
-  'settings.usageByLoopHint': 'Which loops consume tokens (input / output split)',
-  'settings.usageByBotHint': 'Which digital employees consume tokens (input / output split)',
+  'settings.usageByLoopHint': 'Which loops consume tokens (input / output / cache split)',
+  'settings.usageByBotHint':
+    'Which digital employees consume tokens (input / output / cache split)',
   'settings.usageByTool': 'By tool',
   'settings.usageByToolHint':
     'Which tools fill the context (result / call args, estimated; built-in tasks only)',
@@ -2290,6 +2308,7 @@ export const enUS = {
   'settings.usageToolCall': 'Call args',
   'settings.usageInput': 'Input',
   'settings.usageOutput': 'Output',
+  'settings.usageCache': 'Cache',
   'settings.usageOther': 'Other',
   'settings.usageNoData': 'No data in this range',
   'settings.usageDetails': 'Daily details',
@@ -2303,6 +2322,8 @@ export const enUS = {
   'settings.usageColumnLoop': 'Type',
   'settings.usageColumnCalls': 'Calls',
   'settings.usageColumnTokens': 'Tokens (input/output)',
+  'settings.usageColumnCache': 'Cache (read/write)',
+  'settings.usageColumnTotal': 'Total',
   'settings.usageColumnCost': 'Cost',
   'settings.usageAgentSection': 'Subscriptions / external agents',
   'settings.usageAgentNote':
@@ -2782,6 +2803,7 @@ export const enUS = {
   'chats.errorCode.ALREADY_EXISTS': 'Object already exists',
   'chats.errorCode.BOT_UNDELETABLE': 'The manager cannot be deleted',
   'sidebar.extensionCenter': 'Extension Center',
+  'sidebar.officialNotifications': 'Official notifications ({count} unread)',
   'extensionCenter.tabs.market': 'Market',
   'extensionCenter.tabs.pending': 'Pending',
   'extensionCenter.tabs.installed': 'Installed',
@@ -3141,13 +3163,15 @@ export const enUS = {
   'plugins.mine.saving': 'Saving…',
   'plugins.mine.submitTitle': 'Submit a new plugin',
   'plugins.mine.submitVersionTitle': 'Submit a new version',
-  'plugins.mine.pickPackage': 'Select package',
+  'plugins.mine.pickPackage': 'Select source folder',
   'plugins.mine.precheck': 'Precheck',
-  'plugins.mine.packagePath': 'Package path',
+  'plugins.mine.packagePath': 'Plugin source folder',
+  'plugins.mine.packagePathPlaceholder': 'Plugin source folder (with plugin.json)',
   'plugins.mine.prechecking': 'Running precheck…',
   'plugins.mine.precheckPassed': 'Precheck passed: {id} v{version} ({size}), sha256 {sha}',
+  'plugins.mine.precheckReviewSummary': 'Security review: {summary}',
   'plugins.mine.precheckHint':
-    'Select a .kepcup package and run the local precheck (ZIP / manifest / single file ≤500 lines) before submitting.',
+    'Select the plugin source folder (or a .kepcup package) and run the local precheck (packaging checks ZIP / manifest / single file ≤5000 lines + an independent model security review against malicious code) before submitting.',
   'plugins.mine.precheckFailed': 'Precheck failed: {reason}',
   'plugins.mine.encrypted': 'Encrypted plugin (password required before download)',
   'plugins.mine.password': 'Unlock password (8–128 bytes)',
@@ -3737,7 +3761,8 @@ export const enUS = {
   'diagnostics.refreshFailed': "Couldn't get diagnostics info: {reason}",
   'diagnostics.reason': 'Reason: {reason}',
   'storage.title': 'Storage',
-  'storage.intro': 'See how much space the app data directory uses and safely remove old files you choose. Protected data is shown for reference only.',
+  'storage.intro':
+    'See how much space the app data directory uses and safely remove old files you choose. Protected data is shown for reference only.',
   'storage.refresh': 'Refresh',
   'storage.loading': 'Scanning storage usage…',
   'storage.loadFailed': "Couldn't read storage usage: {reason}",
@@ -3750,7 +3775,8 @@ export const enUS = {
   'storage.safetyAutoSafe': 'Cleanable',
   'storage.safetyConfirm': 'Needs confirmation',
   'storage.safetyProtected': 'View only · Protected',
-  'storage.protectedNote': 'Protected data (user assets or runtime environment) is shown for reference only and cannot be cleaned here.',
+  'storage.protectedNote':
+    'Protected data (user assets or runtime environment) is shown for reference only and cannot be cleaned here.',
   'storage.oldest': 'Oldest file: {date}',
   'storage.orphan': 'Orphaned, auto-cleanable: {size} ({files} files)',
   'storage.referenced': 'Still referenced: {size}',
@@ -3758,7 +3784,8 @@ export const enUS = {
   'storage.legacyJson': 'Uncompressed .json: {files} ({size})',
   'storage.compressibleJson': 'Compressible .json (past default threshold): {files} ({size})',
   'storage.reclaimable': 'Reclaimable now: {size}',
-  'storage.deletableRuns': 'Terminal runs deletable at the default threshold ({days} days): {count}',
+  'storage.deletableRuns':
+    'Terminal runs deletable at the default threshold ({days} days): {count}',
   'storage.dbMain': 'Main file {size}',
   'storage.dbWal': 'WAL {size}',
   'storage.dbShm': 'SHM {size}',
@@ -3768,7 +3795,8 @@ export const enUS = {
   'storage.paramInvalid': 'Enter an integer between {min} and {max}',
   'storage.cleanup': 'Clean selected ({count})',
   'storage.confirmTitle': 'Clean the following items?',
-  'storage.confirmIrreversible': 'Cleaning cannot be undone. Make sure the selected items are what you want to remove.',
+  'storage.confirmIrreversible':
+    'Cleaning cannot be undone. Make sure the selected items are what you want to remove.',
   'storage.confirmCancel': 'Cancel',
   'storage.confirmRun': 'Clean now',
   'storage.actionWithDays': '{label} (older than {days} days)',
@@ -3810,31 +3838,44 @@ export const enUS = {
   'storage.category.runs-db': 'Run records DB (runs.db)',
   'storage.category.main-db': 'Main database (main.db)',
   'storage.action.clean-orphan-requests.label': 'Clean orphan request archives',
-  'storage.action.clean-orphan-requests.desc': 'Delete request archives no longer referenced by any run step and older than 24 hours.',
+  'storage.action.clean-orphan-requests.desc':
+    'Delete request archives no longer referenced by any run step and older than 24 hours.',
   'storage.action.prune-old-requests.label': 'Delete old request archives',
-  'storage.action.prune-old-requests.desc': 'Delete request payload archives of terminal runs past the retention period. Run records stay; only viewing old payloads degrades.',
+  'storage.action.prune-old-requests.desc':
+    'Delete request payload archives of terminal runs past the retention period. Run records stay; only viewing old payloads degrades.',
   'storage.action.compress-old-requests.label': 'Compress old request archives',
-  'storage.action.compress-old-requests.desc': 'Compress uncompressed request archives (.json) older than the given days to .json.gz in place.',
+  'storage.action.compress-old-requests.desc':
+    'Compress uncompressed request archives (.json) older than the given days to .json.gz in place.',
   'storage.action.clean-unreferenced-media.label': 'Clean unreferenced extracted media',
-  'storage.action.clean-unreferenced-media.desc': 'Manually scan all remaining request archives and delete extracted media not referenced by any of them (after the 7-day grace period); reads every archive and can take a while.',
+  'storage.action.clean-unreferenced-media.desc':
+    'Manually scan all remaining request archives and delete extracted media not referenced by any of them (after the 7-day grace period); reads every archive and can take a while.',
   'storage.action.clean-unreferenced-widget-posters.label': 'Clean unreferenced widget posters',
-  'storage.action.clean-unreferenced-widget-posters.desc': 'Delete preview posters no longer referenced by any widget after the 24-hour grace period.',
+  'storage.action.clean-unreferenced-widget-posters.desc':
+    'Delete preview posters no longer referenced by any widget after the 24-hour grace period.',
   'storage.action.clear-logs.label': 'Clear logs',
-  'storage.action.clear-logs.desc': 'Delete rotated historical log files (the active log and the decision log are kept).',
+  'storage.action.clear-logs.desc':
+    'Delete rotated historical log files (the active log and the decision log are kept).',
   'storage.action.prune-backups.label': 'Prune backups',
-  'storage.action.prune-backups.desc': 'Keep only the newest N main.db backups and delete older ones.',
+  'storage.action.prune-backups.desc':
+    'Keep only the newest N main.db backups and delete older ones.',
   'storage.action.clear-cache.label': 'Clear cache',
-  'storage.action.clear-cache.desc': 'Clear regenerable caches such as package downloads; they are fetched again when needed.',
+  'storage.action.clear-cache.desc':
+    'Clear regenerable caches such as package downloads; they are fetched again when needed.',
   'storage.action.clear-browser-cache.label': 'Clear browser cache',
-  'storage.action.clear-browser-cache.desc': 'Clear regenerable caches of the built-in browser; login state and site data are kept.',
+  'storage.action.clear-browser-cache.desc':
+    'Clear regenerable caches of the built-in browser; login state and site data are kept.',
   'storage.action.clear-expired-share.label': 'Clear expired share staging',
-  'storage.action.clear-expired-share.desc': 'Delete expired or failed staged files in the share inbox.',
+  'storage.action.clear-expired-share.desc':
+    'Delete expired or failed staged files in the share inbox.',
   'storage.action.purge-old-runs.label': 'Delete old run records',
-  'storage.action.purge-old-runs.desc': 'Delete terminal run records and their steps older than the given days, clearing their request archives first; active tasks are unaffected.',
+  'storage.action.purge-old-runs.desc':
+    'Delete terminal run records and their steps older than the given days, clearing their request archives first; active tasks are unaffected.',
   'storage.action.vacuum-dbs.label': 'Reclaim database space',
-  'storage.action.vacuum-dbs.desc': 'Run checkpoint and VACUUM on main.db / runs.db to reclaim free pages; this can take a while.',
+  'storage.action.vacuum-dbs.desc':
+    'Run checkpoint and VACUUM on main.db / runs.db to reclaim free pages; this can take a while.',
   'storage.action.gc-workdir-checkpoints.label': 'Compact workdir checkpoints',
-  'storage.action.gc-workdir-checkpoints.desc': 'Run git gc on workdir checkpoint repositories to merge loose objects without deleting history.',
+  'storage.action.gc-workdir-checkpoints.desc':
+    'Run git gc on workdir checkpoint repositories to merge loose objects without deleting history.',
   'settings.version': 'Version',
   'settings.autostartApplied': 'Launch at login is {state}.',
   'sidebar.startChatTitle': 'Start a new conversation',
@@ -3880,7 +3921,7 @@ export const enUS = {
   'settings.backToChats': 'Back to chats',
   'settings.navProfile': 'Profile',
   'settings.navContacts': 'Contacts',
-  'settings.navUnattended': 'Unattended',
+  'settings.navSchedules': 'Schedules & watches',
   'settings.navEnvironment': 'Environment',
   'settings.navUsage': 'Usage',
   'settings.navStorage': 'Storage',
@@ -4454,6 +4495,17 @@ export const enUS = {
   'search.groupMessages': 'Messages',
   'search.groupSettings': 'Settings',
   'search.groupConnect': 'Connect chats',
+  'search.groupBotPairs': 'Bot-to-bot chats',
+  'search.scopeSettings': 'Search settings',
+  'search.scopeConversations': 'Conversations',
+  'search.scopeContacts': 'Contacts',
+  'search.scopeBotConversation': 'Chats with bots',
+  'search.scopeProjectConversation': 'Project group chats',
+  'search.scopeHumanConversation': 'Chats with people',
+  'search.scopeBotPairConversation': 'Bot-to-bot chats',
+  'search.scopeBotContact': 'Bots',
+  'search.scopeHumanContact': 'People',
+  'search.scopeAllOff': 'All search scopes are turned off',
   'search.connectMemberKind': 'Connect member',
   'search.connectSelfKind': 'Me (message yourself)',
   'search.connectGroupKind': 'Group chat',
@@ -4929,6 +4981,7 @@ export const enUS = {
   'chats.errorCode.MAIL_ATTACHMENT_TOO_LARGE': 'The attachment exceeds the 25MB download limit',
   'chats.errorCode.MAIL_ATTACHMENT_WRITE_FAILED': "Couldn't save the attachment copy locally",
   'chats.errorCode.MAIL_PARSE_FAILED': "The message content couldn't be parsed",
+  'chats.errorCode.MAIL_SEARCH_FAILED': 'The mail server rejected this search',
   'chats.errorCode.PERMISSION_CEILING':
     'That permission level is above the allowed ceiling; pick a lower one',
   'chats.errorCode.FORBIDDEN': "You don't have permission to do that",
@@ -5355,6 +5408,11 @@ export const enUS = {
   'settingsItem.capability.tts.summary': 'Reads text aloud and generates speech',
   'settingsItem.capability.tts.field.provider': 'Provider',
   'settingsItem.capability.tts.field.model': 'Model',
+  'settingsItem.capability.realtime.title': 'Realtime voice model',
+  'settingsItem.capability.realtime.summary':
+    'Used for realtime voice conversation (full-duplex streaming voice input and replies)',
+  'settingsItem.capability.realtime.field.provider': 'Provider',
+  'settingsItem.capability.realtime.field.model': 'Model',
   'settingsItem.capability.decision.title': 'Decision model',
   'settingsItem.capability.decision.summary':
     'Model used for judgment and decision-making capabilities (more capabilities coming later)',
@@ -5611,6 +5669,16 @@ export const enUS = {
   'settingsItem.general.task-loop.field.maxWallMinutes': 'Maximum run time (minutes)',
   'settingsItem.general.task-loop.field.maxWallMinutes.hint':
     '0 means unlimited; default is 240 minutes.',
+  'settingsItem.general.task-concurrency.title': 'Task concurrency limit',
+  'settingsItem.general.task-concurrency.summary':
+    'How many tasks may run at once across all conversations and within one conversation; extra tasks queue and start automatically when the limit is raised',
+  'settingsItem.general.task-concurrency.field.global': 'Global concurrency limit',
+  'settingsItem.general.task-concurrency.field.global.hint':
+    'Maximum tasks running at once across all conversations (1–64), default 8.',
+  'settingsItem.general.task-concurrency.field.perConversation':
+    'Per-conversation concurrency limit',
+  'settingsItem.general.task-concurrency.field.perConversation.hint':
+    'Maximum tasks running at once within one conversation (1–64), default 6.',
   'settingsItem.general.task-view-mode.title': 'Task view mode',
   'settingsItem.general.task-view-mode.summary':
     'How the execution process is shown on the task detail page: Default keeps only the first message text, tool calls and final reply; Verbose keeps all text and thinking',
@@ -5633,13 +5701,6 @@ export const enUS = {
   'settingsItem.general.about.title': 'About',
   'settingsItem.general.about.summary':
     'View the version and update status, and open the website, changelog, and GitHub repository',
-  'settingsItem.unattended.enable.title': 'Turn on unattended mode',
-  'settingsItem.unattended.enable.summary':
-    'Put every conversation at the full-control level during a set period (you must confirm the risk yourself)',
-  'settingsItem.unattended.enable.field.until': 'Until',
-  'settingsItem.unattended.disable.title': 'Turn off unattended mode',
-  'settingsItem.unattended.disable.summary':
-    'End unattended mode and return to per-action confirmation',
   'settingsItem.environment.toolchains.title': 'Toolchains',
   'settingsItem.environment.toolchains.summary':
     'Languages and tools digital employees use to run commands (Python, Node, and more)',
@@ -5662,7 +5723,8 @@ export const enUS = {
   'settingsItem.diagnostics.usage.title': 'Usage',
   'settingsItem.diagnostics.usage.summary': 'Model calls and token usage for each digital employee',
   'settingsItem.diagnostics.storage.title': 'Storage',
-  'settingsItem.diagnostics.storage.summary': 'View app data directory usage and safely clean old files',
+  'settingsItem.diagnostics.storage.summary':
+    'View app data directory usage and safely clean old files',
   'shell.coreLabel': 'Core: {status}',
   'settings.autostartStateOn': 'on',
   'settings.autostartStateOff': 'off',
@@ -6476,7 +6538,8 @@ export const enUS = {
   'connectIm.notLoggedInTitle': 'Not signed in to KepCup Connect',
   'connectIm.notLoggedInHint': 'Sign in from Settings → Profile → KepCup Connect first.',
   'connectIm.goSettings': 'Open settings to sign in',
-  'connectIm.contactNotInContacts': "This person is not in your contacts, so remarks can't be edited.",
+  'connectIm.contactNotInContacts':
+    "This person is not in your contacts, so remarks can't be edited.",
   'connectIm.retry': 'Retry',
   'connectIm.emptyChatHint': 'Pick a conversation from the sidebar, or start one from Contacts',
   'connectIm.groupTitleLabel': 'Group name',

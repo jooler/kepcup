@@ -2,12 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { hasOpenSidebarMenu, menuFocusTarget } from './sidebar-menu';
 
 describe('左栏右键菜单 Esc 层与键盘导航', () => {
-  it('三类菜单任一打开都需要登记 Esc 层（含 Connect 会话菜单）', () => {
-    const closed = { contextMenu: false, sectionMenu: false, connectContextMenu: false };
+  it('四类菜单任一打开都需要登记 Esc 层（含 Connect / team-server 条目菜单）', () => {
+    const closed = {
+      contextMenu: false,
+      sectionMenu: false,
+      connectContextMenu: false,
+      teamContextMenu: false,
+    };
     expect(hasOpenSidebarMenu(closed)).toBe(false);
     expect(hasOpenSidebarMenu({ ...closed, contextMenu: true })).toBe(true);
     expect(hasOpenSidebarMenu({ ...closed, sectionMenu: true })).toBe(true);
     expect(hasOpenSidebarMenu({ ...closed, connectContextMenu: true })).toBe(true);
+    expect(hasOpenSidebarMenu({ ...closed, teamContextMenu: true })).toBe(true);
   });
 
   it('方向键 / Home / End 的焦点目标下标', () => {

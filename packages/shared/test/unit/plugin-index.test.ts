@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PLUGIN_CONNECT_INDEX_FILE,
+  PLUGIN_INDEX_BASE_URL,
+  PLUGIN_INDEX_LEGACY_BASE_URL,
   PLUGIN_INDEX_PUBLIC_KEYS,
   PLUGIN_PACKAGE_MAX_BYTES,
+  isLegacyOfficialPluginEndpointId,
   pluginIndexEntrySchema,
   pluginIndexRevokedSchema,
   pluginIndexSchema,
@@ -232,6 +236,19 @@ describe('marketplace settings keys', () => {
       pluginMarketplaceUrlSchema.safeParse('https://user:pass@market.example.com').success,
     ).toBe(false);
     expect(isHttpsMarketplaceUrl('https://u@h')).toBe(false);
+  });
+
+  it('official endpoint is the Connect plugin API, with the legacy dl base as an alias only', () => {
+    expect(PLUGIN_INDEX_BASE_URL).toBe('https://connect.yihu.team/api/v1/plugins');
+    expect(PLUGIN_CONNECT_INDEX_FILE).toBe('index');
+    expect(PLUGIN_INDEX_LEGACY_BASE_URL).toBe('https://dl.kepcup.com/plugins/v1');
+    expect(isLegacyOfficialPluginEndpointId('https://dl.kepcup.com/plugins/v1')).toBe(true);
+    expect(isLegacyOfficialPluginEndpointId('https://dl.kepcup.com/plugins/v1/')).toBe(true);
+    expect(isLegacyOfficialPluginEndpointId('https://connect.yihu.team/api/v1/plugins')).toBe(
+      false,
+    );
+    expect(isLegacyOfficialPluginEndpointId('https://self.example.com/plugins/v1')).toBe(false);
+    expect(isLegacyOfficialPluginEndpointId(null)).toBe(false);
   });
 
   it('the public key accepts empty or a 44-char base64 raw key', () => {

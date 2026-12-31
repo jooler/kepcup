@@ -64,7 +64,6 @@ function gatewayOf(
     approvals: d.approvals,
     grants: d.grants,
     allowlist: d.allowlist,
-    unattended: d.unattended,
     workdirs: services.workdirRuntime!,
     botHome: services.botHome!,
     // D154 补充 2: this file pins the strict D154 §5/§6.3 semantics by

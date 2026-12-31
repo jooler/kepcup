@@ -43,7 +43,7 @@ import {
 import { MEDIA_ENGINES } from '../media/engines.js';
 import { pluginServerId } from '../plugins/ids.js';
 import { runInstanceLoginAction } from '../plugins/instance-login.js';
-import { precheckPluginPackage } from '../plugins/submission-precheck.js';
+import { precheckPluginSubmission } from '../plugins/submission-precheck.js';
 import type { CoreServices } from '../start.js';
 import { currentRemoteSource } from '../remote/audit.js';
 import { SSH_OPS_PLUGIN_ID } from '../ssh/fence.js';
@@ -241,8 +241,10 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
       },
     ),
     /**
-     * 设计 72 §4.3 / §7 第 5 条：投稿前本地预审（体积 / ZIP / manifest / 单文件
-     * ≤500 行）并计算 sha256 与大小。file / folder 本地路径在远程端点一律拒绝。
+     * 设计 72 §4.3 / §7 第 5 条：投稿前本地预审——入参可为插件源码目录（本地打包成
+     * .kepcup）或 .kepcup 文件；静态预检（体积 / ZIP / manifest / 单文件 ≤5000 行）
+     * 后由独立预审 agent（pi loop 只读）做防恶意代码审查，并计算 sha256 与大小。
+     * 本地路径在远程端点一律拒绝。
      */
     'plugins.submission.precheck': method(
       pluginsSubmissionPrecheckInputSchema,
@@ -251,7 +253,13 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
         if (currentRemoteSource() !== null) {
           throw new AppError('INVALID_INPUT', '远程端点不能读取主机本地路径');
         }
-        return precheckPluginPackage(input.path);
+        return precheckPluginSubmission(input.path, {
+          cacheDir: services.paths.cacheDir,
+          resolveRoute: async () =>
+            services.llmRouter === null
+              ? null
+              : await services.llmRouter.resolveDefault('plugin_review'),
+        });
       },
     ),
     // D105 P1：插件配置与实例。值里有敏感项时只进 secrets，出参 / 审计都不带值。

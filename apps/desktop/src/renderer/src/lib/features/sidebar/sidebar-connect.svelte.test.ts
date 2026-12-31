@@ -20,6 +20,8 @@ import {
   createConnectSidebarSyncScheduler,
   layoutMixedSidebarSections,
   localConversationItemKind,
+  officialNotificationOf,
+  sidebarListConnectViews,
   type ConnectSidebarView,
 } from './sidebar-connect';
 import {
@@ -31,6 +33,7 @@ import {
   toggleSectionCollapsed,
 } from './sidebar-sections';
 import type { SidebarSectionsState } from './sidebar-sections';
+import { connectEntryKey } from './sidebar-hidden';
 
 function convo(
   conversationId: string,
@@ -468,9 +471,101 @@ describe('Connect 左栏视图', () => {
     // 未指定组：本地按活跃时间排，Connect 会话按 lastActiveAt 混排
     const order = unassigned.rows.map((row) => `${row.kind}:${row.id}`);
     expect(order[0]).toContain('conv_late');
-    expect(order).toContain('connect:c_official');
+    // 官方账号会话不进左栏列表（由底部圆形通知按钮承载），混排结果里不出现。
+    expect(order).not.toContain('connect:c_official');
     expect(order).toContain('connect:c_group');
-    expect(unassigned.count).toBe(4);
+    expect(unassigned.count).toBe(3);
+  });
+
+  test('左栏列表视图排除官方账号会话：其它会话与官方数据本身保留', () => {
+    const state = stateWithConnect([]);
+    const officialUnread = [
+      convo('c_official', { type: 'official', title: '官方通知', unreadCount: 5 }),
+      convo('c_human', { type: 'direct', unreadCount: 2 }),
+      convo('c_group', { type: 'group', title: '家庭群' }),
+    ];
+    const views = buildConnectSidebarViews(state, officialUnread, {}, members, 'u_self');
+    // 视图数据仍包含官方会话（同步上报 / 未读判定不受影响）。
+    expect(views.map((v) => v.conversationId)).toEqual(['c_official', 'c_human', 'c_group']);
+    // 左栏列表只渲染非官方会话。
+    const listed = sidebarListConnectViews(views);
+    expect(listed.map((v) => v.conversationId)).toEqual(['c_human', 'c_group']);
+    // 传入 layout 时同样排除官方会话。
+    const layout = layoutMixedSidebarSections([], views, state, () => 0);
+    const unassigned = layout.groups.find((g) => g.id === UNASSIGNED)!;
+    expect(unassigned.rows.map((row) => row.id)).toEqual(['c_human', 'c_group']);
+  });
+
+  test('「从对话列表移除」的 Connect 会话不进左栏列表：数据与官方通知不受影响，其它会话照常显示', () => {
+    const state = stateWithConnect([]);
+    const views = buildConnectSidebarViews(
+      state,
+      [
+        convo('c_official', { type: 'official', title: '官方通知', unreadCount: 3 }),
+        convo('c_hidden', { type: 'direct', unreadCount: 4 }),
+        convo('c_self', { type: 'self' }),
+        convo('c_group', { type: 'group', title: '家庭群' }),
+      ],
+      {},
+      members,
+      'u_self',
+    );
+    const hidden = new Set([connectEntryKey('c_hidden')]);
+    const listed = sidebarListConnectViews(views, (key) => hidden.has(key));
+    expect(listed.map((v) => v.conversationId)).toEqual(['c_self', 'c_group']);
+    // 完整视图仍包含被移除的会话（同步上报 / 未读判定口径不变）。
+    expect(views.map((v) => v.conversationId)).toEqual([
+      'c_official',
+      'c_hidden',
+      'c_self',
+      'c_group',
+    ]);
+    // 官方通知只统计官方会话，不受移除影响。
+    expect(officialNotificationOf(views)).toEqual({
+      conversationId: 'c_official',
+      unreadCount: 3,
+    });
+  });
+
+  test('底部官方通知数据：有未读才返回（徽标计数），未读归零 / 正在查看官方会话时为 null', () => {
+    const state = stateWithConnect([]);
+    const makeViews = (unread: number, viewing: string | null = null) =>
+      buildConnectSidebarViews(
+        state,
+        [
+          convo('c_official', { type: 'official', title: '官方通知', unreadCount: unread }),
+          convo('c_human', { type: 'direct', unreadCount: 8 }),
+        ],
+        {},
+        members,
+        'u_self',
+        null,
+        null,
+        viewing,
+      );
+    // 官方会话无未读（其它真人会话未读不计入）→ null（按钮不显示）。
+    expect(officialNotificationOf(makeViews(0))).toBeNull();
+    // 有未读 → 计数 + 目标会话 id。
+    expect(officialNotificationOf(makeViews(3))).toEqual({
+      conversationId: 'c_official',
+      unreadCount: 3,
+    });
+    // 正在查看官方会话（未读归零）→ null。
+    expect(officialNotificationOf(makeViews(3, 'c_official'))).toBeNull();
+    // 多个官方会话：未读合计，目标取第一个有未读的官方会话。
+    const multi = officialNotificationOf([
+      syncView('c_off_read', { itemKind: 'official', unreadCount: 0 }),
+      syncView('c_off_a', { itemKind: 'official', unreadCount: 2 }),
+      syncView('c_off_b', { itemKind: 'official', unreadCount: 4 }),
+      syncView('c_human', { unreadCount: 9 }),
+    ]);
+    expect(multi).toEqual({ conversationId: 'c_off_a', unreadCount: 6 });
+    // 非有限 / 负数未读收敛，不触发按钮。
+    expect(
+      officialNotificationOf([
+        syncView('c_off_bad', { itemKind: 'official', unreadCount: Number.NaN }),
+      ]),
+    ).toBeNull();
   });
 
   test('置顶本地对话始终排在同组 Connect 会话之前；折叠状态透传', () => {

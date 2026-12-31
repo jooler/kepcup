@@ -1,7 +1,9 @@
 import {
   AppError,
   VENDOR_DESCRIPTORS,
+  dashscopeRegionSchema,
   newId,
+  resolveProviderBaseUrl,
   sanitizeDisplayText,
   type CapabilityModelKey,
   type LoopType,
@@ -25,6 +27,9 @@ import { buildSilentWavBase64, buildSolidPngDataUri, PROBE_AUDIO_MIME } from './
 import type {
   ImageGenerationParams,
   ImageGenerationResult,
+  RealtimeSession,
+  RealtimeSessionParams,
+  RealtimeWebSocketCtor,
   RerankParams,
   RerankResult,
   SpeechParams,
@@ -203,6 +208,8 @@ export class MediaService {
   readonly #usage: UsageService | undefined;
   /** Test seam: injected fetch for adapter unit tests. */
   readonly #fetchImpl?: typeof fetch;
+  /** Test seam: injected WebSocket constructor for realtime session tests. */
+  readonly #webSocketImpl?: RealtimeWebSocketCtor;
   /**
    * 条目仓库（D124）：start.ts 在插件装配后注入。未注入（单测 / 未装配）=
    * 恒走全局槽位路径——未装任何能力模型插件的环境行为与从前逐字节一致。
@@ -216,12 +223,14 @@ export class MediaService {
     /** 缺省不记账（单测与无账本的装配）。 */
     usage?: UsageService;
     fetchImpl?: typeof fetch;
+    webSocketImpl?: RealtimeWebSocketCtor;
   }) {
     this.#settings = deps.settings;
     this.#secrets = deps.secrets;
     this.#logger = deps.logger;
     this.#usage = deps.usage;
     this.#fetchImpl = deps.fetchImpl;
+    this.#webSocketImpl = deps.webSocketImpl;
   }
 
   /** D124：接入条目仓库（插件装配后调用一次；全局槽位路径不受影响）。 */
@@ -289,6 +298,29 @@ export class MediaService {
     });
     await this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
     return result;
+  }
+
+  /**
+   * 实时语音（双向流式）单点入口：与其它媒体能力同走 `#resolve`（Bot 绑定能力
+   * 模型条目 → 全局槽位 `capabilityModels.realtime`），返回厂商无关的标准化会话
+   * 对象（格式由适配器声明、会话生命周期由通用实时语音中层驱动）。用量在会话
+   * 开通时记一行（与 image / video 提交即记账同口径）。
+   */
+  async openRealtimeSession(
+    input: RealtimeSessionParams & { model?: string },
+    usage?: MediaUsageContext | null,
+    resolve?: MediaResolveOptions,
+  ): Promise<RealtimeSession> {
+    const resolved = await this.#resolve('realtime', input.model, resolve);
+    const fn = resolved.adapter.openRealtime;
+    if (fn === undefined) throw this.#unsupported(resolved, 'realtime');
+    const session = await fn(resolved.context, resolved.modelId, {
+      ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
+      ...(input.voice !== undefined ? { voice: input.voice } : {}),
+      ...(input.modalities !== undefined ? { modalities: input.modalities } : {}),
+    });
+    await this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
+    return session;
   }
 
   /**
@@ -683,6 +715,17 @@ export class MediaService {
         });
         return;
       }
+      case 'realtime': {
+        const fn = resolved.adapter.openRealtime;
+        if (fn === undefined) throw this.#unsupported(resolved, 'realtime');
+        const session = await fn(ctx, modelId, {});
+        try {
+          await withTimeout(session.ready, 15_000, '实时语音会话未就绪');
+        } finally {
+          await session.close().catch(() => undefined);
+        }
+        return;
+      }
       case 'video':
         return this.#testVideo(resolved, modelId);
     }
@@ -959,6 +1002,7 @@ export class MediaService {
         instanceId,
         locale: (await this.#settings.get()).appLanguage,
         ...(this.#fetchImpl !== undefined ? { fetchImpl: this.#fetchImpl } : {}),
+        ...(this.#webSocketImpl !== undefined ? { webSocketImpl: this.#webSocketImpl } : {}),
         // D125 P3：取消 / 进度只走托管路径（内置引擎不读取这两个字段）。
         ...(resolve?.signal !== undefined ? { signal: resolve.signal } : {}),
         ...(resolve?.onProgress !== undefined ? { onProgress: resolve.onProgress } : {}),
@@ -1019,13 +1063,25 @@ export class MediaService {
       throw this.#entryNotConfigured('条目凭据未配齐：缺少 API Key', { pluginId, instanceId });
     }
     // baseUrl：实例 config 覆盖优先；缺省用引擎厂商的内置根（通用兼容引擎无内置根）。
+    // 百炼实例另可填 workspaceId（+ region）自动推导业务空间专属根——与设置页供应商
+    // 实例走同一个 shared `resolveProviderBaseUrl`（实时语音等通道只在该专属域名上提供）。
     const configBaseUrl = typeof config['baseUrl'] === 'string' ? config['baseUrl'] : undefined;
+    const rawWorkspaceId = config['workspaceId'];
+    const workspaceId =
+      typeof rawWorkspaceId === 'string' && rawWorkspaceId.trim() !== ''
+        ? rawWorkspaceId.trim()
+        : undefined;
+    const parsedRegion = dashscopeRegionSchema.safeParse(config['region']);
+    const region = parsedRegion.success ? parsedRegion.data : undefined;
+    const derivedBaseUrl = resolveProviderBaseUrl({
+      vendor: engine.vendor === 'custom' ? null : engine.vendor,
+      ...(configBaseUrl !== undefined ? { baseUrl: configBaseUrl } : {}),
+      ...(workspaceId !== undefined ? { workspaceId } : {}),
+      ...(region !== undefined ? { region } : {}),
+    });
     const baseUrl =
-      configBaseUrl !== undefined && configBaseUrl !== ''
-        ? configBaseUrl
-        : engine.vendor !== 'custom'
-          ? VENDOR_DESCRIPTORS[engine.vendor].baseUrl
-          : '';
+      derivedBaseUrl ??
+      (engine.vendor !== 'custom' ? VENDOR_DESCRIPTORS[engine.vendor].baseUrl : '');
     return {
       vendor: engine.vendor,
       instanceId,
@@ -1036,6 +1092,7 @@ export class MediaService {
         apiKey,
         logger: this.#logger,
         ...(this.#fetchImpl !== undefined ? { fetchImpl: this.#fetchImpl } : {}),
+        ...(this.#webSocketImpl !== undefined ? { webSocketImpl: this.#webSocketImpl } : {}),
       },
       adapter: engine.adapter,
     };
@@ -1098,10 +1155,12 @@ export class MediaService {
       modelId: '',
       context: {
         vendor: instance.vendor ?? 'custom',
-        baseUrl: instance.baseUrl ?? '',
+        // 生效根：百炼实例填了 workspaceId 且 baseUrl 缺省 / 仍是公共根时推导为业务空间专属根。
+        baseUrl: resolveProviderBaseUrl(instance) ?? '',
         apiKey,
         logger: this.#logger,
         ...(this.#fetchImpl !== undefined ? { fetchImpl: this.#fetchImpl } : {}),
+        ...(this.#webSocketImpl !== undefined ? { webSocketImpl: this.#webSocketImpl } : {}),
       },
       adapter: instance.vendor === null ? openAICompatibleAdapter : ADAPTERS[instance.vendor],
     };
@@ -1162,7 +1221,8 @@ export class MediaService {
       (capability === 'rerank' && adapter.rerank !== undefined) ||
       (capability === 'multimodal' && adapter.understandImage !== undefined) ||
       (capability === 'tts' && adapter.synthesizeSpeech !== undefined) ||
-      (capability === 'asr' && adapter.transcribeSpeech !== undefined);
+      (capability === 'asr' && adapter.transcribeSpeech !== undefined) ||
+      (capability === 'realtime' && adapter.openRealtime !== undefined);
     if (!supported) throw this.#unsupported(resolved, capability);
   }
 
@@ -1172,4 +1232,21 @@ export class MediaService {
       resolved.vendor === 'custom' ? resolved.instanceId : VENDOR_DESCRIPTORS[resolved.vendor].name;
     return new AppError('NOT_IMPLEMENTED', `${name} 不提供「${capability}」能力`);
   }
+}
+
+/** 探针用超时包装（实时语音等流式会话等待就绪）。 */
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new AppError('TIMEOUT', message)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }

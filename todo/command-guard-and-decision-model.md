@@ -1,7 +1,7 @@
 # 命令守卫与决策模型实施文档（D155）
 
 > 写于 2026-12-14，2026-12-14 修订。
-> 状态：**P0 已实施（窄化静态守卫）；P1–P3（决策模型）可选，未开始。**
+> 状态：**P0 已实施（窄化静态守卫）；决策模型（§5）已实施（2026-12-26 工具权限判定接入；2026-12-31 模型能力两区化 + 决策中间件切 pi classifier，四家模板 TypeSafe / OpenCode / OpenAI / 阿里云百炼）。**
 >
 > 关联文档：
 > - 设计篇：[docs/design/68-command-guard-and-decision-model.md](../docs/design/68-command-guard-and-decision-model.md)（D155）
@@ -280,7 +280,7 @@ interface CommandGuardVerdict {
 - `capabilityModelsSchema` 增加 `decision: null`。
 - `CAPABILITY_SETTING_IDS` 增加 `decision: 'capability.decision'`，设置目录条目：标题“决策模型”、fields `provider` / `model` / `apiKey`、card `capability-model`、store `capabilityModels.decision`。
 - 厂商模型可声明 `decision`；`VENDOR_DESCRIPTORS` 的 `dashscope` / `volcengine` 增加 `decision` 能力与预置。
-- `ProviderTemplate` 增加 `decisionPresets`；新增 `typesafe` / `opencode-systemone` 模板；`providerApiSchema` 增加 `systemone`。
+- `ProviderTemplate` 增加 `decisionPresets` / `decisionApi`；新增 `typesafe` / `opencode` / `opencode-go` 模板（pi classifier 动态读取）；`providerApiSchema` 不新增 systemone（决策协议由 `decisionApi` + 协议注册表承载）。
 - 设置页 `CAPABILITY_MODEL_KEYS` 增加 `decision`；`ProviderModelDialog` 能力勾选；`ProviderDetail` 显示 systemone / 隐藏获取模型。
 - `providers.test` 的 decision 分支与 `CommandDecisionService.test`。
 
@@ -291,14 +291,16 @@ packages/core/src/decision/
   types.ts
   prompt.ts
   service.ts
-  adapters/chat.ts
-  adapters/systemone.ts
-  shape.ts
+  model.ts
+  protocols.ts
+  systemone.ts
+  parse.ts
+  log.ts
 ```
 
-- `chat`：复用 `buildModelRegistry` + `Models.complete`。
-- `systemone`：`POST {baseUrl}/systemone`，`Authorization: Bearer`，`state + questions` → `answers`。
-- 统一输出 `safe | needs_approval | catastrophic | unknown`。
+- 协议注册表（`protocols.ts`）：`typesafe-system-one` / `openai-decisions` / `cloudflare-workers-ai-system-one` / `pi-decision` / `llama-cpp-classify` 走 pi-ai classifier（`type: 'classifier'`、`models.classify`），结果直接是结构化答案；`chat-json` 作为无分类协议时的对话 JSON 回退（`parseDecisionOutput` 只用于此路径）。
+- 支持厂商：TypeSafe（jev-latest）、OpenCode Zen/Go System One、OpenAI（gpt-6-luna openai-decisions）、阿里云百炼（decision-model / decision-model-preview，System One）；其余五家内置 classifier 目录与原生直连留待下一批。
+- 统一输出 `safe | needs_approval | catastrophic | unknown`；`reason` 本地按概率拼装。
 - 8s 超时、缓存 10 分钟 / 256 条、并发 3、低置信 safe → unknown、命令脱敏。
 - `test(provider, model)` 供设置页测试。
 
@@ -370,7 +372,8 @@ packages/core/src/decision/
 | 2026-12-14 | 设计 | D155 初稿 |
 | 2026-12-14 | 设计修订 | 调研 ZCode / deepseek-harness；P0 窄化为“最后一道”守卫；决策模型改为可选 |
 | 2026-12-14 | P0 | 已实施：安全 sink 放行；删除 `commandReachesDataHome` 与命令类数据目录底线；`criticalTarget` 收窄为关键应用状态 + 所有 Bot Home 写入；删除 `HOME_TOP_LEVEL`；`killall -9 <name>` 放行；`xargs rm -rf` 按前一段路径判断；verdict 增加 category，网关按 category 抛 `CATASTROPHIC_COMMAND` / `COMMAND_GUARD_BLOCKED`，`exec_blocked` 带 category / hard / guard |
-|  | P1–P3 | 可选，未开始 |
+| 2026-12-25 | P1–P3 | 决策模型已实施：工具权限弹卡判定（8 类审批）接入；8s 超时 / 缓存 / 并发 / JSONL 日志 |
+| 2026-12-31 | 两区化 + 协议注册表 | 模型能力改为输入 / 输出两区（含旧数据幂等迁移、视频/音频输入元数据）；决策中间件切 pi-ai classifier（四家模板），chat-JSON 仅作回退 |
 |  | P4 | 文档 / i18n / 测试已随 P0 收口（无独立 P4 改动） |
 
 ## 9 新对话交接（P0）

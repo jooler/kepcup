@@ -13,11 +13,14 @@ import {
   PERMISSION_DECISION_POLICY_PROMPT,
   sanitizeDecisionValue,
 } from './prompt.js';
+import { parseDecisionOutput } from './parse.js';
 import {
   permissionDecisionOutputSchema,
+  type DecisionAnswer,
+  type DecisionResult,
+  type DecisionUsage,
   type PermissionDecisionLogOutcome,
   type PermissionDecisionLogRecord,
-  type PermissionDecisionOutput,
   type PermissionDecisionRequest,
   type PermissionDecisionResult,
   type PermissionDecisionVerdict,
@@ -46,9 +49,71 @@ interface DecisionCallLog {
   parsed?: PermissionDecisionLogRecord['parsed'];
   error?: string;
   latencyMs?: number;
+  protocol?: string;
+  answers?: Record<string, unknown>;
+  usage?: DecisionUsage;
 }
 
-type CompletionFn = (input: DecisionModelCompletionInput) => Promise<string>;
+type CompletionFn = (input: DecisionModelCompletionInput) => Promise<string | DecisionResult>;
+
+interface InterpretedCompletion {
+  protocol: string;
+  answers?: Record<string, DecisionAnswer>;
+  usage?: DecisionUsage;
+  rawOutput?: string;
+  parseError: boolean;
+  parsed: { verdict: PermissionDecisionVerdict; confidence?: number; reason?: string } | null;
+}
+
+/** 把旧 string seam / 新结构化 DecisionResult 统一成服务可消费的形状。 */
+function interpretCompletion(outcome: string | DecisionResult): InterpretedCompletion {
+  if (typeof outcome === 'string') {
+    const parsed = parseDecisionOutput(outcome);
+    if (parsed === null) {
+      return { protocol: 'chat-json', rawOutput: outcome, parseError: true, parsed: null };
+    }
+    return {
+      protocol: 'chat-json',
+      rawOutput: outcome,
+      parseError: false,
+      parsed: {
+        verdict: parsed.verdict,
+        ...(parsed.confidence !== undefined ? { confidence: parsed.confidence } : {}),
+        ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
+      },
+    };
+  }
+  const base = {
+    protocol: outcome.protocol,
+    ...(outcome.answers !== undefined ? { answers: outcome.answers } : {}),
+    ...(outcome.usage !== undefined ? { usage: outcome.usage } : {}),
+    ...(outcome.rawOutput !== undefined ? { rawOutput: outcome.rawOutput } : {}),
+  };
+  if (outcome.parseError) {
+    return { ...base, parseError: true, parsed: null };
+  }
+  const answer = outcome.answers.verdict;
+  if (answer === undefined || answer.type !== 'choice') {
+    return { ...base, parseError: true, parsed: null };
+  }
+  const validated = permissionDecisionOutputSchema.safeParse({
+    verdict: answer.choice,
+    confidence: answer.confidence,
+    ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}),
+  });
+  if (!validated.success) {
+    return { ...base, parseError: true, parsed: null };
+  }
+  return {
+    ...base,
+    parseError: false,
+    parsed: {
+      verdict: validated.data.verdict,
+      ...(validated.data.confidence !== undefined ? { confidence: validated.data.confidence } : {}),
+      ...(validated.data.reason !== undefined ? { reason: validated.data.reason } : {}),
+    },
+  };
+}
 
 /**
  * Resolves/rejects with `promise` or rejects as soon as `signal` aborts. The
@@ -210,6 +275,7 @@ export class PermissionDecisionService {
           confidence: result.confidence,
           reason: result.reason,
           latencyMs: 0,
+          ...(result.protocol !== undefined ? { protocol: result.protocol } : {}),
         });
         return result;
       }
@@ -240,7 +306,7 @@ export class PermissionDecisionService {
           logCtx(timedOut ? 'timeout' : 'cancelled'),
         );
       }
-      const text = await raceWithAbort(
+      const outcome = await raceWithAbort(
         this.#complete({
           settings,
           secrets: this.#deps.secrets,
@@ -265,17 +331,35 @@ export class PermissionDecisionService {
           logCtx(timedOut ? 'timeout' : 'cancelled', { latencyMs }),
         );
       }
-      const rawOutput = this.#redact(text);
-      const output = parseDecisionOutput(text);
-      if (output === null) {
+      const interpreted = interpretCompletion(outcome);
+      const rawOutput =
+        interpreted.rawOutput === undefined ? undefined : this.#redact(interpreted.rawOutput);
+      const protocolFields: {
+        protocol?: string;
+        answers?: Record<string, unknown>;
+        usage?: DecisionUsage;
+      } = {
+        ...(interpreted.protocol !== undefined ? { protocol: interpreted.protocol } : {}),
+        ...(interpreted.answers !== undefined
+          ? { answers: this.#summarizeAnswers(interpreted.answers) }
+          : {}),
+        ...(interpreted.usage !== undefined ? { usage: interpreted.usage } : {}),
+      };
+      if (interpreted.parseError || interpreted.parsed === null) {
         return this.#finishUnknown(
           cacheKey,
           startedAt,
           config,
           '决策模型输出无法解析',
-          logCtx('parse_error', { rawOutput, parsed: null, latencyMs }),
+          logCtx('parse_error', {
+            ...(rawOutput !== undefined ? { rawOutput } : {}),
+            parsed: null,
+            latencyMs,
+            ...protocolFields,
+          }),
         );
       }
+      const output = interpreted.parsed;
       const confidence = output.confidence ?? 1;
       const verdict: PermissionDecisionVerdict =
         output.verdict === 'safe' && confidence < this.#minSafeConfidence
@@ -293,6 +377,7 @@ export class PermissionDecisionService {
         model: config.model,
         latencyMs,
         cached: false,
+        ...(interpreted.protocol !== undefined ? { protocol: interpreted.protocol } : {}),
       };
       if (verdict !== 'unknown') this.#remember(cacheKey, result);
       this.#logDecision(cacheKey, result);
@@ -304,7 +389,8 @@ export class PermissionDecisionService {
         reason: result.reason,
         latencyMs,
         ...loggedInput,
-        rawOutput,
+        ...(rawOutput !== undefined ? { rawOutput } : {}),
+        ...protocolFields,
         parsed: {
           verdict: output.verdict,
           ...(output.confidence !== undefined ? { confidence: output.confidence } : {}),
@@ -363,8 +449,34 @@ export class PermissionDecisionService {
       ...(log.rawOutput !== undefined ? { rawOutput: log.rawOutput } : {}),
       ...(log.parsed !== undefined ? { parsed: log.parsed } : {}),
       ...(log.error !== undefined ? { error: log.error } : {}),
+      ...(log.protocol !== undefined ? { protocol: log.protocol } : {}),
+      ...(log.answers !== undefined ? { answers: log.answers } : {}),
+      ...(log.usage !== undefined ? { usage: log.usage } : {}),
     });
     return result;
+  }
+
+  #summarizeAnswers(answers: Record<string, DecisionAnswer>): Record<string, unknown> {
+    const summary: Record<string, unknown> = {};
+    for (const [id, answer] of Object.entries(answers)) {
+      if (answer.type === 'choice') {
+        summary[id] = {
+          type: 'choice',
+          choice: this.#redact(answer.choice),
+          confidence: answer.confidence,
+          probabilities: answer.probabilities,
+        };
+      } else if (answer.type === 'score') {
+        summary[id] = {
+          type: 'score',
+          score: answer.score,
+          confidence: answer.confidence,
+        };
+      } else {
+        summary[id] = { type: 'bool', probability: answer.probability };
+      }
+    }
+    return summary;
   }
 
   #redact(text: string): string {
@@ -401,6 +513,9 @@ export class PermissionDecisionService {
       ...entry,
       reason: this.#redact(entry.reason),
     };
+    if (entry.answers !== undefined) record.answers = entry.answers;
+    if (entry.usage !== undefined) record.usage = entry.usage;
+    if (entry.protocol !== undefined) record.protocol = entry.protocol;
     if (entry.error !== undefined) record.error = this.#redact(entry.error);
     if (entry.rawOutput !== undefined) record.rawOutput = this.#truncateLoggedText(entry.rawOutput);
     if (entry.parsed !== undefined) {
@@ -493,41 +608,4 @@ export class PermissionDecisionService {
   }
 }
 
-/**
- * Parses the decision model's JSON answer. Accepts raw JSON or a fenced /
- * prose-wrapped JSON object; null on any contract violation (keeps the card).
- */
-export function parseDecisionOutput(text: string): PermissionDecisionOutput | null {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) return null;
-  let candidate = trimmed;
-  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  if (fence !== null && fence[1] !== undefined) candidate = fence[1].trim();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(candidate);
-  } catch {
-    const start = candidate.indexOf('{');
-    const end = candidate.lastIndexOf('}');
-    if (start < 0 || end <= start) return null;
-    try {
-      parsed = JSON.parse(candidate.slice(start, end + 1));
-    } catch {
-      return null;
-    }
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
-  const record = { ...(parsed as Record<string, unknown>) };
-  if (typeof record['verdict'] === 'string') {
-    record['verdict'] = record['verdict'].trim().toLowerCase().replace(/-/g, '_');
-  }
-  if (typeof record['confidence'] === 'string') {
-    const value = Number(record['confidence']);
-    if (Number.isFinite(value)) record['confidence'] = value;
-  }
-  const result = permissionDecisionOutputSchema.safeParse(record);
-  return result.success ? result.data : null;
-}
-
-/** Alias using the design-doc name (docs/design/68 §5.2). */
-export { PermissionDecisionService as CommandDecisionService };
+export { parseDecisionOutput };

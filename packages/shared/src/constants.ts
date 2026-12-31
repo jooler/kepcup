@@ -907,6 +907,9 @@ export const TASK_IDLE_WINDOW_CALLS = 12;
 export const TASK_CONCURRENCY_PER_CONVERSATION = 6;
 /** Max simultaneously running tasks across all conversations (§2.2). */
 export const TASK_CONCURRENCY_GLOBAL = 8;
+/** 任务并发上限的可配置范围（设置目录条目 `general.task-concurrency`）。 */
+export const TASK_CONCURRENCY_MIN = 1;
+export const TASK_CONCURRENCY_MAX = 64;
 /** Max tasks one supervisor turn may start (§4.1, counted by `origin_run_id`). */
 export const TASK_START_MAX_PER_TURN = 4;
 /** Wall-clock cap of one task (§3.2 reaper): a running task over it is forced to `failed`. */
@@ -946,6 +949,28 @@ export const TASK_TITLE_MAX_CHARS = 80;
 export const TASK_INSTRUCTION_MAX_CHARS = 8_000;
 /** Max source_message_ids per start_task / inject_task (§2.4.5 verbatim originals). */
 export const TASK_SOURCE_MESSAGES_MAX = 20;
+/** Max attachment_paths per inject_task / send_to_task (path uploads into the task). */
+export const TASK_ATTACHMENTS_MAX = 8;
+/**
+ * 任务来源注入（P0-A `<task_origin>`）：来源用户原话与来源轮摘要的 token 预算。
+ * 触发段用全量预算（来源原话 + 来源轮摘要合计约 700–900 token）；最近窗口上下文
+ * 模式用紧凑预算，避免每个历史终态条目都带一整块来源。
+ */
+export const TASK_ORIGIN_SOURCE_TOKEN_BUDGET = 250;
+export const TASK_ORIGIN_DIGEST_TOKEN_BUDGET = 450;
+export const TASK_ORIGIN_CONTEXT_SOURCE_TOKEN_BUDGET = 120;
+export const TASK_ORIGIN_CONTEXT_DIGEST_TOKEN_BUDGET = 160;
+/** 未收尾任务链段（`<task_chain>`）的展示上限。 */
+export const TASK_CHAIN_MAX_SHOWN = 4;
+export const TASK_CHAIN_TITLE_MAX_CHARS = 80;
+export const TASK_CHAIN_TEXT_MAX_CHARS = 180;
+/**
+ * 任务结果消费门（P1）：结果唤醒轮未接续也未显式宣告时，先用对账延迟提醒一次；
+ * 达到该上限仍未消费则强制消费并记日志（避免反复重投 / 死循环）。
+ */
+export const TASK_RESULT_GATE_MAX_DEFERRALS = 1;
+/** Per-call total source-attachment copy budget for cross-bot source_message_ids. */
+export const SOURCE_ATTACHMENT_COPY_MAX_BYTES = 100 * 1024 * 1024;
 /**
  * A delivered task result whose consuming turn never reached a terminal state
  * (the delivery got lost in-process) is re-delivered by the reaper after this

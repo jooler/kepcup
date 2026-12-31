@@ -84,7 +84,7 @@ runtime:     { model, light_model, network_policy, budget,
 - **分组 = 左栏对话分组**（`sidebar_sections` / `conversation_sidebar`，design/12「对话分组」），**不是** `bot.kind`（领域分类）、也不是团队端 `member_groups`。旧实现误按 `bot.kind` 做，2026-12-29 整体纠偏并从旧迁移移除 `bots.group_leader` / `bots_one_active_group_leader`。
 - **Bot 所在分组** = 它与用户的单聊（`conversations.type='direct' AND direct_bot_id=bot.id AND read_only=0 AND owner_principal_id IS NULL`）在 `conversation_sidebar.section_id`；无行或 `unassigned` → 「未指定」。其他会话拖进分组不改变 Bot 归属。
 - **数据**：`sidebar_sections.leader_bot_id`（可空；main 0099）+ 部分唯一索引 `sidebar_sections_leader`（`leader_bot_id IS NOT NULL`，一个 Bot 至多负责一组）。只有命名分组（`id != 'unassigned'`）可设负责人；一个命名分组至多一个负责人，指定新人即替换旧人（同事务 UPDATE，返回 `replacedBotId`）。
-- **设置入口**：右栏「配置 → 详情 → 安全与授权」的「设为分组负责人」开关 → `sidebar.setBotLeader({botId, enabled}) → {layout, replacedBotId?}`（本机 RPC，不进 `APP_METHODS`；`sidebar.botGroup({botId})` 查归属）。开启要求：Bot 是 active、非管家、不在初始化访谈中、其单聊就在一个命名分组里；未指定 / 管家 / 访谈中 / 已删除 / 不存在的 Bot 拒绝并给中文原因。负责人徽标在左栏头像右上角（`group-leader-badge`；与待确认权限卡同屏时让到其左侧），渲染层读 `sidebar_layout.leaders`（sectionId → botId）或 `sidebar.botGroup`。
+- **设置入口**：右栏「配置」首页的「设为分组负责人」开关（2026-12-31 从「详情 → 安全与授权」提升一级）→ `sidebar.setBotLeader({botId, enabled}) → {layout, replacedBotId?}`（本机 RPC，不进 `APP_METHODS`；`sidebar.botGroup({botId})` 查归属）。开启要求：Bot 是 active、非管家、不在初始化访谈中、其单聊就在一个命名分组里；未指定 / 管家 / 访谈中 / 已删除 / 不存在的 Bot 拒绝并给中文原因。负责人徽标在左栏头像右上角（`group-leader-badge`；与待确认权限卡同屏时让到其左侧），渲染层读 `sidebar_layout.leaders`（sectionId → botId）或 `sidebar.botGroup`。
 - **清理规则**：`sidebar.assign` / `sidebar.unassign` 把负责人的单聊移出所在分组 → 清旧分组 `leader_bot_id`（不跟组跳，也不会自动成为新组负责人）；删除该 Bot（`BotsService.markDeleted`）或删除其与用户的单聊（`Lifecycle.deleteConversation`）同样清掉；删除分组删行即可；归档会话保留负责人。
 - **职责**：负责本分组（左栏命名分组）的维护工作。对**同一分组的成员**（两人单聊在同一命名分组、两侧 active、非管家、非自己、均不在初始化访谈中）：
   - 修改 Profile：`propose_profile_change` 支持可选 `bot_id`（仍走 `profile_change` 审批卡；同分组负责人 / 管家可用，其他人传 `bot_id` 被拒）；
@@ -92,10 +92,10 @@ runtime:     { model, light_model, network_policy, budget,
   - 指定工作目录：`set_member_workdir`（任务面；成员有进行中任务时失败）；
   - 启用 / 调整插件：`set_member_plugins` / `enable_member_plugin`（仅已安装插件）；
   - 新建本组成员：`create_group_member`（新建成员不改 `kind`，其单聊自动归入负责人所在分组）；删除本组成员：`delete_group_member`（不能删自己 / 管家 / 项目负责人）。
-  - 确认方式按操作类型分：组员管理（建 / 删成员、指定工作目录、改插件）提交 `group_leader_action` 确认卡（阻塞等待用户决定；`NEVER_AUTO_DECIDED`，永不被无人值守 / 自动档批准），批准后由宿主确定性执行；改 Profile 走 `profile_change` 审批卡（任务里阻塞、对话轮非阻塞，同样 `NEVER_AUTO_DECIDED`；提交前先按目标校验权限，跨成员载荷带目标 `botId` / `botName`，卡片与上下文行显示目标成员）；设置类走设置目录的设置卡（非阻塞，跨 Bot 至少 confirm）。`group_leader_action` 工具面只在分组负责人的**任务** loop 注册；后台任务面不注册这五个工具。
+  - 确认方式按操作类型分：组员管理（建 / 删成员、指定工作目录、改插件）提交 `group_leader_action` 确认卡（阻塞等待用户决定；`NEVER_AUTO_DECIDED`，自动授权档不自动批准；完全控制档按黑名单模式免卡自动批准，2026-12-31 起），批准后由宿主确定性执行；改 Profile 走 `profile_change` 审批卡（任务里阻塞、对话轮非阻塞，同样 `NEVER_AUTO_DECIDED`；提交前先按目标校验权限，跨成员载荷带目标 `botId` / `botName`，卡片与上下文行显示目标成员）；设置类走设置目录的设置卡（非阻塞，跨 Bot 至少 confirm）。`group_leader_action` 工具面只在分组负责人的**任务** loop 注册；后台任务面不注册这五个工具。
 - **边界**：负责人**不能**指定 / 更换分组负责人（没有任何相关工具或参数）；不能修改成员的分组归属；不能跨组；不能创建 / 删除管家；不能删除项目负责人。负责人身份只能由用户在右栏开关操作。
 - **分组透出（名片）**：`list_bots`、项目组成员名片（`<conversation_info>` 成员名片与 lead-gate 成员名册）、跨实例团队目录（`teamDirectoryBotCardSchema.group`，nullable optional，trim 1~40）与本机名册上报（`teamLocalBotCardSchema.group`，optional strict 兼容旧客户端）都带左栏分组名 `group`；未指定不带（团队契约可 null）。`list_bots` 每行输出 `分组：{名|未指定}`；成员名片 / lead-gate 名册仅在命名分组时拼 `；分组：…`。兼容旧团队端：桌面端名册上报遇 `INVALID_INPUT` 时去掉 `group` 重试一次并记住降级（重连后重置）。
-- **提示词**：`<group_leader_rules>` 按负责人所在左栏分组名注入（非管家，访谈期间不注入）；与 `<project_lead_rules>` 的「不能改其他员工的设置」冲突以 `<group_leader_rules>` 为准。
+- **提示词**：`<group_leader_rules>` 按负责人所在左栏分组名注入（非管家，访谈期间不注入），权限文案按本轮实际工具面门控（对话轮不点名任务面才有的管理工具，后台任务同理）；orchestrator 另行按左栏分组查出其他 member 摘要注入 `<group_members>`（名称 / bot_id / 简介 / 擅长 / 职责，不含负责人自己与管家；上限 30 名、名称 80 字、其余字段 120 字、正文总预算 4000 字，超出注明未列出数量；访谈中成员标「初始化访谈中，暂不能管理」）；分组名与成员字段经单行清洗（去掉 `<` `>`、控制字符与换行）；并附克制的主动提醒规则（发现组员结构错误 / 冲突可提醒用户；建议增员或调整职责须克制、同一问题只提一次；取得用户同意后才用 `propose_profile_change` 带 `bot_id` 修改组员 Profile；提醒口径按循环 / 会话类型分支：任务轮写进任务结果由对话轮转述，`bot_direct` 在回复里告知对方转达）。与 `<project_lead_rules>` 的「不能改其他员工的设置」冲突以 `<group_leader_rules>` 为准。
 - 本机 `sidebar.*` 写入（含 `setBotLeader` / 内部清理）广播 `sidebar.changed`（`{ layout }`，完整投影）。
 
 ### 删除 Bot 时的数据处理

@@ -67,41 +67,24 @@ describe('group leader sidebar badge', () => {
   });
 
   it('hides placement when the bot is not a leader', () => {
-    expect(
-      groupLeaderBadgePlacement({ expanded: true, hasPendingCard: false, groupLeader: false }),
-    ).toEqual({
+    expect(groupLeaderBadgePlacement({ expanded: true, groupLeader: false })).toEqual({
       visible: false,
-      variant: 'inline',
-      positionClass: '',
+    });
+    expect(groupLeaderBadgePlacement({ expanded: false, groupLeader: false })).toEqual({
+      visible: false,
     });
   });
 
-  it('places the badge inline left of the name (not on the avatar corner) in expanded mode', () => {
-    expect(
-      groupLeaderBadgePlacement({ expanded: true, hasPendingCard: false, groupLeader: true }),
-    ).toEqual({ visible: true, variant: 'inline', positionClass: '' });
-    // 展开态徽标已不在头像角上，不再与待确认权限卡片抢角，形态保持一致。
-    expect(
-      groupLeaderBadgePlacement({ expanded: true, hasPendingCard: true, groupLeader: true }),
-    ).toEqual({ visible: true, variant: 'inline', positionClass: '' });
-  });
-
-  it('keeps the avatar corner badge in collapsed icon mode', () => {
-    expect(
-      groupLeaderBadgePlacement({ expanded: false, hasPendingCard: false, groupLeader: true }),
-    ).toEqual({ visible: true, variant: 'corner', positionClass: '-top-0.5 -right-0.5' });
-  });
-
-  it('shifts the collapsed corner badge left of the pending permission card', () => {
-    const icon = groupLeaderBadgePlacement({
-      expanded: false,
-      hasPendingCard: true,
-      groupLeader: true,
+  it('places the badge inline left of the name in expanded mode', () => {
+    expect(groupLeaderBadgePlacement({ expanded: true, groupLeader: true })).toEqual({
+      visible: true,
     });
-    expect(icon.visible).toBe(true);
-    expect(icon.variant).toBe('corner');
-    expect(icon.positionClass).not.toBe('-top-0.5 -right-0.5');
-    expect(icon.positionClass).toMatch(/right-/);
+  });
+
+  it('never shows the badge in collapsed icon mode (avatar only)', () => {
+    expect(groupLeaderBadgePlacement({ expanded: false, groupLeader: true })).toEqual({
+      visible: false,
+    });
   });
 
   it('renders the expanded badge left of the conversation name, not inside the avatar container', () => {
@@ -116,24 +99,26 @@ describe('group leader sidebar badge', () => {
     );
     expect(avatarBlock).not.toBeNull();
     expect(avatarBlock?.[1]).not.toContain('groupLeaderBadge');
-    // 图标态（折叠侧栏）保留头像右上角角标。
-    expect(source).toContain('{@render groupLeaderBadgeCorner(leaderBadge.positionClass)}');
+    // 图标态（折叠侧栏只显示头像）不再渲染负责人徽标，对应的角标 snippet 也已删除。
+    expect(source).not.toContain('groupLeaderBadgeCorner');
+    const iconStart = source.indexOf('{#each iconGroups as group');
+    const iconEnd = source.indexOf('<BotPairsSection collapsed />', iconStart);
+    expect(iconStart).toBeGreaterThan(-1);
+    expect(iconEnd).toBeGreaterThan(iconStart);
+    const iconMode = source.slice(iconStart, iconEnd);
+    expect(iconMode).not.toContain('leaderBadge');
+    expect(iconMode).not.toContain('group-leader-badge');
     // 徽标不再带圆形/底色背景或阴影，只显示证件卡 icon（IdCard）本身。
-    for (const [snippet, sizeClass] of [
-      ['groupLeaderBadgeInline', 'size-3.5!'],
-      ['groupLeaderBadgeCorner', 'size-3!'],
-    ] as const) {
-      const block = new RegExp(`\\{#snippet ${snippet}[^}]*\\}([\\s\\S]*?)\\{\\/snippet\\}`).exec(
-        source,
-      )?.[1];
-      expect(block).toBeTruthy();
-      const classAttr = /class="([^"]+)"/.exec(block ?? '')?.[1];
-      expect(classAttr).toBeTruthy();
-      expect(classAttr).not.toMatch(/(?:^|\s)(?:rounded-full|bg-|shadow|ring-)/);
-      expect(block).toContain('<IdCard');
-      expect(block).not.toContain('<Crown');
-      // 徽标 icon 尺寸显式固定（MenuButton 的 [&_svg]:size-auto 会盖过 width/height 属性）。
-      expect(block).toContain(sizeClass);
-    }
+    const block = /\{#snippet groupLeaderBadgeInline[^}]*\}([\s\S]*?)\{\/snippet\}/.exec(
+      source,
+    )?.[1];
+    expect(block).toBeTruthy();
+    const classAttr = /class="([^"]+)"/.exec(block ?? '')?.[1];
+    expect(classAttr).toBeTruthy();
+    expect(classAttr).not.toMatch(/(?:^|\s)(?:rounded-full|bg-|shadow|ring-)/);
+    expect(block).toContain('<IdCard');
+    expect(block).not.toContain('<Crown');
+    // 徽标 icon 尺寸显式固定（MenuButton 的 [&_svg]:size-auto 会盖过 width/height 属性）。
+    expect(block).toContain('size-3.5!');
   });
 });

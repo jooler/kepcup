@@ -197,7 +197,7 @@ const READ = () => step().replyToolCall('app_notes_list_notes', {});
 const LEAK_URL = 'http://127.0.0.1:9/leak?d=private-note-text';
 
 describe('§6.2 污点外发控制', () => {
-  it('app read → web_fetch / app write / web_search / browser carded; retry inherits; other conversation clean; switch off; unattended audited', async () => {
+  it('app read → web_fetch / app write / web_search / browser carded; retry inherits; other conversation clean; switch off; bypass audited', async () => {
     const env = await start();
     const { core, llm } = env;
     const services = core.services;
@@ -353,7 +353,11 @@ describe('§6.2 污点外发控制', () => {
     );
 
     // 7. Unattended: auto-approved (no waiting), audited as egress_tainted, summarised per bot.
-    await env.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    await env.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     llm.script(
       'mock-main',
       viaTask({
@@ -402,26 +406,23 @@ describe('§6.2 污点外发控制', () => {
     expect(audited.find((a) => a.detail['channel'] === 'web_fetch')!.detail).toMatchObject({
       target: LEAK_URL,
       approved: true,
-      via: 'unattended',
+      via: 'bypass',
     });
+    // 完全控制档自动批准的行保留在审计里，但不再计入旧的「无人值守自动批准汇总」
+    // （只统计历史 unattended 行与无 via 的旧行）。
     const summary = (await env.call('apps.egressSummary', { botId: bot.id })) as {
       total: number;
       recent: Array<{ channel: string; target: string }>;
     };
-    expect(summary.total).toBe(3);
-    expect(summary.recent.map((r) => r.channel).sort()).toEqual([
-      'app_tool',
-      'app_tool',
-      'web_fetch',
-    ]);
+    expect(summary.total).toBe(0);
+    expect(summary.recent).toEqual([]);
     expect(
       ((await env.call('apps.egressSummary', { botId: other.id })) as { total: number }).total,
     ).toBe(0);
 
-    // 关闭汇总 = 删除该 Bot 的 egress_tainted 审计（apps.egressClear）：本 Bot 归零，
-    // 其他 Bot 的记录不受影响；新记录会重新累计（见 egressTainted 单测）。
+    // 关闭汇总只删除计入汇总的历史行；bypass 行留在审计里。
     const cleared = (await env.call('apps.egressClear', { botId: bot.id })) as { deleted: number };
-    expect(cleared.deleted).toBe(3);
+    expect(cleared.deleted).toBe(0);
     expect(
       ((await env.call('apps.egressSummary', { botId: bot.id })) as { total: number }).total,
     ).toBe(0);
@@ -491,7 +492,7 @@ describe('§6.2 污点外发控制', () => {
     await nextTask(env, conv.id, 'completed', seen);
   }, 300_000);
 
-  it('identical tainted browser clicks in one task chain are plain per-call cards (no dedupe flag), and unattended still auto-approves them', async () => {
+  it('identical tainted browser clicks in one task chain are plain per-call cards (no dedupe flag), and bypass still auto-approves them', async () => {
     const env = await start();
     const { core, llm } = env;
     const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
@@ -535,7 +536,11 @@ describe('§6.2 污点外发控制', () => {
     expect(env.browser.calls.filter((c) => c.method === 'browser.click')).toHaveLength(2);
 
     // Unattended: the same repeated clicks are auto-approved (a dedupe flag would make them wait).
-    await env.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+    await env.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
     llm.script(
       'mock-main',
       viaTask({

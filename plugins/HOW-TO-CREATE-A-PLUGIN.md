@@ -840,6 +840,8 @@ node packages/app-validator/dist/cli.js pack ./my-plugin --out /tmp/dist/my-plug
   的开发目录请校验 `pack` 产物。
 - `pack` 输出**可复现**：条目排序、时间戳固定，同目录同 Node 版本两次打包 sha256 相同。
   默认排除 `.git/`、`node_modules/`、`.DS_Store`、`*.kepcup`、`.kepcup-ignore` 自身；
+  顶层 `dist/` 是插件打包产物目录，非执行型插件整目录忽略（执行型插件 `runtime.entry`
+  位于 `dist/` 下时保留）；包内只写文件条目、不写目录条目。
   `.kepcup-ignore` 每行一个相对路径或 `目录/`，`#` 注释，不支持通配符。
 - 把 `kepcup-app` 加成 bin 后可直接 `kepcup-app validate ./my-plugin`。
 - **调试建议**：从最小贡献起步（先一个技能跑通安装 → 启用 → 注入），再逐类添加；每次改动后

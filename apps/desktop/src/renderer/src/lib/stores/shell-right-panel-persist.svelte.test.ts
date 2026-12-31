@@ -93,7 +93,7 @@ describe('右栏开合状态 reload 后还原', () => {
     shell.rightPanelCollapsed = true;
     expect(storage.getItem(RIGHT_PANEL_COLLAPSED_STORAGE_KEY)).toBe('collapsed');
 
-    shell.openBotPanel('notes');
+    shell.openBotPanel('widgets');
     expect(shell.rightPanelCollapsed).toBe(false);
     expect(storage.getItem(RIGHT_PANEL_COLLAPSED_STORAGE_KEY)).toBe('expanded');
   });
@@ -101,25 +101,26 @@ describe('右栏开合状态 reload 后还原', () => {
   it('reload 后同时还原右栏展开与该对话上次停留的 tab', async () => {
     storage.setItem(RIGHT_PANEL_COLLAPSED_STORAGE_KEY, 'expanded');
     savePanelTab(storage, 'conv-a', 'widgets');
-    savePanelTab(storage, 'conv-b', 'notes');
+    savePanelTab(storage, 'conv-b', 'detail');
 
     const shell = await reloadShell();
     expect(shell.rightPanelCollapsed).toBe(false);
     expect(restorePanelTab(storage, 'conv-a', 'direct')).toBe('widgets');
-    expect(restorePanelTab(storage, 'conv-b', 'direct')).toBe('notes');
+    expect(restorePanelTab(storage, 'conv-b', 'direct')).toBe('detail');
   });
 
   it('记下的 tab 失效 / 对话不存在时安全回退到默认 tab', async () => {
     storage.setItem(RIGHT_PANEL_COLLAPSED_STORAGE_KEY, 'expanded');
     storage.setItem(
       'kepcup.rightPanel.tabByConversation.v1',
-      JSON.stringify({ 'conv-removed': 'widgets', 'conv-legacy': 'files' }),
+      JSON.stringify({ 'conv-removed': 'widgets', 'conv-legacy': 'files', 'conv-notes': 'notes' }),
     );
 
     const shell = await reloadShell();
     expect(shell.rightPanelCollapsed).toBe(false);
     expect(restorePanelTab(storage, 'conv-removed', 'direct')).toBe('widgets');
     expect(restorePanelTab(storage, 'conv-legacy', 'direct')).toBe('tasks');
+    expect(restorePanelTab(storage, 'conv-notes', 'direct')).toBe('tasks');
     expect(restorePanelTab(storage, 'missing', 'direct')).toBe('tasks');
   });
 });

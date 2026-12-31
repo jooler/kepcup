@@ -1,0 +1,106 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { WINDOW_CORNER_RADIUS_PX, windowCornerRadiusPx } from './sidebar-window-corners';
+
+/**
+ * 左栏右侧（右上 / 右下）窗口圆角：半径跟随宿主系统窗口默认圆角，圆角处露出
+ * 右侧内容区背景 --background（左栏看起来像盖在内容区上层的圆角面板）。
+ * 这里守半径常量的平台取值，以及 AppSidebar 根元素与 app.css 的接线。
+ */
+const read = (rel: string): string => readFileSync(new URL(rel, import.meta.url), 'utf8');
+const sidebar = read('./AppSidebar.svelte');
+const css = read('../../../app.css');
+/** 去掉注释后的规则文本：ruleBody 只需按规则块解析，注释里的文字不算选择器。 */
+const cssRules = css.replace(/\/\*[\s\S]*?\*\//g, '');
+
+/** 取 app.css 里选择器列表恰好等于 selectorList 的那条规则的声明体（列表可多行）。 */
+function ruleBody(source: string, selectorList: string): string {
+  const wanted = selectorList.split(',').map((s) => s.trim());
+  for (const match of source.matchAll(/^([^{}@]+)\{([^{}]*)\}/gm)) {
+    const rawSelectors = match[1];
+    const body = match[2];
+    if (rawSelectors === undefined || body === undefined) continue;
+    const selectors = rawSelectors.split(',').map((s) => s.trim());
+    if (selectors.length === wanted.length && selectors.every((s, i) => s === wanted[i])) {
+      return body;
+    }
+  }
+  throw new Error(`找不到规则 ${selectorList}`);
+}
+
+describe('左栏窗口圆角：平台半径常量', () => {
+  it('按宿主 OS 取系统窗口圆角（darwin 14 / win32 8 / linux 0）', () => {
+    expect(WINDOW_CORNER_RADIUS_PX.darwin).toBe(14);
+    expect(WINDOW_CORNER_RADIUS_PX.win32).toBe(8);
+    expect(windowCornerRadiusPx('darwin')).toBe(14);
+    expect(windowCornerRadiusPx('win32')).toBe(8);
+    expect(windowCornerRadiusPx('linux')).toBe(0);
+  });
+
+  it('web / 未知 / 缺省平台不做圆角', () => {
+    expect(windowCornerRadiusPx('web')).toBe(0);
+    expect(windowCornerRadiusPx('freebsd')).toBe(0);
+    expect(windowCornerRadiusPx('')).toBe(0);
+    expect(windowCornerRadiusPx(undefined)).toBe(0);
+    expect(windowCornerRadiusPx(null)).toBe(0);
+  });
+});
+
+describe('左栏窗口圆角：AppSidebar 接线（静态守卫）', () => {
+  it('根元素按 osPlatform 注入圆角半径，窄屏不做圆角', () => {
+    expect(sidebar).toContain("from './sidebar-window-corners'");
+    expect(sidebar).toContain(
+      'const windowCornerRadius = $derived(narrow ? 0 : windowCornerRadiusPx(window.kepcup?.osPlatform));',
+    );
+  });
+
+  it('根元素仅在半径 > 0 时挂 sidebar-window-corners，原有布局类不动', () => {
+    const rootStart = sidebar.indexOf('<Sidebar.Root');
+    expect(rootStart).toBeGreaterThan(-1);
+    // 开标签以换行 + `>` 结束（class 表达式里的 `>` 不算标签结束）。
+    const rootTag = sidebar.slice(rootStart, sidebar.indexOf('\n>', rootStart) + 2);
+    expect(rootTag).toContain('collapsible="none"');
+    expect(rootTag).toContain('data-testid="sidebar"');
+    // 布局 / 拖拽 / 分隔线类保持不变；圆角纯视觉附加。
+    expect(rootTag).toContain('app-drag relative border-r');
+    expect(rootTag).toContain("'sidebar-window-corners'");
+    expect(rootTag).toContain('windowCornerRadius > 0');
+    expect(rootTag).toContain('style="--sidebar-window-corner-radius: {windowCornerRadius}px"');
+  });
+});
+
+describe('左栏窗口圆角：app.css 规则（静态守卫）', () => {
+  it('右上 / 右下两角按注入半径裁圆角', () => {
+    const body = ruleBody(cssRules, '.sidebar-window-corners');
+    expect(body).toContain('border-top-right-radius: var(--sidebar-window-corner-radius, 0px);');
+    expect(body).toContain('border-bottom-right-radius: var(--sidebar-window-corner-radius, 0px);');
+  });
+
+  it('楔形覆层：绝对定位、不挡交互、z-index 盖过栏内 z-50，颜色取右侧内容区背景', () => {
+    const shared = ruleBody(
+      cssRules,
+      '.sidebar-window-corners::before, .sidebar-window-corners::after',
+    );
+    expect(shared).toContain('position: absolute;');
+    expect(shared).toContain('pointer-events: none;');
+    expect(shared).toContain('z-index: 60;');
+    expect(shared).toContain('width: var(--sidebar-window-corner-radius, 0px);');
+    expect(shared).toContain('height: var(--sidebar-window-corner-radius, 0px);');
+
+    const top = ruleBody(cssRules, '.sidebar-window-corners::before');
+    expect(top).toContain('top: 0;');
+    expect(top).toContain('right: -1px;');
+    expect(top).toContain('circle at 0 100%');
+    expect(top).toContain('var(--background)');
+
+    const bottom = ruleBody(cssRules, '.sidebar-window-corners::after');
+    expect(bottom).toContain('bottom: 0;');
+    expect(bottom).toContain('right: -1px;');
+    expect(bottom).toContain('circle at 0 0');
+    expect(bottom).toContain('var(--background)');
+  });
+
+  it('不把 --background 铺到侧栏父容器（保留 macOS vibrancy / Win 亚克力衬底）', () => {
+    expect(css).not.toMatch(/sidebar-wrapper[^{]*\{[^}]*background/);
+  });
+});

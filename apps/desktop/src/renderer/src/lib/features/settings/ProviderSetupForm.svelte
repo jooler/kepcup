@@ -2,16 +2,17 @@
   import type { ProviderInstance, ProviderModel, SettingValues, VendorId } from '@kepcup/shared';
   import {
     AppError,
+    createInstanceFromTemplate,
     customInstanceIdPattern,
     isVendorId,
-    nextProviderInstanceId,
     VENDOR_DESCRIPTORS,
   } from '@kepcup/shared';
   import { untrack } from 'svelte';
   import { Plus, Trash2 } from '@lucide/svelte';
-  import { t, vendorName } from '$lib/i18n';
+  import { i18n, t, vendorName } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { mergeVendorChatModels, vendorChatModelIds } from './provider-instances';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Label } from '$lib/components/ui/label';
@@ -140,11 +141,7 @@
         mode === 'edit'
           ? targetInstance(t)
           : settingsStore.settings?.modelProviders.find((p) => p.vendor === t);
-      resetVendorDraft(
-        t,
-        instance?.baseUrl,
-        instance?.models.filter((m) => m.capabilities.includes('chat')).map((m) => m.id),
-      );
+      resetVendorDraft(t, instance?.baseUrl, vendorChatModelIds(instance));
     }
   }
 
@@ -181,7 +178,8 @@
           id: modelId,
           ...(name && name.length > 0 ? { name } : {}),
           contextWindow: Number(context) > 0 ? Number(context) : 128_000,
-          capabilities: ['chat'] as ProviderModel['capabilities'],
+          input: ['text'] as ProviderModel['input'],
+          output: ['text'] as ProviderModel['output'],
         };
       })
       .filter((model) => model.id.length > 0);
@@ -218,10 +216,7 @@
       // 按 id 覆盖（与厂商分支同构）：失败后修正草稿重测会再次落盘，
       // 追加式写入会堆出同 id 重复条目。
       await settingsStore.update({
-        modelProviders: [
-          ...current.modelProviders.filter((p) => p.id !== instance.id),
-          instance,
-        ],
+        modelProviders: [...current.modelProviders.filter((p) => p.id !== instance.id), instance],
       });
       if (pendingKey.length > 0) {
         // setKey 内部会 refresh；无 key 时这里也要刷一次让新卡片出现。
@@ -232,43 +227,33 @@
       return instance.id;
     }
     if (isVendorTarget && vendorDescriptor !== null) {
-      const chatModels = vendorModels
-        .map((id) => id.trim())
-        .filter((id) => id.length > 0)
-        .map((id): ProviderModel => ({ id, contextWindow: 128_000, capabilities: ['chat'] }));
-      if (chatModels.length === 0) throw new Error(t('settings.vendorNoModels'));
+      const chatModelIds = vendorModels.map((id) => id.trim()).filter((id) => id.length > 0);
+      if (chatModelIds.length === 0) throw new Error(t('settings.vendorNoModels'));
       if (mode === 'add' && pendingKey.length === 0) {
         throw new Error(t('settings.providerKeyPlaceholder'));
       }
       const current = settingsStore.settings;
       if (!current) throw new Error(t('settings.vendorNoModels'));
       const override = vendorBaseUrl.trim();
-      const baseUrl =
-        override.length > 0 ? override : vendorDescriptor.baseUrl;
+      const baseUrl = override.length > 0 ? override : vendorDescriptor.baseUrl;
       // edit 模式按实例 id 精确改；add 模式 upsert 该厂商的首个实例（没有则建）。
       const existing =
         mode === 'edit'
           ? current.modelProviders.find((p) => p.id === selectedTarget)
           : current.modelProviders.find((p) => p.vendor === vendorDescriptor.id);
       const taken = current.modelProviders.map((p) => p.id);
+      // 新建时走模板建档（与设置页「添加供应商」一致：携带模板的 decisionApi /
+      // decisionPresets / logo 与预置模型的两区声明）；已有实例保留原样。
       const instance: ProviderInstance = existing ?? {
-        id: nextProviderInstanceId(vendorDescriptor.id, taken),
-        vendor: vendorDescriptor.id,
+        ...createInstanceFromTemplate(taken, vendorDescriptor.id, i18n.locale),
         name: vendorName(vendorDescriptor.id, vendorDescriptor.name),
-        baseUrl,
-        enabled: true,
-        api: 'openai-completions',
-        builtinCatalog: false,
-        models: [],
       };
       const updated: ProviderInstance = {
         ...instance,
         baseUrl,
-        // 只替换对话声明：实例上的专有模型（向量/重排/…）保持原样。
-        models: [
-          ...instance.models.filter((m) => !m.capabilities.includes('chat')),
-          ...chatModels,
-        ],
+        // 只替换对话声明：同 id 既有对话模型保留已编辑的 input / output，专有模型
+        // （决策 / 向量 / 语音等）原样保留。
+        models: mergeVendorChatModels(instance, chatModelIds),
       };
       await settingsStore.update({
         modelProviders: current.modelProviders.map((p) => (p.id === instance.id ? updated : p)),

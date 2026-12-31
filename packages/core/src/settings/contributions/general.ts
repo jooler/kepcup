@@ -1,4 +1,4 @@
-import { launchAtLoginAdapter, taskLoopAdapter } from '../adapters.js';
+import { launchAtLoginAdapter, taskConcurrencyAdapter, taskLoopAdapter } from '../adapters.js';
 import type { SettingAdapterContribution } from './types.js';
 
 /**
@@ -10,5 +10,6 @@ export const generalContribution: SettingAdapterContribution = {
   adapters: {
     'general.launch-at-login': launchAtLoginAdapter,
     'general.task-loop': taskLoopAdapter,
+    'general.task-concurrency': taskConcurrencyAdapter,
   },
 };

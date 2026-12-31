@@ -3,12 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import {
-  APPROVAL_TTL_MS,
-  type Approval,
-  type PermissionMode,
-  type PermissionModeSource,
-} from '@kepcup/shared';
+import { APPROVAL_TTL_MS, type Approval, type PermissionMode } from '@kepcup/shared';
 
 import type { RunIdentity } from '../../src/agent/types.js';
 import { resolvePaths } from '../../src/infra/paths.js';
@@ -18,10 +13,10 @@ import { openRealMainDb, type RealMainDb } from '../support/real-secrets.js';
 
 /**
  * D152 Phase 3A 审批语义（65 号文档 §9.1 / §16.1-1/11）：`ssh_exec` / `ssh_sftp`
- * 在 manual / auto / 无人值守下仍建卡等用户（无人值守永不自动批准）；
- * 2026-12-26 起完全控制（bypass，非无人值守）档经内置判定直接免卡放行；
- * 卡片描述含主机与命令（截断、无密钥）；30 分钟 TTL 到期以 cancelled + expired
- * 结束；不参与 effect-ledger 去重。
+ * 在 manual / auto 下仍建卡等用户；完全控制（bypass）档是黑名单模式——不在
+ * 黑名单（硬命令守卫 / SSH 围栏）的直接免卡自动批准，命中黑名单的拒绝并给出
+ * 原因；卡片描述含主机与命令（截断、无密钥）；30 分钟 TTL 到期以 cancelled +
+ * expired 结束；不参与 effect-ledger 去重。
  */
 
 let env: RealMainDb | undefined;
@@ -49,9 +44,7 @@ interface Harness {
   ttlDelays: number[];
 }
 
-async function harness(
-  options: { mode?: PermissionMode; source?: PermissionModeSource } = {},
-): Promise<Harness> {
+async function harness(options: { mode?: PermissionMode } = {}): Promise<Harness> {
   env = openRealMainDb();
   const mode: PermissionMode = options.mode ?? 'manual';
   const home = await mkdtemp(path.join(os.tmpdir(), 'ssh-approvals-'));
@@ -86,7 +79,7 @@ async function harness(
     secrets: { redact: (text: string) => text } as never,
     permissionMode: {
       // Default manual so the card semantics stay testable; bypass tests opt in.
-      effective: async () => ({ mode, source: options.source ?? 'conversation' }),
+      effective: async () => ({ mode, source: 'conversation' }),
     },
     publish: () => {},
     notify: (approval, description) => {
@@ -152,15 +145,6 @@ describe('ssh_exec approval semantics', () => {
     ).rejects.toMatchObject({ code: 'CATASTROPHIC_COMMAND' });
     expect((await test.approvals.list()).filter((a) => a.status === 'pending')).toEqual([]);
     expect(test.notifications).toEqual([]);
-  });
-
-  it('unattended still never auto-decides ssh_exec (even though its mode is bypass)', async () => {
-    const test = await harness({ mode: 'bypass', source: 'unattended' });
-    const outcomePromise = test.approvals.request(IDENTITY, 'ssh_exec', sshPayload());
-    const pending = await pendingApproval(test);
-    expect(pending.autoApproved).toBe(false);
-    await test.approvals.decide(pending.id, false);
-    await expect(outcomePromise).resolves.toMatchObject({ decision: 'denied' });
   });
 
   it('manual mode: cards and degrades conversation to once without a conversation', async () => {

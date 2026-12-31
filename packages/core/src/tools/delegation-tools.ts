@@ -1,5 +1,9 @@
 import { Type } from 'typebox';
-import { DELEGATION_TASK_MAX_CHARS, type DelegationIntent } from '@kepcup/shared';
+import {
+  DELEGATION_TASK_MAX_CHARS,
+  TASK_SOURCE_MESSAGES_MAX,
+  type DelegationIntent,
+} from '@kepcup/shared';
 import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js';
 
 /**
@@ -29,6 +33,8 @@ export interface DelegationToolFacade {
       message: string;
       /** 目标来源（list_bots 输出的 server=…）；省略 = 本地优先，再按 id 匹配远程来源。 */
       server?: string | undefined;
+      /** 当前对话里原消息 id：宿主把原文全文与附件复制后附在 message 之后。 */
+      sourceMessageIds?: string[] | undefined;
     },
   ): Promise<{ ok: boolean; message: string }>;
   delegate(
@@ -39,12 +45,14 @@ export interface DelegationToolFacade {
       intent?: DelegationIntent | undefined;
       /** 目标来源（list_bots 输出的 server=…）；省略 = 本地优先，再按 id 匹配远程来源。 */
       server?: string | undefined;
+      /** 当前对话里原消息 id：宿主把原文全文与附件复制后附在 task 之后。 */
+      sourceMessageIds?: string[] | undefined;
     },
   ): Promise<{ ok: boolean; message: string }>;
   /** D149: relays a user instruction into another bot's chat (no reply comes back). */
   relay(
     identity: RunIdentity,
-    input: { botId: string; message: string },
+    input: { botId: string; message: string; sourceMessageIds?: string[] | undefined },
   ): Promise<{
     ok: boolean;
     message: string;
@@ -85,6 +93,7 @@ export function buildDelegationTools(input: {
     task: string;
     intent?: DelegationIntent;
     server?: string;
+    source_message_ids?: string[];
     continue_turn?: boolean;
   }> = {
     name: 'delegate_to_bot',
@@ -97,6 +106,7 @@ export function buildDelegationTools(input: {
       '如果目标员工来自团队服务器或其它来源（list_bots 输出里带 server=…），可以传 server 指定来源（如 server="local" 或团队服务器标识）；省略时优先本地 / 本服务器员工，再按 id 在可见来源中匹配，多个来源同 id 时必须指定 server。跨实例支持 delegate_to_bot 与 message_bot（relay_to_bot 仅限本地员工）。' +
       '委派不会改变谁负责什么：要把邮箱、连接应用、定时任务等长期交给对方负责，是移交（管家用 propose_handover），不是委派。' +
       `task 要写成可以直接交给对方的完整内容（背景、要什么结果、约束），≤ ${DELEGATION_TASK_MAX_CHARS} 字。` +
+      `用户原话 / 带附件的消息要原样转述给对方时，传 source_message_ids（当前对话里的原消息 id，≤ ${TASK_SOURCE_MESSAGES_MAX} 条）：宿主会把原文全文与附件原样附在 task 之后交给对方（不截断、不计入 ${DELEGATION_TASK_MAX_CHARS} 字上限），task 里写你自己的引导语即可，不要重复抄原文。跨实例目标暂不支持携带附件，且「task 引导语 + 源消息原文」合计需 ≤ ${DELEGATION_TASK_MAX_CHARS} 字（超出会被拒绝，请缩短引导语、改用本地委派或把内容先落成文件路径）。` +
       '这是异步的：调用前的状态句会临时显示，用来简短告诉用户要转给谁（不要复述委派全文、不要预告对方的计划；这句不留在对话里）。调用成功后本轮会自动结束、不再重复。同一条消息里还有要直接回答用户的内容，先用 send_message 说完再转交；同一条回复里只要还有不结束本轮的工具，本轮就不会结束。会分成前后多次调用、后面还有事要做时，把 continue_turn 填 true，否则先转交的这次会把后面的调用丢掉。不要等待、不要轮询、不要对同一件事重复委派，也不要自己另派任务做同样的事——对方的结果会自动回传。' +
       '结果通知里是对方的完整回复 / 任务结果（不截断）；需要更早的往来或原文时，用 get_messages_around 传通知里的 conversation_id 回读你们的配对对话。' +
       '收到结果通知后向用户转述时，只给最终结论与关键信息（一两句 + 必要的证据），不要叙述你们之间的委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。',
@@ -116,6 +126,11 @@ export function buildDelegationTools(input: {
               '目标员工所在来源（list_bots 输出里的 server=…）；省略时优先本地 / 本服务器员工，再按 id 匹配其它可见来源，多个来源同 id 时必须指定',
           }),
         ),
+        source_message_ids: Type.Optional(
+          Type.Array(Type.String(), {
+            description: `当前对话里的原消息 id（msg_…，最多 ${TASK_SOURCE_MESSAGES_MAX} 条）：宿主把原文全文与附件原样附在 task 之后（不截断、不计入字数上限），task 里不要重复抄原文`,
+          }),
+        ),
         continue_turn: Type.Optional(
           Type.Boolean({
             description:
@@ -131,6 +146,9 @@ export function buildDelegationTools(input: {
         task: params.task,
         intent: params.intent,
         ...(params.server !== undefined ? { server: params.server } : {}),
+        ...(params.source_message_ids !== undefined
+          ? { sourceMessageIds: params.source_message_ids }
+          : {}),
       });
       // D148：转交成功即结束本轮（pi 原生 terminate，同 skip_reply）：没有第二次请求，
       // 也就没有「已经转交给 B 了」这类多余回复；委托药丸会即时出现在对话里。
@@ -140,7 +158,11 @@ export function buildDelegationTools(input: {
     },
   };
 
-  const relayToBot: ToolDefinition<{ bot_id: string; message: string }> = {
+  const relayToBot: ToolDefinition<{
+    bot_id: string;
+    message: string;
+    source_message_ids?: string[];
+  }> = {
     name: 'relay_to_bot',
     description:
       '代用户把一条消息直接发给通讯录里另一个员工（用 list_bots 查 bot_id）：消息出现在它的私聊里，外观和用户自己发的一样（底部标「由你代发」，用户看到的是你的名字），它按正常用户指令处理；结果留在它的对话里，**不会回传给你**，用户自己去看。' +
@@ -149,16 +171,30 @@ export function buildDelegationTools(input: {
       'message 写成可直接交给 B 的完整内容（背景、要做什么、约束），≤ ' +
       DELEGATION_TASK_MAX_CHARS +
       ' 字。当前对话是项目组时直接用 @，不能代发。同一条消息这一轮对同一员工最多 3 条、相同内容不会重复发送。' +
+      `用户原话 / 带附件的消息要原样转给对方时，传 source_message_ids（当前对话里的原消息 id，≤ ${TASK_SOURCE_MESSAGES_MAX} 条）：宿主会把原文全文与附件复制到 B 的对话并原样附在 message 之后（不截断、不计入 ${DELEGATION_TASK_MAX_CHARS} 字上限），message 里写你自己的引导语即可，不要重复抄原文。` +
       '调用成功后不要再重复内容，最终回复一句「已代您转发给 B，请您在 B 的对话中继续处理」即可；不要等待、不要轮询。',
     parameters: Type.Object(
       {
         bot_id: Type.String({ description: '收件员工的 id（list_bots 查到的 bot_…）' }),
         message: Type.String({ description: '要代发的完整内容（背景 + 要做什么 + 约束）' }),
+        source_message_ids: Type.Optional(
+          Type.Array(Type.String(), {
+            description: `当前对话里的原消息 id（msg_…，最多 ${TASK_SOURCE_MESSAGES_MAX} 条）：宿主把原文全文与附件原样附在 message 之后（不截断、不计入字数上限），message 里不要重复抄原文`,
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
     execute: async (params) =>
-      result(await delegation.relay(identity, { botId: params.bot_id, message: params.message })),
+      result(
+        await delegation.relay(identity, {
+          botId: params.bot_id,
+          message: params.message,
+          ...(params.source_message_ids !== undefined
+            ? { sourceMessageIds: params.source_message_ids }
+            : {}),
+        }),
+      ),
   };
 
   const cancelDelegation: ToolDefinition<{ delegation_id: string }> = {
@@ -225,7 +261,12 @@ export function buildDelegationTools(input: {
       ),
   };
 
-  const messageBot: ToolDefinition<{ bot_id: string; message: string; server?: string }> = {
+  const messageBot: ToolDefinition<{
+    bot_id: string;
+    message: string;
+    server?: string;
+    source_message_ids?: string[];
+  }> = {
     name: 'message_bot',
     description:
       '给通讯录里另一个员工发一条自由对话消息（用 list_bots 查 bot_id）：消息落在你们之间的持续对话里并唤醒对方。' +
@@ -233,6 +274,7 @@ export function buildDelegationTools(input: {
       '对方的回复（它的普通最终回复，或它调用的 message_bot）会自动回传并唤醒你；你在本轮结束时的普通最终回复也会自动回传并唤醒对方（跨实例目标例外：对方普通最终回复不会自动回传，需靠 message_bot 回话）。' +
       '如果目标员工来自团队服务器或其它来源（list_bots 输出里带 server=…），可以传 server 指定来源（如 server="local" 或团队服务器标识）；省略时优先本地 / 本服务器员工，再按 id 在可见来源中匹配，多个来源同 id 时必须指定 server。跨实例目标也可直接用本工具发消息。' +
       `message 写成对方能直接读懂的完整内容，≤ ${DELEGATION_TASK_MAX_CHARS} 字。` +
+      `用户原话 / 带附件的消息要原样转给对方时，传 source_message_ids（当前对话里的原消息 id，≤ ${TASK_SOURCE_MESSAGES_MAX} 条）：宿主会把原文全文与附件复制到你们的配对会话并原样附在 message 之后（不截断、不计入 ${DELEGATION_TASK_MAX_CHARS} 字上限），message 里写你自己的引导语即可，不要重复抄原文（跨实例目标暂不支持携带附件）。` +
       '同一对员工之间连续往返过多会被自动暂停（冷却约 10 分钟）：不要用它来循环对刷，不要等待、不要轮询，发完本轮即可结束。',
     parameters: Type.Object(
       {
@@ -244,6 +286,11 @@ export function buildDelegationTools(input: {
               '目标员工所在来源（list_bots 输出里的 server=…）；省略时优先本地 / 本服务器员工，再按 id 匹配其它可见来源，多个来源同 id 时必须指定',
           }),
         ),
+        source_message_ids: Type.Optional(
+          Type.Array(Type.String(), {
+            description: `当前对话里的原消息 id（msg_…，最多 ${TASK_SOURCE_MESSAGES_MAX} 条）：宿主把原文全文与附件原样附在 message 之后（不截断、不计入字数上限），message 里不要重复抄原文`,
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -253,6 +300,9 @@ export function buildDelegationTools(input: {
           botId: params.bot_id,
           message: params.message,
           ...(params.server !== undefined ? { server: params.server } : {}),
+          ...(params.source_message_ids !== undefined
+            ? { sourceMessageIds: params.source_message_ids }
+            : {}),
         }),
       ),
   };

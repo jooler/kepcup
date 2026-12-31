@@ -152,7 +152,7 @@ sidecar 方法面（`computer-sidecar.ts` dispatch，树 diff 基线在 sidecar 
 
 ## 5 审批与安全（WP4）
 
-- 新 `ApprovalKind` `computer_control`（`packages/shared/src/domain/types.ts` 审批枚举扩展 + 审批卡文案 + 无人值守默认不自动批准，对齐 D99 的保守取向：**无人值守期间 computer_control 永不自动批准**，加进 `NEVER_AUTO_DECIDED`）。
+- 新 `ApprovalKind` `computer_control`（`packages/shared/src/domain/types.ts` 审批枚举扩展 + 审批卡文案 + 加入 `NEVER_AUTO_DECIDED`）。2026-12-31 口径：`auto` 档仍只建卡等用户；完全控制（`bypass`）档改为黑名单模式，`computer_control` 不再属于永不自动批准，按用户要求免卡自动批准（[13](13-permissions.md)「完全控制的黑名单模式」）。
 - 授权范围：复用 once / conversation / bot 分档，默认 conversation（G0 确认）；同一 run 内首个 computer 动作前出卡。
 - 敏感参数：`type` / `paste` / `set_value` 的文本在审批卡与日志脱敏（`sensitiveParams` 机制）；粘贴前过 orca 剪贴板校验。
 - 防重放：`uncertain` outcome 的动作禁止引擎盲目重试（提示词规则 + 工具结果明示）；sidecar 单会话互斥兜底并发。

@@ -1,9 +1,11 @@
 # KepCup 官方插件（marketplace 首批）
 
 这里是 KepCup 官方插件的**开发目录**：每个子目录是一个独立插件源（`plugin.json` + 贡献），
-用 `@kepcup/app-validator` 的 CLI 校验与打包，经 `infra/cloudflare/sign-plugins.sh` 签名后
-发布到官方市场（`dl.kepcup.com/plugins/v1/`，包体在 R2 `kepcup-plugins` /
-`pkg.kepcup.com`）。应用本身**不再随包内置**任何插件（D104 起转商店分发）。
+用 `@kepcup/app-validator` 的 CLI 校验与打包。
+
+> **2026-12-31 起官方市场服务端已迁入 Connect 且新版客户端直连 Connect**（`https://connect.yihu.team/api/v1/plugins`，索引 `/index`、详情 `/{id}`，不签名）；存量条目已通过 `kepcup-connect plugin-import` 导入。旧 `dl.kepcup.com/plugins/v1/` 保留冻结的最后一版静态签名索引，只给旧版客户端继续用，**不再更新也不做反代**。下文「签名 + R2 + 静态索引部署」流程仅作历史留档；新的插件投稿走 Connect 投稿审核流程。
+
+应用本身**不再随包内置**任何插件（D104 起转商店分发）。
 
 > **新建插件**：先读 [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md)（动手路线图 +
 > 规范参考，以 `skill-mineru-api` 为全流程实例）；本文其余部分是开发目录约定与发布留痕。

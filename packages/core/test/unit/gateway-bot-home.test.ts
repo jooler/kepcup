@@ -155,9 +155,6 @@ function makeGateway(
     allowlist: {
       match: () => ({ exempt: allowlisted, reason: 'stub' }),
     } as unknown as GatewayDeps['allowlist'],
-    unattended: {
-      effective: () => ({ enabled: false, until: null, enabledAt: null }),
-    } as unknown as GatewayDeps['unattended'],
     workdirs: {
       writeDenial: async (identity: RunIdentity) => {
         if (identity.loopType === 'turn') return TURN_READ_ONLY_REASON;

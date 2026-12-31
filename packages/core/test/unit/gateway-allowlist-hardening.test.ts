@@ -120,7 +120,6 @@ function makeGateway(
     } as unknown as GatewayDeps['approvals'],
     grants: new GrantsService({ db: grantsDb as never, clock: { now: () => Date.now() } }),
     allowlist,
-    unattended: { effective: () => ({ enabled: false }) } as unknown as GatewayDeps['unattended'],
     workdirs,
     taint: {
       mark: async () => {},

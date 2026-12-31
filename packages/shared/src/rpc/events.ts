@@ -13,7 +13,6 @@ import {
   workdirSchema,
   runSchema,
   taskViewSchema,
-  unattendedStateSchema,
   permissionModeStateSchema,
   appConnectionStatusSchema,
 } from '../domain/types.js';
@@ -139,10 +138,6 @@ export const grantChangedPayloadSchema = z.object({
   conversationId: z.string(),
   /** Active grants of the conversation after the change. */
   grants: z.array(grantSchema),
-});
-
-export const unattendedChangedPayloadSchema = z.object({
-  state: unattendedStateSchema,
 });
 
 /** 对话级权限级别切换（manual / auto / bypass）。 */
@@ -547,7 +542,6 @@ export const rpcEventSchemas = {
   'approval.created': approvalCreatedPayloadSchema,
   'approval.resolved': approvalResolvedPayloadSchema,
   'grant.changed': grantChangedPayloadSchema,
-  'unattended.changed': unattendedChangedPayloadSchema,
   'permissions.mode.changed': permissionModeChangedPayloadSchema,
   'workdir.updated': workdirUpdatedPayloadSchema,
   'workdir.removed': workdirRemovedPayloadSchema,
@@ -628,11 +622,6 @@ export const platformNotifyPayloadSchema = z.object({
   title: z.string(),
   body: z.string(),
 });
-export const platformUnattendedPayloadSchema = z.object({
-  active: z.boolean(),
-  until: z.number().nullable(),
-});
-
 /**
  * Launch-at-login setting changed (P13 任务 3). Emitted when the setting is
  * updated and pushed once when the platform port binds, so the main process
@@ -675,7 +664,6 @@ export type PlatformLocalBotsChangedPayload = z.infer<typeof platformLocalBotsCh
 
 export const platformEventSchemas = {
   'platform.notify': platformNotifyPayloadSchema,
-  'platform.unattended': platformUnattendedPayloadSchema,
   'platform.autostart': platformAutostartPayloadSchema,
   'share.targets.changed': platformShareTargetsChangedPayloadSchema,
   'platform.remoteState': platformRemoteStatePayloadSchema,

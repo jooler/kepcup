@@ -112,6 +112,7 @@ import {
   buildRunVolatileContext,
   buildSystemPrompt,
   type CardPromptContext,
+  type GroupLeaderMemberSummary,
   type HumanPrincipalLabel,
 } from '../agent/context/system-prompt.js';
 import {
@@ -1009,6 +1010,24 @@ export interface MessagePrincipal {
 }
 
 /**
+ * P1 结果消费门：这批触发是否只有「单个终态任务结果」本身（reason='task'、单 part、
+ * 恰好一条 result / failure 的 task_event）。带其它消息 / 其它批（如用户消息、
+ * 事件）合并进同一轮 → false；同一批里有多条终态结果（审查 I-3：对账把多个
+ * 终态条目合成一批 / 多条结果同批到达，一轮要处理多个结果）同样 → false，该轮
+ * 的结果消费受消费门约束。
+ */
+export function isPureTaskResultBatch(batch: TriggerBatch): boolean {
+  const parts = triggerParts(batch);
+  if (parts.length !== 1) return false;
+  const part = parts[0];
+  if (part === undefined || part.reason !== 'task' || part.messages.length !== 1) return false;
+  const message = part.messages[0];
+  if (message === undefined || message.kind !== 'task_event') return false;
+  const phase = (message.content as { phase?: unknown }).phase;
+  return phase === 'result' || phase === 'failure';
+}
+
+/**
  * Drives conversations end to end: sent messages -> message rows -> mailbox ->
  * supervisor turn (scheduler -> engine -> persisted steps, bot messages, usage
  * entries and events; docs/dev/02-architecture.md "一条消息的完整链路") and
@@ -1142,6 +1161,14 @@ export class Orchestrator {
         return {
           maxWallMs: taskLoop.maxWallMinutes * 60_000,
           stallTimeoutMs: taskLoop.stallTimeoutMinutes * 60_000,
+        };
+      },
+      // 任务并发上限（设置 → 通用 → 任务并发上限）：每次线程判定现读，改设置即时生效。
+      taskConcurrencyLimits: async () => {
+        const taskConcurrency = (await deps.settings.get()).taskConcurrency;
+        return {
+          global: taskConcurrency.global,
+          perConversation: taskConcurrency.perConversation,
         };
       },
       renderOptions: async (selfBotId, messages) => ({
@@ -1391,6 +1418,8 @@ export class Orchestrator {
     });
     this.#delegationHost = new DelegationHost({
       delegations: deps.delegations,
+      // 跨员工转述原始内容：把源消息附件复制到目标对话（配对会话 / B 私聊）。
+      attachments: deps.attachments,
       bots: deps.bots,
       conversations: deps.conversations,
       messages: deps.messages,
@@ -1598,6 +1627,11 @@ export class Orchestrator {
   }
 
   // --- voice conversation mode (53 号修订 v3) --------------------------------
+
+  /** 任务并发上限设置变更后重算任务队列（start.ts 订阅 `settings.changed` 调用）。 */
+  async refreshTaskConcurrency(): Promise<void> {
+    await this.#taskHost.refreshConcurrencyLimits();
+  }
 
   /**
    * D123 teardown: release the task host's long-lived peer-wait timers before
@@ -3748,6 +3782,33 @@ export class Orchestrator {
       });
     }
     return cards;
+  }
+
+  /**
+   * 分组负责人所在分组的其他成员摘要（`<group_members>`）：同分组 active 员工，
+   * 排除负责人自己与管家；按 `listActive()` 的创建时间顺序。访谈中的成员保留并标注。
+   */
+  async #groupLeaderMemberSummaries(
+    leaderId: string,
+    sectionId: string,
+  ): Promise<GroupLeaderMemberSummary[]> {
+    const active = await this.#deps.bots.listActive();
+    const ids = active.map((bot) => bot.id).filter((id) => id !== leaderId);
+    const groups = await this.#deps.sidebar.botGroupsOf(ids);
+    const members: GroupLeaderMemberSummary[] = [];
+    for (const bot of active) {
+      if (bot.id === leaderId || bot.systemRole === 'butler') continue;
+      if (groups.get(bot.id)?.sectionId !== sectionId) continue;
+      members.push({
+        id: bot.id,
+        name: bot.profile.identity.name || bot.name,
+        bio: bot.bio,
+        expertise: bot.profile.role.expertise,
+        responsibilities: bot.profile.role.responsibilities,
+        ...(bot.setupState === 'interviewing' ? { interviewing: true } : {}),
+      });
+    }
+    return members;
   }
 
   /**
@@ -6126,6 +6187,19 @@ export class Orchestrator {
           safetyBudget = Math.floor(window * COMPACTION_SAFETY_RATIO);
         }
       }
+      // P0-A：未收尾任务链段（<task_chain>）与根用户消息锚点（不可被整轮丢弃）。
+      // 任务轮不需要（任务有简报与续接回放）；只算对话轮，含直聊 / 项目组 / bot_direct。
+      // 本批触发里已经带着的终态结果：<task_chain> 对它们不再重复结果正文（否则
+      // 同一轮里结果出现两次——trigger 一次、task_chain 的「当前任务结果」一次）。
+      const triggerTaskIds = new Set<string>();
+      for (const message of batch.messages) {
+        if (message.kind !== 'task_event' || message.taskId === null) continue;
+        const phase = (message.content as { phase?: unknown }).phase;
+        if (phase === 'result' || phase === 'failure') triggerTaskIds.add(message.taskId);
+      }
+      const taskChain = isTask
+        ? { segment: '', pinnedMessageIds: [] as string[] }
+        : await this.#taskHost.taskChainInfo(identity, { triggerTaskIds });
       const contextSegment = botPairConversation
         ? ''
         : buildConversationContextWithDelegationDedupe({
@@ -6137,6 +6211,10 @@ export class Orchestrator {
             microAppSummaries: stableBuiltinPrompt ? [] : microAppSummaries,
             tail,
             maxTokens: tail === 'full' ? safetyBudget : null,
+            pinnedMessageIds:
+              taskChain.pinnedMessageIds.length > 0 ? taskChain.pinnedMessageIds : undefined,
+            // 审查 I-1：钉住按时间到期（TASK_PIN_MAX_AGE_MS）需要当前时间。
+            now: this.#deps.clock.now(),
             onTrim: (info) =>
               this.#deps.logger.warn(
                 { conversationId: batch.conversationId, runId, ...info },
@@ -6961,13 +7039,14 @@ export class Orchestrator {
           })
         : '';
       // D151 P0.5 顺序写死（缓存口径）：conversation_context → run_context →
-      // continuation → tasks → trigger。易变块必须在对话段之后、tasks / trigger
-      // 之前，否则对话段前缀每轮仍变。
+      // continuation → tasks → task_chain → trigger。易变块必须在对话段之后、tasks /
+      // trigger 之前，否则对话段前缀每轮仍变。
       const contextAndContinuation = [
         contextSegment,
         volatileSegment,
         continuation?.segment,
         tasksSegment,
+        taskChain.segment,
       ]
         .filter((part): part is string => typeof part === 'string' && part.length > 0)
         .join('\n\n');
@@ -7386,6 +7465,12 @@ export class Orchestrator {
           return;
         }
       }
+      // 分组负责人：成员摘要在本 run 首次构建提示词时查一次，run 内复用（不重复查库）。
+      let groupLeaderMembersPromise: Promise<GroupLeaderMemberSummary[]> | null = null;
+      const loadGroupLeaderMembers = (): Promise<GroupLeaderMemberSummary[]> => {
+        groupLeaderMembersPromise ??= this.#groupLeaderMemberSummaries(bot.id, botGroup.sectionId);
+        return groupLeaderMembersPromise;
+      };
       const handle = engine!.startRun({
         identity,
         model: modelRef,
@@ -7480,7 +7565,10 @@ export class Orchestrator {
             language: runSettings.appLanguage,
             bot,
             ...(botIsGroupLeader && botGroup.sectionName !== null
-              ? { groupLeaderGroupName: botGroup.sectionName }
+              ? {
+                  groupLeaderGroupName: botGroup.sectionName,
+                  groupLeaderMembers: await loadGroupLeaderMembers(),
+                }
               : {}),
             conversation: conv,
             timeZone: this.#deps.timeZone,
@@ -8358,6 +8446,48 @@ export class Orchestrator {
   }
 
   /**
+   * P1 消费门：本轮可见输出文本（最终回复 / send_message 等 outputMessages 的正文；
+   * 都没有时退到最后一个助手文本步骤——后台轮的最终回复不进对话）。用于判定模型
+   * 是否显式宣告了任务结果（提到任务 id / 标题或明确放弃）。
+   */
+  async #turnVisibleOutputText(runId: string): Promise<string> {
+    const run = await this.#deps.runs.get(runId);
+    if (run === null) return '';
+    const parts: string[] = [];
+    for (const id of run.outputMessageIds) {
+      const message = await this.#deps.messages.getById(id);
+      if (
+        message === null ||
+        message.status === 'recalled' ||
+        message.kind !== 'text' ||
+        message.senderType !== 'bot'
+      ) {
+        continue;
+      }
+      const content = message.content as { text?: unknown; interim?: unknown };
+      if (content.interim === true) continue;
+      if (typeof content.text === 'string' && content.text.trim().length > 0) {
+        parts.push(content.text);
+      }
+    }
+    if (parts.length > 0) return parts.join('\n');
+    try {
+      const steps = await this.#deps.runs.stepsFor(runId, { includeRequest: false });
+      for (let index = steps.length - 1; index >= 0; index -= 1) {
+        const step = steps[index];
+        if (step === undefined || step.type !== 'assistant') continue;
+        const payload = step.payload as { text?: unknown };
+        if (typeof payload.text === 'string' && payload.text.trim().length > 0) {
+          return payload.text;
+        }
+      }
+    } catch {
+      // steps unreadable: treat as no visible output
+    }
+    return '';
+  }
+
+  /**
    * Turn epilogue (#executeRun finally, the turn is terminal): the task
    * results its trigger carried are consumed (§3.2), then the mailbox
    * releases — batches buffered meanwhile start the next turn — and the
@@ -8369,7 +8499,8 @@ export class Orchestrator {
    * (skip_reply included). A turn cancelled before it started, dropped as
    * inactive / read-only, cancelled by the user or the update gate, or
    * interrupted leaves its results unconsumed: the reconciliation re-delivers
-   * them (at-least-once). A crash before this point does the same.
+   * them (at-least-once). A crash before this point does the same. P1 消费门：
+   * 多步链 / 合并轮另经 `releaseTurnTaskResults` 判定是否消费。
    */
   async #releaseTurnMailbox(runId: string, batch: TriggerBatch, handled: boolean): Promise<void> {
     this.#turnTaskHolds.delete(runId);
@@ -8381,11 +8512,19 @@ export class Orchestrator {
     const consume = handled && (status === 'completed' || status === 'failed');
     if (taskIds.size > 0 && consume) {
       try {
-        await this.#taskHost.markConsumed(taskIds);
+        // P1 消费门：普通结果直接消费；多步链 / 与其它批合并的轮次需显式接续或宣告
+        // （否则暂缓，对账延迟提醒一次）。
+        const outputText = await this.#turnVisibleOutputText(runId);
+        await this.#taskHost.releaseTurnTaskResults({
+          runId,
+          taskIds: [...taskIds],
+          merged: !isPureTaskResultBatch(batch),
+          outputText,
+        });
       } catch (error) {
         this.#deps.logger.warn(
           { error: error instanceof Error ? error.message : String(error) },
-          'marking task results consumed failed',
+          'releasing task results after turn failed',
         );
       }
     }
@@ -8558,8 +8697,13 @@ export class Orchestrator {
     const MAX_IMAGES = 4;
     const MAX_BYTES = 5_000_000;
     const images: Array<{ mimeType: string; base64: string }> = [];
+    // 同一附件可能同时在触发消息与 extraAttachments（如 start_task 与 inject_task
+    // 的 source_message_ids 指向同一条原消息）里出现：按 id 去重，不重复占额度。
+    const seen = new Set<string>();
     const consider = (attachment: Attachment): void => {
       if (images.length >= MAX_IMAGES) return;
+      if (seen.has(attachment.id)) return;
+      seen.add(attachment.id);
       // size 0 会产出空 data 的 image block（部分厂商直接 400），与注入同口径跳过。
       if (
         !attachment.mime.startsWith('image/') ||

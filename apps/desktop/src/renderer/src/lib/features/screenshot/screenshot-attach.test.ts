@@ -6,6 +6,7 @@ import {
   screenshotFileName,
 } from './screenshot-attach';
 import { isScreenshotOverlayLocation } from './screenshot-overlay-mode';
+import { isScreenshotPinLocation } from './screenshot-pin-mode';
 
 describe('截图结果转附件 / 错误提示', () => {
   it('PNG data URL → File（类型 / 文件名 / 字节）', () => {
@@ -62,5 +63,12 @@ describe('截图结果转附件 / 错误提示', () => {
     expect(isScreenshotOverlayLocation('?kcWindow=widget')).toBe(false);
     expect(isScreenshotOverlayLocation('?kcWindow=bot&botId=b1')).toBe(false);
     expect(isScreenshotOverlayLocation('')).toBe(false);
+  });
+
+  it('钉图窗口位置识别（?kcWindow=screenshot-pin）', () => {
+    expect(isScreenshotPinLocation('?kcWindow=screenshot-pin')).toBe(true);
+    expect(isScreenshotPinLocation('?kcWindow=screenshot')).toBe(false);
+    expect(isScreenshotPinLocation('?kcWindow=widget')).toBe(false);
+    expect(isScreenshotPinLocation('')).toBe(false);
   });
 });

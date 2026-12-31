@@ -39,6 +39,7 @@ interface DelegationRow {
   error_text: string | null;
   intent: string;
   task_ids_json: string;
+  attachments_json: string;
   remote_direction: string | null;
   remote_server_id: string | null;
   remote_server_name: string | null;
@@ -87,6 +88,7 @@ function rowToDelegation(row: DelegationRow): Delegation {
     errorText: row.error_text,
     intent: parseIntent(row.intent),
     taskIds: parseTaskIds(row.task_ids_json),
+    attachmentIds: parseTaskIds(row.attachments_json ?? '[]'),
     remoteDirection: parseRemoteDirection(row.remote_direction),
     remoteServerId: row.remote_server_id,
     remoteServerName: row.remote_server_name,
@@ -127,6 +129,8 @@ const PATCH_COLUMNS = {
 export type DelegationPatch = Partial<Record<keyof typeof PATCH_COLUMNS, string | null>> & {
   /** W6: the followed task ids (stored as JSON). */
   taskIds?: string[];
+  /** Copied source attachments bound to the delivered task message (stored as JSON). */
+  attachmentIds?: string[];
 };
 
 /** Non-terminal statuses (lifecycle, duplicate guard, recovery). */
@@ -564,6 +568,10 @@ export class DelegationsService {
     if (patch.taskIds !== undefined) {
       sets.push('task_ids_json = ?');
       params.push(JSON.stringify(patch.taskIds));
+    }
+    if (patch.attachmentIds !== undefined) {
+      sets.push('attachments_json = ?');
+      params.push(JSON.stringify(patch.attachmentIds));
     }
     const placeholders = from.map(() => '?').join(', ');
     const result = await db

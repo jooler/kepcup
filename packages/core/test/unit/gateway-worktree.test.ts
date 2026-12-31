@@ -87,9 +87,6 @@ function makeGatewayDeps(sandbox: SandboxBackend, enhanced?: SandboxBackend): Ga
     allowlist: {
       match: () => ({ exempt: false, reason: 'stub' }),
     } as unknown as GatewayDeps['allowlist'],
-    unattended: {
-      effective: () => ({ enabled: false, until: null, enabledAt: null }),
-    } as unknown as GatewayDeps['unattended'],
     workdirs: {
       boundWorkdir: () => boundWorkdir(),
       holdsLease: (_identity: RunIdentity, candidate: string) =>

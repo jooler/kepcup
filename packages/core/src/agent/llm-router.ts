@@ -28,7 +28,9 @@ export type LlmPurpose =
   /** D93 内置 pi 任务的自动上下文压缩（轻量模型摘要旧消息）。 */
   | 'task_compaction'
   /** D156 通道路由 Agent（复用「后台任务模型」设置，background_main 链）。 */
-  | 'message_routing';
+  | 'message_routing'
+  /** 插件投稿本地预审的独立安全审查 agent（pi loop，只读；走后台任务模型链）。 */
+  | 'plugin_review';
 
 /**
  * 模型选取的唯一入口（所有推理调用的 purpose）：后台用途 + `conversation`
@@ -69,6 +71,7 @@ const BUILTIN_RULES: Readonly<Record<ModelPurpose, BuiltinRule>> = {
   wiki_maintenance: 'background_main',
   skill_authoring: 'background_main',
   message_routing: 'background_main',
+  plugin_review: 'background_main',
 };
 
 export function providerOfModelRef(modelRef: string): string {

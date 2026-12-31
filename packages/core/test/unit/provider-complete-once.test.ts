@@ -103,7 +103,7 @@ function makeService(baseUrl: string, secretKey = FAKE_KEY): ProvidersService {
         enabled: true,
         api: 'openai-completions',
         builtinCatalog: false,
-        models: [{ id: 'mock-chat', capabilities: ['chat'], contextWindow: 8_192 }],
+        models: [{ id: 'mock-chat', contextWindow: 8_192, input: ['text'], output: ['text'] }],
       },
     ],
   } as unknown as Settings;

@@ -52,7 +52,8 @@ export type DirectoryFetch = IndexFetch;
  *   市场视图与已装列表的 `updateAvailable`）。
  *
  * 包下载缓存在 `{packagesDir}/{sha256}.kepcup`（内容寻址、跨端点共享），索引缓存在
- * `{dir}/{index.json,index.json.sig,state.json}`（每个端点独立，切换端点互不串扰）。
+ * `{dir}/{indexFile,sigFile,state.json}`：官方 Connect 端点是 `index`（无 sig），自建签名端点
+ * 是 `index.json` + `index.json.sig`（每个端点独立，切换端点互不串扰）。
  */
 
 /** 包下载缓存里文件名的后缀。 */
@@ -77,6 +78,11 @@ export interface MarketplaceSyncDeps {
   packagesDir: string;
   baseUrl: string;
   keys: readonly IndexPublicKey[];
+  /**
+   * 索引文件名（拼成 `{baseUrl}/{indexFile}` 并作为缓存文件名）：Connect 官方端点用
+   * `index`（`/api/v1/plugins/index`），自建签名端点缺省 `index.json`。
+   */
+  indexFile?: string;
   /** `custom` 端点的条目 tier 一律封顶 `community`（设计 51 §6.1，Q5）。 */
   endpoint: 'official' | 'custom';
   /**
@@ -158,7 +164,7 @@ export class MarketplaceSync {
       clock: deps.clock,
       logger: deps.logger,
       baseUrl: this.baseUrl,
-      indexFile: PLUGIN_INDEX_FILE,
+      indexFile: deps.indexFile ?? PLUGIN_INDEX_FILE,
       sigFile: PLUGIN_INDEX_SIG_FILE,
       schema: pluginIndexSchema,
       limits: { maxBytes: PLUGIN_INDEX_MAX_BYTES, maxSigBytes: PLUGIN_INDEX_SIG_MAX_BYTES },

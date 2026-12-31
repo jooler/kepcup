@@ -1,6 +1,6 @@
 /**
- * 左栏右键菜单（本地会话 / Connect 会话 / 分组菜单）共用的纯逻辑：
- * - Esc 层是否需要登记（三类菜单任一打开都要响应 Esc 关闭）；
+ * 左栏右键菜单（本地会话 / Connect 会话 / team-server 条目 / 分组菜单）共用的纯逻辑：
+ * - Esc 层是否需要登记（四类菜单任一打开都要响应 Esc 关闭）；
  * - 菜单内方向键 / Home / End 的焦点移动目标。
  */
 
@@ -8,10 +8,13 @@ export interface SidebarMenuOpenState {
   contextMenu: boolean;
   sectionMenu: boolean;
   connectContextMenu: boolean;
+  teamContextMenu: boolean;
 }
 
 export function hasOpenSidebarMenu(state: SidebarMenuOpenState): boolean {
-  return state.contextMenu || state.sectionMenu || state.connectContextMenu;
+  return (
+    state.contextMenu || state.sectionMenu || state.connectContextMenu || state.teamContextMenu
+  );
 }
 
 /**

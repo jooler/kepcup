@@ -31,7 +31,6 @@ export const SETTING_GROUP_TITLES: Readonly<Record<SettingGroup, string>> = {
   hardware: '硬件',
   general: '通用',
   background: '后台任务',
-  unattended: '无人值守',
   environment: '环境',
   developer: '开发者',
   diagnostics: '诊断与用量',
@@ -199,7 +198,7 @@ export function itemIdsForBotPaths(changed: readonly string[]): string[] {
   ).map((entry) => entry.id);
 }
 
-/** 同上，针对只经专用 RPC 写的条目（`unattended.enable` → `unattended.enable`）。 */
+/** 同上，针对只经专用 RPC 写的条目（`projects.update` 等）。 */
 export function itemIdsForServiceMethod(method: string): string[] {
   return SETTING_ITEMS.filter(
     (entry) => entry.store.kind === 'service' && entry.store.methods.includes(method),

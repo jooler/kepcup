@@ -9,7 +9,13 @@ import {
   isMainWindowWebContentsId,
   parseScreenshotOverlayDone,
   pickDisplaySource,
+  SCREENSHOT_PIN_QUERY_VALUE,
+  computePinWindowBounds,
+  parsePngDataUrlDimensions,
+  parseScreenshotPngPayload,
+  pngDataUrlToBytes,
   screenshotCanceledResult,
+  screenshotDefaultFileName,
   screenshotErrorResult,
 } from './screenshot-capture';
 
@@ -233,5 +239,131 @@ describe('screenshot-capture 纯逻辑', () => {
       message: 'later',
     });
     expect(screenshotCanceledResult()).toEqual({ ok: false, canceled: true });
+  });
+});
+
+describe('screenshot-capture 增强：PNG 载荷校验 / 钉图 / 命名', () => {
+  it('parsePngDataUrlDimensions 校验 PNG 前缀、base64、签名与 IHDR 尺寸', () => {
+    expect(parsePngDataUrlDimensions(pngDataUrl(120, 80))).toEqual({ width: 120, height: 80 });
+    expect(parsePngDataUrlDimensions('')).toBeNull();
+    expect(parsePngDataUrlDimensions(null)).toBeNull();
+    expect(parsePngDataUrlDimensions('data:image/jpeg;base64,AAAA')).toBeNull();
+    expect(parsePngDataUrlDimensions(`${SCREENSHOT_PNG_DATA_URL_PREFIX}AAAA`)).toBeNull();
+    // 256 字节以上但超出 data URL 长度上限。
+    expect(
+      parsePngDataUrlDimensions(pngDataUrl(10, 10) + 'A'.repeat(MAX_SCREENSHOT_DATA_URL_LENGTH)),
+    ).toBeNull();
+  });
+
+  it('parseScreenshotPngPayload：声明尺寸必须与 PNG 头一致', () => {
+    const png = pngDataUrl(100, 50);
+    expect(parseScreenshotPngPayload({ pngDataUrl: png, width: 100, height: 50 })).toEqual({
+      pngDataUrl: png,
+      width: 100,
+      height: 50,
+    });
+    expect(parseScreenshotPngPayload({ pngDataUrl: png, width: 99, height: 50 })).toBeNull();
+    expect(parseScreenshotPngPayload({ pngDataUrl: png, width: 100, height: 51 })).toBeNull();
+    expect(parseScreenshotPngPayload({ pngDataUrl: png, width: 0, height: 50 })).toBeNull();
+    expect(parseScreenshotPngPayload({ pngDataUrl: 'x', width: 100, height: 50 })).toBeNull();
+    expect(parseScreenshotPngPayload(null)).toBeNull();
+  });
+
+  it('pngDataUrlToBytes 解码 base64', () => {
+    const bytes = pngDataUrlToBytes(pngDataUrl(1, 1));
+    expect(bytes.length).toBe(24);
+    expect(bytes.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  });
+
+  it('buildScreenshotOverlayTarget 支持钉图窗口 kind', () => {
+    const prod = buildScreenshotOverlayTarget({
+      isPackaged: true,
+      rendererIndexPath: '/app/index.html',
+      windowKind: 'screenshot-pin',
+    });
+    expect(prod).toEqual({
+      kind: 'file',
+      path: '/app/index.html',
+      query: { [SCREENSHOT_OVERLAY_QUERY_KEY]: SCREENSHOT_PIN_QUERY_VALUE },
+    });
+    const dev = buildScreenshotOverlayTarget({
+      isPackaged: false,
+      devRendererUrl: 'http://localhost:5173',
+      rendererIndexPath: '/app/index.html',
+      windowKind: 'screenshot-pin',
+    });
+    expect(dev).toEqual({
+      kind: 'url',
+      url: `http://localhost:5173/?${SCREENSHOT_OVERLAY_QUERY_KEY}=${SCREENSHOT_PIN_QUERY_VALUE}`,
+    });
+  });
+
+  it('screenshotDefaultFileName 带时间戳', () => {
+    expect(screenshotDefaultFileName(new Date(2026, 11, 31, 3, 5, 9))).toBe(
+      'screenshot-20261231-030509.png',
+    );
+  });
+
+  it('computePinWindowBounds：按缩放比换算 DIP、超 70% 工作区等比缩小、夹在工作区内、多张阶梯错开', () => {
+    const workArea = { x: 0, y: 0, width: 1000, height: 800 };
+    // Retina 2x：800×600 物理像素 → 400×300 DIP，居中在光标附近。
+    const first = computePinWindowBounds({
+      widthPx: 800,
+      heightPx: 600,
+      scaleFactor: 2,
+      workArea,
+      cursor: { x: 500, y: 400 },
+      offsetIndex: 0,
+    });
+    expect(first).toEqual({ x: 288, y: 238, width: 400, height: 300 });
+
+    const second = computePinWindowBounds({
+      widthPx: 800,
+      heightPx: 600,
+      scaleFactor: 2,
+      workArea,
+      cursor: { x: 500, y: 400 },
+      offsetIndex: 1,
+    });
+    expect(second.x).toBe(first.x + 24);
+    expect(second.y).toBe(first.y + 24);
+
+    // 超出工作区 70% 等比缩小。
+    const huge = computePinWindowBounds({
+      widthPx: 3000,
+      heightPx: 1000,
+      scaleFactor: 1,
+      workArea,
+      cursor: { x: 0, y: 0 },
+      offsetIndex: 0,
+    });
+    expect(huge.width).toBe(700);
+    expect(huge.height).toBe(Math.round(1000 * (700 / 3000)));
+    expect(huge.x).toBe(0);
+    expect(huge.y).toBe(0);
+
+    // 光标靠右下：夹在工作区内。
+    const clamped = computePinWindowBounds({
+      widthPx: 400,
+      heightPx: 300,
+      scaleFactor: 1,
+      workArea,
+      cursor: { x: 990, y: 790 },
+      offsetIndex: 0,
+    });
+    expect(clamped.x).toBe(600);
+    expect(clamped.y).toBe(500);
+
+    // 异常 scaleFactor / 负 offset 兜底。
+    const fallback = computePinWindowBounds({
+      widthPx: 100,
+      heightPx: 50,
+      scaleFactor: 0,
+      workArea,
+      cursor: { x: 500, y: 400 },
+      offsetIndex: -3,
+    });
+    expect(fallback.width).toBe(100);
+    expect(fallback.height).toBe(50);
   });
 });

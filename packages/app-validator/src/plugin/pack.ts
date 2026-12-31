@@ -2,7 +2,12 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { PLUGIN_MANIFEST_FILE, pluginManifestSchema } from '@kepcup/shared';
+import {
+  PLUGIN_MANIFEST_FILE,
+  missingDeclaredPluginEntries,
+  pluginManifestSchema,
+  pluginRuntimeEntryUnderDist,
+} from '@kepcup/shared';
 import { buildZipBuffer, safeEntryPath, type ZipWriteEntry } from '@kepcup/package-guard';
 import type { PackPluginArgs } from '../args.js';
 import { formatReport } from '../report.js';
@@ -12,7 +17,9 @@ import { validatePlugin } from './validate.js';
 
 /**
  * `kepcup-app pack <dir>`: collects the directory minus the exclusions (`.git` /
- * `node_modules` / `.DS_Store` / old `.kepcup` files / `.kepcup-ignore` paths), builds a
+ * `node_modules` / `.DS_Store` / old `.kepcup` files / `.kepcup-ignore` paths, plus the top-level
+ * `dist/` build-output directory unless `runtime.entry` lives under `dist/`), writes only file
+ * entries (Connect's zip path check rejects directory entries such as `dist/`), builds a
  * reproducible `.kepcup` (sorted entries, fixed timestamps), validates **that archive** through
  * the same `package-guard` + `validatePlugin` path the installer uses, and only then writes it
  * to the output path. What gets validated is exactly what ships, so a development directory
@@ -96,18 +103,32 @@ function directoryReport(root: string, message: string, subject: string): Valida
 
 async function collectEntries(root: string): Promise<ZipWriteEntry[]> {
   const rules = await readIgnoreRules(root);
+  // plugin.json is read once: used both for the top-level dist decision and as the archive entry.
+  let manifestText: string | null = null;
+  try {
+    manifestText = await readFile(path.join(root, 'plugin.json'), 'utf8');
+  } catch {
+    manifestText = null;
+  }
+  const keepDist = pluginRuntimeEntryUnderDist(manifestText);
   const entries: ZipWriteEntry[] = [];
   const walk = async (relative: string): Promise<void> => {
     const absolute = relative === '' ? root : path.join(root, ...relative.split('/'));
     const info = await lstat(absolute);
+    // Top-level dist (case-insensitive, `Dist/` included) is build output: skipped for
+    // non-executing plugins even when it is a symlink to a shared build directory; executing
+    // plugins keep the symlink / non-regular-file rejection.
+    const skippedBuildDir = relative.toLowerCase() === 'dist' && !keepDist;
     if (info.isSymbolicLink()) {
+      if (skippedBuildDir) return;
       throw new PluginPackError(
         `Symbolic links cannot be packed: ${relative}`,
         directoryReport(root, `Symbolic links are not allowed: ${relative}`, relative),
       );
     }
     if (info.isDirectory()) {
-      if (relative !== '') entries.push({ name: `${safeEntryPath(relative)}/` });
+      if (skippedBuildDir) return;
+      // Only file entries: directories are implied by file paths (Connect rejects `dist/`).
       for (const child of await readdir(absolute)) {
         const childRelative = relative === '' ? child : `${relative}/${child}`;
         if (SKIPPED_DIRS.has(child)) continue;
@@ -132,7 +153,10 @@ async function collectEntries(root: string): Promise<ZipWriteEntry[]> {
     }
     entries.push({
       name: safeEntryPath(relative),
-      data: await readFile(absolute),
+      data:
+        relative === 'plugin.json' && manifestText !== null
+          ? Buffer.from(manifestText, 'utf8')
+          : await readFile(absolute),
       mode: (info.mode & 0o111) !== 0 ? 0o755 : 0o644,
     });
   };
@@ -187,6 +211,23 @@ export async function packPluginDirectory(options: {
   const manifest = pluginManifestSchema.parse(
     JSON.parse(Buffer.from(manifestEntry?.data ?? new Uint8Array()).toString('utf8')) as unknown,
   );
+  // Exact entry-name check, shared with core's submission packer: validatePlugin reads the
+  // extracted archive through the filesystem (case-insensitive on macOS), so a manifest
+  // `runtime.entry` whose casing does not match the shipped entry must still fail closed.
+  const missing = missingDeclaredPluginEntries(
+    manifest,
+    entries.map((entry) => entry.name),
+  );
+  if (missing.length > 0) {
+    throw new PluginPackError(
+      'The plugin declares files missing from the package; no archive was written.',
+      directoryReport(
+        root,
+        `plugin.json declares files missing from the package: ${missing.slice(0, 5).join(', ')}`,
+        PLUGIN_MANIFEST_FILE,
+      ),
+    );
+  }
   const out = path.resolve(
     options.out ?? `${manifest.id.replaceAll('/', '__')}-${manifest.version}.kepcup`,
   );

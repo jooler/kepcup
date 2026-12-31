@@ -497,7 +497,7 @@ describeIsolation('D140-4 worktree isolation', () => {
     expect(JSON.stringify(failed.decision ?? {})).toContain('README.md');
   }, 90_000);
 
-  it('denying the card keeps the tree (kept), and unattended mode never auto-applies', async () => {
+  it('denying the card keeps the tree (kept), and auto level never auto-applies', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '拒绝');
@@ -531,8 +531,12 @@ describeIsolation('D140-4 worktree isolation', () => {
     expect(existsSync(worktreePath)).toBe(true);
     expect(existsSync(path.join(workdir, 'denied.ts'))).toBe(false);
 
-    // Unattended: the card stays pending, nothing is merged.
-    domain(stack).unattended.enable({ hours: null, acknowledgeRisk: true });
+    // 自动授权档（auto）：worktree_apply 仍挂起等用户，不自动合并。
+    await core.rpc.call('permissions.mode.set', {
+      conversationId: conv.id,
+      mode: 'auto',
+      acknowledgeRisk: true,
+    });
     llm.script('mock-main', [
       step().expect(isTaskRequest('TASK-UNATTENDED')).replyToolCall('write', {
         path: 'unattended.ts',
@@ -559,7 +563,7 @@ describeIsolation('D140-4 worktree isolation', () => {
           : null,
       { label: 'unattended card left pending', timeoutMs: 30_000 },
     );
-    domain(stack).unattended.disable('测试结束');
+    await core.rpc.call('permissions.mode.set', { conversationId: conv.id, mode: 'manual' });
   }, 90_000);
 
   it('refuses to apply while a task writes the workdir: card failed, tree kept, task untouched', async () => {

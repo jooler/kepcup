@@ -15,7 +15,7 @@
 3. **多主机库存 + 按 Bot 勾选授权**：用户在扩展中心 → 已安装 → SSH 运维 →「管理」添加多台主机；在 Bot 的插件设置里勾选主机条目，勾中后该 Bot 才能对该主机调用工具。绑定用独立表 `ssh_host_bots`（对标 `mail_account_bots`），不把多台主机塞进一个共享 MCP 进程再靠提示词自律隔离。插件启用口径是 effective 集（`profile.runtime.plugin_ids ∪ 项目叠加`）；主机绑定仍只看 `ssh_host_bots`，项目叠加不会自动绑定主机。
 4. **凭据只进 `SecretsService`**：字段级 AES-256-GCM（`main.db`）+ 主密钥经 `@napi-rs/keyring` / Linux Secret Service。UI 只显示「已设置」，永不回显私钥 / 密码。Bot、模型上下文、沙箱、插件子进程、日志、审批卡明文均不得出现密钥材料。
 5. **工具面走工具网关内置工具（`git_remote` 范式）**，不走 MCP。Bot 只传 `host_id` + 命令（及可选超时、`cwd` 等非秘密参数）；私钥不进工具 schema。
-6. **远程执行默认视为写入 / 破坏性**：新增审批 kind `ssh_exec`，加入 `NEVER_AUTO_DECIDED`。写操作、变更、无法判定只读的命令与污点期在无人值守下不自动批准、不排空、不重放（2026-12-26 起完全控制 bypass 档经内置判定免卡放行，硬命令守卫仍拦截灾难性命令）；任务阻塞等待用户决定，30 分钟 TTL 到期后任务以 `SSH_APPROVAL_TIMEOUT` 失败。**纯只读命令分级**（2026-12-22）：静态可证明的只读远程查询在所有权限档（含 `manual`）下自动放行（§9.1.1），不建审批行、不创建 grant。持续授权**只允许「这条命令」**（command-scoped），不提供「该主机任意 exec」档；root 用户、`sudo` / `doas` / `su` / `pkexec`、明显破坏性命令永不落 grant。
+6. **远程执行默认视为写入 / 破坏性**：新增审批 kind `ssh_exec`，加入 `NEVER_AUTO_DECIDED`。写操作、变更、无法判定只读的命令与污点期在自动授权档下不自动批准、不排空、不重放；2026-12-31 起全局无人值守模式移除，完全控制（bypass）档为黑名单模式——不在黑名单（硬命令守卫 / SSH 围栏）里的 `ssh_exec` / `ssh_sftp` 一律免卡自动放行（含污点期），命中黑名单的直接拒绝并返回原因（`CATASTROPHIC_COMMAND` / `COMMAND_GUARD_BLOCKED`），不再建卡（[13](13-permissions.md)「完全控制的黑名单模式」）；任务阻塞等待用户决定，30 分钟 TTL 到期后任务以 `SSH_APPROVAL_TIMEOUT` 失败。**纯只读命令分级**（2026-12-22）：静态可证明的只读远程查询在所有权限档（含 `manual`）下自动放行（§9.1.1），不建审批行、不创建 grant。持续授权**只允许「这条命令」**（command-scoped），不提供「该主机任意 exec」档；root 用户、`sudo` / `doas` / `su` / `pkexec`、明显破坏性命令永不落 grant。
 7. **Host key 必须校验，首次信任只在设置页发生**：主机创建不联网；用户在扩展中心点「测试连接」看到指纹并显式确认后才 pin（`ssh_known_hosts`）并置 `verified_at`。执行遇到未 pin 主机、指纹不匹配或 key type 未 pin 一律失败并提示回设置页处理；不存在「自动接受」「关闭校验」或隐藏开关。不读取、不写入用户家目录 `~/.ssh/known_hosts`。
 8. **跨平台客户端在 core Node**：broker 使用 `ssh2`（实施时 pin 版本，随应用发版），不依赖 Bot 沙箱里的 `ssh`/`scp`/`sftp`，不依赖 WSL 里的 OpenSSH，不要求用户本机预装 `ssh`。Windows / macOS / Linux 同一套会话语义。P0 远程目标限定 POSIX shell（Linux / macOS / NAS）；Windows 远程目标 P2。
 9. **远程执行围栏（fence）**：对 ssh-ops 生效的 Bot，宿主强制两条硬边界——`~/.ssh` 对 Bot 文件工具不可读 / 不可写；`bash` 内直连 `ssh` / `scp` / `sftp`、以及带远端目标或 `-e ssh` / `--rsh=ssh` 的 `rsync` 硬拒绝。它们与主机密钥、审批、grant 一起保证「受支持的远程执行只能走 broker」。任意沙箱外代码、`docker` / `kubectl` / 云 CLI、ACP 外部智能体自带 shell 不在围栏内，作为残余风险明确写出（§2.4），不伪装成完全封闭。
@@ -70,7 +70,7 @@
 | 通道 | 策略 |
 |---|---|
 | `ssh_exec` / `ssh_sftp_*` → core broker | **唯一受支持路径**：绑定 + 主机已验证 + 审批 / 命令级 grant + 审计 |
-| `bash` 内 `ssh` / `scp` / `sftp` / 远端 `rsync` | ssh-ops 生效的 Bot：**硬拒绝** `SSH_FENCE`（不受 `bypass` / 无人值守影响） |
+| `bash` 内 `ssh` / `scp` / `sftp` / 远端 `rsync` | ssh-ops 生效的 Bot：**硬拒绝** `SSH_FENCE`（`bypass` 黑名单同样命中，直接拒绝；审批层也按黑名单复核） |
 | `~/.ssh` 文件读取 / 写入 | ssh-ops 生效的 Bot：网关文件工具**硬拒绝**，不可授权；命令文本命中 `~/.ssh` 的尽力拦截；沙箱继续禁读 |
 | MCP / 第三方插件 | 不提供密钥、不提供 broker；MCP 即使能联网，也不是本设计的受支持路径 |
 | 沙箱外任意代码（`python -c` / `node -e` / 脚本） | **残余风险**：可自行打开 socket；除非另立 per-Bot egress / 沙箱外执行策略，否则不是硬边界 |
@@ -585,11 +585,11 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 | 提示词 | 系统提示明确：远程执行用 `ssh_exec`；直连会被拒绝 |
 | 审计 | `ssh_fence_denied`：botId、conversationId、程序、拒绝原因；命令文本脱敏 / 截断 |
 
-围栏在 `bypass` / 无人值守下同样生效；与 `NEVER_AUTO_DECIDED` 互补，堵住「`unsandboxed` 在无人值守下自动批准」的旁路。
+围栏在 `bypass` 下同样生效（黑名单的一部分）；与 `NEVER_AUTO_DECIDED` 互补，堵住「`unsandboxed` 自动批准」的旁路。
 
 ### 10.3 为什么不能只靠 `NETWORK_PROGRAMS`
 
-`NETWORK_PROGRAMS` 的语义是「无法放进沙箱静态检查」，命中后走 `unsandboxed` 审批；无人值守（`bypass`）下 `unsandboxed` 不在 `NEVER_AUTO_DECIDED`，会被自动批准。因此直连 `ssh` 必须在判决之前硬拒绝，不能把它当作「自动拒绝」。
+`NETWORK_PROGRAMS` 的语义是「无法放进沙箱静态检查」，命中后走 `unsandboxed` 审批；`bypass`（黑名单模式）下 `unsandboxed` 会自动批准，因此直连 `ssh` 必须在判决之前硬拒绝（作为黑名单直接拒绝），不能把它当作「自动拒绝」。
 
 ### 10.4 残余风险（必须写进产品文案）
 
@@ -719,8 +719,8 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 
 ### 16.1 安全验收（必须全绿）
 
-1. `auto` / `manual` / 无人值守下仅静态可证明的纯只读命令可走 §9.1.1 自动放行（不建 approval 行、不创建 grant）；写 / 删除 / 变更 / 歧义命令与 `ssh_sftp` 在 `auto` / 无人值守下永不自动批准，30 分钟 TTL 后任务失败，不自动重放。**完全控制（`bypass`，非无人值守）档**：写 / 变更 / 歧义命令与 `ssh_sftp` 经内置判定自动批准（`decision.via = 'bypass'`，不弹卡、不建 grant，审计 `approvedBy: 'bypass'`）；硬命令守卫仍拦截灾难性 / 关键应用数据破坏（不出卡，抛 `CATASTROPHIC_COMMAND` / `COMMAND_GUARD_BLOCKED`）；污点期与 `requireHuman` 仍逐次卡。
-2. 无人值守下 `bash` 直连 `ssh` / `scp` / `sftp` / 远端 `rsync` → `SSH_FENCE`，即使 `bypass`。
+1. `auto` / `manual` 下仅静态可证明的纯只读命令可走 §9.1.1 自动放行（不建 approval 行、不创建 grant）；写 / 删除 / 变更 / 歧义命令与 `ssh_sftp` 在 `auto` 下永不自动批准，30 分钟 TTL 后任务失败，不自动重放。**完全控制（`bypass`）档**为黑名单模式：写 / 变更 / 歧义命令与 `ssh_sftp` 经内置判定自动批准（`decision.via = 'bypass'`，不弹卡、不建 grant，审计 `approvedBy: 'bypass'`）；硬命令守卫仍拦截灾难性 / 关键应用数据破坏（不出卡，抛 `CATASTROPHIC_COMMAND` / `COMMAND_GUARD_BLOCKED`）；污点期与 `requireHuman` 仍逐次卡。
+2. `bash` 直连 `ssh` / `scp` / `sftp` / 远端 `rsync` → `SSH_FENCE`，`bypass` 下作为黑名单直接拒绝。
 3. 围栏 Bot 的文件工具读 / 写 `~/.ssh` → `SSH_FENCE`，不进审批卡、不可授权。
 4. 未 pin 主机执行 → `SSH_HOST_UNVERIFIED`；host key 不匹配 → `SSH_HOST_KEY_MISMATCH`；两者都在认证前终止。
 5. 私钥 / 密码 / passphrase 不出现在工具参数、工具输出、审批 payload、审计、日志、插件 storage；`plugins.instances.list` 只返回「已设置」。
@@ -757,7 +757,7 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 | 风险 | 对策 |
 |---|---|
 | 密钥泄漏进模型 / 日志 | 工具无密钥参数；broker 短时取用；secret 扫描；`redact`；日志 / 错误对象审计 |
-| 无人值守静默远程执行 | 写操作 / 变更 / 歧义命令 `ssh_exec` ∈ NEVER_AUTO；仅静态可证明的纯只读命令在所有权限档（含 `manual`）按 §9.1.1 fail-closed 放行；完全控制（bypass，非无人值守）档内置免卡放行，硬命令守卫仍拦截灾难性命令（2026-12-26）；直连 SSH / `~/.ssh` 围栏；不把 MCP / unsandboxed 当自动通道 |
+| 静默远程执行 | 写操作 / 变更 / 歧义命令 `ssh_exec` ∈ NEVER_AUTO（`auto` 档仍等用户）；仅静态可证明的纯只读命令在所有权限档（含 `manual`）按 §9.1.1 fail-closed 放行；完全控制（bypass）档为黑名单模式：不在黑名单的 `ssh_exec` / `ssh_sftp` 免卡自动放行，命中硬命令守卫 / SSH 围栏的直接拒绝（2026-12-31）；直连 SSH / `~/.ssh` 围栏；不把 MCP / unsandboxed 当自动通道 |
 | 沙箱外任意代码绕过 | 明确残余风险；需要硬边界时另立 per-Bot egress / 沙箱外执行策略 |
 | Host key 中间人 | 设置页显式 pin；未 pin 不认证；不匹配拒绝；无关闭开关 |
 | grant 过宽 | 命令级 hash；root / sudo / 破坏性永不 grant；7 天过期；逐次复检 |

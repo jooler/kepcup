@@ -182,7 +182,7 @@ test('schedules tab and settings overview: list display and two-step cancel', as
 
     // --- settings overview: the same task under the bot's name --------------
     await openSettings(page);
-    await page.locator('[data-testid="settings-nav-unattended"]').click();
+    await page.locator('[data-testid="settings-nav-schedules"]').click();
     const section = page.locator('[data-testid="settings-schedules"]');
     const globalItem = section
       .locator('[data-testid^="schedule-item-"]')
@@ -210,7 +210,7 @@ test('schedules tab and settings overview: list display and two-step cancel', as
 
     // The settings overview follows (schedules.list is live on refresh).
     await openSettings(page);
-    await page.locator('[data-testid="settings-nav-unattended"]').click();
+    await page.locator('[data-testid="settings-nav-schedules"]').click();
     await expect(page.locator('[data-testid="settings-schedules-list-empty"]')).toBeVisible({
       timeout: 15_000,
     });

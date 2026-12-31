@@ -15,7 +15,15 @@ import {
 } from './usage-format';
 
 function point(date: string, tokens: number, calls = 1): UsageDailyPoint {
-  return { date, inputTokens: tokens, outputTokens: 0, tokens, calls };
+  return {
+    date,
+    inputTokens: tokens,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    tokens,
+    calls,
+  };
 }
 
 describe('usage-format', () => {
@@ -88,6 +96,10 @@ describe('usage-format', () => {
         model: 'a',
         inputTokens: 60,
         outputTokens: 0,
+
+        cacheReadTokens: 0,
+
+        cacheWriteTokens: 0,
         tokens: 60,
         calls: 1,
         costUsd: null,
@@ -97,6 +109,10 @@ describe('usage-format', () => {
         model: 'b',
         inputTokens: 30,
         outputTokens: 0,
+
+        cacheReadTokens: 0,
+
+        cacheWriteTokens: 0,
         tokens: 30,
         calls: 1,
         costUsd: null,
@@ -106,6 +122,10 @@ describe('usage-format', () => {
         model: 'c',
         inputTokens: 10,
         outputTokens: 0,
+
+        cacheReadTokens: 0,
+
+        cacheWriteTokens: 0,
         tokens: 10,
         calls: 1,
         costUsd: null,
@@ -118,6 +138,10 @@ describe('usage-format', () => {
         model: 'a',
         inputTokens: 60,
         outputTokens: 0,
+
+        cacheReadTokens: 0,
+
+        cacheWriteTokens: 0,
         tokens: 60,
       },
       {
@@ -126,6 +150,10 @@ describe('usage-format', () => {
         model: 'b',
         inputTokens: 30,
         outputTokens: 0,
+
+        cacheReadTokens: 0,
+
+        cacheWriteTokens: 0,
         tokens: 30,
       },
       {
@@ -134,6 +162,10 @@ describe('usage-format', () => {
         model: 'c',
         inputTokens: 10,
         outputTokens: 0,
+
+        cacheReadTokens: 0,
+
+        cacheWriteTokens: 0,
         tokens: 10,
       },
     ];
@@ -151,6 +183,10 @@ describe('usage-format', () => {
         model: 'm',
         inputTokens: 20,
         outputTokens: 0,
+
+        cacheReadTokens: 0,
+
+        cacheWriteTokens: 0,
         tokens: 20,
         calls: 1,
         costUsd: null,
@@ -160,6 +196,10 @@ describe('usage-format', () => {
         model: 'm',
         inputTokens: 10,
         outputTokens: 0,
+
+        cacheReadTokens: 0,
+
+        cacheWriteTokens: 0,
         tokens: 10,
         calls: 1,
         costUsd: null,
@@ -176,6 +216,10 @@ describe('usage-format', () => {
         model: 'a',
         inputTokens: 70,
         outputTokens: 0,
+
+        cacheReadTokens: 0,
+
+        cacheWriteTokens: 0,
         tokens: 70,
         calls: 1,
         costUsd: null,
@@ -185,6 +229,10 @@ describe('usage-format', () => {
         model: 'b',
         inputTokens: 20,
         outputTokens: 0,
+
+        cacheReadTokens: 0,
+
+        cacheWriteTokens: 0,
         tokens: 20,
         calls: 1,
         costUsd: null,
@@ -194,6 +242,10 @@ describe('usage-format', () => {
         model: 'c',
         inputTokens: 10,
         outputTokens: 0,
+
+        cacheReadTokens: 0,
+
+        cacheWriteTokens: 0,
         tokens: 10,
         calls: 1,
         costUsd: null,

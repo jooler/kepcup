@@ -27,6 +27,15 @@ export interface FakeImapOptions {
    * 模拟不遵循 RFC 3501 partial 的服务器（测客户端硬上限 / 截断判定）。
    */
   ignorePartial?: boolean;
+  /**
+   * 模拟服务器拒绝条件 SEARCH（如 Coremail 对 CHARSET UTF-8 / 字面量 / 某些搜索键回 NO/BAD）：
+   * UID SEARCH 的参数原文匹配该正则时回 `rejectSearchReply`。
+   */
+  rejectSearchPattern?: RegExp;
+  /** 拒绝 SEARCH 时的 tagged 应答文本（缺省 `NO [BADCHARSET] Charset not supported`）。 */
+  rejectSearchReply?: string;
+  /** 模拟服务器吞掉搜索条件：带条件的 SEARCH 回 OK 但永远回 `* SEARCH`（空结果），裸 UID 窗口搜索照常。 */
+  searchIgnoresConditions?: boolean;
 }
 
 const SYSTEM_FLAGS = ['\\Answered', '\\Flagged', '\\Deleted', '\\Seen', '\\Draft'] as const;
@@ -91,6 +100,14 @@ export class FakeImapServer {
   lastSearchReturned = 0;
   /** 最近一次 UID SEARCH 的参数原文。 */
   lastSearchCommand = '';
+  /** 全部 UID SEARCH 的参数原文（按到达顺序）。 */
+  readonly searchCommands: string[] = [];
+  /** 不为 null 时，参数匹配该正则的 UID SEARCH 回 NO/BAD（运行中可切换）。 */
+  rejectSearchPattern: RegExp | null;
+  /** 拒绝 SEARCH 时的 tagged 应答文本。 */
+  rejectSearchReply: string;
+  /** 为 true 时带条件的 SEARCH 回空结果（模拟服务器吞掉条件），裸 UID 窗口搜索照常。 */
+  searchIgnoresConditions: boolean;
   /** 最近一次 FETCH 命令的参数原文（断言 `BODY.PEEK[]<0.N>` 的 maxLength 用）。 */
   lastFetchCommand = '';
   /** 全部 FETCH 命令的参数原文（按到达顺序）。 */
@@ -123,6 +140,9 @@ export class FakeImapServer {
     this.#permanentFlags = options.permanentFlags ?? `${SYSTEM_FLAGS.join(' ')} \\*`;
     this.rejectLogin = options.rejectLogin ?? false;
     this.ignorePartial = options.ignorePartial ?? false;
+    this.rejectSearchPattern = options.rejectSearchPattern ?? null;
+    this.rejectSearchReply = options.rejectSearchReply ?? 'NO [BADCHARSET] Charset not supported';
+    this.searchIgnoresConditions = options.searchIgnoresConditions ?? false;
     this.folders.set('INBOX', {
       path: 'INBOX',
       specialUse: null,
@@ -544,23 +564,89 @@ class ImapSession {
       this.#write(`${tag} NO No mailbox selected\r\n`);
       return;
     }
-    const keyword = /\bKEYWORD\s+(\S+)/i.exec(rest)?.[1];
-    const messages = selected.messages.filter((message) => {
-      if (/\bUNSEEN\b/i.test(rest) && message.flags.includes('\\Seen')) return false;
-      if (keyword !== undefined) {
-        const hit = message.flags.some((flag) => flag.toLowerCase() === keyword.toLowerCase());
-        if (!hit) return false;
-      }
-      return true;
-    });
-    let uids = messages.map((message) => message.uid);
-    const uidRange = /\bUID\s+(\d+)\s*:\s*(\*|\d+)/i.exec(rest);
-    if (uidRange !== null) {
-      const start = Number(uidRange[1]);
-      const end = uidRange[2] === '*' ? Number.POSITIVE_INFINITY : Number(uidRange[2]);
-      uids = uids.filter((uid) => uid >= start && uid <= end);
-    }
     this.server.lastSearchCommand = rest;
+    this.server.searchCommands.push(rest);
+    const rejectPattern = this.server.rejectSearchPattern;
+    if (rejectPattern !== null && rejectPattern.test(rest)) {
+      this.server.lastSearchReturned = 0;
+      this.#write(`${tag} ${this.server.rejectSearchReply}\r\n`);
+      return;
+    }
+    const tokens = tokenizeSearch(rest);
+    if (tokens[0]?.toUpperCase() === 'SEARCH') tokens.shift();
+    const filters: Array<(message: FakeMessage) => boolean> = [];
+    let hasCondition = false;
+    let uidStart = 1;
+    let uidEnd = Number.POSITIVE_INFINITY;
+    for (let index = 0; index < tokens.length; index += 1) {
+      const raw = tokens[index] ?? '';
+      const key = raw.toUpperCase();
+      switch (key) {
+        case 'CHARSET':
+          index += 1;
+          break;
+        case 'ALL':
+          break;
+        case 'UNSEEN':
+          hasCondition = true;
+          filters.push((message) => !message.flags.includes('\\Seen'));
+          break;
+        case 'SEEN':
+          hasCondition = true;
+          filters.push((message) => message.flags.includes('\\Seen'));
+          break;
+        case 'KEYWORD': {
+          hasCondition = true;
+          const flag = tokens[index + 1] ?? '';
+          index += 1;
+          filters.push((message) => message.flags.some((item) => item.toLowerCase() === flag.toLowerCase()));
+          break;
+        }
+        case 'UID': {
+          const range = tokens[index + 1] ?? '';
+          index += 1;
+          const [fromText, toText] = range.split(':');
+          const from = Number(fromText);
+          if (Number.isFinite(from)) uidStart = from;
+          if (toText !== undefined && toText !== '*') {
+            const to = Number(toText);
+            if (Number.isFinite(to)) uidEnd = to;
+          }
+          break;
+        }
+        case 'FROM':
+        case 'TO':
+        case 'SUBJECT': {
+          hasCondition = true;
+          const needle = (tokens[index + 1] ?? '').toLowerCase();
+          index += 1;
+          const header =
+            key === 'FROM' ? 'From' : key === 'TO' ? 'To' : 'Subject';
+          filters.push((message) => headerOf(message.raw, header).toLowerCase().includes(needle));
+          break;
+        }
+        case 'SINCE': {
+          hasCondition = true;
+          const date = parseImapSearchDate(tokens[index + 1] ?? '');
+          index += 1;
+          if (date !== null) {
+            filters.push(() => FAKE_INTERNAL_DATE_MS >= date);
+          }
+          break;
+        }
+        default:
+          // 未实现的搜索键按 IMAP 语义回 BAD，别悄悄忽略（否则测试会再次漏掉不生效的条件）。
+          this.server.lastSearchReturned = 0;
+          this.#write(`${tag} BAD Unsupported search key ${raw}\r\n`);
+          return;
+      }
+    }
+    const uids = this.server.searchIgnoresConditions && hasCondition
+      ? []
+      : selected.messages
+          .filter((message) => message.uid >= uidStart && message.uid <= uidEnd)
+          .filter((message) => filters.every((filter) => filter(message)))
+          .map((message) => message.uid);
     this.server.lastSearchReturned = uids.length;
     const reply = `* SEARCH${uids.map((uid) => ` ${uid}`).join('')}\r\n${tag} OK SEARCH completed\r\n`;
     if (this.server.searchDelayMs > 0) setTimeout(() => this.#write(reply), this.server.searchDelayMs);
@@ -861,6 +947,56 @@ function quoted(value: string): string {
 function headerOf(raw: string, name: string): string {
   const match = new RegExp(`^${name}:[ \\t]*(.*)$`, 'im').exec(raw);
   return match?.[1]?.trim() ?? '';
+}
+
+/** 假服务器的 INTERNALDATE（FETCH 里写死的 12-Oct-2026 01:00:00 +0000）；SINCE 按它比较。 */
+const FAKE_INTERNAL_DATE_MS = Date.UTC(2026, 9, 12, 1, 0, 0);
+
+/** IMAP SEARCH 的日期（DD-Mon-YYYY）→ UTC 毫秒；解析不了返回 null。 */
+function parseImapSearchDate(value: string): number | null {
+  const match = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(value.trim());
+  if (match === null) return null;
+  const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const month = months.indexOf((match[2] ?? '').toLowerCase());
+  if (month < 0) return null;
+  return Date.UTC(Number(match[3]), month, Number(match[1]));
+}
+
+/** SEARCH 参数分词：支持带引号字符串（含 \" / \\ 转义）、括号与裸 atom。 */
+function tokenizeSearch(input: string): string[] {
+  const tokens: string[] = [];
+  let index = 0;
+  while (index < input.length) {
+    while (index < input.length && /\s/.test(input[index] ?? '')) index += 1;
+    if (index >= input.length) break;
+    const char = input[index];
+    if (char === '"') {
+      let value = '';
+      index += 1;
+      while (index < input.length && input[index] !== '"') {
+        if (input[index] === '\\' && index + 1 < input.length) {
+          value += input[index + 1];
+          index += 2;
+        } else {
+          value += input[index];
+          index += 1;
+        }
+      }
+      index += 1;
+      tokens.push(value);
+    } else if (char === '(' || char === ')') {
+      tokens.push(char);
+      index += 1;
+    } else {
+      let value = '';
+      while (index < input.length && !/[\s()]/.test(input[index] ?? '')) {
+        value += input[index];
+        index += 1;
+      }
+      tokens.push(value);
+    }
+  }
+  return tokens;
 }
 
 function addressList(value: string): string {

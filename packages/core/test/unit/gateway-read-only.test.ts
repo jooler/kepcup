@@ -206,7 +206,6 @@ function makeGateway(
     allowlist: {
       match: (command: string) => ({ exempt: command.startsWith('ls'), reason: 'stub' }),
     } as unknown as GatewayDeps['allowlist'],
-    unattended: {} as GatewayDeps['unattended'],
     workdirs,
     ...(claims !== undefined ? { claims } : {}),
     platform: 'linux',

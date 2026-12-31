@@ -45,6 +45,7 @@ KepCup 以**本地桌面应用**形态运行：安装桌面版（开发时用 `p
 - 工程指导：[docs/dev/](docs/dev/README.md)
 - 发行说明：[docs/releases/](docs/releases/v0.1.0.md)
 - 主页：[https://kepcup.app](https://kepcup.app)
+- 收录于 Stepthrough（AI agents 目录）：[Stepthrough 上的 KepCup](https://learn.ynteractive.com/content/ai-tools/ai-agents#tool-kepcup)
 - 许可：[GPL-3.0](LICENSE)
 
 ## 双 Loop 设计

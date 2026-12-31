@@ -6,15 +6,23 @@ import {
 } from '../../src/index.js';
 
 describe('plugin submission line limit helpers', () => {
-  it('limits single source files to 500 lines', () => {
-    expect(PLUGIN_SOURCE_MAX_LINES).toBe(500);
+  it('limits single source files to 5000 lines', () => {
+    expect(PLUGIN_SOURCE_MAX_LINES).toBe(5000);
   });
 
-  it('identifies text source files by extension', () => {
+  it('identifies text source files by extension (same whitelist as Connect server)', () => {
     expect(isPluginTextSourceFile('index.js')).toBe(true);
     expect(isPluginTextSourceFile('src/server.py')).toBe(true);
-    expect(isPluginTextSourceFile('skills/a/SKILL.md')).toBe(true);
-    expect(isPluginTextSourceFile('plugin.json')).toBe(true);
+    expect(isPluginTextSourceFile('src/app.tsx')).toBe(true);
+    expect(isPluginTextSourceFile('src/module.mts')).toBe(true);
+    expect(isPluginTextSourceFile('src/module.cts')).toBe(true);
+    expect(isPluginTextSourceFile('src/init.lua')).toBe(true);
+    // 文档 / 配置 / 图片不计入行数限制（与服务端 sourceCodeExts 一致）。
+    expect(isPluginTextSourceFile('skills/a/SKILL.md')).toBe(false);
+    expect(isPluginTextSourceFile('plugin.json')).toBe(false);
+    expect(isPluginTextSourceFile('config.yaml')).toBe(false);
+    expect(isPluginTextSourceFile('README.txt')).toBe(false);
+    expect(isPluginTextSourceFile('assets/logo.svg')).toBe(false);
     expect(isPluginTextSourceFile('assets/logo.png')).toBe(false);
     expect(isPluginTextSourceFile('Makefile')).toBe(false);
   });

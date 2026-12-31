@@ -2,9 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestStack, makeBot, openDirect, type TestStack } from '@kepcup/testkit';
 
 /**
- * 62.11 C14（CoreServicesOptions.permissionCeiling / principals）：授权级别超
- * 宿主上限拒绝设置（PERMISSION_CEILING）、上限内的照常；注入主体目录后全局
- * 无人值守失效（effective 恒关、enable FORBIDDEN）；都不传 = 现状。
+ * 62.11 C14（CoreServicesOptions.permissionCeiling）：授权级别超宿主上限拒绝设置
+ * （PERMISSION_CEILING）、上限内的照常；都不传 = 现状（bypass 可设置）。
+ * （全局无人值守模式已移除，其效果等价于把会话设为完全控制。）
  */
 
 describe('62.11 C14 授权级别上限', () => {
@@ -54,33 +54,6 @@ describe('62.11 C14 授权级别上限', () => {
   });
 });
 
-describe('62.11 C14 主体在场时全局无人值守失效', () => {
-  let stack: TestStack;
-
-  beforeAll(async () => {
-    stack = await createTestStack({
-      principals: { describe: (id) => ({ name: `成员 ${id}` }) },
-    });
-  });
-
-  afterAll(async () => {
-    await stack.cleanup();
-  });
-
-  it('enable 抛 FORBIDDEN；effective 恒为关闭', async () => {
-    await expect(
-      stack.core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    const state = (await stack.core.rpc.call('unattended.get')) as { enabled: boolean };
-    expect(state.enabled).toBe(false);
-  });
-
-  it('disable 不受影响（已存的开启态也能被清理）', async () => {
-    const result = (await stack.core.rpc.call('unattended.disable')) as { enabled: boolean };
-    expect(result.enabled).toBe(false);
-  });
-});
-
 describe('62.11 C14 都不传 = 现状', () => {
   let stack: TestStack;
   let conversationId: string;
@@ -95,7 +68,7 @@ describe('62.11 C14 都不传 = 现状', () => {
     await stack.cleanup();
   });
 
-  it('bypass 可设置（无上限）；无人值守 enable 正常', async () => {
+  it('bypass 可设置（无上限）', async () => {
     const raised = (await stack.core.rpc.call('permissions.mode.set', {
       conversationId,
       mode: 'bypass',
@@ -103,13 +76,5 @@ describe('62.11 C14 都不传 = 现状', () => {
     })) as { mode: string };
     expect(raised.mode).toBe('bypass');
     await stack.core.rpc.call('permissions.mode.set', { conversationId, mode: 'manual' });
-
-    const enabled = (await stack.core.rpc.call('unattended.enable', {
-      hours: 1,
-      acknowledgeRisk: true,
-    })) as { enabled: boolean };
-    expect(enabled.enabled).toBe(true);
-    // 读侧带 time box 的口径也开启；测试结束前关掉，避免影响同栈其它用例。
-    await stack.core.rpc.call('unattended.disable');
   });
 });

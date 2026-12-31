@@ -53,7 +53,6 @@
 
   const current = $derived(permissions.modeOf(conversationId, source));
   const mode = $derived(current.mode);
-  const forcedByUnattended = $derived(permissions.unattended.enabled);
 
   /** 团队项目才走负责人门控；本机单用户 / 直聊保持原行为。 */
   const teamScoped = $derived(source !== 'local' || teamContext.endpointIsTeam);
@@ -205,15 +204,9 @@
         mode: t(`permissionMode.${mode}` as 'permissionMode.manual'),
       })}
     >
-      {#if forcedByUnattended}
-        <DropdownMenu.Label class="text-xs font-normal text-muted-foreground">
-          {t('permissionMode.unattendedNote')}
-        </DropdownMenu.Label>
-      {/if}
       {#each OPTIONS as option (option)}
         <DropdownMenu.Item
           class="items-start gap-2 px-2 py-1.5"
-          disabled={forcedByUnattended}
           onSelect={() => select(option)}
           data-testid={`permission-mode-item-${option}`}
         >

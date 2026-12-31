@@ -5,6 +5,7 @@ export const links = {
   issues: 'https://github.com/jooler/kepcup/issues',
   discussions: 'https://github.com/jooler/kepcup/discussions',
   license: 'https://github.com/jooler/kepcup/blob/v0.1.1/LICENSE',
+  stepthroughTutor: 'https://learn.ynteractive.com/tutor?tool=kepcup',
   cloudflarePrivacy: 'https://www.cloudflare.com/privacypolicy/',
   email: 'mailto:kepcup-app@kepcup.app',
   rakazo: 'https://github.com/elie222/rakazo',

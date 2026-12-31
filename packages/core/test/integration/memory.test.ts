@@ -888,7 +888,7 @@ describe('P07 记忆与画像（集成）', () => {
             name: '阿里云百炼',
             baseUrl: stack.llm.url,
             enabled: true,
-            models: [{ id: 'qwen-plus' }],
+            models: [{ id: 'qwen-plus', input: ['text'], output: ['text'] }],
           },
         ],
         capabilityModels: {
@@ -997,7 +997,7 @@ describe('P07 记忆与画像（集成）', () => {
             name: '阿里云百炼',
             baseUrl: stack.llm.url,
             enabled: true,
-            models: [{ id: 'qwen-plus' }],
+            models: [{ id: 'qwen-plus', input: ['text'], output: ['text'] }],
           },
         ],
       });

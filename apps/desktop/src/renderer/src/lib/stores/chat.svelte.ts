@@ -29,6 +29,7 @@ import { core } from '$lib/rpc/client.svelte';
 import {
   connections,
   conversationRefOf,
+  serverHashOf,
   type ConversationRef,
   type SourceId,
 } from '$lib/rpc/connections.svelte';
@@ -67,6 +68,8 @@ import { isEmptyTranscriptMessage } from '../features/chats/empty-message';
 import { shell } from '$lib/stores/shell.svelte';
 import { toast } from 'svelte-sonner';
 import { messageVisibility } from './message-visibility.svelte';
+import { sidebarHidden } from '../features/sidebar/sidebar-hidden.svelte';
+import { teamEntryKeysToRestore } from '../features/sidebar/sidebar-hidden';
 import { isPreviewableMessage } from '../features/chats/message-preview';
 
 export interface SelectOptions {
@@ -425,6 +428,16 @@ class ChatState {
           else this.team.upsertConversation(ref.source, conversation);
         },
         onReady: async (conversation) => {
+          // 打开团队会话 = 恢复它：清掉「从对话列表移除」的本地隐藏键（会话行 +
+          // 对应的 Bot / 真人名册键），条目回到左栏（纯隐藏，数据一直在团队服务端）。
+          if (ref.source !== 'local') {
+            const serverHash = serverHashOf(ref.source);
+            if (serverHash !== null) {
+              for (const key of teamEntryKeysToRestore(serverHash, conversation)) {
+                sidebarHidden.show(key);
+              }
+            }
+          }
           // 工作台视图（D90 §5.1）的唯一退出点。慢 select 期间用户主动打开了工作台：
           // 尊重它，只更新当前会话。启动恢复要落在工作台时同样不动主区（keepMainView）。
           // Mark-read runs after this, so a covered conversation stays unread.

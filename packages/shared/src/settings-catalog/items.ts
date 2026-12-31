@@ -1,3 +1,9 @@
+import {
+  TASK_CONCURRENCY_GLOBAL,
+  TASK_CONCURRENCY_MAX,
+  TASK_CONCURRENCY_MIN,
+  TASK_CONCURRENCY_PER_CONVERSATION,
+} from '../constants.js';
 import { TASK_LOOP_DEFAULTS } from '../domain/types.js';
 import type { SettingItem } from './types.js';
 import {
@@ -41,6 +47,7 @@ export const CAPABILITY_SETTING_IDS = {
   multimodal: 'capability.multimodal',
   asr: 'capability.asr',
   tts: 'capability.tts',
+  realtime: 'capability.realtime',
   decision: 'capability.decision',
 } as const;
 
@@ -80,6 +87,13 @@ const CAPABILITY_ITEMS: readonly SettingItem[] = (
       '把文字读出来、生成语音',
       ['朗读', '生成语音', '配音'],
       ['tts', '语音合成', '朗读'],
+    ],
+    [
+      'realtime',
+      '实时语音模型',
+      '用于实时语音对话（双向流式语音输入与语音回复）',
+      ['实时语音', '实时对话', '语音通话', '语音助手'],
+      ['realtime', 'live', '实时语音', '语音对话'],
     ],
     [
       'decision',
@@ -404,7 +418,7 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     // 关闭污点防护 = 放宽安全边界（§5.3 第 5 条）。
     write: write('user-only', { widensPermission: true }),
     card: 'taint-guard',
-    deepLink: { surface: 'settings', section: 'unattended' },
+    deepLink: { surface: 'settings', section: 'general', anchor: 'general-taint-guard' },
     store: { kind: 'settings', paths: ['apps.taintGuard'] },
   }),
 
@@ -834,7 +848,7 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     scope: 'bot',
     write: viaTool('schedule', 'confirm'),
     card: null,
-    deepLink: { surface: 'settings', section: 'unattended', anchor: 'schedules' },
+    deepLink: { surface: 'settings', section: 'schedules', anchor: 'schedules' },
     store: { kind: 'none' },
   }),
   item({
@@ -1359,6 +1373,39 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
   }),
 
   item({
+    id: 'general.task-concurrency',
+    group: 'general',
+    title: '任务并发上限',
+    summary:
+      '所有对话合计与单个对话内可同时运行的任务数上限；超出后新任务排队等待，调大后已排队的任务自动启动',
+    enables: ['控制同时运行的任务数量', '调整任务排队', '修改并发上限即时生效'],
+    keywords: ['并发', '任务并发', '并发上限', '并发额度', '排队', 'concurrency', 'parallel'],
+    scope: 'global',
+    fields: [
+      field('global', '全局并发上限', 'number', {
+        path: 'taskConcurrency.global',
+        min: TASK_CONCURRENCY_MIN,
+        max: TASK_CONCURRENCY_MAX,
+        step: 1,
+        defaultValue: TASK_CONCURRENCY_GLOBAL,
+        hint: `所有对话合计同时在跑的任务数上限（${TASK_CONCURRENCY_MIN}–${TASK_CONCURRENCY_MAX}），默认 ${TASK_CONCURRENCY_GLOBAL}。`,
+      }),
+      field('perConversation', '本对话并发上限', 'number', {
+        path: 'taskConcurrency.perConversation',
+        min: TASK_CONCURRENCY_MIN,
+        max: TASK_CONCURRENCY_MAX,
+        step: 1,
+        defaultValue: TASK_CONCURRENCY_PER_CONVERSATION,
+        hint: `单个对话内同时在跑的任务数上限（${TASK_CONCURRENCY_MIN}–${TASK_CONCURRENCY_MAX}），默认 ${TASK_CONCURRENCY_PER_CONVERSATION}。`,
+      }),
+    ],
+    write: write('confirm'),
+    card: 'field-editor',
+    deepLink: { surface: 'settings', section: 'general', anchor: 'general-task-concurrency' },
+    store: { kind: 'settings', paths: ['taskConcurrency'] },
+  }),
+
+  item({
     id: 'general.task-view-mode',
     group: 'general',
     title: '任务视图模式',
@@ -1460,34 +1507,6 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     card: null,
     deepLink: { surface: 'settings', section: 'about' },
     store: { kind: 'none' },
-  }),
-
-  // --- 无人值守 -----------------------------------------------------------
-  item({
-    id: 'unattended.enable',
-    group: 'unattended',
-    title: '开启无人值守',
-    summary: '在设定时段内自动批准低风险操作（需你亲手确认风险）',
-    enables: ['离开时员工继续干活'],
-    keywords: ['无人值守', '自动批准', '离开'],
-    scope: 'global',
-    fields: [field('until', '持续到', 'text')],
-    write: write('user-only', { widensPermission: true }),
-    card: 'unattended',
-    deepLink: { surface: 'settings', section: 'unattended' },
-    store: { kind: 'service', methods: ['unattended.enable'] },
-  }),
-  item({
-    id: 'unattended.disable',
-    group: 'unattended',
-    title: '关闭无人值守',
-    summary: '结束无人值守，之后的操作恢复逐项确认',
-    keywords: ['无人值守', '关闭'],
-    scope: 'global',
-    write: write('confirm'),
-    card: 'unattended',
-    deepLink: { surface: 'settings', section: 'unattended' },
-    store: { kind: 'service', methods: ['unattended.disable'] },
   }),
 
   // --- 环境 ---------------------------------------------------------------
@@ -1687,7 +1706,8 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     id: 'plugins.marketplace',
     group: 'plugins',
     title: '插件市场',
-    summary: '市场地址与签名公钥：留空用官方市场；自建市场用自己的密钥签名、插件按社区级对待',
+    summary:
+      '市场地址与签名公钥：留空直连官方 Connect 市场；自建市场用自己的密钥签名、插件按社区级对待',
     keywords: ['插件', '市场', '公钥', '签名', '自建', '供应链'],
     scope: 'global',
     fields: [
@@ -1697,7 +1717,7 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
       }),
       field('publicKey', '签名公钥（base64）', 'text', {
         path: 'pluginMarketplacePublicKey',
-        hint: '自建市场用自己的密钥签名索引；留空 = 官方公钥。自建市场的插件最高按「社区」级对待',
+        hint: '仅自建市场需要：用自己的密钥签名索引；官方市场直连 Connect、不验签也不使用公钥。自建市场的插件最高按「社区」级对待',
       }),
     ],
     // 供应链信任根：Bot 可以出卡，但宿主绝不采用会话里给的值（设计 51 §6.1）。

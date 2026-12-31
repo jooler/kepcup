@@ -208,6 +208,50 @@ describe('PermissionDecisionService: JSONL call log', () => {
     expect(record.rawOutput).toContain('[REDACTED]');
   });
 
+  it('records structured DecisionResult with protocol / answers / usage', async () => {
+    const { log, filePath } = freshLog();
+    const svc = new PermissionDecisionService({
+      settings: { get: async () => settingsWithDecision() },
+      secrets,
+      logger: silentLogger,
+      decisionLog: log,
+      complete: async () => ({
+        protocol: 'typesafe-system-one',
+        answers: {
+          verdict: {
+            type: 'choice',
+            choice: 'safe',
+            confidence: 0.93,
+            probabilities: { safe: 0.93, needs_approval: 0.07 },
+          },
+        },
+        reason: 'System One 判定 safe（safe=0.93）',
+        usage: { inputTokens: 12, totalTokens: 12 },
+        latencyMs: 5,
+      }),
+    });
+    const result = await svc.decide(request());
+    expect(result).toMatchObject({ verdict: 'safe', protocol: 'typesafe-system-one' });
+    const record = readRecords(filePath)[0]!;
+    expect(record).toMatchObject({
+      outcome: 'ok',
+      protocol: 'typesafe-system-one',
+      verdict: 'safe',
+      confidence: 0.93,
+      usage: { inputTokens: 12, totalTokens: 12 },
+      parsed: { verdict: 'safe', confidence: 0.93, reason: 'System One 判定 safe（safe=0.93）' },
+    });
+    expect(record.answers).toEqual({
+      verdict: {
+        type: 'choice',
+        choice: 'safe',
+        confidence: 0.93,
+        probabilities: { safe: 0.93, needs_approval: 0.07 },
+      },
+    });
+    expect(record.rawOutput).toBeUndefined();
+  });
+
   it('records cache hits as cached: true without repeating the prompts', async () => {
     const { log, filePath } = freshLog();
     let calls = 0;

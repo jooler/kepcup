@@ -227,6 +227,58 @@ describe('ConnectPluginMarket', () => {
     expect(h.requests).toHaveLength(0);
   });
 
+  it('uses the provided readable fileName in the upload ticket and rejects invalid names', async () => {
+    const pkg = tempPackage('kepcup-bytes');
+    const h = makeHarness({
+      responses: (request) => {
+        if (request.url.endsWith('/uploads')) {
+          return new Response(
+            JSON.stringify({
+              uploadId: 'u1',
+              pluginId: 'io.a/demo',
+              version: '1.0.0',
+              uploadUrl: 'https://oss.example.test/up',
+              uploadMethod: 'PUT',
+              expiresAt: '2026-12-30T15:00:00Z',
+              encrypted: false,
+            }),
+            { status: 201, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (request.url === 'https://oss.example.test/up') {
+          return new Response(null, { status: 200 });
+        }
+        return new Response(JSON.stringify({ id: 'io.a/demo' }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    await h.host.submitPlugin({
+      filePath: pkg.filePath,
+      fileName: 'io.a__demo-1.0.0.kepcup',
+      pluginId: 'io.a/demo',
+      version: '1.0.0',
+      sha256: pkg.sha256,
+      sizeBytes: pkg.sizeBytes,
+      encrypted: false,
+    });
+    expect(h.requests[0]!.body).toMatchObject({ fileName: 'io.a__demo-1.0.0.kepcup' });
+    const before = h.requests.length;
+    await expect(
+      h.host.submitPlugin({
+        filePath: pkg.filePath,
+        fileName: '../escape.kepcup',
+        pluginId: 'io.a/demo',
+        version: '1.0.1',
+        sha256: pkg.sha256,
+        sizeBytes: pkg.sizeBytes,
+        encrypted: false,
+      }),
+    ).rejects.toThrow('fileName');
+    expect(h.requests).toHaveLength(before);
+  });
+
   it('encodes pluginId in PATCH / withdraw / unpublish / versions paths', async () => {
     const pkg = tempPackage('kepcup-bytes');
     const h = makeHarness({

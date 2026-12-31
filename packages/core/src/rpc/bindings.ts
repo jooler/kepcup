@@ -219,10 +219,6 @@ import {
   allowlistListOutputSchema,
   allowlistAddInputSchema,
   allowlistUpdateInputSchema,
-  unattendedGetOutputSchema,
-  unattendedEnableInputSchema,
-  unattendedSummaryInputSchema,
-  unattendedSummaryOutputSchema,
   permissionModeGetInputSchema,
   permissionModeSetInputSchema,
   permissionModeOutputSchema,
@@ -442,14 +438,6 @@ import {
   stickiesUpdateOutputSchema,
   stickiesDeleteInputSchema,
   stickiesDeleteOutputSchema,
-  notesListInputSchema,
-  notesListOutputSchema,
-  notesCreateInputSchema,
-  notesCreateOutputSchema,
-  notesUpdateInputSchema,
-  notesUpdateOutputSchema,
-  notesDeleteInputSchema,
-  notesDeleteOutputSchema,
   sidebarGetInputSchema,
   sidebarLayoutOutputSchema,
   sidebarSectionsCreateInputSchema,
@@ -862,6 +850,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
             agents: agentsPatch,
             inkcopLocalCollab: inkcopLocalCollabPatch,
             taskLoop: taskLoopPatch,
+            taskConcurrency: taskConcurrencyPatch,
             ...rest
           } = resolve(current);
           // D104：插件登记的 MCP server 只能经插件管线增删改结构。必须在锁内、用最新设置
@@ -906,6 +895,10 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
             // D93 任务 Loop：部分 patch，与已存值合并。
             ...(taskLoopPatch !== undefined
               ? { taskLoop: { ...current.taskLoop, ...taskLoopPatch } }
+              : {}),
+            // 任务并发上限：部分 patch，与已存值合并（只改全局时不丢本对话上限）。
+            ...(taskConcurrencyPatch !== undefined
+              ? { taskConcurrency: { ...current.taskConcurrency, ...taskConcurrencyPatch } }
               : {}),
             // InkCop 同机协作 v0.2：部分 patch。
             ...(inkcopLocalCollabPatch !== undefined
@@ -2166,7 +2159,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // --- 存储管理（设置「存储」分区）：本机能力，只读扫描 + 白名单清理 ---
     'storage.usage': method(voidInput, storageUsageOutputSchema, async () => {
       const storage = services.storage;
-      if (storage === null) throw new AppError('NOT_IMPLEMENTED', 'storage maintenance unavailable');
+      if (storage === null)
+        throw new AppError('NOT_IMPLEMENTED', 'storage maintenance unavailable');
       return storage.scanUsage();
     }),
     'storage.cleanup': method(
@@ -2174,7 +2168,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       storageCleanupOutputSchema,
       async (input) => {
         const storage = services.storage;
-        if (storage === null) throw new AppError('NOT_IMPLEMENTED', 'storage maintenance unavailable');
+        if (storage === null)
+          throw new AppError('NOT_IMPLEMENTED', 'storage maintenance unavailable');
         return storage.cleanup(input);
       },
     ),
@@ -2390,29 +2385,6 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'allowlist.reset': method(voidInput, allowlistListOutputSchema, async () => ({
       entries: await domain.allowlist.reset(),
     })),
-
-    'unattended.get': method(voidInput, unattendedGetOutputSchema, async () =>
-      domain.unattended.effective(),
-    ),
-    // C14 (62.11): the FORBIDDEN gate for a principalized runtime lives in
-    // UnattendedService (principalsActive dep) — the bindings stay thin.
-    'unattended.enable': method(
-      unattendedEnableInputSchema,
-      unattendedGetOutputSchema,
-      async (input) =>
-        domain.unattended.enable({
-          hours: input.hours ?? null,
-          acknowledgeRisk: input.acknowledgeRisk,
-        }),
-    ),
-    'unattended.disable': method(voidInput, unattendedGetOutputSchema, async () =>
-      domain.unattended.disable(),
-    ),
-    'unattended.summary': method(
-      unattendedSummaryInputSchema,
-      unattendedSummaryOutputSchema,
-      async (input) => ({ items: await domain.approvals.summary(input.since) }),
-    ),
 
     'permissions.mode.get': method(
       permissionModeGetInputSchema,
@@ -2822,8 +2794,13 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
       const days = input.days ?? 7;
       const now = services.clock.now();
-      const dayMs = 24 * 60 * 60 * 1000;
-      const since = now - days * dayMs;
+      // 与 usage.stats 的窗口对齐：按本地日取整（含最早一整天）。旧口径以 now 为
+      // 锚点会横跨 N+1 个日历日（多出前一天的一段），与 usage.stats 的 N 个本地
+      // 自然日不一致。
+      const since = localDateStart(
+        addLocalDays(localDateKey(new Date(now), timeZone), -(days - 1)),
+        timeZone,
+      );
       const buckets = new Map<
         string,
         {
@@ -2832,6 +2809,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
           date: string;
           inputTokens: number;
           outputTokens: number;
+          cacheReadTokens: number;
+          cacheWriteTokens: number;
           costUsd: number | null;
           agentId?: string;
           turns?: number;
@@ -2851,12 +2830,16 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
           date,
           inputTokens: 0,
           outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
           costUsd: null,
           calls: 0,
           ...(agentId !== null ? { agentId, turns: 0 } : {}),
         };
         bucket.inputTokens += entry.inputTokens;
         bucket.outputTokens += entry.outputTokens;
+        bucket.cacheReadTokens += entry.cacheReadTokens;
+        bucket.cacheWriteTokens += entry.cacheWriteTokens;
         bucket.calls += 1;
         if (bucket.turns !== undefined) bucket.turns += 1;
         if (entry.costUsd !== null) bucket.costUsd = (bucket.costUsd ?? 0) + entry.costUsd;
@@ -3427,22 +3410,6 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       },
     ),
 
-    // --- conversation notes（右栏 Bot 详情「便签」tab） ----------------------
-    'notes.list': method(notesListInputSchema, notesListOutputSchema, async (input) => ({
-      notes: await domain.conversationNotes.list(input.conversationId),
-    })),
-    'notes.create': method(notesCreateInputSchema, notesCreateOutputSchema, async (input) => {
-      await domain.conversations.getOrThrow(input.conversationId);
-      return { note: await domain.conversationNotes.create(input) };
-    }),
-    'notes.update': method(notesUpdateInputSchema, notesUpdateOutputSchema, async (input) => ({
-      note: await domain.conversationNotes.update(input.id, input.text),
-    })),
-    'notes.delete': method(notesDeleteInputSchema, notesDeleteOutputSchema, async (input) => {
-      await domain.conversationNotes.remove(input.id);
-      return { ok: true as const };
-    }),
-
     // --- 左栏对话分组（main.db sidebar_sections / conversation_sidebar） ---
     // 每次写入后广播 sidebar.changed（完整投影）：负责人徽标 / 侧栏分组可能在内部
     // 清理中被改变（移出分组、删 Bot / 会话），渲染层按事件整体替换最稳。
@@ -3808,7 +3775,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // 对话内应用设置：settings.items.apply 与设置卡动作。
     ...bindSettingsCatalogMethods(services),
   };
-  // 设置页原有的专用保存路径（providers.setKey、unattended.*……）成功后补发
+  // 设置页原有的专用保存路径（providers.setKey 等）成功后补发
   // settings.changed（settings.update / bots.update 已在上面按差异补发）。
   return withSettingsChangedEvents(methods, publishSettingsChanged);
 }

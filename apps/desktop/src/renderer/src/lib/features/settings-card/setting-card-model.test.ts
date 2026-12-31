@@ -127,7 +127,7 @@ describe('值格式化与对比行', () => {
   });
 
   it('没有建议值（user-only / link）就没有对比行；当前值缺省显示未设置', () => {
-    expect(settingDiffRows(item('unattended.enable'), null, null, text)).toEqual([]);
+    expect(settingDiffRows(item('profile.user-facts'), null, null, text)).toEqual([]);
     const rows = settingDiffRows(
       item('models.default-main'),
       null,

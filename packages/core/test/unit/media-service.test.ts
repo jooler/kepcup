@@ -93,6 +93,47 @@ describe('厂商注册表（buildModelRegistry / providerInfoList）', () => {
     expect(info?.models).toEqual([]);
   });
 
+  it('百炼实例填 workspaceId：对话注册表与 providerCompatBaseUrl 用业务空间专属根；手填自定义 baseUrl 优先', () => {
+    const chatModel = {
+      id: 'qwen3.8-max',
+      contextWindow: 128_000,
+      input: ['text'],
+      output: ['text'],
+    };
+    const settings = makeSettings({
+      modelProviders: [
+        { ...structuredClone(DASHSCOPE_INSTANCE), workspaceId: 'ws-demo', models: [chatModel] },
+      ],
+    });
+    const derived = 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1';
+    const models = buildModelRegistry({ settings, secrets: fakeSecrets({}), logger: LOGGER });
+    expect(
+      (models.getModel('dashscope', 'qwen3.8-max') as { baseUrl?: string } | undefined)?.baseUrl,
+    ).toBe(derived);
+    expect(providerCompatBaseUrl(settings, 'dashscope')).toBe(derived);
+
+    const custom = makeSettings({
+      modelProviders: [
+        {
+          ...structuredClone(DASHSCOPE_INSTANCE),
+          baseUrl: 'https://mock.local/v1',
+          workspaceId: 'ws-demo',
+          models: [chatModel],
+        },
+      ],
+    });
+    const customModels = buildModelRegistry({
+      settings: custom,
+      secrets: fakeSecrets({}),
+      logger: LOGGER,
+    });
+    expect(
+      (customModels.getModel('dashscope', 'qwen3.8-max') as { baseUrl?: string } | undefined)
+        ?.baseUrl,
+    ).toBe('https://mock.local/v1');
+    expect(providerCompatBaseUrl(custom, 'dashscope')).toBe('https://mock.local/v1');
+  });
+
   it('providerInfoList：厂商条目带 baseUrl 与对话模型；hasKey 跟随 secrets', async () => {
     const settings = makeSettings({
       modelProviders: [
@@ -113,6 +154,8 @@ describe('厂商注册表（buildModelRegistry / providerInfoList）', () => {
         id: 'doubao-seed-2-1-pro-260915',
         name: 'doubao-seed-2-1-pro-260915',
         contextWindow: 128_000,
+        input: ['text'],
+        output: ['text'],
         capabilities: ['chat'],
       },
     ]);
@@ -434,6 +477,195 @@ describe('按能力连通性测试（testCapability）', () => {
     expect(wav.length).toBeGreaterThan(44);
     expect(wav.readUInt32LE(4)).toBe(wav.length - 8);
   });
+
+  it('realtime：openRealtimeSession 走能力槽位并注入 WebSocket；testCapability 开会话后关闭', async () => {
+    class AutoRealtimeSocket {
+      static readonly all: AutoRealtimeSocket[] = [];
+      readonly url: string;
+      readonly listeners = new Map<string, Array<(event?: unknown) => void>>();
+      constructor(url: string) {
+        this.url = url;
+        AutoRealtimeSocket.all.push(this);
+        queueMicrotask(() => this.emit('open'));
+      }
+      send(data: string): void {
+        const payload = JSON.parse(data) as { type?: string };
+        if (payload.type === 'session.update') {
+          this.emit('message', {
+            data: JSON.stringify({ type: 'session.updated', event_id: 'e', session: {} }),
+          });
+        } else if (payload.type === 'session.close') {
+          this.emit('message', {
+            data: JSON.stringify({ type: 'session.closed', reason: 'close_requested' }),
+          });
+        }
+      }
+      close(): void {
+        this.emit('close', { code: 1000, reason: '' });
+      }
+      addEventListener(type: string, listener: (event?: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(listener);
+        this.listeners.set(type, list);
+      }
+      emit(type: string, event?: unknown): void {
+        for (const listener of [...(this.listeners.get(type) ?? [])]) listener(event);
+      }
+    }
+    const settings = makeSettings({
+      modelProviders: [
+        {
+          ...structuredClone(DASHSCOPE_INSTANCE),
+          baseUrl: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        },
+        structuredClone(VOLCENGINE_INSTANCE),
+      ],
+      capabilityModels: { realtime: { provider: 'dashscope', model: 'qwen-audio-4-live' } },
+    });
+    const service = new MediaService({
+      settings: fakeSettingsStore(settings),
+      secrets: fakeSecrets({ 'provider:dashscope': 'k' }),
+      logger: LOGGER,
+      webSocketImpl: AutoRealtimeSocket as never,
+    });
+    const session = await service.openRealtimeSession({ instructions: '测试' });
+    expect(AutoRealtimeSocket.all[0]!.url).toBe(
+      'wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-4-live',
+    );
+    await session.ready;
+    await session.close();
+    await service.testCapability('realtime', {
+      provider: 'dashscope',
+      model: 'qwen-audio-4-live',
+    });
+    expect(AutoRealtimeSocket.all).toHaveLength(2);
+    await expect(
+      mediaService(makeSettings({}), { 'provider:volcengine': 'k' }).testCapability('realtime', {
+        provider: 'volcengine',
+        model: 'x',
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_IMPLEMENTED' });
+  });
+
+  it('realtime：百炼实例填 workspaceId 自动推导业务空间专属域名（缺省时提示指向 workspaceId）', async () => {
+    class RecordingSocket {
+      static readonly all: RecordingSocket[] = [];
+      readonly url: string;
+      readonly listeners = new Map<string, Array<(event?: unknown) => void>>();
+      constructor(url: string) {
+        this.url = url;
+        RecordingSocket.all.push(this);
+        queueMicrotask(() => this.emit('open'));
+      }
+      send(data: string): void {
+        const payload = JSON.parse(data) as { type?: string };
+        if (payload.type === 'session.update') {
+          this.emit('message', {
+            data: JSON.stringify({ type: 'session.updated', event_id: 'e', session: {} }),
+          });
+        } else if (payload.type === 'session.close') {
+          this.emit('message', {
+            data: JSON.stringify({ type: 'session.closed', reason: 'close_requested' }),
+          });
+        }
+      }
+      close(): void {
+        this.emit('close', { code: 1000, reason: '' });
+      }
+      addEventListener(type: string, listener: (event?: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(listener);
+        this.listeners.set(type, list);
+      }
+      emit(type: string, event?: unknown): void {
+        for (const listener of [...(this.listeners.get(type) ?? [])]) listener(event);
+      }
+    }
+    const settings = makeSettings({
+      modelProviders: [
+        {
+          ...structuredClone(DASHSCOPE_INSTANCE),
+          workspaceId: 'ws-demo',
+          region: 'ap-southeast-1',
+        },
+        structuredClone(VOLCENGINE_INSTANCE),
+      ],
+      capabilityModels: { realtime: { provider: 'dashscope', model: 'qwen-audio-4-live' } },
+    });
+    const service = new MediaService({
+      settings: fakeSettingsStore(settings),
+      secrets: fakeSecrets({ 'provider:dashscope': 'k' }),
+      logger: LOGGER,
+      webSocketImpl: RecordingSocket as never,
+    });
+    const session = await service.openRealtimeSession({});
+    expect(RecordingSocket.all[0]!.url).toBe(
+      'wss://ws-demo.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-4-live',
+    );
+    await session.ready;
+    await session.close();
+
+    // 美国地域（us-east-1）同样推导专属域名。
+    const usService = new MediaService({
+      settings: fakeSettingsStore(
+        makeSettings({
+          modelProviders: [
+            { ...structuredClone(DASHSCOPE_INSTANCE), workspaceId: 'ws-demo', region: 'us-east-1' },
+          ],
+          capabilityModels: { realtime: { provider: 'dashscope', model: 'qwen-audio-4-live' } },
+        }),
+      ),
+      secrets: fakeSecrets({ 'provider:dashscope': 'k' }),
+      logger: LOGGER,
+      webSocketImpl: RecordingSocket as never,
+    });
+    const usSession = await usService.openRealtimeSession({});
+    expect(RecordingSocket.all[1]!.url).toBe(
+      'wss://ws-demo.us-east-1.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-4-live',
+    );
+    await usSession.ready;
+    await usSession.close();
+
+    // 未填 workspaceId（公共根 / 带默认端口的公共根 / 地域子域）：照旧拒绝，提示指向 workspaceId 字段。
+    for (const publicBaseUrl of [
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      'https://dashscope.aliyuncs.com:443/compatible-mode/v1',
+      'https://dashscope-us.aliyuncs.com/compatible-mode/v1',
+      'https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1',
+      'https://us-east-1.maas.aliyuncs.com/compatible-mode/v1',
+    ]) {
+      await expect(
+        mediaService(
+          makeSettings({
+            modelProviders: [{ ...structuredClone(DASHSCOPE_INSTANCE), baseUrl: publicBaseUrl }],
+            capabilityModels: { realtime: { provider: 'dashscope', model: 'qwen-audio-4-live' } },
+          }),
+          { 'provider:dashscope': 'k' },
+        ).testCapability('realtime', { provider: 'dashscope', model: 'qwen-audio-4-live' }),
+        publicBaseUrl,
+      ).rejects.toThrow(/workspaceId/);
+    }
+  });
+
+  it('workspaceId：百炼 HTTP 媒体请求（TTS 等）同样改走业务空间专属根', async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (url: RequestInfo | URL) => {
+      urls.push(String(url));
+      return new Response(
+        JSON.stringify({ output: { audio: { data: Buffer.from('mp3').toString('base64') } } }),
+      );
+    }) as unknown as typeof fetch;
+    const settings = makeSettings({
+      modelProviders: [{ ...structuredClone(DASHSCOPE_INSTANCE), workspaceId: 'ws-demo' }],
+    });
+    await mediaService(settings, { 'provider:dashscope': 'k' }, fetchImpl).testCapability('tts', {
+      provider: 'dashscope',
+      model: 'qwen-audio-4-tts',
+    });
+    expect(urls).toEqual([
+      'https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
+    ]);
+  });
 });
 
 describe('ProvidersService.test 厂商缺省路由', () => {
@@ -596,14 +828,24 @@ describe('图片识别模型（multimodal）：能力模型候选与 pi 模型�
     models: [{ id: 'deepseek-flash', capabilities: ['chat'], contextWindow: 128_000 }],
   };
 
-  it('providerInfoList 回填图片识别标记：目录视觉模型 / 图片输入 / multimodal', async () => {
+  it('providerInfoList 只按 input∋image ∧ output∋text 标 vision，不再按 pi 目录 id 回填', async () => {
     const settings = makeSettings({
       modelProviders: [
         {
           ...structuredClone(DEEPSEEK_LIKE_INSTANCE),
           models: [
-            { id: 'deepseek-flash', capabilities: ['chat'], contextWindow: 128_000 },
-            { id: 'deepseek-v4-pro', capabilities: ['chat'], contextWindow: 128_000 },
+            {
+              id: 'deepseek-flash',
+              input: ['text', 'image'],
+              output: ['text'],
+              contextWindow: 128_000,
+            },
+            {
+              id: 'deepseek-v4-pro',
+              input: ['text'],
+              output: ['text'],
+              contextWindow: 128_000,
+            },
             {
               id: 'my-vision',
               capabilities: ['chat'],
@@ -620,7 +862,19 @@ describe('图片识别模型（multimodal）：能力模型候选与 pi 模型�
           baseUrl: 'https://api.z.ai/api/paas/v4',
           enabled: true,
           models: [
-            { id: 'GLM-5.3-Flash', capabilities: ['chat'], contextWindow: 128_000 },
+            // 目录里是视觉模型，但显式只声明文本输入 → 不算图片识别模型。
+            {
+              id: 'GLM-5.3-Flash',
+              input: ['text'],
+              output: ['text'],
+              contextWindow: 128_000,
+            },
+            {
+              id: 'gpt-4o',
+              input: ['text'],
+              output: ['text'],
+              contextWindow: 128_000,
+            },
             { id: 'GLM-5.3', capabilities: ['chat'], contextWindow: 128_000 },
           ],
         },
@@ -637,7 +891,8 @@ describe('图片识别模型（multimodal）：能力模型候选与 pi 模型�
     expect(ds?.models.find((m) => m.id === 'my-vision')?.vision).toBe(true);
     expect(ds?.models.find((m) => m.id === 'my-mm')?.vision).toBe(true);
     const zai = infos.find((entry) => entry.id === 'zai');
-    expect(zai?.models.find((m) => m.id === 'GLM-5.3-Flash')?.vision).toBe(true);
+    expect(zai?.models.find((m) => m.id === 'GLM-5.3-Flash')?.vision).toBeUndefined();
+    expect(zai?.models.find((m) => m.id === 'gpt-4o')?.vision).toBeUndefined();
     expect(zai?.models.find((m) => m.id === 'GLM-5.3')?.vision).toBeUndefined();
   });
 

@@ -34,7 +34,6 @@ function create(options: { showCheckUpdates: boolean }): void {
   createTray({
     onOpenWindow: vi.fn(),
     onQuit: vi.fn(),
-    onToggleUnattended: vi.fn(),
     showCheckUpdates: options.showCheckUpdates,
     onCheckUpdates: vi.fn(),
     onToggleRemote: vi.fn(),

@@ -1,4 +1,10 @@
-import type { TaskSummary } from '../../tools/task-tools.js';
+import {
+  TASK_CHAIN_MAX_SHOWN,
+  TASK_CHAIN_TEXT_MAX_CHARS,
+  TASK_CHAIN_TITLE_MAX_CHARS,
+  type RunStatus,
+} from '@kepcup/shared';
+import type { TaskState, TaskSummary } from '../../tools/task-tools.js';
 
 function ago(ms: number): string {
   const minutes = Math.floor(Math.max(0, ms) / 60_000);
@@ -122,6 +128,119 @@ function selfLine(task: TaskSummary): string {
   if (task.state === 'submitted') parts.push(`排队中（${task.queueReason ?? '等待启动'}）`);
   if (task.awaitingInput) parts.push('等待用户输入');
   return parts.join('  ');
+}
+
+/** 一条未收尾任务链的展示数据（宿主从 DB 实时拼装；只含当前 Bot 本对话的内容）。 */
+export interface TaskChainSummary {
+  rootTaskId: string;
+  rootTitle: string;
+  /** 链根用户原话（单行裁剪）；没有用户原话时为链根任务交代。 */
+  rootText: string;
+  rootTextKind: 'user' | 'brief' | 'none';
+  /** 链上的任务（根 → 当前）。 */
+  steps: Array<{
+    taskId: string;
+    title: string;
+    state: TaskState;
+    status: RunStatus;
+    queueReason?: string | null;
+    terminal?: boolean;
+  }>;
+  /** 当前任务的上一任务（如果它是接续任务）及一行结果。 */
+  previousResult?: { taskId: string; title: string; line: string } | null;
+  /** 当前任务已是终态、结果待消费时的一行结果。 */
+  pendingResult?: string | null;
+}
+
+function chainClip(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+}
+
+/**
+ * 中和结构标签（`<task_chain>` / `<untrusted>` 边界不能被条目正文伪造 / 闭合），
+ * 再包 `<untrusted>`。审查 S-4：与 task-origin 的 angleSafe 同口径——全量
+ * 尖括号替换，`</task_chain >`、`<task_chain\n>` 这类变体同样被中和。
+ */
+function chainUntrusted(text: string, max: number): string {
+  const safe = chainClip(text, max).replace(/</g, '‹').replace(/>/g, '›');
+  return untrusted(safe);
+}
+
+/** 链路行最多展示最近这么多步（更长时只显示尾部并注明省略步数，审查 S-5）。 */
+const TASK_CHAIN_LINK_MAX_STEPS = 5;
+/** <task_chain> 段正文（含开头提示行）的字符硬顶：多条链 / 长文本时不无限膨胀。 */
+const TASK_CHAIN_SEGMENT_MAX_CHARS = 4000;
+
+function chainRows(chain: TaskChainSummary): string[] {
+  const rows: string[] = [];
+  rows.push(
+    `- 链根 [${chain.rootTaskId}] ${chainUntrusted(chain.rootTitle, TASK_CHAIN_TITLE_MAX_CHARS)}`,
+  );
+  if (chain.rootText.length > 0) {
+    const label = chain.rootTextKind === 'user' ? '链根用户原话' : '链根任务交代';
+    rows.push(`  ${label}：${chainUntrusted(chain.rootText, TASK_CHAIN_TEXT_MAX_CHARS)}`);
+  }
+  const current = chain.steps[chain.steps.length - 1];
+  if (current !== undefined) {
+    const state: string[] = [current.state];
+    if (current.status === 'queued' && current.queueReason) {
+      state.push(`排队中（${segmentSafe(current.queueReason)}）`);
+    }
+    if (current.terminal === true) state.push('结果待处理');
+    rows.push(
+      `  当前 [${current.taskId}] ${chainUntrusted(current.title, TASK_CHAIN_TITLE_MAX_CHARS)}  ${state.join('  ')}`,
+    );
+  }
+  if (chain.previousResult !== undefined && chain.previousResult !== null) {
+    const previous = chain.previousResult;
+    rows.push(
+      `  上一任务 [${previous.taskId}] ${chainUntrusted(previous.title, TASK_CHAIN_TITLE_MAX_CHARS)} 结果：${chainUntrusted(previous.line, TASK_CHAIN_TEXT_MAX_CHARS)}`,
+    );
+  }
+  if (chain.pendingResult !== undefined && chain.pendingResult !== null) {
+    rows.push(`  当前任务结果：${chainUntrusted(chain.pendingResult, TASK_CHAIN_TEXT_MAX_CHARS)}`);
+  }
+  if (chain.steps.length > 1) {
+    const trailing = chain.steps.slice(-TASK_CHAIN_LINK_MAX_STEPS);
+    const omitted = chain.steps.length - trailing.length;
+    rows.push(
+      `  链路：${omitted > 0 ? `…（前 ${omitted} 步略）→ ` : ''}${trailing
+        .map((step) => `[${step.taskId}] ${chainUntrusted(step.title, 40)}`)
+        .join(' → ')}`,
+    );
+  }
+  return rows;
+}
+
+/**
+ * P0-A 常驻「未收尾任务链」段（`<task_chain>`）：由 DB 实时拼装，不进摘要、不被窗口
+ * 裁剪、不参与压缩边界；链收尾（或任务终态被消费）后自然不再出现。每次新的一轮
+ * 都重新注入，所以即使中间穿插了大量其它消息 / 压缩，模型也能看到根用户原话、
+ * 当前任务状态与上一任务结果。空列表 → ''。
+ */
+export function buildTaskChainSegment(chains: readonly TaskChainSummary[]): string {
+  if (chains.length === 0) return '';
+  const lines: string[] = [
+    '<task_chain>',
+    '（本对话里仍挂着未收尾的任务链：宿主按任务记录拼装，是背景资料；若还没做完，下一步用 start_task 接续当前任务，已完成或决定放弃时在最终回复里点明任务 id 或标题）',
+  ];
+  let used = lines[0]!.length + lines[1]!.length;
+  let shown = 0;
+  const limit = Math.min(chains.length, TASK_CHAIN_MAX_SHOWN);
+  for (let i = 0; i < limit; i += 1) {
+    const block = chainRows(chains[i]!).join('\n');
+    // 第一条链总是展示（单块已被各字段上限约束）；之后超出段字符预算即停。
+    if (shown > 0 && used + block.length > TASK_CHAIN_SEGMENT_MAX_CHARS) break;
+    lines.push(block);
+    used += block.length;
+    shown += 1;
+  }
+  if (chains.length > shown) {
+    lines.push(`（另有 ${chains.length - shown} 条未收尾任务链未列出，可用 list_tasks 查看）`);
+  }
+  lines.push('</task_chain>');
+  return lines.join('\n');
 }
 
 /**

@@ -87,9 +87,6 @@ async function harness(options: HarnessOptions = {}) {
     } as unknown as GatewayDeps['approvals'],
     grants: { listEffective: () => [], noteOnceUse() {} } as unknown as GatewayDeps['grants'],
     allowlist: { match: () => ({ exempt: false }) } as unknown as GatewayDeps['allowlist'],
-    unattended: {
-      effective: () => ({ enabled: options.unattended === true }),
-    } as unknown as GatewayDeps['unattended'],
     workdirs: {
       writeDenial: () => null,
       boundWorkdir: () => null,

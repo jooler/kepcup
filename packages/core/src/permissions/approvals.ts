@@ -60,7 +60,11 @@ import { activeEffectHooks, currentToolCall, type EffectApprovalGate } from './t
 import { sanitizeClientName } from '../collab/client-name.js';
 import { sha256Hex, stableJson } from '../agent/effects/key.js';
 import { tierAutoDecides } from './tiers.js';
-import { catastrophicCommandVerdict, type CommandGuardCategory } from './command-guard.js';
+import {
+  blacklistCommandVerdict,
+  blacklistSshFenceVerdict,
+  type BlacklistVerdict,
+} from './blacklist.js';
 import type {
   PermissionDecisionContext,
   PermissionDecisionRequest,
@@ -191,6 +195,12 @@ export interface ApprovalsDeps {
     }>;
   };
   /**
+   * D152/2026-12-31: SSH 围栏谓词（ssh-ops Bot 生效时为 true）。bypass（完全控制）档
+   * 黑名单在放行前对 command / unsandboxed 逐条过 ssh 围栏硬拒绝；缺省 = 不判围栏
+   * （网关已在更早的入口硬拒）。
+   */
+  sshFence?: { activeFor(identity: RunIdentity): Promise<boolean> };
+  /**
    * 决策模型（D155 后续，决策模型的第一个场景）：仅在现有工具鉴权已经判定
    * 「需要弹卡」之后调用；返回 `safe` 才免卡，其余结论（needs_approval /
    * catastrophic / unknown）一律继续弹卡。未配置 / 缺省 = 完全沿用静态规则。
@@ -221,49 +231,48 @@ export interface ApprovalsDeps {
 type Resolver = (outcome: ApprovalOutcome) => void;
 
 /**
- * Kinds unattended mode never decides on its own:
- * - butler_proposal (D70): creates contacts / groups — always waits for the user.
- * - mail_send (D84): outbound email to arbitrary recipients — always a human click,
- *   even when unattended is on (defence in depth with requireHuman on the request).
- * - bot_handover (D88): changes who owns mailboxes / apps / schedules — always waits.
+ * Kinds the `auto` level never decides on its own（2026-12-31 全局无人值守模式已移除，
+ * 完全控制 `bypass` 档改为黑名单模式：这些类别在 `bypass` 下按黑名单直接放行 / 拒绝，
+ * 只有 `auto` 档仍由本集合挡回建卡等用户）：
+ * - butler_proposal (D70): creates contacts / groups — waits for the user in `auto`.
+ * - mail_send (D84): outbound email to arbitrary recipients — always a human click in `auto`
+ *   (defence in depth with requireHuman on the request).
+ * - bot_handover (D88): changes who owns mailboxes / apps / schedules — waits in `auto`.
  * - profile_change: the bot's persona is its identity asset — a silent write while
  *   the user is away must never happen; the card stays pending and waits for the
- *   user to come back. This floor is also the premise for the proactive-propose
+ *   user to come back in `auto`. This floor is also the premise for the proactive-propose
  *   rule (the cards only appear when the user corrected the bot): each one still
  *   needs a human decision.
  * - computer_control (D105): drives the user's keyboard and mouse — the most
- *   physical side-effect a bot can have; unattended auto-approval is forbidden
+ *   physical side-effect a bot can have; auto-level auto-approval is forbidden
  *   outright (docs/design/52 §5, hard constraint).
  * - ssh_exec / ssh_sftp (D152): remote execution on the user's hosts — a human
- *   decides every time (docs/design/65 §9.1 / §16.1-1). One deliberate override
- *   (2026-12-26, user request): in the explicit bypass (完全控制) level — not
- *   unattended — SSH requests are auto-approved without a card after the same
- *   static hard command guard as local commands (see `request`). Other levels and
- *   unattended keep the human-only card.
+ *   decides every time in `manual` / `auto` (docs/design/65 §9.1 / §16.1-1).
+ *   完全控制（`bypass`）档是黑名单模式：不在黑名单里的 SSH 请求免卡自动放行（见 `request`）。
  * - group_leader_action: 分组负责人建 / 删本组成员、改成员工作目录 / 插件 — 跨 Bot 写操作，
- *   至少 confirm；永不自动批准。
+ *   在 `auto` 档建卡等用户确认。
  */
 const NEVER_AUTO_DECIDED: ReadonlySet<ApprovalKind> = new Set([
   'butler_proposal',
   'mail_send',
-  // D88: moves mailboxes / apps / schedules between bots — always waits for the user.
+  // D88: moves mailboxes / apps / schedules between bots — waits for the user in auto.
   'bot_handover',
   'profile_change',
-  // D105: 键鼠操控永不无人值守自动批准（硬约束）。
+  // D105: 键鼠操控在自动授权档不自动批准（硬约束；bypass 为黑名单模式）。
   'computer_control',
-  // D140-4: applies a task's tree to the user's main workdir — unattended must
+  // D140-4: applies a task's tree to the user's main workdir — auto-level must
   // never merge into it silently.
   'worktree_apply',
   // D152: 远程执行 / 传文件等于在用户的目标主机上以该 SSH 用户身份操作；
-  // 无人值守 / bypass 永不自动批准（设计 65 §9.1 / §16.1-1）。
+  // manual / auto 恒建卡（bypass 按黑名单模式，见 `request`）。
   'ssh_exec',
   'ssh_sftp',
-  // 分组负责人跨 Bot 写操作（建删成员 / 改工作目录 / 改插件）：始终由用户确认。
+  // 分组负责人跳 Bot 写操作（建删成员 / 改工作目录 / 改插件）：
   'group_leader_action',
 ]);
 
 /** Which level produced an automatic decision (audit / folded-record wording). */
-type AutoVia = 'unattended' | 'auto' | 'bypass' | 'decision';
+type AutoVia = 'auto' | 'bypass' | 'decision';
 
 /**
  * Approval kinds whose card is a **tool-call permission** the decision model
@@ -282,9 +291,19 @@ export const DECISION_ELIGIBLE_KINDS: ReadonlySet<ApprovalKind> = new Set([
   'agent_tool',
 ]);
 
-function viaOf(tier: { mode: PermissionMode; source: PermissionModeSource }): AutoVia {
-  if (tier.source === 'unattended') return 'unattended';
+function viaOf(tier: { mode: PermissionMode }): AutoVia {
   return tier.mode === 'bypass' ? 'bypass' : 'auto';
+}
+
+/**
+ * 完全控制（bypass）档仍需人工点击的请求：界面发起的 MCP App 写操作
+ * （D73 P3忶 `origin: 'app_ui'` + `requireHuman`）——非员工流程，保留现规则。
+ */
+function bypassKeepsHumanCard(
+  payload: Record<string, unknown>,
+  options: { requireHuman?: boolean },
+): boolean {
+  return options.requireHuman === true && payload['origin'] === 'app_ui';
 }
 
 /**
@@ -397,9 +416,11 @@ export class ApprovalsService {
   // --- requesting -----------------------------------------------------------
 
   /**
-   * Creates an approval, blocks the caller until the user decides (or
-   * unattended mode auto-approves). The `signal` hooks run cancellation:
-   * an aborted signal cancels the approval instead of leaving it pending.
+   * Creates an approval and blocks the caller until the user decides (manual /
+   * auto). 完全控制（bypass）档是黑名单模式：不建卡——不在黑名单的请求直接
+   * 免卡放行，命中黑名单的直接报错并把拒绝原因交给调用方（工具结果里看得到）。
+   * The `signal` hooks run cancellation: an aborted signal cancels the approval
+   * instead of leaving it pending.
    */
   async request(
     identity: RunIdentity,
@@ -408,8 +429,9 @@ export class ApprovalsService {
     options: {
       signal?: AbortSignal;
       /**
-       * A human must click: unattended mode does not auto-decide this request (D73 P3: write
-       * actions initiated from an MCP App's UI). Other kinds' `NEVER_AUTO_DECIDED` is unchanged.
+       * A human must click: 界面发起的 MCP App 写操作（D73 P3）在完全控制档下仍
+       * 保留人工确认（非员工流程）；其它如 mail_send 的 requireHuman 在 bypass 档
+       * 随黑名单模式一起放行。
        */
       requireHuman?: boolean;
     } = {},
@@ -417,14 +439,20 @@ export class ApprovalsService {
     if (options.signal?.aborted) {
       return this.#cancelledOutcome(identity, kind, payload, 'run already aborted');
     }
+    const tier = await this.#tier(identity);
+    // 完全控制（bypass）：黑名单模式，不弹任何需要人点的卡（界面发起的 MCP
+    // 写操作 origin='app_ui' 是例外，仍走人工确认）。W4 去重门在 bypass 下仍生效：
+    // 已完成的重复操作直接拒绝（不建卡），结果未知的旧尝试也直接拒绝——不自动
+    // 重放未知结果（§5 护栏 7）。
+    const bypass = tier.mode === 'bypass' && !bypassKeepsHumanCard(payload, options);
     // W4 dedupe gate（todo/borrowings-from-personal-agents.md W4 设计 2）：the
     // calling tool call's effect hooks (tool-call scope, filled by the effect
     // recorder) compare this external call with the earlier rows of the same
-    // effect in the task chain — before any card, unattended or not.
+    // effect in the task chain — before any card.
     // D73 P2: an `egress` card is a per-call confirmation of an outbound action, never a
     // repeat of an earlier effect — browser clicks / Enter are ledger-recorded calls whose
     // identical args ({ref:'e5'} / {key:'Enter'}) recur across snapshots, and a spurious
-    // "prior effect" flag would also stop unattended mode from auto-approving. Only the
+    // "prior effect" flag would also stop the auto level from auto-approving. Only the
     // MCP-tool channels keep the gate (duplicate-effect protection, judged as `mcp_tool`).
     // D152: `ssh_exec` / `ssh_sftp` 与 `egress` 同一理由跳过 effect-ledger 去重——
     // 远程命令不幂等，被去重直接回答会跳过执行（设计 65 §8.4 / §16.1-11）。
@@ -443,12 +471,32 @@ export class ApprovalsService {
     if (gate !== null && (gate.verdict === 'completed' || gate.verdict === 'denied')) {
       return this.#dedupedOutcome(identity, kind, payload, gate);
     }
+    if (bypass) {
+      if (gate !== null) {
+        // 非 MCP 类别的「已完成重复」是 `repeat`（结果已知，上次已执行成功），
+        // 与 `uncertain`（上次结果未知）分开：前者不重复执行、原因写明已完成，
+        // 后者不自动重放、原因写明结果未知。
+        const repeat = gate.verdict === 'repeat';
+        const reason = repeat
+          ? '上一次相同操作已完成，完全控制档不会重复执行，请先核实结果或换一种方式'
+          : '上一次相同操作的结果未知，完全控制档不会自动重放，请先核实结果';
+        this.#deps.audit(identity, 'approval_auto', {
+          kind,
+          via: 'bypass',
+          approved: false,
+          refused: true,
+          category: repeat ? 'completed-prior-effect' : 'uncertain-prior-effect',
+          reason,
+        });
+        throw new AppError('DUPLICATE_EFFECT', reason);
+      }
+      return this.#bypassDecide(identity, kind, payload);
+    }
     const flagged = gate !== null ? { ...payload, priorEffect: priorEffectOf(gate) } : payload;
-    const tier = await this.#tier(identity);
     // A flagged repeat (uncertain earlier attempt, or a non-MCP operation
     // that already completed) is never decided automatically (§5 护栏 7
     // 「任何结果未知都不得自动重放」; a completed duplicate is never auto-approved
-    // again): unattended / bypass mode waits for the user too.
+    // again): the auto level waits for the user too（bypass 已在上面按黑名单直接裁决）。
     //
     // 自动授权档（auto）的敏感信息读写按标准仍要弹卡：`access` 的 payload
     // `sensitive: true` 不在这里静态免卡，而是交给后续的决策模型 / 用户卡片。
@@ -462,41 +510,6 @@ export class ApprovalsService {
       !sensitiveAccessHeld
     ) {
       return this.#autoDecide(identity, kind, payload, viaOf(tier));
-    }
-    // 完全控制（bypass）档的 SSH：远程命令 / 文件传输不经卡片直接放行（用户
-    // 2026-12-26 要求，只覆盖 bypass 档，覆盖 D152「每次人工决定」的旧口径）。
-    // 先过与本地命令同一套静态硬底线（硬灾难性 / 关键应用数据破坏）：命中则
-    // 不出卡，直接以可读原因拒绝（CATASTROPHIC_COMMAND / COMMAND_GUARD_BLOCKED）；
-    // 污点期 / 去重标记 / requireHuman 仍保持逐次卡（D140-3），无人值守
-    // （source = unattended，mode 也是 bypass）不变、仍只建卡。
-    if (
-      tier.mode === 'bypass' &&
-      tier.source !== 'unattended' &&
-      (kind === 'ssh_exec' || kind === 'ssh_sftp') &&
-      gate === null &&
-      options.requireHuman !== true &&
-      flagged['tainted'] !== true &&
-      flagged['priorEffect'] === undefined
-    ) {
-      const blocked = await this.#hardCommandGuardVerdict(identity, kind, flagged);
-      if (blocked !== null) {
-        this.#deps.audit(identity, 'approval_auto', {
-          kind,
-          via: 'bypass',
-          approved: false,
-          refused: true,
-          reason: blocked.reason,
-        });
-        this.#deps.logger.info(
-          { kind, via: 'bypass', refused: true, reason: blocked.reason },
-          'ssh bypass auto-approval refused by hard command guard',
-        );
-        throw new AppError(
-          blocked.category === 'catastrophic' ? 'CATASTROPHIC_COMMAND' : 'COMMAND_GUARD_BLOCKED',
-          blocked.reason,
-        );
-      }
-      return this.#autoDecide(identity, kind, flagged, 'bypass');
     }
     // 决策模型（第一个场景）：现有静态鉴权已经确定「需要弹卡」之后，再交给
     // 用户配置的决策模型判断是否真的需要弹卡。只有 safe 才免卡；其余（包括
@@ -723,10 +736,39 @@ export class ApprovalsService {
   }
 
   /**
+   * 完全控制（bypass）档黑名单模式：先过黑名单（命中：不建卡、审计、抛错——
+   * 错误文案就是拒绝原因，直接进工具结果），不在黑名单的按 bypass 免卡放行
+   * （不看去重标记 / 污点 / NEVER_AUTO_DECIDED / requireHuman）。
+   */
+  async #bypassDecide(
+    identity: RunIdentity,
+    kind: ApprovalKind,
+    payload: Record<string, unknown>,
+  ): Promise<ApprovalOutcome> {
+    const blocked = await this.#bypassBlacklistVerdict(identity, kind, payload);
+    if (blocked !== null) {
+      this.#deps.audit(identity, 'approval_auto', {
+        kind,
+        via: 'bypass',
+        approved: false,
+        refused: true,
+        category: blocked.category,
+        reason: blocked.reason,
+      });
+      this.#deps.logger.info(
+        { kind, via: 'bypass', refused: true, category: blocked.category, reason: blocked.reason },
+        'bypass request refused by blacklist',
+      );
+      throw new AppError(blocked.code, blocked.reason);
+    }
+    return this.#autoDecide(identity, kind, payload, 'bypass');
+  }
+
+  /**
    * P06 non-blocking submit (docs/dev/phases/P06-environment.md 任务 3):
    * creates the approval + card and registers `onDecided`, but never parks a
-   * run — the tool returns "已提交申请" immediately. Unattended mode routes
-   * through the same auto-decision as `request`.
+   * run — the tool returns "已提交申请" immediately. 完全控制（bypass）档走
+   * 黑名单模式（与 `request` 同一口径）：不建卡，命中黑名单报错，其余自动批准。
    */
   async submitNonBlocking(
     identity: RunIdentity,
@@ -735,6 +777,11 @@ export class ApprovalsService {
     onDecided: (outcome: ApprovalOutcome) => void | Promise<void>,
   ): Promise<Approval> {
     const tier = await this.#tier(identity);
+    if (tier.mode === 'bypass') {
+      const outcome = await this.#bypassDecide(identity, kind, payload);
+      await onDecided(outcome);
+      return outcome.approval;
+    }
     if (tierAutoDecides(tier.mode, kind) && !NEVER_AUTO_DECIDED.has(kind)) {
       const outcome = await this.#autoDecideSync(identity, kind, payload, viaOf(tier));
       await onDecided(outcome);
@@ -786,10 +833,9 @@ export class ApprovalsService {
     // 去重标记卡（存在 priorEffect：上次结果未知 / 已执行过）必须等用户，
     // 不得由决策模型放行（§5 护栏 7）。
     if (payload['priorEffect'] !== undefined) return null;
-    // NEVER_AUTO_DECIDED 在自动档（auto / bypass，含无人值守）下只建卡等用户：
-    // 静态分支已经跳过自动决定，这里同样不交给模型（13-permissions:196）。
-    // 例外：bypass 档的 ssh_exec / ssh_sftp 已在上面直接自动放行（污点 /
-    // requireHuman 时还是逐次卡）；manual 档仍按 manual 标准交给模型。
+    // NEVER_AUTO_DECIDED 在自动授权档（auto）下只建卡等用户：静态分支已经跳过
+    // 自动决定，这里同样不交给模型。完全控制（bypass）档是黑名单模式，不走
+    // 决策模型（已在 `request` 里提前裁决）。manual 档仍按 manual 标准交给模型。
     if (tierAutoDecides(tier.mode, kind) && NEVER_AUTO_DECIDED.has(kind)) return null;
     // 自动授权档（auto）只复核敏感 access（静态未自动批准的那部分）；命令 /
     // 沙箱外 / git 远程 / MCP / 外部智能体仍按静态规则弹卡（tiers.ts AUTO_APPROVED_KINDS）。
@@ -946,7 +992,7 @@ export class ApprovalsService {
   }
 
   /**
-   * D155 hard floor shared by the decision model and the bypass SSH
+   * D155 hard floor shared by the decision model and the bypass
    * auto-approval: a command payload blocked by the static command guard as
    * catastrophic / critical-app-data (hard = not the ambiguous category) is
    * never auto-approved. `git_remote` shares the auto-decision data-directory
@@ -954,16 +1000,20 @@ export class ApprovalsService {
    * text: their critical-app-data protection relies on the decision prompt's
    * conservative standard and the static rules, with no text floor here.
    *
-   * Returns the user-readable refusal (category + reason) or null when clear.
+   * Returns the user-readable refusal (code + category + reason) or null.
    */
   async #hardCommandGuardVerdict(
     identity: RunIdentity,
     kind: ApprovalKind,
     payload: Record<string, unknown>,
-  ): Promise<{ category: CommandGuardCategory; reason: string } | null> {
+  ): Promise<BlacklistVerdict | null> {
     if (kind === 'git_remote') {
       return this.#gitRemoteTouchesDataDir(payload)
-        ? { category: 'critical-data', reason: '该 git 远程操作触及应用数据目录，已被安全策略拒绝' }
+        ? {
+            code: 'COMMAND_GUARD_BLOCKED',
+            category: 'critical-data',
+            reason: '该 git 远程操作触及应用数据目录，已被安全策略拒绝',
+          }
         : null;
     }
     if (
@@ -981,18 +1031,13 @@ export class ApprovalsService {
       typeof payload['cwd'] === 'string' && payload['cwd'].length > 0
         ? payload['cwd']
         : (workspace ?? this.#deps.homeDir);
-    const guard = catastrophicCommandVerdict(command, {
+    return blacklistCommandVerdict(command, {
       cwd,
       homeDir: this.#deps.homeDir,
       dataHome: this.#deps.paths.home,
       exemptDirs,
       platform: process.platform,
     });
-    if (!guard.blocked || guard.hard === false) return null;
-    return {
-      category: guard.category ?? 'catastrophic',
-      reason: guard.reason ?? '该命令已被安全策略拒绝',
-    };
   }
 
   async #hardCommandGuardBlocks(
@@ -1004,7 +1049,66 @@ export class ApprovalsService {
   }
 
   /**
-   * Unattended / auto / bypass mode: decide without a card. D155: command /
+   * 完全控制（bypass）档的黑名单判定（docs/design/13-permissions.md）：只复用
+   * 现有硬规则——命令守卫（硬灾难性 / 关键应用数据破坏）、SSH 围栏、数据目录
+   * 底线，不新增条目。返回非 null = 命中黑名单，直接拒绝并给出原因；null = 放行。
+   */
+  async #bypassBlacklistVerdict(
+    identity: RunIdentity,
+    kind: ApprovalKind,
+    payload: Record<string, unknown>,
+  ): Promise<BlacklistVerdict | null> {
+    const hard = await this.#hardCommandGuardVerdict(identity, kind, payload);
+    if (hard !== null) return hard;
+    if (kind === 'agent_tool') {
+      const { exemptDirs, homeExempt } = await this.#commandExemptionDirs(identity);
+      if (
+        agentToolFloorRefusal(payload) ||
+        agentToolTouchesDataDir(
+          payload,
+          this.#deps.paths.home,
+          this.#deps.homeDir,
+          process.platform,
+          exemptDirs,
+          homeExempt,
+        )
+      ) {
+        return {
+          code: 'COMMAND_GUARD_BLOCKED',
+          category: 'critical-data',
+          reason: '外部智能体的请求目标无法确认或触及应用数据目录，已被安全策略拒绝',
+        };
+      }
+      return null;
+    }
+    // SSH 围栏（D152）：ssh-ops Bot 的本地命令（command / unsandboxed）直连 ssh /
+    // 触及 ~/.ssh 在 bypass 下同样硬拒绝；ssh_exec 本身是允许的远程通道。
+    if ((kind === 'command' || kind === 'unsandboxed') && this.#deps.sshFence !== undefined) {
+      const command = payload['command'];
+      if (typeof command === 'string' && command.trim().length > 0) {
+        let active: boolean;
+        try {
+          active = (await this.#deps.sshFence.activeFor(identity)) === true;
+        } catch (error) {
+          // fail-closed：围栏谓词异常时按「围栏生效」处理（与 gateway 的 #sshFenceActive
+          // 同语义——那里直接抛错、命令不会被执行），不放行 ssh-ops Bot 的命令。
+          active = true;
+          this.#deps.logger.warn(
+            { error: error instanceof Error ? error.message : String(error) },
+            'ssh fence activeFor failed — treating as active (fail-closed)',
+          );
+        }
+        if (active) {
+          const fenced = blacklistSshFenceVerdict(command, process.platform, this.#deps.homeDir);
+          if (fenced !== null) return fenced;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Auto / bypass / decision-model mode: decide without a card. D155: command /
    * unsandboxed have no data-directory floor here — only git_remote and
    * agent_tool keep one.
    */
@@ -1047,7 +1151,7 @@ export class ApprovalsService {
     // 拒绝，不自动批准（安全复核 M1，fail-closed）。
     const agentToolTouches =
       kind === 'agent_tool' &&
-      (agentToolUnattendedRefusal(payload) ||
+      (agentToolFloorRefusal(payload) ||
         agentToolTouchesDataDir(
           payload,
           this.#deps.paths.home,
@@ -1071,15 +1175,13 @@ export class ApprovalsService {
       status,
       autoApproved: true,
       // Auto-approved access is「仅这一次」(design 13): no grant outlives the mode.
-      // `via` records a level-driven decision (`auto` / `bypass`); unattended
-      // keeps a null decision (its folded-record wording is the default), so
-      // existing receipts are unchanged.
+      // `via` records the level-driven decision (`auto` / `bypass`) or the decision
+      // model verdict (`decision`).
       decision:
-        status === 'approved' &&
-        (kind === 'access' || kind === 'agent_tool' || via !== 'unattended')
+        status === 'approved'
           ? {
               ...(kind === 'access' || kind === 'agent_tool' ? { duration: 'once' as const } : {}),
-              ...(via !== 'unattended' ? { via } : {}),
+              via,
             }
           : null,
     });
@@ -2655,7 +2757,7 @@ export function agentToolTouchesDataDir(
     typeof payload['cwd'] === 'string' && payload['cwd'].length > 0 ? payload['cwd'] : null;
   if (rawCwd !== null && outsideExempt(norm(rawCwd))) return true;
   // Round 2: fail closed — only a statically analyzable command passes.
-  return !unattendedCommandVerdict(command, {
+  return !staticCommandAnalysisVerdict(command, {
     dataHome,
     homeDir,
     cwd: rawCwd,
@@ -2687,7 +2789,7 @@ export interface UnattendedCommandVerdict {
  *   (realpath of the longest existing prefix — symlinks followed) is neither
  *   inside the data directory (exempt dirs excepted) nor an ancestor of it.
  */
-export function unattendedCommandVerdict(
+export function staticCommandAnalysisVerdict(
   command: string,
   options: {
     dataHome: string;
@@ -2774,7 +2876,7 @@ export function unattendedCommandVerdict(
  * unrecognized agent tool request (`kind: 'other'`) or a write without any
  * location.
  */
-export function agentToolUnattendedRefusal(payload: Record<string, unknown>): boolean {
+export function agentToolFloorRefusal(payload: Record<string, unknown>): boolean {
   // Judged on the schema-parsed fields; a payload that does not parse is
   // refused (fail closed).
   const parsed = AGENT_TOOL_FLOOR_FIELDS.safeParse(payload);

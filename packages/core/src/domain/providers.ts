@@ -1,5 +1,6 @@
 import {
   AppError,
+  isChatModel,
   isVendorId,
   VENDOR_DESCRIPTORS,
   type CapabilityModelKey,
@@ -39,6 +40,7 @@ const CAPABILITY_PROBE_ORDER = [
   'multimodal',
   'asr',
   'tts',
+  'realtime',
   'decision',
 ] as const;
 
@@ -132,7 +134,7 @@ export class ProvidersService {
     const override = await this.#resolveTestKey(provider, keyOverride, keyIndex);
     const settings = await this.#settings.get();
     const instance = findProviderInstance(settings, provider);
-    const chatModels = instance?.models.filter((m) => m.capabilities.includes('chat'));
+    const chatModels = instance?.models.filter((m) => isChatModel(m.input, m.output));
 
     if (
       capability === undefined &&
@@ -165,7 +167,7 @@ export class ProvidersService {
       const timer = setTimeout(() => controller.abort(), 15_000);
       timer.unref?.();
       try {
-        await completeDecisionModel({
+        const decision = await completeDecisionModel({
           settings,
           secrets: this.#secrets,
           logger: this.#logger,
@@ -177,6 +179,15 @@ export class ProvidersService {
           signal: controller.signal,
           ...(override !== undefined && override.length > 0 ? { apiKey: override } : {}),
         });
+        const answer = decision.answers.verdict;
+        // 结构化分类协议必须返回可用的 verdict；chat-JSON 回退兼容旧行为
+        // （旧决策模型只做一次对话可达性探测，不强制模型输出判定 JSON）。
+        const valid =
+          (answer !== undefined && answer.type === 'choice') ||
+          (decision.protocol === 'chat-json' && decision.parseError === true);
+        if (!valid) {
+          throw new AppError('PROVIDER_UNAVAILABLE', '决策模型未返回有效判定');
+        }
       } catch (error) {
         if (controller.signal.aborted) {
           throw new AppError('PROVIDER_UNREACHABLE', '决策模型响应超时（15000 ms）');

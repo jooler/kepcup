@@ -1,16 +1,13 @@
 import type {
   Approval,
   ApprovalDuration,
-  EffectStatus,
   Grant,
   Run,
   SandboxStatusOutput,
-  UnattendedState,
   PermissionMode,
   PermissionModeState,
 } from '@kepcup/shared';
 import { errorText, t } from '$lib/i18n';
-import { teamContext } from '$lib/features/team/team-context.svelte';
 import { core } from '$lib/rpc/client.svelte';
 import { connections, refKey, type SourceId } from '$lib/rpc/connections.svelte';
 import { clientIdentity, clientIdentityFor } from '$lib/features/collab/client-identity';
@@ -19,20 +16,9 @@ import { mergeApprovalUpdate } from '$lib/features/approvals/approval-effect';
 
 export type { Approval, Grant };
 
-/** One auto-approval in the unattended summary (W4: with its ledger outcome). */
-export interface UnattendedSummaryEntry {
-  approvalId: string;
-  kind: string;
-  conversationId: string | null;
-  botId: string | null;
-  detail: string;
-  createdAt: number;
-  effectStatus?: EffectStatus;
-}
-
 /**
- * P03 client state: approvals (cards), grants (right panel), unattended mode
- * (banner / settings), sandbox status (confirm-mode banner). Updated purely
+ * P03 client state: approvals (cards), grants (right panel), per-conversation
+ * permission level, sandbox status (confirm-mode banner). Updated purely
  * from core events; lists refetch on conversation switch.
  */
 class PermissionsState {
@@ -46,7 +32,6 @@ class PermissionsState {
    * {@link grantsOf}.
    */
   grants = $state<Grant[]>([]);
-  unattended = $state<UnattendedState>({ enabled: false, until: null, enabledAt: null });
   /** 对话级权限级别；只含已加载 / 已切换过的会话。 */
   #modesByConversation = $state<Record<string, PermissionModeState>>({});
   /**
@@ -56,11 +41,6 @@ class PermissionsState {
    */
   readonly #conversationSource = new Map<string, SourceId>();
   sandbox = $state<SandboxStatusOutput | null>(null);
-  /** Auto-approval summary of the last unattended period (dialog content). */
-  summaryOpen = $state(false);
-  summaryItems = $state<Array<UnattendedSummaryEntry>>([]);
-  /** Auto-approvals already surfaced to the user (focus reminder). */
-  #seenAutoApprovals = 0;
   /** Grants loaded per conversation, so a dialog and the main view can both be open. */
   #grantsByConversation = $state<Record<string, Grant[]>>({});
   /**
@@ -72,7 +52,7 @@ class PermissionsState {
   readonly #grantSource = new Map<string, SourceId>();
   /** Whose grants `this.grants` mirrors (the main view). */
   #foregroundConversationId: string | null = null;
-  /** Loaded once per boot for the banner; refreshed on unattended.changed. */
+  /** Loaded once per boot for the event subscriptions. */
   #started = false;
 
   pendingOf(conversationId: string | null | undefined): Approval[] {
@@ -117,10 +97,6 @@ class PermissionsState {
       };
       for (const grant of data.grants) this.#grantSource.set(grant.id, 'local');
       if (data.conversationId === this.#foregroundConversationId) this.grants = data.grants;
-    });
-    core.onEvent('unattended.changed', (payload) => {
-      const data = payload as { state: UnattendedState };
-      this.unattended = data.state;
     });
     core.onEvent('permissions.mode.changed', (payload) => {
       const data = payload as { state: PermissionModeState };
@@ -309,14 +285,15 @@ class PermissionsState {
     }
   }
 
-  async refreshUnattended(): Promise<void> {
-    // 团队端点：unattended 模式对成员整体拒绝（C14，T4 方法策略拒掉
-    // `unattended.get`）——不发调用，保持初始未启用态（boot 期裸调用会把
-    // 403 变成 unhandled rejection）。用 endpointIsTeam（同步置位）而非
-    // active（等 bootstrap 才翻转，boot 期竞速漏判）。本地恢复后事件
-    // `unattended.changed` 照常接管。
-    if (teamContext.endpointIsTeam) return;
-    this.unattended = (await core.call('unattended.get')) as UnattendedState;
+  /**
+   * 是否存在任何已加载的会话处于完全控制（bypass）档（Bot 详情风险提示用）。
+   *
+   * 启发式：只扫 `#modesByConversation`（随对话切换 / 事件逐步加载）。重启后未切到
+   * 任何会话前恒为 false（提示可能漏显），只加载了一个 bypass 会话时对所有 Bot 提示
+   * （可能误显）；风险提示定性用，不作审批依据（审批端一律现查 `permissionMode.effective`）。
+   */
+  hasBypassMode(): boolean {
+    return Object.values(this.#modesByConversation).some((state) => state.mode === 'bypass');
   }
 
   /**
@@ -429,21 +406,21 @@ class PermissionsState {
     }
   }
 
-  /** 当前权限级别的生效状态；无人值守开启时统一显示为完全控制。 */
+  /** 当前权限级别的生效状态。 */
   modeOf(conversationId: string | null | undefined, source?: SourceId): PermissionModeState {
     const cached = conversationId
       ? this.#modesByConversation[this.#conversationKey(conversationId, source)]
       : undefined;
-    const base: PermissionModeState = cached ?? {
-      conversationId: conversationId ?? '',
-      mode: 'manual',
-      source: 'conversation',
-      inheritedFrom: null,
-      enabledAt: null,
-      until: null,
-    };
-    if (!this.unattended.enabled) return base;
-    return { ...base, mode: 'bypass', source: 'unattended' };
+    return (
+      cached ?? {
+        conversationId: conversationId ?? '',
+        mode: 'manual',
+        source: 'conversation',
+        inheritedFrom: null,
+        enabledAt: null,
+        until: null,
+      }
+    );
   }
 
   /** Loads one conversation's mode (conversation switch / banner mount). */
@@ -491,67 +468,6 @@ class PermissionsState {
       toast.error(errorText(codeOf(error), t('chats.errorCode.INTERNAL')));
       return false;
     }
-  }
-
-  async enableUnattended(hours: number | null): Promise<boolean> {
-    try {
-      this.unattended = (await core.call('unattended.enable', {
-        hours,
-        acknowledgeRisk: true,
-      })) as UnattendedState;
-      return true;
-    } catch (error) {
-      toast.error(errorText(codeOf(error), t('chats.errorCode.INTERNAL')));
-      return false;
-    }
-  }
-
-  async disableUnattended(): Promise<void> {
-    const enabledAt = this.unattended.enabledAt;
-    try {
-      this.unattended = (await core.call('unattended.disable')) as UnattendedState;
-    } catch (error) {
-      toast.error(errorText(codeOf(error), t('chats.errorCode.INTERNAL')));
-      return;
-    }
-    // 关闭时弹出自动批准汇总（docs/dev/phases/P03-permissions.md 任务 8）。
-    await this.#showSummary(enabledAt);
-  }
-
-  /**
-   * 用户回到窗口且模式期间有新的自动批准记录时提醒（任务 8）。模式关闭后
-   * 不再提示（关闭时已经弹过一次）。
-   */
-  async remindOnFocus(): Promise<void> {
-    if (!this.unattended.enabled || this.unattended.enabledAt === null) return;
-    await this.#showSummary(this.unattended.enabledAt);
-  }
-
-  async #showSummary(since: number | null): Promise<void> {
-    try {
-      this.summaryItems = since !== null ? await this.unattendedSummary(since) : [];
-    } catch {
-      this.summaryItems = [];
-    }
-    this.#seenAutoApprovals = this.summaryItems.length;
-    this.summaryOpen = true;
-  }
-
-  /** Focus hook entry: true when unseen auto-approvals exist. */
-  async hasUnseenAutoApprovals(): Promise<boolean> {
-    if (!this.unattended.enabled || this.unattended.enabledAt === null) return false;
-    const items = await this.unattendedSummary(this.unattended.enabledAt);
-    return items.length > this.#seenAutoApprovals;
-  }
-
-  async unattendedSummary(since?: number): Promise<Array<UnattendedSummaryEntry>> {
-    const result = (await core.call(
-      'unattended.summary',
-      since !== undefined ? { since } : {},
-    )) as {
-      items: Array<UnattendedSummaryEntry>;
-    };
-    return result.items;
   }
 
   /**

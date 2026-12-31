@@ -295,7 +295,6 @@ describe('nested write domain gate (D145 M2 §5.2 item 2)', () => {
         allowlist: {
           match: () => ({ exempt: true, reason: 'stub' }),
         } as unknown as GatewayDeps['allowlist'],
-        unattended: {} as GatewayDeps['unattended'],
         workdirs,
         claims,
         platform: 'linux',

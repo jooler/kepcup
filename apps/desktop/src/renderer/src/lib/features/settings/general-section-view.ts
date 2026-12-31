@@ -13,6 +13,7 @@ export function generalSettingsViewForAnchor(anchor: string | null): GeneralSett
   if (anchor === 'general-conversation-compaction') return 'conversation-engine';
   if (
     anchor === 'general-task-loop' ||
+    anchor === 'general-task-concurrency' ||
     anchor === 'general-chat-display' ||
     anchor === 'general-workbench' ||
     anchor === 'general-show-butler' ||

@@ -452,6 +452,11 @@ export interface AppendTaskEventInput {
   artifacts?: MessageArtifact[] | undefined;
   /** Terminal entries: file names the task already sent into the conversation as attachments. */
   shownAttachments?: string[] | undefined;
+  /** Terminal entries (P0-A): provenance metadata rendered as `<task_origin>`. */
+  chainRootId?: string | undefined;
+  originRunId?: string | undefined;
+  originSourceText?: string | undefined;
+  originRunDigest?: string | undefined;
   /** Overrides the creation time (defaults to the clock). */
   at?: number | undefined;
 }
@@ -953,6 +958,10 @@ export class MessagesService {
       ...(input.shownAttachments !== undefined && input.shownAttachments.length > 0
         ? { shownAttachments: input.shownAttachments }
         : {}),
+      ...(input.chainRootId !== undefined ? { chainRootId: input.chainRootId } : {}),
+      ...(input.originRunId !== undefined ? { originRunId: input.originRunId } : {}),
+      ...(input.originSourceText !== undefined ? { originSourceText: input.originSourceText } : {}),
+      ...(input.originRunDigest !== undefined ? { originRunDigest: input.originRunDigest } : {}),
     };
     try {
       return await db.transaction(

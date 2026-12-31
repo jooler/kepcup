@@ -86,6 +86,7 @@ import { openTeamSocket } from './team-bridge';
 import { installProductionAppMenu } from './devtools';
 import { WidgetWindowHost } from './widget-window';
 import { ScreenshotHost } from './screenshot-host';
+import { E2E_RUN } from './e2e-run';
 import { createWidgetWindow } from './widget-window-electron';
 import {
   BotChatWindowHost,
@@ -139,6 +140,21 @@ let widgetPreviewHost: WidgetPreviewHost | null = null;
 let widgetWindows: WidgetWindowHost | null = null;
 /** Composer「+ → 截图」：截屏 + 全屏框选 overlay 的宿主。 */
 let screenshotHost: ScreenshotHost | null = null;
+/** 主窗口首屏就绪后的空闲预热定时器（截图 overlay / 抓屏子系统常驻预热）。 */
+let screenshotPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleScreenshotPrewarm(): void {
+  // e2e 依赖唯一主窗口（BrowserWindow.getAllWindows()[0] / app.windows() 断言）：
+  // 预热会按屏预创建隐藏 overlay 窗口，多出 page 并打乱窗口顺序；e2e 不预热
+  // （截图改走按需建窗路径，功能不受影响）。
+  if (E2E_RUN) return;
+  if (screenshotPrewarmTimer !== null) return;
+  screenshotPrewarmTimer = setTimeout(() => {
+    screenshotPrewarmTimer = null;
+    void screenshotHost?.prewarm().catch(() => undefined);
+  }, 1500);
+  screenshotPrewarmTimer.unref?.();
+}
 /** 左栏 Bot 双击摘出的独立对话窗口（按 botId 去重）。 */
 let botChatWindows: BotChatWindowHost | null = null;
 /** D105 / P-B2: computer-use orchestration host (CuaDriver daemon / sidecar lifecycle). */
@@ -148,7 +164,6 @@ let powerHost: PowerHost | null = null;
 let tray: ReturnType<typeof createTray> | null = null;
 /** Tracked to honour "no notifications while the window is in the foreground". */
 let windowFocused = true;
-let unattendedActive = false;
 /** D96: 托盘可见的远程遥控快照（platform.remoteState 推送 + 就绪时拉一次初值）。 */
 const trayRemote: {
   enabled: boolean;
@@ -244,6 +259,10 @@ function beginQuit(): void {
   renderBridge = null;
   widgetPreviewHost?.dispose();
   // 截图框选 overlay：退出即关闭（在途 capture 以取消收口）。
+  if (screenshotPrewarmTimer !== null) {
+    clearTimeout(screenshotPrewarmTimer);
+    screenshotPrewarmTimer = null;
+  }
   screenshotHost?.dispose();
   // 组件窗口（widget-window.md §4.2）：退出即全部关闭（Runtime 卸载即停，无后台遗留）。
   widgetWindows?.closeAll();
@@ -335,6 +354,10 @@ function ensureWindow(): BrowserWindow {
           quitOnClose: true,
         }
       : {}),
+  });
+  // 主窗口首屏显示完成且空闲后预热截图服务（不拖慢启动；失败静默降级为按需创建）。
+  window.once('ready-to-show', () => {
+    scheduleScreenshotPrewarm();
   });
   window.on('focus', () => {
     windowFocused = true;
@@ -618,17 +641,6 @@ function bootstrap(): void {
     // not offer a manual check that can only answer "up to date".
     showCheckUpdates: externalUpdates === null,
     onCheckUpdates: () => checkUpdates(),
-    onToggleUnattended: () => {
-      // Tray toggle: on with risk acknowledged (menu action = explicit user
-      // intent), off without hours. The core publishes the new state either way.
-      if (coreHost && !unattendedActive) {
-        void coreHost
-          .callPlatform('unattended.enable', { hours: null, acknowledgeRisk: true })
-          .catch(() => {});
-      } else {
-        coreHost?.callPlatform('unattended.disable').catch(() => {});
-      }
-    },
     // D96: 菜单动作 = 明确用户意图；core 落库后经 platform.remoteState 回推新状态，
     // 托盘勾选态与设置页保持一致（这里不做本地翻转）。
     onToggleRemote: () => {
@@ -1362,10 +1374,6 @@ function bootstrap(): void {
       else showWindow();
     });
     notification.show();
-  });
-  coreHost.onUnattended(({ active }) => {
-    unattendedActive = active;
-    tray?.setUnattended(active);
   });
   // D96: 托盘的远程遥控状态（开关勾选 + 中转连接后缀 + 在线台数）；
   // 同一份状态驱动休眠抑制（连接活着 → 阻止系统空闲休眠）。

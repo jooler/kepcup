@@ -453,11 +453,11 @@ interface Harness {
   audit: Array<{ action: string; detail: Record<string, unknown> }>;
 }
 
-/** Real McpService + real ToolGateway (approvals / audit stubbed, unattended off). */
+/** Real McpService + real ToolGateway (approvals / audit stubbed, bypass off). */
 async function makeHarness(
   initial: McpServer,
   answer: 'approved' | 'denied' = 'approved',
-  unattended = false,
+  bypass = false,
 ): Promise<Harness> {
   let current = initial;
   const service = new McpService(
@@ -482,13 +482,20 @@ async function makeHarness(
     approvals: {
       request: async (_identity: unknown, kind: string, payload: Record<string, unknown>) => {
         approvalRequests.push({ kind, payload });
-        // Unattended mode: ApprovalsService auto-approves every mcp_tool tier.
-        return { approval: { id: 'apr', autoApproved: unattended }, decision: answer };
+        // 完全控制（bypass）档：ApprovalsService 自动批准所有风险档（via = 'bypass'）。
+        return {
+          approval: {
+            id: 'apr',
+            autoApproved: bypass,
+            decision: bypass ? { via: 'bypass' } : null,
+          },
+          decision: answer,
+        };
       },
     } as unknown as GatewayDeps['approvals'],
     grants: {} as GatewayDeps['grants'],
     allowlist: {} as GatewayDeps['allowlist'],
-    unattended: {} as GatewayDeps['unattended'],
+    permissionMode: { isBypass: async () => bypass },
     workdirs: {} as GatewayDeps['workdirs'],
     platform: 'linux',
     readOnlyRootsOverride: [],
@@ -628,17 +635,17 @@ describe('mcp risk tiers and per-tool policies (W5)', () => {
     });
   });
 
-  it('unattended auto-approval of a write tool is recorded in the mcp_tool_call audit', async () => {
+  it('bypass auto-approval of a write tool is recorded in the mcp_tool_call audit', async () => {
     const server = await makeAnnotatedServer();
     const h = await makeHarness(server, 'approved', true);
     const outcome = await h.gateway.mcpToolCall(taskIdentity, server, 'purge', {});
-    expect(outcome.approvedBy).toBe('unattended');
+    expect(outcome.approvedBy).toBe('bypass');
     expect(h.approvalRequests[0]!.payload['risk']).toBe('destructive');
     expect(h.audit.find((a) => a.action === 'mcp_tool_call')?.detail).toMatchObject({
       risk: 'destructive',
-      approval: 'unattended',
-      unattendedAutoApproved: true,
-      note: '无人值守自动批准（破坏性）',
+      approval: 'bypass',
+      unattendedAutoApproved: false,
+      note: '完全控制档自动批准（破坏性）',
     });
   });
 

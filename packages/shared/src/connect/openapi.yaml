@@ -3868,7 +3868,7 @@ paths:
       summary: 提交新插件投稿（用 uploadId，可选加密 + 密码）
       description: |
         使用 `POST /api/v1/me/plugins/uploads` 得到的 `uploadId` 提交投稿，进入 `pending_review`。
-        服务端校验暂存对象 sha256 / size、合法 `.kepcup` ZIP、manifest 与「单文件 ≤500 行」；
+        服务端校验暂存对象 sha256 / size、合法 `.kepcup` ZIP、manifest 与「单文件 ≤5000 行」；
         `encrypted=true` 时必须带 `password`（8-128 字节），服务端流式加密后写入最终对象并只保存
         `password_verifier`。`readmeMarkdown` 中的 `kepcup-media://{mediaKey}` 引用会校验归属（必须是当前用户上传的
         README 图片）并绑定到该插件（每插件最多 20 张）；非本人 / 不存在 / 已被其他插件占用的引用不绑定，

@@ -1,7 +1,12 @@
 import type {
   CaptureScreenshotResult,
-  ScreenshotOverlayConfig,
   ScreenshotOverlayDone,
+  ScreenshotOverlaySessionConfig,
+  ScreenshotPinConfig,
+  ScreenshotPinResult,
+  ScreenshotPngPayload,
+  ScreenshotSaveResult,
+  ScreenshotWindowCandidate,
 } from './features/screenshot/screenshot-types';
 import type {
   CoreStatusPayload,
@@ -504,10 +509,30 @@ declare global {
       sendTestNotification(title: string, body: string): Promise<void>;
       /** Composer「+ → 截图」：截屏 + 框选，返回裁剪后的 PNG data URL（取消 / 失败见结果）。 */
       captureScreenshot(): Promise<CaptureScreenshotResult>;
-      /** 截图框选 overlay 窗口初始化：取本窗口的屏幕截图与图像尺寸。 */
-      screenshotOverlayInit(): Promise<ScreenshotOverlayConfig | null>;
+      /** 截图框选 overlay 窗口初始化：取本窗口当前会话配置（截图 + 显示器信息）。 */
+      screenshotOverlayInit(): Promise<ScreenshotOverlaySessionConfig | null>;
+      /** 截图框选 overlay 窗口：主进程推送新会话。 */
+      onScreenshotOverlayBegin(
+        callback: (config: ScreenshotOverlaySessionConfig) => void,
+      ): () => void;
+      /** 截图框选 overlay 窗口：主进程通知会话结束并复位。 */
+      onScreenshotOverlayEnd(callback: () => void): () => void;
+      /** 截图框选 overlay 窗口：首帧已渲染，通知主进程显示窗口。 */
+      screenshotOverlayReady(): void;
+      /** 截图框选 overlay 窗口：取悬停吸附可用的应用窗口列表（全局 DIP 坐标）。 */
+      screenshotOverlayWindows(): Promise<ScreenshotWindowCandidate[]>;
+      /** 截图框选 overlay 窗口：保存合成后的选区 PNG（原生保存对话框）。 */
+      screenshotOverlaySave(payload: ScreenshotPngPayload): Promise<ScreenshotSaveResult>;
+      /** 截图框选 overlay 窗口：把选区画面钉在桌面最上层。 */
+      screenshotOverlayPin(payload: ScreenshotPngPayload): Promise<ScreenshotPinResult>;
       /** 截图框选 overlay 窗口提交选区裁剪结果或取消。 */
       screenshotOverlayDone(result: ScreenshotOverlayDone): void;
+      /** 钉图窗口：取本窗口要显示的图像配置。 */
+      screenshotPinInit(): Promise<ScreenshotPinConfig | null>;
+      /** 钉图窗口：关闭自己。 */
+      screenshotPinClose(): Promise<void>;
+      /** 钉图窗口：首帧图像已就绪，通知主进程显示窗口。 */
+      screenshotPinReady(): void;
       /** 传感器（31 号设计）的系统权限三件套（macOS TCC；其他平台恒 granted）。 */
       sensorPermissionStatus(
         kind: SensorKind,

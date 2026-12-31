@@ -3,6 +3,7 @@ import {
   BUTLER_PROPOSAL_FOLLOWUP_EVENT,
   ROUTE_SUGGESTION_EVENT,
   butlerProposalPayloadSchema,
+  type Approval,
   type Bot,
   type ButlerProposalPayload,
   type ChatModelOption,
@@ -213,7 +214,7 @@ export class ButlerHost implements ButlerToolFacade {
         return { ok: false, message: '负责人必须在成员列表（member_bot_ids）里' };
       }
     }
-    await this.#deps.approvals.submitNonBlocking(
+    const submitted = await this.#deps.approvals.submitNonBlocking(
       identity,
       'butler_proposal',
       payload as unknown as Record<string, unknown>,
@@ -238,8 +239,9 @@ export class ButlerHost implements ButlerToolFacade {
     }
     return {
       ok: true,
-      message:
-        '提议卡已发给用户，等用户确认（可能需要一段时间）。用户决定后宿主会通知你结果；在此之前不要声称已经创建，也不要重复提议。',
+      message: autoDecidedByBypass(submitted)
+        ? '提议已按完全控制档自动批准并开始执行（不需要用户确认）。执行结果由宿主通知你；不要重复提议。'
+        : '提议卡已发给用户，等用户确认（可能需要一段时间）。用户决定后宿主会通知你结果；在此之前不要声称已经创建，也不要重复提议。',
     };
   }
 
@@ -353,6 +355,8 @@ export class ButlerHost implements ButlerToolFacade {
       return;
     }
     const proposal = parsed.data;
+    // 决定来源：完全控制档自动批准 vs 用户在卡片上亲手确认——注入文案与回执要如实区分。
+    const confirmed = autoDecidedByBypass(approval) ? '完全控制档已自动批准提议' : '用户确认了提议';
     if (outcome.decision === 'denied') {
       await this.#notify(
         butlerId,
@@ -371,6 +375,7 @@ export class ButlerHost implements ButlerToolFacade {
               proposal,
               approval.decision?.leadBotId,
               (await this.#deps.conversations.get(conversationId))?.ownerPrincipalId ?? null,
+              confirmed,
             )
           : await this.#createBots(
               approval.id,
@@ -381,6 +386,7 @@ export class ButlerHost implements ButlerToolFacade {
               // butler chat of a specific owner — the new bot's direct chat
               // belongs to the same owner (null on single-user rows).
               (await this.#deps.conversations.get(conversationId))?.ownerPrincipalId ?? null,
+              confirmed,
             );
       await this.#notify(butlerId, conversationId, lines.join('\n'));
     } catch (error) {
@@ -390,7 +396,7 @@ export class ButlerHost implements ButlerToolFacade {
       await this.#notify(
         butlerId,
         conversationId,
-        `提议处理结果（宿主系统注入，不是用户消息）：用户确认了提议，但执行失败：${reason}。请如实告诉用户，必要时换个方式再提议。`,
+        `提议处理结果（宿主系统注入，不是用户消息）：${confirmed}，但执行失败：${reason}。请如实告诉用户，必要时换个方式再提议。`,
       );
     }
   }
@@ -402,6 +408,8 @@ export class ButlerHost implements ButlerToolFacade {
     routineSelection: string[] | undefined,
     /** 62.11 C3: the confirming conversation's owner (null = single-user). */
     ownerPrincipalId: string | null,
+    /** 「用户确认了提议」/「完全控制档已自动批准提议」（决定来源，如实告知）。 */
+    confirmed: string,
   ): Promise<string[]> {
     const indexes = selection ?? proposal.bots.map((_, index) => index);
     const keptRoutines = routineSelection !== undefined ? new Set(routineSelection) : null;
@@ -461,7 +469,7 @@ export class ButlerHost implements ButlerToolFacade {
     if (failed.length > 0)
       await this.#failApproval(approvalId, `部分创建失败：${failed.join('、')}`);
     return [
-      '提议处理结果（宿主系统注入，不是用户消息）：用户确认了提议。',
+      `提议处理结果（宿主系统注入，不是用户消息）：${confirmed}。`,
       created.length > 0
         ? `已创建：${created.map((bot) => `${bot.name}（${bot.id}）`).join('、')}。`
         : '没有创建任何员工。',
@@ -480,6 +488,8 @@ export class ButlerHost implements ButlerToolFacade {
     decisionLeadBotId: string | undefined,
     /** 62.11 C3: the confirming conversation's owner becomes the human lead. */
     ownerPrincipalId: string | null,
+    /** 「用户确认了提议」/「完全控制档已自动批准提议」（决定来源，如实告知）。 */
+    confirmed: string,
   ): Promise<string[]> {
     // D92 T1a WP4: the card carries the lead; the user's decision may override it
     // (approvals.decide validates it stays one of the proposal's members).
@@ -502,7 +512,7 @@ export class ButlerHost implements ButlerToolFacade {
       'butler proposal applied',
     );
     return [
-      '提议处理结果（宿主系统注入，不是用户消息）：用户确认了建项目组提议。',
+      `提议处理结果（宿主系统注入，不是用户消息）：${confirmed}（建项目组）。`,
       `已创建项目组「${project.title ?? proposal.title}」（${project.id}），成员 ${proposal.memberBotIds.length} 位。`,
       '请用一两句话告诉用户项目组已建好、可以在里面怎么用；不要复述成员清单。',
     ];
@@ -524,4 +534,9 @@ export class ButlerHost implements ButlerToolFacade {
       internal: true,
     });
   }
+}
+
+/** 完全控制（bypass）档自动批准（非用户亲手确认）：回执与注入文案要如实区分。 */
+function autoDecidedByBypass(approval: Approval): boolean {
+  return approval.autoApproved === true && approval.decision?.via === 'bypass';
 }

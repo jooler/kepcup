@@ -1,18 +1,22 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { settingsSchema } from '@kepcup/shared';
+import { settingsSchema, type ProviderInstance } from '@kepcup/shared';
 import type { SecretsService } from '../../src/domain/secrets.js';
 import type { CoreLogger } from '../../src/infra/logger.js';
-import { completeDecisionModel } from '../../src/decision/model.js';
-import { PermissionDecisionService, parseDecisionOutput } from '../../src/decision/service.js';
+import { completeDecisionModel, resolveDecisionBaseUrl } from '../../src/decision/model.js';
+import { PermissionDecisionService } from '../../src/decision/service.js';
 import {
   buildSystemOneVerdictContext,
   isDashScopeSystemOneModel,
   resolveDashScopeSystemOneBaseUrl,
   SYSTEM_ONE_VERDICT_QUESTION_ID,
-  systemOneDecisionJson,
 } from '../../src/decision/systemone.js';
+import {
+  getDecisionProtocol,
+  registerDecisionProtocol,
+  unregisterDecisionProtocol,
+} from '../../src/decision/protocols.js';
 import type { PermissionDecisionRequest } from '../../src/decision/types.js';
 
 const silentLogger = {
@@ -240,6 +244,46 @@ describe('DashScope System One decision model helpers', () => {
     expect(() => resolveDashScopeSystemOneBaseUrl('not a url')).toThrow(/Base URL/);
   });
 
+  it('resolveDecisionBaseUrl：百炼实例填 workspaceId 时用业务空间专属根（未填沿用 trial 映射 / 手填优先）', () => {
+    const base: ProviderInstance = {
+      id: 'dashscope',
+      vendor: 'dashscope',
+      name: '阿里云百炼',
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      enabled: true,
+      api: 'openai-completions',
+      builtinCatalog: false,
+      models: [],
+    };
+    expect(resolveDecisionBaseUrl({ ...base, workspaceId: 'ws-demo' }, 'decision-model')).toBe(
+      'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    );
+    expect(
+      resolveDecisionBaseUrl(
+        { ...base, workspaceId: 'ws-demo', region: 'ap-southeast-1' },
+        'decision-model',
+      ),
+    ).toBe('https://ws-demo.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1');
+    // 未填 workspaceId：公共根照旧映射到地域 trial 网关（既有行为）。
+    expect(resolveDecisionBaseUrl(base, 'decision-model')).toBe(
+      'https://trial.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    );
+    // 手填的自定义根优先（workspaceId 不覆盖）。
+    expect(
+      resolveDecisionBaseUrl(
+        { ...base, baseUrl: 'https://mock.local/v1', workspaceId: 'ws-demo' },
+        'decision-model',
+      ),
+    ).toBe('https://mock.local/v1');
+    // pi 内置目录实例的根在目录里，保持空串。
+    expect(
+      resolveDecisionBaseUrl(
+        { ...base, builtinCatalog: true, workspaceId: 'ws-demo' },
+        'decision-model',
+      ),
+    ).toBe('');
+  });
+
   it('builds the verdict choice question from structured state (or falls back to parsing the prompt)', () => {
     const structured = buildSystemOneVerdictContext({
       instructions: 'policy',
@@ -263,39 +307,6 @@ describe('DashScope System One decision model helpers', () => {
 
     const plain = buildSystemOneVerdictContext({ instructions: 'policy', prompt: 'ping' });
     expect(plain.state).toEqual({ input: 'ping' });
-  });
-
-  it('synthesizes the decision JSON contract and rejects a missing verdict answer', () => {
-    const text = systemOneDecisionJson({
-      api: 'typesafe-system-one',
-      provider: 'dashscope',
-      model: 'decision-model',
-      answers: {
-        verdict: {
-          type: 'choice',
-          choice: 'needs_approval',
-          confidence: 0.88,
-          probabilities: { safe: 0.12, needs_approval: 0.88 },
-        },
-      },
-      stopReason: 'stop',
-      timestamp: 1,
-    });
-    expect(parseDecisionOutput(text)).toEqual({
-      verdict: 'needs_approval',
-      confidence: 0.88,
-      reason: expect.stringContaining('needs_approval=0.88'),
-    });
-    expect(() =>
-      systemOneDecisionJson({
-        api: 'typesafe-system-one',
-        provider: 'dashscope',
-        model: 'decision-model',
-        answers: {},
-        stopReason: 'stop',
-        timestamp: 1,
-      }),
-    ).toThrow(/有效判定/);
   });
 });
 
@@ -340,12 +351,43 @@ describe('completeDecisionModel: DashScope System One path', () => {
       },
     });
     expect(requests[0]?.body).not.toHaveProperty('messages');
-    expect(output).toContain('"verdict":"safe"');
-    expect(parseDecisionOutput(output)).toEqual({
-      verdict: 'safe',
+    expect(output.protocol).toBe('typesafe-system-one');
+    expect(output.answers.verdict).toEqual({
+      type: 'choice',
+      choice: 'safe',
       confidence: 0.93,
-      reason: expect.any(String),
+      probabilities: {
+        safe: 0.93,
+        needs_approval: 0.05,
+        catastrophic: 0.005,
+        unknown: 0.015,
+      },
     });
+    expect(output.reason).toContain('System One 判定 safe');
+    expect(output.reason).toContain('safe=0.93');
+    expect(output.usage).toMatchObject({ inputTokens: 42, totalTokens: 42 });
+  });
+
+  it('rejects a response missing the verdict answer', async () => {
+    const { baseUrl } = await startServer((_request, response) => {
+      sendJson(response, 200, {
+        answers: {},
+        usage: { input_tokens: 1, total_tokens: 1 },
+      });
+    });
+    const settings = dashScopeSettings(`${baseUrl}/compatible-mode/v1`);
+    await expect(
+      completeDecisionModel({
+        settings,
+        secrets: mockSecrets('dashscope'),
+        logger: silentLogger,
+        provider: 'dashscope',
+        model: 'decision-model',
+        systemPrompt: 'sys',
+        prompt: 'ping',
+        signal: AbortSignal.timeout(5_000),
+      }),
+    ).rejects.toThrow(/did not return an answer|有效判定/);
   });
 
   it('surfaces a non-2xx System One response as an error', async () => {
@@ -469,6 +511,306 @@ describe('completeDecisionModel: generic chat path unchanged', () => {
     });
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url).toBe('/v1/chat/completions');
-    expect(output).toBe('{"verdict":"safe","confidence":0.9,"reason":"ok"}');
+    expect(output.protocol).toBe('chat-json');
+    expect(output.rawOutput).toBe('{"verdict":"safe","confidence":0.9,"reason":"ok"}');
+    expect(output.answers.verdict).toMatchObject({
+      type: 'choice',
+      choice: 'safe',
+      confidence: 0.9,
+    });
+    expect(output.reason).toBe('ok');
+  });
+
+  it('marks unparseable chat-JSON output as parseError', async () => {
+    const { baseUrl } = await startServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const content = 'not json';
+      const chunk1 = {
+        id: 'x',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'judge-1',
+        choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }],
+      };
+      const chunk2 = {
+        id: 'x',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'judge-1',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      };
+      response.end(
+        `data: ${JSON.stringify(chunk1)}\n\ndata: ${JSON.stringify(chunk2)}\n\ndata: [DONE]\n\n`,
+      );
+    });
+    const settings = chatSettings(`${baseUrl}/v1`);
+    const result = await completeDecisionModel({
+      settings,
+      secrets: mockSecrets('custom:judge'),
+      logger: silentLogger,
+      provider: 'custom:judge',
+      model: 'judge-1',
+      systemPrompt: 'sys',
+      prompt: 'hi',
+      maxTokens: 64,
+      signal: AbortSignal.timeout(5_000),
+    });
+    expect(result.protocol).toBe('chat-json');
+    expect(result.parseError).toBe(true);
+    expect(result.rawOutput).toBe('not json');
+  });
+});
+
+describe('completeDecisionModel: OpenAI Decisions protocol', () => {
+  function openAiSettings(baseUrl: string, decisionApi = 'openai-decisions') {
+    return settingsSchema.parse({
+      modelProviders: [
+        {
+          id: 'custom:oa',
+          vendor: null,
+          name: 'OpenAI',
+          baseUrl,
+          enabled: true,
+          api: 'openai-responses',
+          decisionApi,
+          models: [
+            {
+              id: 'gpt-6-luna',
+              contextWindow: 128_000,
+              input: ['text'],
+              output: ['decision'],
+            },
+          ],
+        },
+      ],
+      capabilityModels: { decision: { provider: 'custom:oa', model: 'gpt-6-luna' } },
+    });
+  }
+
+  it('POSTs /decisions and maps the choice answer', async () => {
+    const { baseUrl, requests } = await startServer((_request, response) => {
+      sendJson(response, 200, {
+        answers: [
+          {
+            type: 'choice',
+            name: 'verdict',
+            choice: 'safe',
+            probabilities: [
+              { value: 'safe', probability: 0.91 },
+              { value: 'needs_approval', probability: 0.09 },
+            ],
+            confidence: 0.91,
+          },
+        ],
+        usage: { input_tokens: 11, output_tokens: 0 },
+      });
+    });
+    const settings = openAiSettings(`${baseUrl}/v1`);
+    const output = await completeDecisionModel({
+      settings,
+      secrets: mockSecrets('custom:oa'),
+      logger: silentLogger,
+      provider: 'custom:oa',
+      model: 'gpt-6-luna',
+      systemPrompt: 'chat system prompt',
+      prompt: '{"permission_level":"manual"}',
+      state: { permission_level: 'manual' },
+      instructions: 'policy instructions',
+      signal: AbortSignal.timeout(5_000),
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      method: 'POST',
+      url: '/v1/decisions',
+      authorization: 'Bearer sk-test-key',
+    });
+    const body = requests[0]?.body as {
+      model?: string;
+      input?: unknown;
+      questions?: Array<{ type?: string; name?: string; choices?: Array<{ value?: string }> }>;
+    };
+    expect(body.model).toBe('gpt-6-luna');
+    expect(typeof body.input).toBe('string');
+    expect(body.questions?.[0]).toMatchObject({ type: 'choice', name: 'verdict' });
+    expect(body.questions?.[0]?.choices?.map((choice) => choice.value)).toEqual([
+      'safe',
+      'needs_approval',
+      'catastrophic',
+      'unknown',
+    ]);
+    expect(output.protocol).toBe('openai-decisions');
+    expect(output.answers.verdict).toEqual({
+      type: 'choice',
+      choice: 'safe',
+      confidence: 0.91,
+      probabilities: { safe: 0.91, needs_approval: 0.09 },
+    });
+    expect(output.reason).toContain('OpenAI Decisions 判定 safe');
+    expect(output.usage).toMatchObject({ inputTokens: 11, totalTokens: 11 });
+  });
+
+  it('normalizes a refusal answer as a provider error', async () => {
+    const { baseUrl } = await startServer((_request, response) => {
+      sendJson(response, 200, {
+        answers: [{ type: 'refusal', name: 'verdict' }],
+      });
+    });
+    const settings = openAiSettings(`${baseUrl}/v1`);
+    await expect(
+      completeDecisionModel({
+        settings,
+        secrets: mockSecrets('custom:oa'),
+        logger: silentLogger,
+        provider: 'custom:oa',
+        model: 'gpt-6-luna',
+        systemPrompt: 'sys',
+        prompt: 'ping',
+        signal: AbortSignal.timeout(5_000),
+      }),
+    ).rejects.toThrow(/refused|refusal/i);
+  });
+});
+
+describe('decision protocol registry', () => {
+  it('dispatches to a custom registered protocol', async () => {
+    const id = 'mock-decision-protocol';
+    registerDecisionProtocol({
+      id,
+      classify: async (input) => ({
+        api: id,
+        provider: input.provider,
+        model: input.model,
+        answers: {
+          verdict: {
+            type: 'choice',
+            choice: 'needs_approval',
+            confidence: 0.72,
+            probabilities: { needs_approval: 0.72 },
+          },
+        },
+        stopReason: 'stop',
+        timestamp: Date.now(),
+      }),
+    });
+    try {
+      const settings = settingsSchema.parse({
+        modelProviders: [
+          {
+            id: 'custom:proto',
+            vendor: null,
+            name: 'Proto',
+            baseUrl: 'https://proto.example/v1',
+            enabled: true,
+            models: [
+              {
+                id: 'p1',
+                contextWindow: 128_000,
+                input: ['text'],
+                output: ['decision'],
+                decisionApi: id,
+              },
+            ],
+          },
+        ],
+        capabilityModels: { decision: { provider: 'custom:proto', model: 'p1' } },
+      });
+      const result = await completeDecisionModel({
+        settings,
+        secrets: mockSecrets('custom:proto'),
+        logger: silentLogger,
+        provider: 'custom:proto',
+        model: 'p1',
+        systemPrompt: 'sys',
+        prompt: 'ping',
+        signal: AbortSignal.timeout(5_000),
+      });
+      expect(result.protocol).toBe(id);
+      expect(result.answers.verdict).toMatchObject({ type: 'choice', choice: 'needs_approval' });
+    } finally {
+      unregisterDecisionProtocol(id);
+    }
+  });
+});
+
+describe('decision protocol compat 注入', () => {
+  it('非内置目录实例按宿主推断 System One 兼容（opencode.ai / baseten 含子域、大写、端口、尾斜杠；其他宿主不伪造）', async () => {
+    const captured: Array<Record<string, unknown> | undefined> = [];
+    const protocolId = 'typesafe-system-one';
+    const original = getDecisionProtocol(protocolId);
+    registerDecisionProtocol({
+      id: protocolId,
+      classify: async (input) => {
+        captured.push(input.compat);
+        return {
+          api: protocolId,
+          provider: input.provider,
+          model: input.model,
+          answers: {
+            verdict: {
+              type: 'choice',
+              choice: 'safe',
+              confidence: 0.92,
+              probabilities: { safe: 0.92 },
+            },
+          },
+          stopReason: 'stop',
+          timestamp: Date.now(),
+        };
+      },
+    });
+    const settingsFor = (providerId: string, baseUrl: string) =>
+      settingsSchema.parse({
+        modelProviders: [
+          {
+            id: providerId,
+            vendor: null,
+            name: providerId,
+            baseUrl,
+            enabled: true,
+            models: [
+              {
+                id: 'dec-1',
+                contextWindow: 128_000,
+                input: ['text'],
+                output: ['decision'],
+                decisionApi: protocolId,
+              },
+            ],
+          },
+        ],
+        capabilityModels: { decision: { provider: providerId, model: 'dec-1' } },
+      });
+    const call = async (providerId: string, baseUrl: string) => {
+      await completeDecisionModel({
+        settings: settingsFor(providerId, baseUrl),
+        secrets: mockSecrets(providerId),
+        logger: silentLogger,
+        provider: providerId,
+        model: 'dec-1',
+        systemPrompt: 'sys',
+        prompt: 'ping',
+        signal: AbortSignal.timeout(5_000),
+      });
+    };
+    const systemOneCompat = { imageInput: 'state-image-urls', sendImageOptInHeader: false };
+    try {
+      await call('custom:oc', 'https://opencode.ai/inference/systemone/v1');
+      await call('custom:bs', 'https://inference.baseten.co/v1');
+      await call('custom:bs2', 'https://api.baseten.co/v1/');
+      await call('custom:oc2', 'https://API.OPENCODE.AI:8443/v1/');
+      await call('custom:plain', 'https://decision.example/v1');
+      await call('custom:fake', 'https://opencode.ai.evil.example/v1');
+      expect(captured).toEqual([
+        systemOneCompat,
+        systemOneCompat,
+        systemOneCompat,
+        systemOneCompat,
+        undefined,
+        undefined,
+      ]);
+    } finally {
+      if (original !== undefined) registerDecisionProtocol(original);
+      else unregisterDecisionProtocol(protocolId);
+    }
   });
 });

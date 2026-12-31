@@ -9,28 +9,21 @@
 
 /**
  * 右栏 tab 的固定顺序（与 RightPanel 的 PANEL_TABS 一致）：任务 / 组件 /
- * Git（仅工作目录是 git 仓库时由 RightPanel 动态加入）/ 便签（仅私聊）/
+ * Git（仅工作目录是 git 仓库时由 RightPanel 动态加入）/
  * 配置（原「详情」，tab id 保持 detail 以兼容已持久化的记录）。
  */
-export const PANEL_TAB_ORDER = ['tasks', 'widgets', 'git', 'notes', 'detail'] as const;
+export const PANEL_TAB_ORDER = ['tasks', 'widgets', 'git', 'detail'] as const;
 const PANEL_TAB_IDS = PANEL_TAB_ORDER;
 export type PanelTab = (typeof PANEL_TAB_ORDER)[number];
 
-/**
- * 该对话类型下是否显示这个 tab。便签只在 Bot 与用户的私聊里提供。
- */
-export function panelTabAvailable(id: PanelTab, type: string | null): boolean {
-  return id !== 'notes' || type === 'direct';
-}
-
 /** 该对话类型下可见的 tab，按 {@link PANEL_TAB_ORDER} 固定顺序。 */
-export function visiblePanelTabs(type: string | null): PanelTab[] {
-  return PANEL_TAB_ORDER.filter((id) => panelTabAvailable(id, type));
+export function visiblePanelTabs(_type: string | null): PanelTab[] {
+  return [...PANEL_TAB_ORDER];
 }
 
 /** 没有记录 / 记录失效时的默认落点：第一个可用 tab（所有对话类型都是「任务」）。 */
-export function defaultPanelTab(type: string | null): PanelTab {
-  return visiblePanelTabs(type)[0] ?? 'tasks';
+export function defaultPanelTab(_type: string | null): PanelTab {
+  return visiblePanelTabs(null)[0] ?? 'tasks';
 }
 
 export const PANEL_TAB_STORAGE_KEY = 'kepcup.rightPanel.tabByConversation.v1';
@@ -73,19 +66,19 @@ export function loadPanelTab(
 }
 
 /**
- * 恢复某个对话上次停留的 tab；没有记录、记录值已失效（例如已移除的旧 tab）
- * 或当前对话类型下不可用时回退第一个可用 tab（「任务」）。已持久化的旧选择
+ * 恢复某个对话上次停留的 tab；没有记录或记录值已失效（例如已移除的旧 tab）
+ * 时回退第一个可用 tab（「任务」）。已持久化的旧选择
  * （包括原首位的 detail）仍然正常恢复。
  */
 export function restorePanelTab(
   storage: PanelTabStorage | null,
   conversationId: string | null,
-  type: string | null,
+  _type: string | null,
 ): PanelTab {
-  const fallback = defaultPanelTab(type);
+  const fallback = defaultPanelTab(null);
   if (conversationId === null) return fallback;
   const stored = loadPanelTab(storage, conversationId);
-  if (stored === null || !panelTabAvailable(stored, type)) return fallback;
+  if (stored === null) return fallback;
   return stored;
 }
 

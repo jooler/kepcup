@@ -60,22 +60,24 @@ describe('GlobalSearchDialog 真人对话（Connect IM）检索接线', () => {
   });
 
   it('消息搜索 effect 依赖 Connect 状态：弹框已开时状态变 ready 会自动重跑当前查询', () => {
-    const updateIndex = SOURCE.indexOf('connectMessageSearch.update(query)');
+    const updateIndex = SOURCE.indexOf(
+      'connectMessageSearch.update(scopedConnectMessageQuery(scope, query))',
+    );
     expect(updateIndex).toBeGreaterThanOrEqual(0);
     const effectStart = SOURCE.lastIndexOf('$effect(() => {', updateIndex);
     expect(effectStart).toBeGreaterThanOrEqual(0);
-    const effectBlock = SOURCE.slice(effectStart, updateIndex + 40);
+    const effectBlock = SOURCE.slice(effectStart, updateIndex + 80);
     expect(effectBlock).toContain('connectIm.status');
-    expect(effectBlock).toContain('connectMessageSearch.update(query)');
+    expect(effectBlock).toContain(
+      'connectMessageSearch.update(scopedConnectMessageQuery(scope, query))',
+    );
   });
 
   it('任一检索在途时显示加载态（已有本地结果也显示）', () => {
-    expect(SOURCE).toContain(
-      '{#if isSearching && (messageSearchPending || connectSearchPending || connectMessageSearchPending)}',
-    );
-    expect(SOURCE).toContain(
-      '{#if messageSearchPending || connectSearchPending || connectMessageSearchPending}',
-    );
+    // 加载态走 searchPending：按当前范围门控，关闭范围的在途请求不算。
+    expect(SOURCE).toContain('{#if isSearching && searchPending}');
+    expect(SOURCE).toContain('{#if searchPending}');
+    expect(SOURCE).toContain('anyScopedSearchPending(scope');
     // 加载态不再只在 rows.length === 0 分支内。
     const hasRowsBranch = SOURCE.slice(SOURCE.indexOf('{#if rows.length === 0}'));
     expect(hasRowsBranch).toContain('data-testid="global-search-loading"');

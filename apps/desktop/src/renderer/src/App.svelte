@@ -31,6 +31,7 @@
   import AppSidebar from '$lib/features/sidebar/AppSidebar.svelte';
   import { sidebarLayout } from '$lib/features/sidebar/sidebar-layout.svelte';
   import { sidebarSections } from '$lib/features/sidebar/sidebar-sections.svelte';
+  import { sidebarHidden } from '$lib/features/sidebar/sidebar-hidden.svelte';
   import LockedPage from '$lib/features/shell/LockedPage.svelte';
   import CoreErrorPage from '$lib/features/shell/CoreErrorPage.svelte';
   import UpdateProgressCard from '$lib/features/sidebar/UpdateProgressCard.svelte';
@@ -278,7 +279,6 @@
       chat.refresh(),
       contacts.refresh(),
       settingsStore.refresh(),
-      permissions.refreshUnattended(),
       permissions.refreshSandbox(),
       workdirs.refresh(),
       stickies.load(),
@@ -290,6 +290,9 @@
       // 左栏分组（main.db sidebar_sections / conversation_sidebar）；升级时把旧
       // localStorage 分组一次性导入。
       sidebarSections.start(),
+      // 左栏「从对话列表移除」的隐藏键（Connect / team-server 条目，IndexedDB）：
+      // 载入完再渲染左栏，已移除的条目不先闪现。
+      sidebarHidden.ready(),
     ]);
     // 工作台入口关掉时退回对话，并修正记忆，避免下次再冒出来。
     const workbenchUsable =
@@ -438,7 +441,7 @@
       <CoreStatusBar />
     {/if}
 
-    <!-- 全局顶部浮层通知（重连 / 无模型 / 无人值守）：固定定位、不占布局高度，
+    <!-- 全局顶部浮层通知（重连 / 无模型）：固定定位、不占布局高度，
        挂在主布局之后压过各栏顶部的窗口拖拽矩形；z-40 仍低于全屏浮层（z-50）。 -->
     <TopBanners />
 

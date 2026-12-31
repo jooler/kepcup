@@ -116,7 +116,7 @@
 | ----------- | -------------------------------------------------------------------------------------------------------------------- |
 | `loop_type` | `'task'`                                                                                                             |
 | 触发          | 对话轮的 `start_task`（唯一入口）                                                                                              |
-| 并发          | 对话级 `TASK_CONCURRENCY_PER_CONVERSATION`（建议 3）、全局 `TASK_CONCURRENCY_GLOBAL`；单个对话轮最多起 `TASK_START_MAX_PER_TURN`（建议 2）个 |
+| 并发          | 对话级 / 全局并发上限（默认 `TASK_CONCURRENCY_PER_CONVERSATION`=6 / `TASK_CONCURRENCY_GLOBAL`=8；设置 → 通用 → 任务并发上限条目 `general.task-concurrency` 可改 1–64）；单个对话轮最多起 `TASK_START_MAX_PER_TURN`（建议 2）个 |
 | 引擎          | 内置 pi 或该 Bot 配置的外部 Agent（§8）                                                                                         |
 | 工具面         | 现有完整响应工具面（文件、命令、浏览器、媒体、MCP、连接应用、技能、`delegate_task` / `collect_delegate_results`、交互执行、`send_message`），外加 `ask_user`（§2.4.6）；去掉任务管理、`delegate_to_bot` / `cancel_delegation` 与管家提议；`send_message` 不能 @ 群成员 **D91 修订**：外部能力（MCP、连接应用）不再整批挂——只挂 `start_task.capabilities` 声明的能力（声明工具总数 > `EXTERNAL_TOOLS_INLINE_MAX`=40 则不内联），其余能力经 `capability_search` / `capability_call` 两件套兜底；邮件工具按绑定门控（[35](35-mail-channel.md)），见 [40](40-capability-mounting.md) §4。**D123 修订**：任务面另加兄弟任务协调四件——`send_to_task`（定向消息，steer 投递）、`wait_for_task`(等兄弟任务终态）、`claim` / `release`（写域内路径互斥认领，写工具撞认领即拦）与只读的 `<peer_tasks>` 视野段；仍深度 1，`start_task` / `inject_task` / `cancel_task` 在任务内一律拒绝。见 [59](59-parallel-tasks-and-coordination.md) §4–§5。 |
 | 可写          | 状态行（`runs.last_progress`，不堆气泡）；私有时间线（最终结果 / 失败 / 提问条目，§2.4）；`cwd` 内文件、授权范围内的其他路径 |
@@ -184,7 +184,7 @@ UX / GX(X) = 对话中对用户可见的消息（用户发言、Bot 回复、任
 | 条目 | 方向 | 写入时机 | 内容 |
 |---|---|---|---|
 | 交代（`brief`） | X → 任务 | `start_task` 写 `submitted` 行之后、返回 task_id 之前（两库各自写，见 §3.2） | 标题、`instruction`、`source_message_ids`、`writes`、`continues_task_id` |
-| 追加（`inject`） | X → 任务 | `inject_task` | 文本、`source_message_ids`、`delivered` / `queued` |
+| 追加（`inject`） | X → 任务 | `inject_task` | 文本、`source_message_ids`、`attachment_paths?`（上传后 claim 到条目）、`delivered` / `queued` |
 | 取消（`cancel`） | X → 任务 | `cancel_task` | 理由；取消不提供改动摘要与整次回退 |
 | 提问（`question`） | 任务 → X | 任务需要用户输入（提问、凭据、setup） | 问题、对应可见问题卡的消息 id |
 | 结果（`result`） | 任务 → X | 任务 `completed`，**先于**终态写入（§3.2） | 最终结果全文（`skip_reply` 时为空；前台任务正文为空时写入兜底说明，见 §3.3） |
@@ -280,6 +280,10 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 - **消费**（见 DEV-014）：触发批里含该条目的对话轮**处理了这次触发**（引擎已启动；或 §8.4 降级已确定性路由；或因缺设置失败、设置卡完成后会以同一触发重试）**且**终态为 `completed` / `failed`（含 `skip_reply`）时，宿主写任务行的 `result_consumed_at`。启动前被取消、Bot 停用 / 对话只读而直接返回、被用户或更新闸门取消、中断、引擎启动前崩溃的对话轮**不消费**，由对账按 at-least-once 补投——它们根本没有处理这条结果，就此标记消费等于静默丢失。代价：用户取消正在转述结果的对话轮后，结果会在补投窗口后再出现一次。
 - **对账**：启动时与 reaper 周期（`TASK_SETTLE_SWEEP_MS`）扫描「终态 AND `result_consumed_at IS NULL`」且应唤醒（§3.3）的任务，重新投递其结果条目；已投递、但 `TASK_REDELIVER_AFTER_MS` 内仍未被消费的不重复投递，超过即重投；Bot 已持有的结果不补投：已开始执行、或已创建但还排在调度器里的对话轮触发里带着的结果，以及缓冲在该 mailbox 里等下一轮的结果（它们会被消费；补投会让下一轮再转述一遍）——持有期间也不计数、不放弃。每次真正交给 mailbox 的投递计数（记在终态条目上；投递时抛错的不算），达到上限按上文放弃（最终审查 L-3）。
 
+**结果消费门（P1，2026-12-31；2026-12-31 审查 I-2 / I-3 收紧）**：投递后并非一律消费。触发批携带终态结果、且（a）该任务是多步链的接续任务（`continuedFromRunIds` 非空）或（b）这批与其它批 / 消息合并成同一轮（**或是同批携带多条终态结果**——对账把多个终态条目合成一批时不再是「纯单条结果批」，`isPureTaskResultBatch` 要求单 part 且恰好一条 result / failure）时，轮末 `TaskHost.releaseTurnTaskResults` 只在两种情况下写 `result_consumed_at`：① 本轮以 `start_task({continues_task_id})` 接续了该任务链（本轮新建任务的 `continuedFromRunIds` 命中链上任务）；② 本轮可见输出（最终回复 / `send_message`；后台轮取最后一条助手文本）显式宣告了该任务——提到任务 id（含链根 / 前序任务），或提到任务标题（**≥ 4 字且不是泛词**：2 字通用标题「审查」「调研」「修复」与「代码审查」这类泛词标题不难作为凭据，避免普通回复误命中），或含明确放弃 / 终止措辞（须点到任务，且命中词前 4 字内没有否定词——「不要取消任务」不算）。判定为纯函数 `isTaskDeclaredInOutput`。都不满足则暂缓消费（日志 `task result left unconsumed by consumption gate`），由对账在 `TASK_REDELIVER_AFTER_MS` 后重投一次提醒（**计时自暂缓时刻起算**）；同一任务已暂缓 `TASK_RESULT_GATE_MAX_DEFERRALS`（1）次仍不满足时强制消费并记 warn（`deferral limit reached`），不进入反复重投。普通单次任务、未合并批照旧直接消费。
+
+**任务来源与未收尾任务链（P0-A / P0-B，2026-12-31）**：终态条目（`result` / `failure`）在结算时由宿主确定性写入来源元数据：`title`、`continuesTaskId`、`chainRootId`、`sourceMessageIds`、`originRunId`、`originSourceText`（链根用户原话，或无用户原话时为链根任务交代）、`originRunDigest`（拉起本任务的来源轮摘要：thinking / 说明 / 工具调用参数，`TASK_ORIGIN_*` 预算裁剪）。渲染层把 `trigger` / `full` 模式渲染成有预算的 `<task_origin>` 块（来源原话 + 来源轮摘要约 700–900 token；`context` 模式用紧凑预算），旧条目无元数据时逐行输出不变。压缩规则（`compaction-rules.ts`）另加 `isRoundPinnedByActiveTask`：若某轮的来源轮（`originRunId` 或接续任务的 `chainOriginRunId`）仍挂着非终态任务，该轮不压缩、也不按放弃阈值移出；任务链终态后恢复可压缩。**钉住有上限（审查 I-1 / I-4，`agent/context/task-pin.ts`）**：超过 `TASK_PIN_MAX_AGE_MS`（与 `COMPACTION_ABANDONED_ROUND_MS` 同口径，24 h）或其后再出现超过 `TASK_PIN_MAX_ROUNDS`（20）轮即释放，按普通轮判定——否则长任务（尤其长期排队）期间会话永远压不了、上下文线性膨胀到超窗；释放后任务来源仍由常驻 `<task_chain>` 段与 `<task_origin>` 兜底。full 尾安全裁剪（整轮丢弃）也不越过未收尾任务链的根用户消息（`pinnedMessageIds`，由 `TaskHost.taskChainInfo` 带 `botId` / `conversationId` 条件下推到 `runs.listTasks` 实时算出），同样受这两个上限约束；被钉住的消息行先按 `TASK_PIN_LINE_MAX_TOKENS`（600）裁剪（保留行头与消息 id，完整原文可用 `get_messages_around` 回查），超长根用户消息不会把上下文顶出模型窗口。
+
 | 故障 | 处置 |
 |---|---|
 | 写完终态条目、任务行未写终态时崩溃 | 启动修复按条目补齐任务终态，再走对账补投 |
@@ -342,7 +346,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 | 工具            | 参数                                                                       | 宿主校验                                                                   | 返回                                                        |
 | ------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------- | --------------------------------------------------------- |
 | `start_task`  | `title`、`instruction`、`source_message_ids`、`writes`、`cwd?`、`continues_task_id?`、`engine?`、`capabilities?`（D91） | 本轮起数未超 `TASK_START_MAX_PER_TURN`；对话级并发未满；`source_message_ids` 属于本对话；`loop_type='turn'`（任务内调用一律拒绝） | `task_id` + 初始状态（`running` 或 `submitted` 及排队原因） |
-| `inject_task` | `task_id`、`text`、`source_message_ids?` | task 属于本（Bot, 对话）且在 `running` | `delivered`（已注入当前轮）/ `queued`（Agent 不支持 steering，任务结束后生效） |
+| `inject_task` | `task_id`、`text?`、`source_message_ids?`、`attachment_paths?`（≤8，三项至少一项非空；只带原消息 / 附件时 text 可省略） | task 属于本（Bot, 对话）且在 `running`；附件路径走网关可读校验（任务可申请授权，对话轮快速失败），失败回收已上传附件 | `delivered`（已注入当前轮）/ `queued`（Agent 不支持 steering，任务结束后生效） |
 | `cancel_task` | `task_id`、`reason`                                                       | 同上，允许 `submitted` / `running`                                          | 取消确认；取消不提供改动摘要与整次回退                                           |
 | `list_tasks`  | `include_other_bots?`（`true` 时追加其它 Bot 正在执行的任务，带所属 Bot 名称与 `bot_id`）                                   | —                                                                      | **自己的任务是 Bot 全域（跨全部对话）**：Bot 作为独立主体返回它在所有对话里的任务（进行中 + 窗口内已结算；id、标题、状态、启动时间、错误、是否可注入；进度不进模型）；不在当前对话里的任务标注 `来源对话：…`（类型 + 标题 / 对方 Bot 名 + conversation_id）且只读（`可注入：否（其它对话）`，`inject_task` / `cancel_task` 等写操作仍只认本对话）；标题 / 错误 / 进度 / 来源标签压成单行并剔除控制符与 bidi 覆写（不伪造额外任务行）；团队部署（`principalScoped`）下其它对话按调用方主体 `conversations.accessibleBy` 过滤（失败按不可见；无主体不列任何其它对话，本对话自身照旧），桌面单用户不过滤；空态「你当前没有任务。」。跨 Bot：只列进行中 / 排队中、排除后台任务，不可注入、只给工作状态（无错误 / 进度 / 写域 / cwd / 认领路径），调用方有主体时只列其可访问会话里的任务；团队部署中无主体的调用（`card` / `bot_direct` 轮次等）不列任何其它 Bot 任务。**任务轮也注册 `list_tasks`（只读、同一跨对话语义，不注册 start / inject / cancel 写操作）**          |
 
@@ -350,6 +354,8 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 > **D91 修订（`start_task.capabilities`）**：可选 `string[]`（取 `<capabilities>` 段里的能力 id，如 `app:github` / `mcp:{serverId}`；去重后 ≤ `TASK_CAPABILITIES_MAX`=8）。宿主按该 Bot 当前能力目录校验，不存在的 id → `INVALID_INPUT` 并列出可用 id；状态非 `ready` 的能力允许声明但结果里会说明不会挂上。校验通过后落库 `runs.task_capabilities`（JSON 数组，非任务为 NULL），任务简报（brief 事件）与 `TaskView` 带 `capabilities`，任务卡与 `<tasks>` 行可见；`continues_task_id` 取被接续任务能力与本次声明的并集；`runs.retry` 沿用行上已存的声明；宿主自己派的任务（§8.4 降级）不声明。任务启动时只解析、只挂「声明 ∩ 当前目录且 ready」的能力，未声明的能力仍可经任务面两件套取用。详见 [40](40-capability-mounting.md) §4。
 
 路由决策集合就是这四个（2026-11 修订移除了原文转发动作：报告在任务卡里看）。「重新执行」= `cancel_task` 然后 `start_task({continues_task_id})`：宿主按 D56 预算把被取消任务的 `run_steps` 回放进新任务上下文（读过哪些文件、试过什么、为什么停），避免重新踩坑。不设 `restart` 原语——它会要求「取消与启动原子化」，而取消在外部 Agent 上有不可忽略的时延（§8.3）。
+
+> **2026-12-31 增补（任务追加附件）**：`inject_task` 新增 `attachment_paths?`（≤8，三项至少一项非空）与 `send_to_task` 同理；上传到当前对话后走既有 `attachmentIds` claim 路径绑定到注入 / `peer_message` 条目，图片进视觉通道；`inject_task.source_message_ids` 源消息里的图片附件也并入视觉通道；源消息须未撤回（已撤回拒绝）。`peer_message` 折进简报时正文已自带附件行与源消息原文（`buildPeerMessage`），简报渲染不再重复。`send_to_task` 的附件在运行中 steer 直接带图，未启动目标由启动简报 `#brief` 回读（`peer_message` 的 `sourceMessageIds` 与附件都折进 injects）。见 [56](56-task-steering-and-bot-detail-tabs.md) / [59](59-parallel-tasks-and-coordination.md) §4.2。
 
 > **D115 修订（用户直注入口）**：用户在任务详情页（[42](42-task-run-view.md) 注入坞）对**非终态**任务的自由文本经新 RPC `tasks.inject` 直达 `TaskHost.injectById`（从 run 行组装 identity 复用 `inject()`），语义与 `inject_task` 完全一致（等问即回答、运行中 steer、未启动并入简报、外部 Agent 不支持 `queued`），注入条目照旧写本节私有 `task_event`——Bot 在时间线与 `<tasks>` 段感知用户插话。用户直注与 `runs.cancel`（`cancelById`）同为绕过对话轮的用户任务入口，不产生对话消息；任务卡注入行（§4.3）对用户直注同样生效；纯附件注入不出注入行（卡上不展示附件，见 [56](56-task-steering-and-bot-detail-tabs.md) §1.2）。见 [56](56-task-steering-and-bot-detail-tabs.md) §1。
 
@@ -368,6 +374,10 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 只列**进行中与排队**的任务——它们的状态是可变的，时间线里的条目是不可变的历史。已结算任务的交代与结果已经作为条目躺在时间线里（§2.4），不重复列。模型不必每轮先调 `list_tasks`；`list_tasks` 保留给需要更多细节的场景。
 
 跨对话（Bot 是独立主体）：本对话的进行中任务仍是明细；若该 Bot 在**其它对话**里还有进行中 / 排队中的任务，段尾只追加一行数量摘要（`（你在其它对话里另有 N 条进行中 / 排队中的任务；需要时用 list_tasks 查看）`）——不带其它对话任务的标题 / 对话名（群聊、项目组上下文不泄私聊细节），需要细节时由 Bot 自己调 `list_tasks`。本对话没有进行中任务、其它对话有时仍给出该段。`<peer_tasks>`（任务轮）不变。
+
+#### 4.2.1 `<task_chain>`（P0-A 未收尾任务链段）
+
+对话轮在 `<tasks>` 之后、`<trigger>` 之前另注入一段由 DB 实时拼装的 `<task_chain>`（`TaskHost.taskChainInfo` → `buildTaskChainSegment`），不写摘要、不参与窗口裁剪与压缩边界；链收尾（或终态结果被消费）后自然消失。只读当前 Bot 在本对话的任务（按 `botId` / `conversationId` 过滤，不泄其它 Bot 私有内容），沿 `continuedFromRunIds` 归并成任务链；每条链列出链根标题 / 链根用户原话（摘要裁剪，无用户原话时退到任务交代）、当前任务标题与状态（含排队原因、终态未消费时标「结果待处理」）、上一任务一行结果、当前待处理结果与链路（多步时）。模型标题与结果都包 `<untrusted>`；覆盖直聊 / 项目组 / `bot_direct` 配对会话（任务轮仍只有 `<peer_tasks>`）。段首提示：多步计划未完成时用 `start_task` 接续当前任务，完成 / 放弃时在最终回复里点明任务 id 或标题。上限常量 `TASK_CHAIN_MAX_SHOWN` / `TASK_CHAIN_TITLE_MAX_CHARS` / `TASK_CHAIN_TEXT_MAX_CHARS`；`tasks-segment.ts` 另有段内字符硬顶 `TASK_CHAIN_SEGMENT_MAX_CHARS`（4000，超出的链不列并注明条数）与 `链路` 行只展示最近 `TASK_CHAIN_LINK_MAX_STEPS`（5）步并注明省略步数（审查 S-5）；插入文本全量尖括号中和（与 `task-origin` 的 angleSafe 同口径，`</task_chain >` 这类变体同样被中和，审查 S-4）。
 
 ### 4.3 路由留痕（强制）
 
@@ -437,7 +447,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 |---|---|---|
 | 为回复留名额 | N > 1 时只读任务只在占用 < N−1 时启动；已持租约的写任务（`leaseHeld`，优先级 0）在占用 < N 且任务合计占用 < N−1 时启动；N = 1 不预留 | **不预留**：对话轮固定走内置引擎，Agent 的名额全归任务（上限随 `features.parallelSessions`，不支持即 1） |
 | 借用 | 厂商被占满且全部被任务占用时，优先级 0 的回复可借 1 个名额——配置上限 N 实际可到 N+1 | **不借用**：上限是进程能同时服务的会话数，不是可借的额度 |
-| 启动封顶 | 对话级 / 全局 / 每对话轮起数（**D140-1 起不再有「同 cwd 一个写任务」**：内置写任务一律共享租约，互斥在文件级认领） | 另按 `agent:{id}` 封顶启动：超出的任务停在 `submitted`（「等智能体并发额度」），不占任务名额、不持租约 |
+| 启动封顶 | 对话级 / 全局（读设置 `general.task-concurrency`，默认 6 / 8）/ 每对话轮起数（**D140-1 起不再有「同 cwd 一个写任务」**：内置写任务一律共享租约，互斥在文件级认领） | 另按 `agent:{id}` 封顶启动：超出的任务停在 `submitted`（「等智能体并发额度」），不占任务名额、不持租约 |
 
 - **等租约时让出名额**：run 在作业内排队等写租约期间把调度名额让出，取得租约后先于排队作业拿回（`SlotYieldingLeaseService` + `Scheduler.yieldSlotWhile`，同一作业的并行等待按深度计数）。持名额者从不等租约，持租约者只等会前进的作业。写任务在提交调度器**之前**取租约（等待期间行仍是 `queued`），被取消时当场释放租约与位置。
 - **顺序约束**：「`agent:*` 不预留、不借用」只在对话轮从不跑在 Agent 上时成立。唯一还落在 `agent:*` 上的优先级 0 作业是经 Agent 的项目组路由判断（`projectMentionOnly` 关掉时）：其超时从**提交**起算，到时按「仅 @ / 回复响应」放行并撤出队列（见 DEV-014）。将来若有对话轮再跑在 Agent 上（§8.4 第 1 级），必须恢复 Agent 的回复预留名额。
@@ -524,7 +534,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 - 审批卡仍绑任务 run。阻塞审批阻塞任务，不阻塞对话。
 - **D37「仅这一次」的语义收紧**：今天 once-grant 随 run 结束才过期（`grants.expireForRun`），在 2 分钟的 run 里近似「一次」，在 3 小时的任务里就变成「整个任务一直允许」。改为：「仅这一次」= **单次工具调用**；需要整任务有效的用「本对话内一直允许」。另给一次性授权加绝对时限 `GRANT_ABSOLUTE_TTL_MS`（10 分钟）兜底。
 - **「单次工具调用」的落法**（见 DEV-009）：= **使用该授权的那一次工具调用**。文件工具越界当场批准的授权归批准它的那次调用，调用结束即撤销；`request_access` 的预授权不绑定申请那次调用，在被用到前不属于任何调用，由**随后第一次真正用到它的调用认领并消费**（文件工具命中，或并入某条命令的沙箱策略）；同一 run 内并行的工具调用不共享 once 授权。`bash` 把它看得见的 once 授权（自己的 + 可认领的）全部并入策略并消费——命令实际碰了哪些挂载不可观测，挂进策略即视为使用，代价是预授权之后、重跑之前若先跑了一条无关命令，预授权会被它用掉。外部智能体的权限请求「仅这一次」不落授权（批准即回答那一条请求）。所有 once 授权另受绝对时限与 run 结束兜底；自动撤销经 `grant.changed` 推送给界面。
-- 无人值守（D41/D53）语义不变；MCP 工具在无人值守下所有风险档自动批准（去重门拦下或带提示的重复调用除外，见下一条）、审计记风险档（D65，见 [13](13-permissions.md#无人值守模式)）。
+- 权限档位：自动授权（`auto`）下 `NEVER_AUTO_DECIDED` 类别仍建卡等用户；完全控制（`bypass`）为黑名单模式（2026-12-31 起，全局无人值守模式已移除），除黑名单外全部免卡自动批准，见 [13](13-permissions.md)「完全控制的黑名单模式」。MCP 工具在 `auto` / `bypass` 档所有风险档自动批准（去重门拦下或带提示的重复调用除外，见下一条）、审计记风险档（D65，见 [13](13-permissions.md#完全控制的黑名单模式2026-12-31)）。
 - 同一任务链里重复的外部操作经审批去重门处理（不建卡 / 带提示建卡），见 [13 §审批去重与执行回执](13-permissions.md#审批去重与执行回执d78)。
 - 用户在任务运行中收紧授权（路径授权、MCP 设置）或切换 Bot 的浏览器资料会立即中断受影响的任务，见 §7.4 与 [13](13-permissions.md#授权)。
 
@@ -625,7 +635,7 @@ D72 P5 的会话复用是为**串行 run** 设计的：`agent_sessions` 唯一�
 - **不用并行槽位会话池**：池化会让不同任务的上下文在同一会话里接力，增量与已见记录失去「同一条任务谱系」的含义；只有 `continues_task_id` 这种显式接续才值得复用。
 - **继承**：`start_task({continues_task_id})` 在旧任务释放后（D72 的「占有后才 await / 忙碌会话不可复用」已保证不会与旧任务并用）把旧行的 `task_id` 改为新任务（单条 `UPDATE … WHERE task_id = 旧`，失败即新建）；指纹不一致照旧新建。
 - **生命周期**：任务结算后会话行保留 `CONTINUATION_WINDOW_MS` 供接续，超时由 reaper `session/close` + 删行；删除对话 / Bot / 移出群的级联已按行遍历（`listByConversation` / `listByBot` 逐行 `session/delete` + 删行），一对话多行无需改；进程崩溃仍保留行、下次 resume / load。
-- **并发**：任务并发 = `min(TASK_CONCURRENCY_*, agent:{id} 并发)`；`agent:{id}` 并发缺省由 `features.parallelSessions` 决定（不支持 → 1，见 §8.2）。对话轮固定内置，Agent 的名额全归任务、不为回复预留（§5.3）；后台 loop 在上限 > 1 时仍为非后台工作保留一个。经 Agent 的项目组路由判断从提交起计超时、到时按「仅 @ / 回复响应」放行，不会排在长任务后面几小时（见 DEV-014）。
+- **并发**：任务并发 = `min(任务并发上限（设置 general.task-concurrency，默认 TASK_CONCURRENCY_*=6/8）, agent:{id} 并发)`；`agent:{id}` 并发缺省由 `features.parallelSessions` 决定（不支持 → 1，见 §8.2）。对话轮固定内置，Agent 的名额全归任务、不为回复预留（§5.3）；后台 loop 在上限 > 1 时仍为非后台工作保留一个。经 Agent 的项目组路由判断从提交起计超时、到时按「仅 @ / 回复响应」放行，不会排在长任务后面几小时（见 DEV-014）。
 - **迁移**：项目早期不保留旧行（D72 期的行直接清空，下次新建会话）；迁移编号见 [dev/03 §迁移](../dev/03-data-model.md#迁移)（D73 从 main 的下一个空号起编号）。
 - **改动面**：迁移、`domain/agent-sessions.ts`（`upsert` 冲突键、`get` 按任务）、orchestrator 两处 `sessionKey` 与 `#agentRunSetup` / `#recordAgentSession`、engine 的保留会话匹配与 `discardSession`、`mcp-bridge` 的 token 键、`lifecycle.ts`；估 **+0.5–1 周，计入 T5**。
 
@@ -642,7 +652,7 @@ D72 P5 的会话复用是为**串行 run** 设计的：`agent_sessions` 唯一�
 3. **检查点与回退 UX 对不上** → **已替换**。worktree 任务没有 `run_changes`（影子窗口要求 `task_cwd` 在主 workdir 内，DEV-153 ①），改动面用 `git diff <baseOid> --numstat` 得出（文件、增删行）；应用时在**私有索引副本**上做三方合并（用户未暂存改动被正常合并、真实 index 不改写；`--no-renames` 使冲突如实呈现），失败逐字节还原工作区、保留树。改动记录以「应用到工作目录」卡与 `task.applyState` 为准；主工作区任务仍走影子仓库记录 `run_changes`（任务卡不再提供改动摘要 / 整次回退）。
 4. **新 worktree 开箱即废** → **以 `.worktreeinclude` + 如实告知应对**。`.worktreeinclude`（gitignore 语法）把列出的被忽略文件复制进树；起点用 `git stash create` 的 oid，**用户工作区里未提交的已跟踪改动会被带入**（原理由中「未提交改动不在里面」已被这一条解决）。`node_modules` 不自动复制、不做 setup 脚本——任务可能需要在树里自行安装依赖，这是接受的代价，在文档与任务面如实告知。
 
-次级问题：**残留 prune / reaper** → 已实现孤儿回收（启动时一次 + 每日）（无对应非终态任务、mtime 超过 7 天、非已注册挂载才删；`git worktree remove --force` + prune，写 `worktree_reaped` 审计）；**归并一等公民** → 已实现 `worktree_apply` 卡（无人值守 / 自动授权 / 完全控制都不自动批准；approve → 合并并删树、conflict → 工作区还原且保留树、拒绝 → `kept`；工作目录已换绑或正被任务写入时如实拒绝并保留树）。
+次级问题：**残留 prune / reaper** → 已实现孤儿回收（启动时一次 + 每日）（无对应非终态任务、mtime 超过 7 天、非已注册挂载才删；`git worktree remove --force` + prune，写 `worktree_reaped` 审计）；**归并一等公民** → 已实现 `worktree_apply` 卡（自动授权档不自动批准、建卡等用户；完全控制档按黑名单模式免卡放行；approve → 合并并删树、conflict → 工作区还原且保留树、拒绝 → `kept`；工作目录已换绑或正被任务写入时如实拒绝并保留树）。
 
 **定位不变：仍非默认方案。** 代价真实存在（依赖要自带、改动要归并、写用户 `.git`、只支持内置引擎 + srt），所以默认是共享租约 + 认领；worktree 是用户 / 模型显式选择的隔离手段，不是每个写任务的默认执行根。
 
@@ -710,7 +720,7 @@ D72 P5 的会话复用是为**串行 run** 设计的：`agent_sessions` 唯一�
 | `packages/core/src/tools/index.ts` | `search_messages` / `get_messages_around` 按 Bot 视角；对话轮新增任务管理工具 |
 | `packages/core/src/agent/loops/conversation-summary.ts` | 只摘共享行 |
 | shared types | `textContentSchema.origin` 增 `'task'`（+ `taskId`）；`messageKindSchema` 增 `task_event`；`TriggerBatch.reason` 增 `'task'` |
-| shared constants                                  | `TURN_MAX_TURNS`（0 = 对话轮不设步数上限）、`TASK_MAX_TURNS`（0 = 任务不设步数上限）、`TASK_CONCURRENCY_PER_CONVERSATION`、`TASK_CONCURRENCY_GLOBAL`、`TASK_START_MAX_PER_TURN`、`TASK_MAX_WALL_MS`、`TASK_SETTLE_SWEEP_MS`、`TASK_EVENT_CONTEXT_MAX_CHARS`、`GRANT_ABSOLUTE_TTL_MS`；实现期新增 `TASK_REDELIVER_MAX_ATTEMPTS`、`TASK_QUESTION_TTL_MS`、`ASK_USER_OPTION_MAX_CHARS`、`SUBAGENT_CLOSE_GRACE_MS`（见 DEV-018） |
+| shared constants                                  | `TURN_MAX_TURNS`（0 = 对话轮不设步数上限）、`TASK_MAX_TURNS`（0 = 任务不设步数上限）、`TASK_CONCURRENCY_PER_CONVERSATION`、`TASK_CONCURRENCY_GLOBAL`（默认值；范围常量 `TASK_CONCURRENCY_MIN` / `TASK_CONCURRENCY_MAX`，设置条目 `general.task-concurrency` 可改 1–64）、`TASK_START_MAX_PER_TURN`、`TASK_MAX_WALL_MS`、`TASK_SETTLE_SWEEP_MS`、`TASK_EVENT_CONTEXT_MAX_CHARS`、`GRANT_ABSOLUTE_TTL_MS`；实现期新增 `TASK_REDELIVER_MAX_ATTEMPTS`、`TASK_QUESTION_TTL_MS`、`ASK_USER_OPTION_MAX_CHARS`、`SUBAGENT_CLOSE_GRACE_MS`（见 DEV-018） |
 
 
 项目处在早期开发阶段，不需要向后兼容、不需要迁移旧数据，因此 `loop_type='response'` 直接改名而不保留别名。

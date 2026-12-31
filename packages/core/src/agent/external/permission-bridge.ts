@@ -9,6 +9,7 @@ import type {
   AgentToolKind,
   GrantDuration,
 } from '@kepcup/shared';
+import { AppError } from '@kepcup/shared';
 import {
   botHomePath,
   canonicalPath,
@@ -19,13 +20,13 @@ import {
 import type { CoreLogger } from '../../infra/logger.js';
 import { isInsidePath } from '../../sandbox/sensitive-paths.js';
 import type { ToolGateway } from '../../gateway/index.js';
-import type { ApprovalsService } from '../../permissions/approvals.js';
+import type { ApprovalOutcome, ApprovalsService } from '../../permissions/approvals.js';
 import type { GrantsService } from '../../permissions/grants.js';
 import type { AllowlistService } from '../../permissions/allowlist.js';
 import type { EgressChannel } from '@kepcup/shared';
 import { EGRESS_TARGET_MAX_CHARS } from '@kepcup/shared';
 import type { TaintService } from '../../apps/taint.js';
-import { unattendedCommandVerdict } from '../../permissions/approvals.js';
+import { staticCommandAnalysisVerdict } from '../../permissions/approvals.js';
 import type { RunIdentity } from '../types.js';
 import {
   hostBridgeToolOf,
@@ -938,7 +939,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       });
     }
     if (unleased !== null) {
-      const touches = unattendedCommandVerdict(command, {
+      const touches = staticCommandAnalysisVerdict(command, {
         dataHome: unleased,
         homeDir: this.#deps.homeDir ?? os.homedir(),
         cwd: commandCwd,
@@ -962,7 +963,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     // Review round 2: the same fail-closed analysis unattended mode applies;
     // the user sees when it cannot vouch for the command.
     const workspace = this.#deps.gateway.workspacePath(ctx.identity);
-    const analysis = unattendedCommandVerdict(command, {
+    const analysis = staticCommandAnalysisVerdict(command, {
       dataHome: roots.dataHome,
       homeDir: this.#deps.homeDir ?? os.homedir(),
       cwd: commandCwd,
@@ -1037,22 +1038,34 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     allow: (via: string, reason: string, extra?: object) => Promise<PermissionVerdict>,
     reject: (via: string, reason: string, extra?: object) => Promise<PermissionVerdict>,
   ): Promise<PermissionVerdict> {
-    const outcome = await this.#deps.approvals.request(
-      ctx.identity,
-      'egress',
-      {
-        channel: card.channel,
-        target: card.target,
-        summary: card.summary,
-        taintedSince: card.since,
-      },
-      { signal: ctx.signal },
-    );
+    let outcome: ApprovalOutcome;
+    try {
+      outcome = await this.#deps.approvals.request(
+        ctx.identity,
+        'egress',
+        {
+          channel: card.channel,
+          target: card.target,
+          summary: card.summary,
+          taintedSince: card.since,
+        },
+        { signal: ctx.signal },
+      );
+    } catch (error) {
+      // 完全控制（bypass）档黑名单直接拒绝（抛错）：作为可读原因的拒绝回答给智能体。
+      // 审计的 via 与 ApprovalsService 的 approval_auto（via: 'bypass'）一致。
+      if (error instanceof AppError) return reject('bypass', error.message);
+      throw error;
+    }
     if (outcome.decision === 'cancelled') {
       return { response: { outcome: { outcome: 'cancelled' } }, decision: 'cancelled' };
     }
     const via =
-      outcome.approval.decision?.via ?? (outcome.approval.autoApproved ? 'unattended' : 'approval');
+      outcome.approval.decision?.via ??
+      (outcome.approval.autoApproved
+        ? // 'unattended' 仅作旧行兼容回退（2026-12-31 全局无人值守模式已移除）。
+          'unattended'
+        : 'approval');
     const extra = { approvalId: outcome.approval.id, egress: card.channel };
     return outcome.decision === 'approved'
       ? allow(via, '污点期间的网络类请求已确认', extra)
@@ -1120,9 +1133,32 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       exemptDirs: roots.exempt,
       ...(card.targetUncertain === true ? { targetUncertain: true } : {}),
     };
-    const outcome = await this.#deps.approvals.request(ctx.identity, 'agent_tool', payload, {
-      signal: ctx.signal,
-    });
+    let outcome: ApprovalOutcome;
+    try {
+      outcome = await this.#deps.approvals.request(ctx.identity, 'agent_tool', payload, {
+        signal: ctx.signal,
+      });
+    } catch (error) {
+      // 完全控制（bypass）档黑名单直接拒绝（抛错）：把拒绝原因作为 reject 回答给智能体，
+      // 而不是让异常冒到 ACP 层变成 cancelled。
+      if (!(error instanceof AppError)) throw error;
+      const verdict = selectPermissionOption(request.options, ctx.provider, 'reject');
+      await this.audit(ctx.identity, 'agent_permission', {
+        agentId: ctx.entry.id,
+        toolCallId: toolCall.toolCallId,
+        title: payload.title,
+        toolKind: classified.toolKind,
+        category: classified.category,
+        tier: ctx.tier,
+        decision: verdict.decision,
+        via: 'bypass',
+        approvalId: null,
+        reason: error.message,
+        locations: card.locations,
+        ...(card.command !== undefined ? { command: card.command } : {}),
+      });
+      return verdict;
+    }
     const audit = async (verdict: PermissionVerdict) => {
       await this.audit(ctx.identity, 'agent_permission', {
         agentId: ctx.entry.id,
@@ -1134,6 +1170,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
         decision: verdict.decision,
         via:
           outcome.approval.decision?.via ??
+          // 'unattended' 仅作旧行兼容回退（2026-12-31 全局无人值守模式已移除）。
           (outcome.approval.autoApproved ? 'unattended' : 'approval'),
         approvalId: outcome.approval.id,
         reason: card.reason,

@@ -12,6 +12,7 @@
     User,
     Bot,
     BadgeCheck,
+    Bell,
     MessagesSquare,
     Settings2,
     BookUser,
@@ -70,7 +71,7 @@
   import TeamBotEditDialog from '$lib/features/team/TeamBotEditDialog.svelte';
   import TeamProjectCreateDialog from '$lib/features/team/TeamProjectCreateDialog.svelte';
   import { openTeamProjectCreate } from '$lib/features/team/team-project-create.svelte';
-  import type { SourceId } from '$lib/rpc/connections.svelte';
+  import { serverHashOf, type SourceId } from '$lib/rpc/connections.svelte';
   import { core } from '$lib/rpc/client.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
@@ -91,7 +92,7 @@
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import ProjectAvatarStack from '$lib/avatars/ProjectAvatarStack.svelte';
   import UserAvatar from '$lib/avatars/UserAvatar.svelte';
-  import { activeTaskBadgePaint } from './active-task-badge';
+  import { activeTaskBadgePaint, activeTaskBotIdOf } from './active-task-badge';
   import { pendingCardCountLabel } from './pending-card-badge';
   import { groupLeaderBadgePlacement, isConversationGroupLeader } from './group-leader-badge';
   import SidebarUpdateButton from './SidebarUpdateButton.svelte';
@@ -139,10 +140,18 @@
     createConnectSidebarSyncScheduler,
     layoutMixedSidebarSections,
     localConversationItemKind,
+    officialNotificationOf,
+    sidebarListConnectViews,
     type ConnectSidebarView,
     type MixedSidebarRow,
   } from './sidebar-connect';
   import { hasOpenSidebarMenu, menuFocusTarget } from './sidebar-menu';
+  import { sidebarHidden } from './sidebar-hidden.svelte';
+  import {
+    connectEntryKey,
+    teamSidebarMenuEntryKey,
+    type TeamSidebarMenuTarget,
+  } from './sidebar-hidden';
   import {
     anchorFromFinalize,
     boardFlipDurationMs,
@@ -160,6 +169,7 @@
   } from './sidebar-activity';
   import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
   import { sidebarLayout } from './sidebar-layout.svelte';
+  import { windowCornerRadiusPx } from './sidebar-window-corners';
   import { botRowMenuAction, teamPlusSource } from './sidebar-team-group.svelte';
   import { plugins } from '$lib/features/plugins/plugins.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
@@ -173,7 +183,9 @@
    * 预览（无消息且无未读/执行中/待确认信号时预览行整行不渲染，只剩名称与头像
    * 垂直居中）。组内按最后消息时间自动排序（去抖提交，避免频繁更新时闪烁），
    * 置顶条目固定在组内最前。管理操作（置顶 / 移动到分组 / 重命名 /
-   * 复制会话 id / 群设置 / 删除）收进右键上下文菜单，不再有常驻「…」按钮。
+   * 复制会话 id / 从对话列表移除）收进右键上下文菜单，不再有常驻「…」按钮。
+   * 「从对话列表移除」永不删数据：本地会话走归档（`conversations.archive`），
+   * Connect / team-server 条目记本地隐藏键（`sidebarHidden`）。
    * 新建只保留「+」面板里的对话式新建和新建项目组。搜索按钮打开全局
    * 搜索弹框（Bot/会话/设置条目，Cmd+K 同效；搜索层与侧栏触发的模态对话框挂在 App 根）。
    * 设置页（宽屏整页视图）打开时，左栏内容区换成设置分类列表（顶部「返回对话」），
@@ -198,6 +210,14 @@
   /** 图标模式（拖到最小宽 = 红绿灯占位）：顶部搜索隐藏、「+」落底部、对话只显示头像。 */
   const narrow = $derived(narrowLayout.narrow);
   const collapsed = $derived(narrow ? false : sidebarLayout.collapsed);
+
+  /**
+   * 左栏右侧窗口圆角半径（右上 / 右下两角，与宿主系统窗口圆角同大，见
+   * sidebar-window-corners.ts）：圆角处露出右侧内容区背景，视觉上左栏像一张
+   * 盖在内容区上层的圆角面板。窄屏（本组件复用为对话 tab 列表页）不做；
+   * Linux / Web 返回 0，根元素不加圆角类。
+   */
+  const windowCornerRadius = $derived(narrow ? 0 : windowCornerRadiusPx(window.kepcup?.osPlatform));
 
   /**
    * 团队 Web 端（remote 端点）宽屏：扩展中心与更新都由服务端管理，左栏底部
@@ -364,9 +384,17 @@
 
   /** 右键上下文菜单（视口坐标 + 目标会话）。 */
   let contextMenu = $state<{ x: number; y: number; conversationId: string } | null>(null);
-  /** Connect 会话条目的右键菜单（只含「移动到」分组等少量操作）。 */
+  /** Connect 会话条目的右键菜单（移动到分组 + 从对话列表移除）。 */
   let connectContextMenu = $state<{ x: number; y: number; conversationId: string } | null>(null);
   let connectMenuEl = $state<HTMLElement | null>(null);
+  /** team-server 条目（Bot / 真人会话行与名册行）的右键菜单：只有「从对话列表移除」。 */
+  let teamContextMenu = $state<{
+    x: number;
+    y: number;
+    target: TeamSidebarMenuTarget;
+    label: string;
+  } | null>(null);
+  let teamMenuEl = $state<HTMLElement | null>(null);
   /** Connect 侧栏同步防抖：活跃会话频繁变化时只上报窗口内最新一份载荷。 */
   const connectSyncScheduler = createConnectSidebarSyncScheduler((items) => {
     sidebarSections.syncConnect(items);
@@ -490,6 +518,7 @@
       contextMenu: contextMenu !== null,
       sectionMenu: sectionMenu !== null,
       connectContextMenu: connectContextMenu !== null,
+      teamContextMenu: teamContextMenu !== null,
     });
     if (!open) return;
     return registerEscapeLayer({
@@ -509,6 +538,11 @@
   $effect(() => {
     const menu = connectMenuEl;
     if (connectContextMenu === null || menu === null) return;
+    menu.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
+  });
+  $effect(() => {
+    const menu = teamMenuEl;
+    if (teamContextMenu === null || menu === null) return;
     menu.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
   });
   $effect(() => {
@@ -771,6 +805,14 @@
       connectContacts.contacts,
     );
   });
+  // 左栏列表实际渲染的 Connect 会话：官方账号会话不进左栏列表（改由底部圆形通知按钮
+  // 承载）；已「从对话列表移除」的会话同样不进列表（sidebarHidden 纯隐藏）。
+  // 数据、未读判定与 sync 上报仍用完整视图 connectSidebarViews。
+  const sidebarConnectViews = $derived(
+    sidebarListConnectViews(connectSidebarViews, (key) => sidebarHidden.isHidden(key)),
+  );
+  // 底部官方通知按钮：官方会话有未读才显示（无未读为 null → 不渲染），徽标为未读总数。
+  const officialNotification = $derived(officialNotificationOf(connectSidebarViews));
   // 把 Connect 会话的最小元数据同步进 main.db 映射表（同签名去重；在途写入串行）。
   $effect(() => {
     if (!connectImVisible || connectIm.status !== 'ready') {
@@ -809,7 +851,7 @@
       otherCount: sidebarPartition.others.length,
       showBotPairs,
       pairCount: botPairs.pairs.length,
-    }) || connectSidebarViews.length > 0,
+    }) || sidebarConnectViews.length > 0,
   );
   const sectionLayout = $derived(
     layoutSidebarSections(
@@ -822,7 +864,7 @@
   const mixedSectionLayout = $derived(
     layoutMixedSidebarSections(
       sidebarPartition.others,
-      connectSidebarViews,
+      sidebarConnectViews,
       sidebarSections.state,
       (conversation) => activitySnapshot[conversation.id] ?? conversationActivityOf(conversation),
     ),
@@ -942,6 +984,7 @@
     event.preventDefault();
     sectionMenu = null;
     connectContextMenu = null;
+    teamContextMenu = null;
     renameCancelled = true;
     renamingSectionId = null;
     contextMenu = {
@@ -957,6 +1000,7 @@
   function closeContextMenu(): void {
     contextMenu = null;
     connectContextMenu = null;
+    teamContextMenu = null;
     moveMenu = null;
     creatingSection = false;
     sectionDraft = '';
@@ -966,7 +1010,7 @@
     }
   }
 
-  /** Connect 会话条目的右键菜单（只提供「移动到」分组 / 新建分组）。 */
+  /** Connect 会话条目的右键菜单（移动到分组 / 从对话列表移除）。 */
   function openConnectContextMenu(event: MouseEvent, conversationId: string): void {
     event.preventDefault();
     sectionMenu = null;
@@ -977,6 +1021,25 @@
       x: Math.min(event.clientX, window.innerWidth - 220),
       y: Math.min(event.clientY, window.innerHeight - 220),
       conversationId,
+    };
+  }
+
+  /** team-server 条目（Bot / 真人）的右键菜单：只有「从对话列表移除」。 */
+  function openTeamContextMenu(
+    event: MouseEvent,
+    target: TeamSidebarMenuTarget,
+    label: string,
+  ): void {
+    event.preventDefault();
+    sectionMenu = null;
+    closeContextMenu();
+    renameCancelled = true;
+    renamingSectionId = null;
+    teamContextMenu = {
+      x: Math.min(event.clientX, window.innerWidth - 220),
+      y: Math.min(event.clientY, window.innerHeight - 160),
+      target,
+      label,
     };
   }
 
@@ -1296,21 +1359,54 @@
     closeContextMenu();
   }
 
-  function deleteFromContext(): void {
-    if (!contextMenu) return;
-    sidebarDialogs.askDelete(contextMenu.conversationId);
-    closeContextMenu();
-  }
-
   /**
-   * 从对话列表移除（归档）：内容全留，会话仍在通讯录里可恢复。管家聊天例外——
-   * 它是常驻入口，删掉要重开一个空的，仍走物理删除。
+   * 从对话列表移除（归档）：内容全留，会话仍在通讯录里可恢复。
+   * 所有本地会话（含管家聊天）同一条路径：只写 `archived_at`，不删除任何数据。
    */
   async function removeFromContext(): Promise<void> {
     if (!contextMenu) return;
     const conversationId = contextMenu.conversationId;
     closeContextMenu();
     await chat.archiveConversation(conversationId);
+    toast.success(t('sidebar.removedFromList'), { description: t('sidebar.removedFromListHint') });
+  }
+
+  /**
+   * Connect 会话「从对话列表移除」：纯隐藏（sidebarHidden），不删本地聊天库里的任何
+   * 数据，也不改映射表归属；从通讯录 / 搜索打开该会话时自动恢复。正在看的就是它时
+   * 顺带收起聊天页（与本地会话归档后关闭当前会话同口径）。
+   */
+  function removeConnectFromContext(): void {
+    if (connectContextMenu === null) return;
+    const conversationId = connectContextMenu.conversationId;
+    closeContextMenu();
+    sidebarHidden.hide(connectEntryKey(conversationId));
+    if (connectIm.selectedConversationId === conversationId) {
+      connectIm.clearSelectedConversation(conversationId);
+      if (shell.imOpen) shell.closeConnectIm();
+    }
+    toast.success(t('sidebar.removedFromList'), { description: t('sidebar.removedFromListHint') });
+  }
+
+  /**
+   * team-server 条目（Bot / 真人会话行与名册行）「从对话列表移除」：纯隐藏（本地偏好），
+   * 不碰团队服务端数据；从通讯录 / 搜索打开该会话（`chat.select`）时自动恢复。
+   */
+  function removeTeamFromContext(): void {
+    if (teamContextMenu === null) return;
+    const { target } = teamContextMenu;
+    closeContextMenu();
+    sidebarHidden.hide(teamSidebarMenuEntryKey(target));
+    if (target.kind === 'conversation') {
+      const ref = chat.currentRef;
+      if (
+        ref !== null &&
+        serverHashOf(ref.source) === target.serverHash &&
+        ref.id === target.conversationId
+      ) {
+        chat.close();
+      }
+    }
     toast.success(t('sidebar.removedFromList'), { description: t('sidebar.removedFromListHint') });
   }
 </script>
@@ -1414,28 +1510,16 @@
   </span>
 {/snippet}
 
-<!-- 分组负责人徽标 · 图标态：没有名字文字，保留头像右上角小角标（无底色/阴影，只显示证件卡 icon；
-     与待确认权限卡片同时出现时让到其左侧）。只用非交互 span（不嵌 button，点它仍触发外层行按钮）。 -->
-{#snippet groupLeaderBadgeCorner(positionClass: string)}
-  <span
-    class="absolute {positionClass} z-10 inline-flex items-center justify-center text-amber-500 dark:text-amber-400"
-    role="img"
-    title={t('sidebar.groupLeaderBadgeTitle')}
-    aria-label={t('sidebar.groupLeaderBadge')}
-    data-testid="group-leader-badge"
-  >
-    <IdCard size={12} strokeWidth={2.25} class="size-3! shrink-0" aria-hidden="true" />
-  </span>
-{/snippet}
-
 <!-- 待确认权限卡片（头像右上角）：区别于第二行 meta 的小圆点与右上角任务 chip，
      做成带琥珀底色 / 描边 / ShieldAlert 图标的紧凑卡片，一眼可认作待审批；
      只用非交互 span（不嵌 button，点它仍触发外层行按钮）。positionClass 由调用方给
      （展开态相对头像容器且偏移留在 MenuButton 的 p-1 内、ring 不被 overflow-hidden
-     裁剪；图标态相对头像触发按钮）。 -->
-{#snippet pendingPermissionCard(count: number, positionClass: string)}
+     裁剪；图标态传 null，由头像右上角的角标簇按流内排布、与任务徽标并排不重叠）。 -->
+{#snippet pendingPermissionCard(count: number, positionClass: string | null)}
   <span
-    class="absolute {positionClass} z-10 inline-flex h-[18px] min-w-[18px] items-center justify-center gap-0.5 rounded-[5px] border border-amber-500 bg-amber-400 px-1 text-[10px] leading-none font-bold text-amber-950 shadow-sm ring-2 ring-sidebar"
+    class="{positionClass === null
+      ? ''
+      : `absolute ${positionClass}`} z-10 inline-flex h-[18px] min-w-[18px] items-center justify-center gap-0.5 rounded-[5px] border border-amber-500 bg-amber-400 px-1 text-[10px] leading-none font-bold text-amber-950 shadow-sm ring-2 ring-sidebar"
     role="img"
     title={t('sidebar.pendingBadge', { count })}
     aria-label={t('sidebar.pendingBadge', { count })}
@@ -1471,7 +1555,7 @@
           >
         {/if}
       </Tooltip.Trigger>
-      <Tooltip.Content side="right">{entry.label}</Tooltip.Content>
+      <Tooltip.Content side="right" class="sidebar-no-select">{entry.label}</Tooltip.Content>
     </Tooltip.Root>
   {:else}
     <button
@@ -1516,7 +1600,7 @@
         >
           <ArrowLeft class="size-5" />
         </Tooltip.Trigger>
-        <Tooltip.Content side="right">{t('settings.backToChats')}</Tooltip.Content>
+        <Tooltip.Content side="right" class="sidebar-no-select">{t('settings.backToChats')}</Tooltip.Content>
       </Tooltip.Root>
       <div role="separator" class="my-1 h-px w-6 shrink-0 bg-foreground/10"></div>
     {:else}
@@ -1548,7 +1632,7 @@
 {#snippet moveSubmenu()}
   {#if moveMenu && (connectContextMenu !== null || (contextMenu !== null && !contextIsButler))}
     <div
-      class="app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
+      class="sidebar-no-select app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
       style="left: {moveMenu.x}px; top: {moveMenu.y}px;"
       role="group"
       aria-label={t('sidebar.moveTo')}
@@ -1770,15 +1854,11 @@
     ((chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)) ||
     (conversation.runningBotIds?.length ?? 0) > 0}
   <!-- 进行中任务数只挂单聊 Bot 行：任务按 Bot 归属、跨对话聚合，dm / 项目组
-       行没有「一个 Bot 的任务」语义。 -->
-  {@const taskBotId =
-    conversation.type === 'dm' || conversation.type === 'project'
-      ? null
-      : (conversation.bot?.id ?? conversation.directBotId ?? null)}
+       行没有「一个 Bot 的任务」语义（判定与图标态共用 activeTaskBotIdOf）。 -->
+  {@const taskBotId = activeTaskBotIdOf(conversation)}
   {@const activeTaskCount = taskBotId === null ? 0 : botActiveTasks.countFor(taskBotId)}
   {@const leaderBadge = groupLeaderBadgePlacement({
     expanded: true,
-    hasPendingCard: pendingCount > 0,
     groupLeader: isConversationGroupLeader(sidebarSections.state, conversation),
   })}
   <Sidebar.MenuItem>
@@ -1911,7 +1991,7 @@
             <ListTodo size={12} aria-hidden="true" />
             {activeTaskCount}
           </Tooltip.Trigger>
-          <Tooltip.Content side="right" align="center">
+          <Tooltip.Content side="right" align="center" class="sidebar-no-select">
             {t('sidebar.activeTaskBadge', { count: activeTaskCount })}
           </Tooltip.Content>
         </Tooltip.Root>
@@ -1946,7 +2026,7 @@
         {/if}
       </button>
     </DropdownMenu.Trigger>
-    <DropdownMenu.Content {side} {align} class="min-w-40">
+    <DropdownMenu.Content {side} {align} class="sidebar-no-select min-w-40">
       <!-- 连接手机（D96）：拉起配对二维码小窗；未开启远程遥控时小窗先出
            「勾选即开启」门槛（见 RemotePairDialog）。桌面端点专属——web 端点
            本来就在浏览器里，手机访问同一网址即可。 -->
@@ -2018,7 +2098,10 @@
      容器自己挂 app-no-drag。 -->
 <Sidebar.Root
   collapsible="none"
-  class="app-drag relative border-r {sidebarLayout.transitionClass}"
+  class="sidebar-no-select app-drag relative border-r {windowCornerRadius > 0
+    ? 'sidebar-window-corners'
+    : ''} {sidebarLayout.transitionClass}"
+  style="--sidebar-window-corner-radius: {windowCornerRadius}px"
   data-testid="sidebar"
 >
   <!-- 头部：拖拽区 + 搜索/新增。macOS 红绿灯让出左侧空间；win/linux 左上放
@@ -2136,7 +2219,7 @@
                           {pendingFriendRequestBadge}
                         </span>
                       </Tooltip.Trigger>
-                      <Tooltip.Content side="right">
+                      <Tooltip.Content side="right" class="sidebar-no-select">
                         {t('contacts.friendRequestsEntry')}
                       </Tooltip.Content>
                     </Tooltip.Root>
@@ -2186,7 +2269,7 @@
                       >
                         {@render workbenchIcon()}
                       </Tooltip.Trigger>
-                      <Tooltip.Content side="right">{t('sidebar.workbench')}</Tooltip.Content>
+                      <Tooltip.Content side="right" class="sidebar-no-select">{t('sidebar.workbench')}</Tooltip.Content>
                     </Tooltip.Root>
                   </Sidebar.MenuItem>
                 </Sidebar.Menu>
@@ -2221,8 +2304,9 @@
                 <p class="px-3 py-2 text-xs text-muted-foreground">{t('sidebar.chatsEmpty')}</p>
               {/if}
             {:else if collapsed}
-              <!-- 图标模式：只剩头像，名称/预览走 hover 提示；未读/待确认/执行中
-               叠在头像角上（待确认以权限卡片优先于未读，都是必须看见的信号）。 -->
+              <!-- 图标模式：只剩头像，名称/预览走 hover 提示；角标簇锚在头像右上角，
+               从左到右排「待确认 / @提及 / 未读（待确认优先于提及、未读）→ 进行中任务数」：
+               任务徽标始终贴最右的头像右上角，其余角标出现时自动让位到它左侧，互不遮挡。 -->
               {#each iconGroups as group, groupIndex (group.id)}
                 <!-- 组名在图标模式隐藏，分组之间用分隔线区分（同工作台下方的分隔线）。 -->
                 {#if groupIndex > 0}
@@ -2237,11 +2321,9 @@
                     {#if row.kind === 'conversation'}
                       {@const conversation = row.conversation}
                       {@const pendingCount = permissions.pendingCountOf(conversation.id)}
-                      {@const leaderBadge = groupLeaderBadgePlacement({
-                        expanded: false,
-                        hasPendingCard: pendingCount > 0,
-                        groupLeader: isConversationGroupLeader(sidebarSections.state, conversation),
-                      })}
+                      {@const taskBotId = activeTaskBotIdOf(conversation)}
+                      {@const activeTaskCount =
+                        taskBotId === null ? 0 : botActiveTasks.countFor(taskBotId)}
                       <Sidebar.MenuItem class="w-auto">
                         <Tooltip.Root>
                           <Tooltip.Trigger
@@ -2269,34 +2351,60 @@
                                 data-testid="running-dot"
                               ></span>
                             {/if}
-                            {#if pendingCount > 0}
-                              {@render pendingPermissionCard(pendingCount, '-top-0.5 -right-0.5')}
-                              <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
-                            {:else if (chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)}
-                              <span
-                                class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
-                                title={t('team.mentionBadge')}
-                                data-testid="mention-badge"
-                              >
-                                @{chat.mentionCounts[conversation.id]}
-                              </span>
-                            {:else if (conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)}
-                              <span
-                                class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
-                                data-testid="unread-badge"
-                              >
-                                {conversation.unreadCount}
-                              </span>
-                            {/if}
-                            {#if leaderBadge.visible && leaderBadge.variant === 'corner'}
-                              {@render groupLeaderBadgeCorner(leaderBadge.positionClass)}
-                            {/if}
+                            <!-- 头像右上角角标簇：锚在头像右上角（-top-0.5 -right-0.5，留在
+                              Sidebar.Group 的 p-1 内、不被滚动容器裁剪），多个信号并存时向右
+                              对齐向左排开；最大宽度（待确认卡片 + 任务徽标）仍落在侧栏最小宽
+                              80px 内。非交互 span，点击仍触发外层头像按钮（选中对话）。 -->
+                            <span
+                              class="absolute -top-0.5 -right-0.5 z-10 flex items-center gap-0.5"
+                              data-testid="conversation-corner-badges"
+                            >
+                              {#if pendingCount > 0}
+                                {@render pendingPermissionCard(pendingCount, null)}
+                                <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
+                              {:else if (chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)}
+                                <span
+                                  class="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
+                                  title={t('team.mentionBadge')}
+                                  data-testid="mention-badge"
+                                >
+                                  @{chat.mentionCounts[conversation.id]}
+                                </span>
+                              {:else if (conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)}
+                                <span
+                                  class="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
+                                  data-testid="unread-badge"
+                                >
+                                  {conversation.unreadCount}
+                                </span>
+                              {/if}
+                              {#if activeTaskCount > 0 && taskBotId !== null}
+                                {@const badgePaint = activeTaskBadgePaint(
+                                  conversation.bot?.accentColor ?? null,
+                                  conversation.bot?.avatar ?? null,
+                                )}
+                                <!-- 进行中任务数徽标（图标态）：放在簇最右 = 头像右上角；
+                                 与宽态 chip 同配色（Bot 强调色底 / 对比前景），紧凑圆形只放数字，
+                                 数字仍可读；ring-sidebar 把它从头像上分离出来，不挡头像视觉主体。 -->
+                                <span
+                                  class="flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-none font-medium tabular-nums ring-2 ring-sidebar"
+                                  style="background: {badgePaint.background}; color: {badgePaint.foreground};"
+                                  title={t('sidebar.activeTaskBadge', { count: activeTaskCount })}
+                                  aria-label={t('sidebar.activeTaskBadge', {
+                                    count: activeTaskCount,
+                                  })}
+                                  data-testid="bot-task-badge"
+                                >
+                                  {activeTaskCount}
+                                </span>
+                              {/if}
+                            </span>
                           </Tooltip.Trigger>
                           <!-- 套件浮层基类是 inline-flex（横排）：这里改列方向，
                            名称一行、单行预览一行，超宽各自截断（上限 16rem）。 -->
                           <Tooltip.Content
                             side="right"
-                            class="flex max-w-64 flex-col items-stretch gap-0.5"
+                            class="sidebar-no-select flex max-w-64 flex-col items-stretch gap-0.5"
                           >
                             <span class="truncate text-sm">
                               {isNamePending(conversation) ? '' : nameOf(conversation)}
@@ -2360,7 +2468,7 @@
                           </Tooltip.Trigger>
                           <Tooltip.Content
                             side="right"
-                            class="flex max-w-64 flex-col items-stretch gap-0.5"
+                            class="sidebar-no-select flex max-w-64 flex-col items-stretch gap-0.5"
                           >
                             <span class="truncate text-sm">{view.title}</span>
                             {#if view.preview.length > 0}
@@ -2480,7 +2588,7 @@
               <BotPairsSection />
             {/if}
             <!-- T7 融合视图：团队会话分组（本机分组之下；未融合时不渲染）。 -->
-            <TeamConversationsGroup {collapsed} />
+            <TeamConversationsGroup {collapsed} onRowContextMenu={openTeamContextMenu} />
           {/if}
         </Sidebar.GroupContent>
       </Sidebar.Group>
@@ -2536,6 +2644,28 @@
               {/if}
             </button>
           {/if}
+          {#if officialNotification !== null}
+            {@const official = officialNotification}
+            <!-- 官方通知圆钮（图标模式）：官方账号会话不进左栏列表，有未读才显示；点击打开官方会话。 -->
+            <button
+              type="button"
+              class="app-no-drag relative z-10 flex size-10 shrink-0 cursor-pointer items-center justify-center
+                rounded-full text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+              onclick={() => openConnectConversation(official.conversationId)}
+              aria-label={t('sidebar.officialNotifications', { count: official.unreadCount })}
+              title={t('sidebar.officialNotifications', { count: official.unreadCount })}
+              data-testid="sidebar-official-notifications"
+            >
+              <Bell class="size-5" aria-hidden="true" />
+              <span
+                class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center
+                  rounded-full bg-destructive px-1 text-[10px] leading-none font-medium text-white tabular-nums"
+                data-testid="sidebar-official-notifications-badge"
+              >
+                {connectUnreadBadgeText(official.unreadCount)}
+              </span>
+            </button>
+          {/if}
           <!-- 更新圆钮（ready 普通态 / awaiting-user destructive 确认态，组件内自管）。 -->
           <SidebarUpdateButton />
           <!-- 团队 Web 端的头像在顶部 logo 位，这里不再重复。 -->
@@ -2577,6 +2707,29 @@
                   {plugins.pendingCount}
                 </span>
               {/if}
+            </button>
+          {/if}
+          {#if officialNotification !== null}
+            {@const official = officialNotification}
+            <!-- 官方通知圆钮：在扩展中心按钮右侧；官方账号会话有未读才显示；点击打开官方会话。 -->
+            <button
+              type="button"
+              class="app-no-drag relative z-10 flex size-10 shrink-0 cursor-pointer items-center justify-center
+                rounded-full border border-border bg-white text-muted-foreground transition-colors
+                hover:text-foreground dark:bg-accent"
+              onclick={() => openConnectConversation(official.conversationId)}
+              aria-label={t('sidebar.officialNotifications', { count: official.unreadCount })}
+              title={t('sidebar.officialNotifications', { count: official.unreadCount })}
+              data-testid="sidebar-official-notifications"
+            >
+              <Bell class="size-5" aria-hidden="true" />
+              <span
+                class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center
+                  rounded-full bg-destructive px-1 text-[10px] leading-none font-medium text-white tabular-nums"
+                data-testid="sidebar-official-notifications-badge"
+              >
+                {connectUnreadBadgeText(official.unreadCount)}
+              </span>
             </button>
           {/if}
           <!-- 更新圆钮（同图标模式的复用组件，语义见组件头注释）。 -->
@@ -2816,7 +2969,7 @@
   <!-- 窄屏（33-narrow-layout）：全屏浮层带背景色盖住底层（像打开新页面），
        顶部拖拽带让出红绿灯，返回按钮关闭；页面级滚动（不再限 300px）。 -->
   <div
-    class="app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"
+    class="sidebar-no-select app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"
     use:mountAboveDragRegion
     data-testid="start-chat-layer"
   >
@@ -2853,7 +3006,7 @@
     data-testid="start-chat-backdrop"
   ></button>
   <div
-    class="app-no-drag fixed top-3 z-50 w-[26rem] max-w-[calc(100vw-var(--sidebar-width,16rem)-1.5rem)] rounded-2xl border bg-popover p-2 shadow-xl"
+    class="sidebar-no-select app-no-drag fixed top-3 z-50 w-[26rem] max-w-[calc(100vw-var(--sidebar-width,16rem)-1.5rem)] rounded-2xl border bg-popover p-2 shadow-xl"
     style="left: calc(var(--sidebar-width, 16rem) + 0.75rem);"
     use:mountAboveDragRegion
     data-testid="start-chat-panel"
@@ -2902,7 +3055,7 @@
     data-testid="conversation-context-backdrop"
   ></button>
   <div
-    class="app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
+    class="sidebar-no-select app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
     style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
     role="menu"
     aria-label={contextConversation && !isNamePending(contextConversation)
@@ -2966,22 +3119,12 @@
       copyConversationId,
       'context-copy-id',
     )}
-    {#if contextIsButler}
-      {@render contextItem(
-        Trash2,
-        t('chats.deleteConversation'),
-        deleteFromContext,
-        'context-delete-conversation',
-        true,
-      )}
-    {:else}
-      {@render contextItem(
-        Archive,
-        t('sidebar.removeFromList'),
-        () => void removeFromContext(),
-        'context-remove-conversation',
-      )}
-    {/if}
+    {@render contextItem(
+      Archive,
+      t('sidebar.removeFromList'),
+      () => void removeFromContext(),
+      'context-remove-conversation',
+    )}
   </div>
   {@render moveSubmenu()}
 {/if}
@@ -3001,7 +3144,7 @@
   ></button>
   <div
     bind:this={connectMenuEl}
-    class="app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
+    class="sidebar-no-select app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
     style="left: {connectContextMenu.x}px; top: {connectContextMenu.y}px;"
     role="menu"
     tabindex="-1"
@@ -3030,8 +3173,47 @@
       <span class="min-w-0 flex-1 truncate">{t('sidebar.moveTo')}</span>
       <ChevronRight class="size-3.5 text-muted-foreground" />
     </button>
+    {@render contextItem(
+      Archive,
+      t('sidebar.removeFromList'),
+      () => void removeConnectFromContext(),
+      'connect-context-remove-conversation',
+    )}
   </div>
   {@render moveSubmenu()}
+{/if}
+
+{#if teamContextMenu}
+  <button
+    type="button"
+    class="app-no-drag fixed inset-0 z-40 cursor-default"
+    aria-label={t('common.close')}
+    onclick={closeContextMenu}
+    use:mountAboveDragRegion
+    oncontextmenu={(event) => {
+      event.preventDefault();
+      closeContextMenu();
+    }}
+    data-testid="team-context-backdrop"
+  ></button>
+  <div
+    bind:this={teamMenuEl}
+    class="sidebar-no-select app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
+    style="left: {teamContextMenu.x}px; top: {teamContextMenu.y}px;"
+    role="menu"
+    tabindex="-1"
+    aria-label={teamContextMenu.label.length > 0 ? teamContextMenu.label : undefined}
+    onkeydown={onMenuKeydown}
+    use:mountAboveDragRegion
+    data-testid="team-context-menu"
+  >
+    {@render contextItem(
+      Archive,
+      t('sidebar.removeFromList'),
+      () => void removeTeamFromContext(),
+      'team-context-remove-conversation',
+    )}
+  </div>
 {/if}
 
 {#if sectionMenu}
@@ -3050,7 +3232,7 @@
   ></button>
   <div
     bind:this={sectionMenuEl}
-    class="app-no-drag fixed z-50 w-44 rounded-xl border bg-popover p-1 shadow-xl"
+    class="sidebar-no-select app-no-drag fixed z-50 w-44 rounded-xl border bg-popover p-1 shadow-xl"
     style="left: {sectionMenu.x}px; top: {sectionMenu.y}px;"
     role="menu"
     tabindex="-1"
@@ -3094,6 +3276,9 @@
      副本与侧栏同底色、去掉边框与焦点环，否则行内容透在下层列表上难以辨认；
      阴影只用来标出副本范围。 */
   :global(#dnd-action-dragged-el[data-sidebar-section]) {
+    /* 副本挂在 body 下，吃不到左栏根的 .sidebar-no-select 继承；拖拽副本同样禁止选中。 */
+    -webkit-user-select: none;
+    user-select: none;
     /* mac vibrancy / win 亚克力下 --sidebar 自带 alpha（65% / 85%），直接当底色
        克隆仍是半透明的。把它经背景图叠在不透明的 --background 上，合成出与侧栏
        同色但不透明的底；非材质平台 --sidebar 本就不透明，合成结果不变。
@@ -3108,5 +3293,31 @@
       0 4px 6px -1px rgb(0 0 0 / 0.1),
       0 2px 4px -2px rgb(0 0 0 / 0.1);
     overflow: hidden;
+  }
+
+  /* 左栏整体禁止选中与拖拽（文本 / 图片都不能被高亮选中后复制）：
+     user-select 沿 DOM 树继承，根元素 Sidebar.Root 一条即覆盖整棵左栏子树；
+     浮在左栏上方但渲染在 Sidebar.Root 之外的浮层挂同一个类：
+       · 模板内 fixed 定位的内容型浮层：右键菜单 / 移动子菜单 /「+」面板 / 窄屏新增页；
+       · 以组件 portal 渲染到 body、吃不到根类继承的 DropdownMenu.Content（用户头像
+         下拉菜单）与 Tooltip.Content（悬停提示），逐个挂类。
+     模态对话框（重命名 Bot、添加好友、团队 Bot 编辑、更新进度等）刻意不覆盖：用户
+     需要在框内选中 / 复制文本，且它们本就挂在 body 下独立层级。
+     空转的 * 选择器不用，避免逐元素命中。
+     输入控件是唯一例外：分组重命名、+ 面板搜索等输入框必须能选字与编辑。 */
+  :global(.sidebar-no-select) {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  :global(.sidebar-no-select img) {
+    -webkit-user-drag: none;
+  }
+  /* 只对文本类输入控件放开选字；checkbox / radio / range / file / color 等非文本
+     控件仍保持不可选（type 排除写法对齐 app.css）。 */
+  :global(.sidebar-no-select input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color'])),
+  :global(.sidebar-no-select textarea),
+  :global(.sidebar-no-select [contenteditable]:not([contenteditable='false'])) {
+    -webkit-user-select: text;
+    user-select: text;
   }
 </style>

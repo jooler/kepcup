@@ -62,7 +62,7 @@
 | main | `0063_memo_groups.sql` | D90 增强：新表 `memo_groups`（备忘分组）；`memos` 增 `group_id`（FK ON DELETE SET NULL）与 `position`、`todos` 增 `position`（均按改动前显示顺序回填，手动拖拽排序键）；`memos_live` 索引改按 `position`、增 `memos_group` |
 | main | `0065_sidebar_sections.sql` | 左栏对话分组从渲染层 localStorage（`kepcup.sidebar.sections.v1`）改存 main.db：新表 `sidebar_sections`（含内置「未指定」行）、`conversation_sidebar`（会话归属 + 置顶的稀疏偏好行，FK 级联 / `ON DELETE SET DEFAULT`） |
 | main | `0067_bot_direct_exchange.sql` | D113（D71 v2）：重建 `conversations`（`type` 增 `bot_direct`，增 `from_bot_id` / `to_bot_id` 及等式 CHECK）；`delegations` 增 `exchange_conversation_id` |
-| main | `0074_conversation_notes.sql` | 右栏 Bot 详情「便签」tab：新表 `conversation_notes`（对话级用户便签，删除对话时随 FK 级联删除） |
+| main | `0074_conversation_notes.sql` | 右栏 Bot 详情「便签」tab：新表 `conversation_notes`（对话级用户便签，删除对话时随 FK 级联删除）。会话便签功能已于 2026-12-31 移除（RPC / 服务 / UI 已删），表与迁移保留不删 |
 | main | `0077_principal_conversations.sql` | 团队服务器 T1（D138 C3）：重建 `conversations`（首行 `-- kepcup:foreign-keys=off`，19 列）——增 `owner_principal_id`、`type` CHECK 增 `'dm'`；唯一索引**保留原名** `conversations_one_direct_per_bot` 键改 `(direct_bot_id, ifnull(owner_principal_id,''))`；新表 `conversation_principals(conversation_id, principal_id, role 'member'|'lead', joined_at, left_at)`（+ 索引 `(principal_id)`）与 `conversation_reads(conversation_id, principal_id, last_read_seq, PK(conversation_id, principal_id))` |
 | main | `0078_principal_messages.sql` | T1（C4，DEV-134）：`messages` 增 `sender_principal_id` / `sender_name` / `updated_at` + 触发器 `messages_touch_updated_at`（内容 / 状态原地改写点十余处，触发器保证不漏） |
 | main | `0079_principal_drafts.sql` | T1（C5）：`composer_drafts` 重建为 `(conversation_id, principal_key)` 复合主键（旧行 `principal_key=''`） |
@@ -108,6 +108,8 @@ CREATE TABLE settings (
 连接应用（D73）在同一设置 JSON 中增加 `apps`（core 自有；`settings.update` 入参只开放 P2 的 `developerMode` / `taintGuard` 两个字段的部分 patch，其余字段 core 独占）：`apps.toolLockBaselineDone`（存量 MCP server 的工具锁定基线已建立，默认 `false`，只作用一次；读取容错）。P2 再加 `apps.developerMode`（开发者模式，默认 `false`；经 `settings.update` 的 `apps` 部分 patch 写）与 `apps.taintGuard`（污点外发控制总开关，默认 `true`；同一入口写，设置「无人值守」分区的开关）。MCP server 条目（`settings.mcpServers[]`）P2 增可选 `source`（`{kind:'mcpb', name, version, sha256}`，MCPB 包安装生成；`name` / `version` 受正则约束，不含路径分隔符）与 `tier`（`'developer'`，MCPB 非目录安装；见 `mcp/policy.ts isDeveloperTier`），MCPB 的 `sensitive` `user_config` 存 `secrets` 表 `mcp:{serverId}:env:{KEY}`，设置里的 env 值只留占位符 `secret:env:KEY`。P3 曾加 `apps.directorySync`（签名目录同步开关），已随 D104 商店化移除（连接器目录通道整体下线，连接能力由市场插件承担）。
 
 外部智能体（D72，design/28）在同一设置 JSON 中增加：`agents`（目录 id → `{enabled, installedVersion?, source: 'managed'|'system', loadUserConfig, model}`，本机启用状态与默认模型（`model` 为空 = 智能体自己的默认）；P1 只用 `enabled`）、`customAgents`（自定义目录条目，预留，本期不读取）、`experimental.externalAgents`（实验开关，默认 `false`；关时 RPC 拒绝把 Bot 设为外部 Agent）。**2026-11 修订（模型场景三分类）**：新增 `defaultTaskAgentId`（'' = 内置智能体；agentId = Bot 任务引擎的跟随默认）与 `backgroundModel`（整理类后台任务的内置模型，'' = 轻量 → 主）；`backgroundAgentId` / `backgroundTasks` 曾用的后台 Agent 路由随「对话与后台恒内置」移除（键已从 schema 删除，旧行解析时剥离）。均在设置 JSON 行内，无迁移。Agent 并发不另设字段，沿用 `providerConcurrency['agent:{id}']`。
+
+模型供应商（`settings.modelProviders[]`，2026-12-31 两区化）：实例含 `api`（对话线协议）、可选 `decisionApi`（决策协议默认）与 `builtinCatalog`；`models[]` 以 `input`（`text|image|video|audio`，缺省 `['text']`）与 `output`（`text|image|video|audio|vector|rerank|decision`，必填；含 `decision` 时不得混其它输出）作为唯一事实源，可选 `decisionApi`（模型级优先）。旧模型的 `capabilities` 字段由 `migrateLegacyModel` 在读路径幂等迁移为两区声明并写回，新写入不再写 `capabilities`；`ProviderInfo.models[].capabilities` 是 core 派生的只读视图。`capabilityModels` 六槽（`embedding / rerank / multimodal / asr / tts / decision`）不变。
 
 MCP 与浏览器资料同在设置 JSON：`mcpServers`（D65，server 列表；每项 `id` 受 `MCP_SERVER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/` 约束〔D91 后续：字母 / 数字开头，其后字母、数字、`.` `_` `-`，1–64 个字符；写路径〔`settings.update`、`SettingsService.update`〕不合规直接拒绝，读路径 `SettingsService.get()` 逐条校验、丢弃不合规条目并 warn，不让一条坏数据拖垮整份设置，无迁移；它会拼进工具名 `mcp_{id}_{tool}`、能力 id `mcp:{id}`、`custom:{id}` 连接 id 与 secrets 键〕，每项可带逐工具策略 `toolPolicies?: Record<toolName, {approval?: 'auto'|'ask', enabled?}>`），D91 起每项还可带用途说明 `description?: string`（≤200 字符，扩展中心「MCP」表单填写；进系统提示 `<capabilities>` 目录行〔经 `oneLine` 清洗〕，缺省时目录行写固定缺省文案；只进提示词、不参与任何权限判断；无迁移）、`browserProfiles`（D77，共享浏览器资料 `[{id: 'bpf_…', name, createdAt}]`，缺省 `[]`；只经 `browserProfiles.*` RPC 写，`settings.update` 不接受）。Bot 运行配置 `browser_profile`（`''` = 私有；指向不存在的资料按私有处理）。均无迁移。
 
@@ -849,9 +851,11 @@ CREATE INDEX stickies_conversation ON stickies(conversation_id);
 - `z` 由渲染层发牌（单调递增），启动水合时接到库中最大层号之后。
 - 删除对话时随 `conversations` 行 FK 级联删除（含 `global`：来源对话是所有者）。
 
-### conversation_notes（对话便签，main 0074）
+### conversation_notes（对话便签，main 0074；功能已移除，表保留）
 
-右栏 Bot 详情「便签」tab 的条目：用户手动记录协作中值得留存的信息（启动命令、测试账号等）。入口目前只在 Bot 与用户的私聊里提供；纯用户数据，不进入任何 Bot 的上下文，也没有对应工具。
+> **2026-12-31：右栏「便签」tab 功能已整功能移除**（UI、`notes.*` RPC、`ConversationNotesService` 均删）。为不破坏既有用户数据，表与迁移 0074 保留、不新增删表迁移；不再有新写入。
+
+原右栏 Bot 详情「便签」tab 的条目：用户手动记录协作中值得留存的信息（启动命令、测试账号等）。纯用户数据，不进入任何 Bot 的上下文，也没有对应工具。
 
 ```sql
 CREATE TABLE conversation_notes (
@@ -864,8 +868,8 @@ CREATE TABLE conversation_notes (
 CREATE INDEX conversation_notes_conversation ON conversation_notes(conversation_id, created_at);
 ```
 
-- 经 `notes.list / create / update / delete` 读写；渲染层新建时先生成 `note_` id（乐观上屏），落库与后续更新用同一个 id。
-- 删除对话时随 `conversations` 行 FK 级联删除。
+- 原通过 `notes.list / create / update / delete` 读写，现已下线。
+- 删除对话时仍随 `conversations` 行 FK 级联删除。
 
 ### todos / todo_runs / memos（工作台，D90，迁移 0037）
 
@@ -1522,7 +1526,7 @@ projects/{projectId}/            # 项目数据根（projectId = 根会话 id）
 | 卡片会话（`parent_project_id` 指向该项目） | `parent_project_id` 的 `ON DELETE CASCADE` 只删 main.db 里的会话行（及其子表），是 FK 安全网。实际删除由 `board.onProjectDeleting` 驱动：先对每张卡片的全部卡片会话调用 `lifecycle.deleteConversation`（清 `runs.db` / FTS / 附件），再 `todos.purge`，然后才删项目会话行 | D103（0051） |
 | watches | 删除 | D79 |
 | stickies（含 global：来源对话是所有者） | 删除（conversations FK 级联） | 便签持久化 |
-| conversation_notes（右栏 Bot 详情「便签」tab 的用户便签） | 删除（conversations FK 级联；纯粹挂在对话上，不随 Bot 删除） | 对话便签（main 0074） |
+| conversation_notes（已移除的右栏「便签」tab 遗留表） | 删除（conversations FK 级联；纯粹挂在对话上，不随 Bot 删除） | 对话便签（main 0074，保留表不删） |
 | conversation_compactions（D151 压缩记录） | 删除（conversations FK 级联；挂在对话上，不随 Bot 删除） | D151 P0（main 0089） |
 | permission_modes（对话级权限级别） | 删除（conversations FK 级联；委派配对会话 / 卡片会话没有自己的行，记录在发起方 / 项目组对话上） | main 0090 |
 | bot_chat_state（D157 自由对话熔断状态） | 保留（按 pair_key 关联，不随对话 / Bot 删除做外键级联；同对 Bot 重建会话沿用旧计数） | D157（main 0096） |
