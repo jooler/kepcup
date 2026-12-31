@@ -23,6 +23,7 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
   - 不进会话：不读 `chatSession` 的 replyTo / 协作 presence / 共享草稿 / 撤回回填 / `composerInsertion`，不注册 `@` 提及与「选择文件」动作项；草稿用独立键 `task:<taskId>`（与 `conversationId` 同库不同键，互不串台），任务切换靠 `{#key taskId}` 重挂载（编辑器扩展集在挂载时确定）。
   - 右侧按钮位：录音胶囊 > 空输入的语音键 > 发送键。输入为空显示语音键（点击采集→转写填入）；有内容显示发送键；`asr` 能力未就绪时不显示语音键，直接给发送键且空输入时禁用。**不提供语音对话模式**（Speech 入口 / 播报 / barge-in 在注入模式下不渲染）。
   - `+` 附件键可用（D115 附件直注）：附件先上传到任务所在会话，`tasks.inject` 收 `attachmentIds`（≤8）挂到注入条目；任务卡不展示附件 chip（见 §1.2 2026-12 定稿），详情页的 steer 行仍带附件元数据。
+  - **Bot 侧入口（2026-12-31）**：`inject_task` / `send_to_task` 增 `attachment_paths?`（≤8，与用户直注同一 `attachmentIds` claim / 视觉通道语义；只带附件时 `inject_task.text` 可空）；`inject_task.source_message_ids` 源消息里的图片也并入视觉通道（与直注合并去重，≤4 张 / ≤5MB）。
   - 文本上限仍为 `TASK_INSTRUCTION_MAX_CHARS`，由编辑器层 `CharacterCount({ limit })` 拦截（等价旧 Textarea 的 `maxlength`）；Enter 发送、Shift+Enter 换行、IME 组字不抢 Enter、发送中防重入、失败回填均沿用 Composer 既有实现。
 
 ### 1.2 结果反馈

@@ -132,10 +132,10 @@ D75 把「只读无限并行 + 写串行」做了扎实：同一 cwd 同时最�
 
 | 项 | 规定 |
 |---|---|
-| 参数 | `task_id`、`text`（≤ `TASK_PEER_MESSAGE_MAX_CHARS` 4000）、`source_message_ids?`（限本对话共享行，带原文同 `inject_task`） |
+| 参数 | `task_id`、`text`（≤ `TASK_PEER_MESSAGE_MAX_CHARS` 4000）、`source_message_ids?`（限本对话共享行，带原文同 `inject_task`）、`attachment_paths?`（≤ `TASK_ATTACHMENTS_MAX`=8，上传到当前对话 → `attachmentIds`） |
 | 校验 | 目标是同（Bot, 对话）的非本任务、非终态任务；每 run 发送 ≤ `TASK_PEER_SEND_MAX_PER_RUN`（10）条（防刷屏） |
 | 投递 | 复用 `TaskHost.inject` 管道：目标 `running` → `handle.steer()` 进下一轮（引擎同步拒绝 → 条目落为 `queued`，发送方的工具结果如实说明「已排队，待对方收尾前送达」——**不阻塞发送方、不重试**，与 `inject_task` 的异步拒绝降级同一语义）；目标 `submitted`（attach 前）→ 并入其待注入缓冲；目标等待 `ask_user` → **不作为回答**（回答只来自用户 / 对话轮），按普通注入排队 |
-| 落盘 | 接收方写私有 `task_event`，phase 增 `'peer_message'`，内容 `{ taskId（接收方）, fromTaskId, fromTitle?, text }`；发送方的本次工具结果带回执（送达 / 排队） |
+| 落盘 | 接收方写私有 `task_event`，phase 增 `'peer_message'`，内容 `{ taskId（接收方）, fromTaskId, fromTitle?, text, sourceMessageIds? }`，附件 claim 到该条目；发送方的本次工具结果带回执（送达 / 排队）。运行中 steer 带附件行 + 图片进视觉通道（`#injectImages`）；未启动目标在启动简报 `#brief` 回读 `peer_message` 的附件与源消息（含源消息图片） |
 | 终态目标 | 抛 `TASK_PEER_FINISHED`（同步工具调用，无 at-least-once 需求；要「稍后告知」由对话轮经 `start_task` 交代） |
 
 `peer_message` 条目进接收方 owner Bot 的私有时间线（owner 过滤既有规则照常生效，无新泄露面）；消息文本与来源标题在一切上下文渲染中包 `<untrusted>`（任务输出可能被带偏，同问题卡规则，[30 §2.4.6](30-supervisor-and-tasks.md#246-任务向用户提问)）。
