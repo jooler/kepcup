@@ -118,8 +118,8 @@ class Market {
       entries: input.entries,
       ...(input.revoked !== undefined ? { revoked: input.revoked } : {}),
     });
-    this.#files.set(`${OFFICIAL_BASE}/index.json`, signed.indexBytes);
-    this.#files.set(`${OFFICIAL_BASE}/index.json.sig`, Buffer.from(`${signed.sig}\n`));
+    // 官方 Connect 端点的索引路径是 `{base}/index`（不验签、无 .sig）。
+    this.#files.set(`${OFFICIAL_BASE}/index`, signed.indexBytes);
   }
   serve(base: string, fixture: { path: string; sha256: string }): void {
     this.#files.set(`${base}/${fixture.sha256}.kepcup`, readFileSync(fixture.path));

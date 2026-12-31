@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { PluginInspectOutput, PluginSummary } from '@kepcup/shared';
-import { withRemoteSource } from '@kepcup/core';
+import { PluginStore, withRemoteSource } from '@kepcup/core';
 import {
   buildPluginFixture,
   buildPluginIndex,
@@ -79,8 +79,9 @@ class Market {
     return new Response(new Uint8Array(file), { status: 200, headers: { etag } });
   };
   get indexRequests(): number {
-    return this.requests.filter((url) => url.endsWith('/index.json') && !url.endsWith('.sig'))
-      .length;
+    return this.requests.filter(
+      (url) => (url.endsWith('/index') || url.endsWith('/index.json')) && !url.endsWith('.sig'),
+    ).length;
   }
   put(url: string, bytes: Buffer): void {
     this.#files.set(url, bytes);
@@ -108,11 +109,14 @@ class Market {
       input.tamperedIndex === true
         ? Buffer.from(signed.indexBytes.toString('utf8').replace('"1.0.0"', '"9.9.9"'))
         : signed.indexBytes;
-    this.put(`${input.base}/index.json`, indexBytes);
-    this.put(
-      `${input.base}/index.json.sig`,
-      Buffer.from(`${input.badSignature === true ? `${'A'.repeat(86)}==` : signed.sig}\n`),
-    );
+    const indexFile = input.base === OFFICIAL_BASE ? 'index' : 'index.json';
+    this.put(`${input.base}/${indexFile}`, indexBytes);
+    if (indexFile === 'index.json') {
+      this.put(
+        `${input.base}/index.json.sig`,
+        Buffer.from(`${input.badSignature === true ? `${'A'.repeat(86)}==` : signed.sig}\n`),
+      );
+    }
   }
   servePackage(base: string, pkg: Package): void {
     this.put(`${base}/${pkg.sha256}.kepcup`, readFileSync(pkg.path));
@@ -581,6 +585,89 @@ describe('plugins marketplace integration (P1-1)', () => {
     expect(list.entries[0]!.installed).toEqual({ version: '1.0.0', updateAvailable: false });
     plugins = (await core.rpc.call('plugins.list', undefined)) as { plugins: PluginSummary[] };
     expect(plugins.plugins[0]!.updateAvailable).toBeNull();
+  }, 90_000);
+
+  it('旧官方 endpointId 行（真实 MarketplaceService）：撤销 / updateAvailable / inspect / 更新后迁到当前端点', async () => {
+    const { stack, market, officialKey } = await setup();
+    const { core } = stack;
+    const LEGACY = 'https://dl.kepcup.com/plugins/v1';
+    const v1 = await makePackage({ id: 'io.official/legacy-ep', version: '1.0.0' });
+    market.servePackage(OFFICIAL_BASE, v1);
+    const entryV1 = pluginIndexEntryFor(
+      {
+        path: v1.path,
+        sha256: v1.sha256,
+        size: v1.size,
+        manifest: { id: v1.id, version: v1.version } as never,
+      },
+      { downloadUrl: `${OFFICIAL_BASE}/${v1.sha256}.kepcup` },
+    );
+    market.publish({ base: OFFICIAL_BASE, key: officialKey, generatedAt: T1, entries: [entryV1] });
+    await refresh(stack);
+    const inspect1 = (await core.rpc.call('plugins.inspect', {
+      source: { kind: 'marketplace', id: v1.id },
+    })) as PluginInspectOutput;
+    await core.rpc.call('plugins.install', {
+      source: { kind: 'marketplace', id: v1.id },
+      sha256: inspect1.packageSha256,
+      userConfig: {},
+    });
+    // 模拟升级前旧客户端写入的官方 endpointId。
+    const store = new PluginStore(core.services.mainDb!);
+    await store.update(v1.id, { marketplace: LEGACY });
+    expect((await store.get(v1.id))?.marketplace).toBe(LEGACY);
+
+    // 撤销名单经旧别名命中已装行。
+    market.publish({
+      base: OFFICIAL_BASE,
+      key: officialKey,
+      generatedAt: T2,
+      entries: [entryV1],
+      revoked: [{ id: v1.id, version: '1.0.0', action: 'warn' }],
+    });
+    await refresh(stack);
+    let plugins = (await core.rpc.call('plugins.list', undefined)) as {
+      plugins: PluginSummary[];
+    };
+    expect(plugins.plugins[0]).toMatchObject({ marketplace: LEGACY, revoked: 'warn' });
+
+    // 新版本：updateAvailable / inspect（真服务 matchesEndpointId）→ 更新写入当前端点。
+    const v2 = await makePackage({ id: 'io.official/legacy-ep', version: '1.1.0' });
+    market.servePackage(OFFICIAL_BASE, v2);
+    const entryV2 = pluginIndexEntryFor(
+      {
+        path: v2.path,
+        sha256: v2.sha256,
+        size: v2.size,
+        manifest: { id: v2.id, version: v2.version } as never,
+      },
+      { downloadUrl: `${OFFICIAL_BASE}/${v2.sha256}.kepcup` },
+    );
+    market.publish({
+      base: OFFICIAL_BASE,
+      key: officialKey,
+      generatedAt: T3,
+      entries: [entryV1, entryV2],
+    });
+    await refresh(stack);
+    plugins = (await core.rpc.call('plugins.list', undefined)) as { plugins: PluginSummary[] };
+    expect(plugins.plugins[0]).toMatchObject({
+      marketplace: LEGACY,
+      revoked: null,
+      updateAvailable: { version: '1.1.0' },
+    });
+    const inspect2 = (await core.rpc.call('plugins.inspect', {
+      source: { kind: 'marketplace', id: v1.id },
+    })) as PluginInspectOutput;
+    expect(inspect2).toMatchObject({ existing: { version: '1.0.0' }, installable: true });
+    expect(inspect2.update).toMatchObject({ from: '1.0.0' });
+    const updated = (await core.rpc.call('plugins.update', {
+      id: v1.id,
+      sha256: v2.sha256,
+      userConfig: {},
+    })) as { plugin: PluginSummary };
+    expect(updated.plugin).toMatchObject({ version: '1.1.0', marketplace: OFFICIAL_BASE });
+    expect((await store.get(v1.id))?.marketplace).toBe(OFFICIAL_BASE);
   }, 90_000);
 
   it('自建端点：无公钥关闭；登记公钥后用自己的密钥、封顶 community；切回官方后旧实例停止', async () => {

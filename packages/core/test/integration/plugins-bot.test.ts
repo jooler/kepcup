@@ -67,9 +67,9 @@ async function start(
       }),
     );
   }
-  const { indexBytes, sig } = buildPluginIndex({ key, generatedAt: Date.now(), entries });
-  files.set(`${BASE}/index.json`, indexBytes);
-  files.set(`${BASE}/index.json.sig`, Buffer.from(sig, 'utf8'));
+  const { indexBytes } = buildPluginIndex({ key, generatedAt: Date.now(), entries });
+  // 官方 Connect 端点的索引路径是 `{base}/index`（不验签、无 .sig）。
+  files.set(`${BASE}/index`, indexBytes);
 
   const stack = await createTestStack({
     ...(options.noKeys === true

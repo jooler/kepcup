@@ -5,6 +5,7 @@ import {
   AppError,
   PLUGIN_MANIFEST_FILE,
   capabilityFactsOf,
+  isMarketplaceEndpointMatch,
   isReservedPluginEnvName,
   pluginCapabilitySummary,
   pluginCapabilitySummaryFromCategories,
@@ -175,7 +176,12 @@ export interface PluginUpdateInput {
 interface ResolvedSource {
   stageSource: { kind: 'file' | 'folder'; path: string };
   /** Marketplace provenance; null for local sources. */
-  marketplace: { entry: PluginIndexEntry; endpointId: string } | null;
+  marketplace: {
+    entry: PluginIndexEntry;
+    endpointId: string;
+    /** 当前解析到的市场是否为官方 Connect 市场（用于旧官方 endpointId 别名识别）。 */
+    official: boolean;
+  } | null;
   /**
    * 加密包解密出的明文临时文件清理（设计 72 §5.5：安装完成后清理明文临时文件）；
    * 未加密 / 本地来源为 undefined。
@@ -799,7 +805,11 @@ export class PluginRegistry {
     });
     return {
       stageSource: { kind: 'file', path: downloaded.filePath },
-      marketplace: { entry, endpointId: await service.endpointId() },
+      marketplace: {
+        entry,
+        endpointId: await service.endpointId(),
+        official: await service.isOfficial(),
+      },
       cleanup: downloaded.cleanup,
     };
   }
@@ -814,9 +824,9 @@ export class PluginRegistry {
       const service = this.#deps.marketplace;
       const sync = (await service?.current()) ?? null;
       if (service === undefined || sync === null) return;
-      const endpointId = await service.endpointId();
       for (const row of await this.#deps.store.list()) {
-        if (row.origin !== 'marketplace' || row.marketplace !== endpointId) continue;
+        if (row.origin !== 'marketplace' || !(await service.matchesEndpointId(row.marketplace)))
+          continue;
         if (sync.revocationOf(row.id, row.version) !== 'disable') continue;
         if (!row.enabled || row.state !== 'installed') continue;
         try {
@@ -897,7 +907,7 @@ export class PluginRegistry {
     const service = this.#deps.marketplace;
     const sync = (await service?.current()) ?? null;
     if (service === undefined || sync === null) return null;
-    if (row.origin !== 'marketplace' || row.marketplace !== (await service.endpointId()))
+    if (row.origin !== 'marketplace' || !(await service.matchesEndpointId(row.marketplace)))
       return null;
     const latest = sync.find(row.id, {
       appVersion: this.#appVersion(),
@@ -914,7 +924,7 @@ export class PluginRegistry {
     const service = this.#deps.marketplace;
     const sync = (await service?.current()) ?? null;
     if (service === undefined || sync === null) return null;
-    if (row.origin !== 'marketplace' || row.marketplace !== (await service.endpointId()))
+    if (row.origin !== 'marketplace' || !(await service.matchesEndpointId(row.marketplace)))
       return null;
     return sync.revocationOf(row.id, row.version);
   }
@@ -1079,7 +1089,7 @@ export class PluginRegistry {
     if (service === undefined || ((await service.current()) ?? null) === null) {
       throw new AppError('PLUGIN_INVALID', '插件市场未启用');
     }
-    if (row.marketplace !== (await service.endpointId())) {
+    if (!(await service.matchesEndpointId(row.marketplace))) {
       throw new AppError('INVALID_INPUT', '该插件来自另一个市场（当前市场地址已更改），不能更新');
     }
     const resolved = await this.#resolveSource({
@@ -2137,7 +2147,7 @@ export class PluginRegistry {
     if (
       row.origin === 'marketplace' &&
       marketplace !== null &&
-      row.marketplace === marketplace.endpointId
+      isMarketplaceEndpointMatch(row.marketplace, marketplace.endpointId, marketplace.official)
     ) {
       return (compareConnectorVersions(marketplace.entry.version, row.version) ?? -1) > 0
         ? 'marketplace'

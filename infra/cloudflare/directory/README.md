@@ -4,6 +4,10 @@
 （D104，设计 51 §6.1）。历史上它还托管连接器目录（`/connectors/v1/`），
 该通道已随 D104 商店化移除（连接能力完全由市场插件承担），路径已下线。
 
+> **2026-12-31 起冻结**：官方插件市场已由 Connect 接管，新版客户端直连
+> `https://connect.yihu.team/api/v1/plugins`（设计 72 §2.1）。这里只继续托管最后一版
+> 静态签名索引给旧版客户端用，**不再更新也不再反代**。
+
 ```
 infra/cloudflare/directory/
   wrangler.jsonc                    仅静态资源（无 Worker 脚本），自定义域 dl.kepcup.com

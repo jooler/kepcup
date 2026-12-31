@@ -1,7 +1,7 @@
 # 72 插件市场迁入 Connect（一期索引迁移 + 二期投稿 / 加密分发 / 托管年费）
 
 > 状态：方案与契约已定，地基已落（迁移 0022、OpenAPI 契约、`internal/pluginmarket` 骨架与加密容器实现）；业务实现待并行补齐。
-> 用户拍板（2026-12-30）：
+> 用户拍板（2026-12-30，2026-12-31 修订域名策略）：
 > 1. 信任根：由 Connect 直接下发索引，不再使用 Ed25519 签名索引。
 > 2. 加密包格式：外层 AES-256-GCM 分块容器（不用 ZIP AES），格式由本设计定。
 > 3. 插件包上限 200MiB（209715200 字节），客户端经预签名 PUT 直传 OSS，不经 Connect 中转。
@@ -10,17 +10,19 @@
 
 ## 1. 现状与目标
 
-- 官方市场现状：`https://dl.kepcup.com/plugins/v1/index.json` + `index.json.sig`（Ed25519），内容寻址包 `{downloadUrl}` 在 Cloudflare R2；无后端服务、无下载统计、无 README / 截图分发；客户端每日拉取索引并验签、防回滚。
+- 迁入前官方市场现状：`https://dl.kepcup.com/plugins/v1/index.json` + `index.json.sig`（Ed25519），内容寻址包 `{downloadUrl}` 在 Cloudflare R2；无后端服务、无下载统计、无 README / 截图分发；客户端每日拉取索引并验签、防回滚。迁入后该地址保留冻结的最后一版（不更新），新版客户端直连 Connect。
 - 迁入 Connect 的目标：
-  - 一期：Connect 直接下发索引 / 详情 / 包下载 / 媒体，保留旧域名与已安装插件 `endpointId` 兼容；导入既有官方条目。
+  - 一期：Connect 直接下发索引 / 详情 / 包下载 / 媒体，**新版客户端直接切换到 Connect 域名**（不再经过旧域名 / 反代），旧 `dl.kepcup.com/plugins/v1/` 保留冻结运行一段时间只服务旧版客户端（不再更新）；已安装插件 `endpointId` 以别名兼容；导入既有官方条目。
   - 二期：注册用户在扩展中心「我的」tab 投稿、编辑、撤回投稿、自主下架、投稿新版本；管理员审核上架 / 下架 / 销毁；加密插件（密码解锁）；README 与截图媒体服务端转存 OSS + 临时令牌访问；加密分发插件收 300 元/年托管年费（Jeepay）。
 - Connect 现状缺口（已核对代码）：无插件 / 投稿 / 订单表与接口；扩展中心无「我的」tab，市场卡片仍有直接安装按钮，详情页不展示 README；「单文件 ≤5000 行」规则无校验（客户端预审新增，服务端复审再校验一次）。
 
 ## 2. 关键约束与兼容性
 
-### 2.1 旧域名、`endpointId` 与索引棘轮
+### 2.1 官方端点、`endpointId` 与旧服务冻结
 
-- `PLUGIN_INDEX_BASE_URL = https://dl.kepcup.com/plugins/v1` 编译进客户端；已安装插件的 `marketplace` 记录的是 `endpointId`（官方 = `official`，其绑定域名 `dl.kepcup.com`）。**不得直接更换官方市场域名**：保留 `dl.kepcup.com/plugins/v1/*`，通过反向代理（Nginx/Cloudflare）转到 Connect 的 `/api/v1/plugins/*`；JSON 字段形状与路径保持兼容。
+- **新版客户端直连 Connect**：`PLUGIN_INDEX_BASE_URL = https://connect.yihu.team/api/v1/plugins`，索引 `{base}/index`（即 `/api/v1/plugins/index`），详情 `{base}/{encodeURIComponent(id)}`。官方端点不验签、不拉 `index.json.sig`，保留 `generatedAt` 严格递增棘轮（见 §2.2）。
+- **旧服务端保留但冻结**：`https://dl.kepcup.com/plugins/v1/` 维持为纯静态托管，继续提供最后一版签名索引 `index.json` + `index.json.sig`，**不再更新**，只服务仍指向旧域名的旧版客户端（≤ v0.6.35 仍验签；v0.6.36 直连旧域名且不验签，看到的也只是冻结的旧条目；v0.6.37 起直连 Connect）。`dl.kepcup.com` Worker 不承担插件市场反代，恢复为纯静态资源。
+- **`endpointId` 兼容别名**：已安装官方插件行的 `marketplace` 曾记录旧域名 `https://dl.kepcup.com/plugins/v1`。新版 `endpointId()` 返回 Connect 基址；`matchesEndpointId(stored)` 在官方端点下把旧域名值视为当前官方端点的别名（自建端点不享受别名），保证升级后已装插件的更新检查、撤销、更新与重装正常。旧行不改写，下一次更新写入新 endpointId；官方端点判断只认这两个值，其它地址仍按「另一个市场」处理。
 - 客户端 `SignedIndexSync` 有 `generatedAt` 严格递增棘轮：新索引 `generatedAt` 必须 **大于** 本地已采纳值，否则被拒绝。
   - Connect 生成索引时 `generatedAt = now_ms`，并保证严格大于 `plugin_market_state.last_generated_at`（单行表）；任何一次发布/下架/审核通过都会推进 `generatedAt`。
   - 从旧静态索引切换时：先导入线上最后一条 `index.json` 的条目，把 `last_generated_at` 初始化为线上最后一条的 `generatedAt`，Connect 首次下发必须晚于它（`max(now_ms, last_generated_at + 1)`）。
@@ -30,7 +32,7 @@
 
 Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再校验 Ed25519 签名。客户端需要改：
 
-1. 官方端点（`official`）跳过 `index.json.sig` 拉取与验签，但 **保留 `generatedAt` 严格递增棘轮**（这是防回滚的关键，不可删）；自定义端点如仍走签名索引，逻辑不变。
+1. 官方端点（`official`）直连 Connect：索引请求 `{PLUGIN_INDEX_BASE_URL}/index`，详情请求 `{PLUGIN_INDEX_BASE_URL}/{encodeURIComponent(id)}`；跳过 `index.json.sig` 拉取与验签，但 **保留 `generatedAt` 严格递增棘轮**（这是防回滚的关键，不可删）；自定义端点仍走 `{base}/index.json` 签名索引，逻辑不变。
 2. 索引 envelope 保持 `{version:1, generatedAt, entries, revoked}`，Connect 额外返回 `keyId: "connect-direct"` 仅用于兼容旧 Zod 解析（`keyId` 客户端改为可选并忽略；不再读 `PLUGIN_INDEX_PUBLIC_KEYS` 验签）。
 3. 条目新增 `encrypted: boolean`（默认 `false`）；旧客户端不识别该字段时按未加密处理（需要客户端发版支持加密包，见 §7）。
 4. 索引 HTTP 响应头：`Cache-Control: public, max-age=300`；客户端拉取失败按现有 1 小时重试、3 天算过期。索引体积 / 条目上限沿用 `PLUGIN_INDEX_MAX_BYTES=8MiB` / `PLUGIN_INDEX_MAX_ENTRIES=5000`。
@@ -247,6 +249,7 @@ Go 侧参考实现与断言：`apps/connect/internal/pluginmarket/crypto.go` / `
 5. 预审新增「单文件 ≤5000 行」检查；投稿选择插件源码目录（core 本地打包成 `.kepcup`，兼容旧的 `.kepcup` 文件），静态预检后跑独立预审 agent（pi loop 只读防恶意代码审查，结论 `pass` / `block`，失败或拦截都禁止投稿）；通过后计算 `sha256`、大小并用返回的打包路径走直传（预签名 PUT，≤200MiB）。
 6. 包大小上限从 512MiB 下调至 200MiB（`PLUGIN_PACKAGE_MAX_BYTES = 209715200`），与服务端一致。
 7. 取消对旧签名公钥的依赖（可保留常量但官方端点不再使用）。
+8. 官方市场基址改为 Connect 插件 API（`https://connect.yihu.team/api/v1/plugins`，索引 `/index`）；旧官方 `endpointId`（`https://dl.kepcup.com/plugins/v1`）按官方端点别名兼容已装插件，更新时自动改写为 Connect endpointId。
 
 ## 8. 数据库表结构（迁移 `migrations/0022_plugin_market.up.sql`）
 

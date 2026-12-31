@@ -71,7 +71,8 @@ function harness(): Harness {
   const servers = new Map<string, ReturnType<typeof memoryMarketFetch>>();
   const requests = new Map<string, number>();
   const fetchFactory = () => async (input: string) => {
-    const base = new URL(input).origin + new URL(input).pathname.replace(/\/index\.json.*$/, '');
+    const base =
+      new URL(input).origin + new URL(input).pathname.replace(/\/index(?:\.json)?.*$/, '');
     requests.set(base, (requests.get(base) ?? 0) + 1);
     const server = servers.get(base);
     if (server === undefined) return new Response('not found', { status: 404 });
@@ -109,14 +110,20 @@ function harness(): Harness {
   };
 }
 
-/** Serves a signed index (the given key) at `base`. */
-async function serve(h: Harness, base: string, key: PluginMarketKey, generatedAt = NOW): void {
+/** Serves a signed index (the given key) at `base` (`index` for official Connect, else `index.json`). */
+async function serve(
+  h: Harness,
+  base: string,
+  key: PluginMarketKey,
+  generatedAt = NOW,
+  indexFile = 'index.json',
+): Promise<void> {
   const server = memoryMarketFetch(new Map());
   const fixture = await buildPluginFixture({ dir: mkdtempSync(path.join(tmpdir(), 'svc-pkg-')) });
   dirs.push(path.dirname(fixture.path));
   const entry = pluginIndexEntryFor(fixture);
   const signed = buildPluginIndex({ key, generatedAt, entries: [{ ...entry, id: 'io.a/b' }] });
-  server.publish(`${base}/index.json`, signed.indexBytes);
+  server.publish(`${base}/${indexFile}`, signed.indexBytes);
   server.publish(`${base}/index.json.sig`, Buffer.from(`${signed.sig}\n`));
   h.servers.set(base, server);
 }
@@ -146,6 +153,26 @@ describe('official endpoint', () => {
     });
   });
 
+  it('requests the Connect index endpoint (/index) and never index.json.sig', async () => {
+    const h = harness();
+    const server = memoryMarketFetch(new Map());
+    const fixture = await buildPluginFixture({ dir: mkdtempSync(path.join(tmpdir(), 'svc-pkg-')) });
+    dirs.push(path.dirname(fixture.path));
+    const base = 'https://connect.example.com/api/v1/plugins';
+    const entry = { ...pluginIndexEntryFor(fixture), id: 'io.a/direct' };
+    server.publish(
+      `${base}/index`,
+      Buffer.from(JSON.stringify({ version: 1, generatedAt: NOW, entries: [entry], revoked: [] })),
+    );
+    h.servers.set(base, server);
+    const service = h.make({ officialBaseUrl: base, officialKeys: [] });
+    const sync = (await service.current())!;
+    expect((await sync.sync()).state).toBe('ok');
+    expect(server.requests).toContain(`${base}/index`);
+    expect(server.requests.some((url) => url.endsWith('index.json.sig'))).toBe(false);
+    expect(sync.entries()).toHaveLength(1);
+  });
+
   it('accepts a direct index without index.json.sig and resolves relative downloadUrl', async () => {
     const h = harness();
     const server = memoryMarketFetch(new Map());
@@ -165,7 +192,7 @@ describe('official endpoint', () => {
       entries: [entry],
       revoked: [],
     };
-    server.publish(`${base}/index.json`, Buffer.from(JSON.stringify(body)));
+    server.publish(`${base}/index`, Buffer.from(JSON.stringify(body)));
     h.servers.set(base, server);
     const service = h.make();
     const sync = (await service.current())!;
@@ -232,7 +259,7 @@ describe('endpoint switch', () => {
   it('stops the old instance, uses an independent cache dir and announces the switch', async () => {
     vi.useFakeTimers();
     const h = harness();
-    await serve(h, 'https://official.example.com/plugins/v1', h.officialKey);
+    await serve(h, 'https://official.example.com/plugins/v1', h.officialKey, NOW, 'index');
     await serve(h, 'https://self.example.com/plugins/v1', h.customKey);
     const service = h.make();
     await service.start();
@@ -288,7 +315,26 @@ describe('endpointId normalization', () => {
   it('falls back to the shared official base url constant by default', async () => {
     const h = harness();
     const service = h.make({ officialBaseUrl: PLUGIN_INDEX_BASE_URL, officialKeys: [] });
+    expect(PLUGIN_INDEX_BASE_URL).toBe('https://connect.yihu.team/api/v1/plugins');
     expect(await service.endpointId()).toBe(PLUGIN_INDEX_BASE_URL);
     expect((await service.status()).disabledReason).toBeNull();
+  });
+
+  it('recognises the legacy official endpointId as an alias only on the official endpoint', async () => {
+    const h = harness();
+    const service = h.make();
+    expect(await service.matchesEndpointId(await service.endpointId())).toBe(true);
+    // 升级前官方插件行里记的是旧域名 endpointId。
+    expect(await service.matchesEndpointId('https://dl.kepcup.com/plugins/v1')).toBe(true);
+    expect(await service.matchesEndpointId('https://dl.kepcup.com/plugins/v1/')).toBe(true);
+    expect(await service.matchesEndpointId('https://other.example.com/plugins/v1')).toBe(false);
+    expect(await service.matchesEndpointId(null)).toBe(false);
+
+    h.setSettings({
+      pluginMarketplaceUrl: 'https://self.example.com/plugins/v1',
+      pluginMarketplacePublicKey: h.customKey.publicEntry.publicKey,
+    });
+    expect(await service.matchesEndpointId('https://self.example.com/plugins/v1')).toBe(true);
+    expect(await service.matchesEndpointId('https://dl.kepcup.com/plugins/v1')).toBe(false);
   });
 });

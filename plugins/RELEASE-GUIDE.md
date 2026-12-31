@@ -1,5 +1,11 @@
 # 插件市场发布手册（RELEASE-GUIDE）
 
+> **2026-12-31 起已冻结**：官方插件市场服务端已迁入 Connect，新版客户端直连
+> `https://connect.yihu.team/api/v1/plugins`（见 [../docs/design/72-plugin-market-connect.md](../docs/design/72-plugin-market-connect.md)）。
+> 旧 `dl.kepcup.com/plugins/v1/` 仅保留最后一版冻结静态索引给旧版客户端继续用，**不再更新**。
+> 新插件上架 / 升版请走 Connect 投稿（扩展中心「我的」tab）；下文「签名 + R2 + 索引部署」
+> 流程仅作历史留档，照它操作不会进入新版客户端的市场。
+
 单个新插件上架 / 存量插件升版的**可执行操作手册**。是 [README.md](./README.md)「发布首批 /
 增量发布」一节的展开 + 2026-11-29 `skill-mineru-api` 上架实战的坑位沉淀；密钥与基础设施
 视角见 [../infra/cloudflare/plugins/README.md](../infra/cloudflare/plugins/README.md)，

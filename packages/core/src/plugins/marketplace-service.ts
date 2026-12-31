@@ -1,8 +1,11 @@
 import path from 'node:path';
 import {
+  PLUGIN_CONNECT_INDEX_FILE,
   PLUGIN_INDEX_BASE_URL,
+  PLUGIN_INDEX_FILE,
   PLUGIN_INDEX_MAX_BYTES,
   PLUGIN_PACKAGE_MAX_BYTES,
+  isMarketplaceEndpointMatch,
   isPluginIconDataUri,
   pluginContributionKindSchema,
   pluginMarketDetailSchema,
@@ -30,8 +33,10 @@ import {
  *
  * 信任根跟着走：自建端点必须同时登记公钥，否则市场关闭（`no_custom_key`）；官方端点
  * 恒可用（`generatedAt` 严格递增棘轮是防回滚的关键，保留）。`endpointId()` 是已装
- * 插件行里记的来源标识：官方 = `PLUGIN_INDEX_BASE_URL`，自建 = 规范化（去尾部斜杠）
- * 后的 URL；旧域名 `dl.kepcup.com` 通过反代兼容，不更换官方 endpointId。
+ * 插件行里记的来源标识：官方 = `PLUGIN_INDEX_BASE_URL`（Connect 插件 API），自建 =
+ * 规范化（去尾部斜杠）后的 URL。升级前安装的官方插件行里记着旧域名
+ * `https://dl.kepcup.com/plugins/v1`；`matchesEndpointId()` 把旧官方 endpointId 视为
+ * 当前官方端点的别名（只认官方端点，不影响自建），无需改写已装插件数据。
  */
 
 const INDEX_FETCH_TIMEOUT_MS = 20_000;
@@ -113,6 +118,15 @@ export class MarketplaceService {
   async endpointId(): Promise<string> {
     const url = await this.#settingsUrl();
     return url === '' ? this.#official.baseUrl : url.replace(/\/+$/, '');
+  }
+
+  /**
+   * 已装插件行里的 `marketplace` 是否属于当前市场：当前 endpointId 本身，或在官方端点下
+   * 的旧官方 endpointId（`dl.kepcup.com/plugins/v1` 别名，升级兼容）。自建端点不享受别名。
+   */
+  async matchesEndpointId(stored: string | null): Promise<boolean> {
+    if (stored === null) return false;
+    return isMarketplaceEndpointMatch(stored, await this.endpointId(), await this.isOfficial());
   }
 
   async isOfficial(): Promise<boolean> {
@@ -209,6 +223,7 @@ export class MarketplaceService {
       baseUrl: resolved.baseUrl,
       keys: resolved.keys,
       endpoint: resolved.endpoint,
+      indexFile: resolved.endpoint === 'official' ? PLUGIN_CONNECT_INDEX_FILE : PLUGIN_INDEX_FILE,
       ...(resolved.endpoint === 'official' ? { unsigned: true } : {}),
       fetch: this.#deps.fetchFactory({
         maxBytes: PLUGIN_INDEX_MAX_BYTES,

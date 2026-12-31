@@ -1734,7 +1734,7 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     id: 'plugins.marketplace',
     group: 'plugins',
     title: '插件市场',
-    summary: '市场地址与签名公钥：留空用官方市场；自建市场用自己的密钥签名、插件按社区级对待',
+    summary: '市场地址与签名公钥：留空直连官方 Connect 市场；自建市场用自己的密钥签名、插件按社区级对待',
     keywords: ['插件', '市场', '公钥', '签名', '自建', '供应链'],
     scope: 'global',
     fields: [
@@ -1744,7 +1744,7 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
       }),
       field('publicKey', '签名公钥（base64）', 'text', {
         path: 'pluginMarketplacePublicKey',
-        hint: '自建市场用自己的密钥签名索引；留空 = 官方公钥。自建市场的插件最高按「社区」级对待',
+        hint: '仅自建市场需要：用自己的密钥签名索引；官方市场直连 Connect、不验签也不使用公钥。自建市场的插件最高按「社区」级对待',
       }),
     ],
     // 供应链信任根：Bot 可以出卡，但宿主绝不采用会话里给的值（设计 51 §6.1）。

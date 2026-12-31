@@ -25,9 +25,9 @@ import { rpc } from './helpers/create-bot';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
 /**
- * 插件市场 e2e（D104 P1-3 步骤 6.1）：本地 HTTP 服务托管用测试密钥签名的
- * `index.json` / `.sig` 与 `.kepcup` 包，环境变量 `KEPCUP_TEST_PLUGIN_MARKET`
- * 把官方市场指到它（仅测试钩子构建读取）。
+ * 插件市场 e2e（D104 P1-3 步骤 6.1；设计 72 §2.1 改为 Connect 直连索引 `/index`）：
+ * 本地 HTTP 服务托管索引 `index`（不验签）与 `.kepcup` 包，环境变量
+ * `KEPCUP_TEST_PLUGIN_MARKET` 把官方市场指到它（仅测试钩子构建读取）。
  *
  * 覆盖：未配置市场（no_keys，无卡片）、浏览与筛选（认证 / 社区折叠、搜索、类别）、
  * 从市场安装（同意面板无 developer 警示）、检查更新 → 权限扩大差异勾选 → 更新
@@ -80,8 +80,8 @@ async function startMarket(): Promise<Market> {
         entries,
         ...(revoked !== undefined ? { revoked } : {}),
       });
-      server.setFile('plugins/v1/index.json', signed.indexBytes);
-      server.setFile('plugins/v1/index.json.sig', `${signed.sig}\n`);
+      // 官方 Connect 端点索引路径是 `{base}/index`（不验签、无 .sig）。
+      server.setFile('plugins/v1/index', signed.indexBytes);
     },
     async serve(fixture, extra = {}) {
       server.setFile(`plugins/v1/${fixture.sha256}.kepcup`, await readFile(fixture.path));
@@ -340,7 +340,9 @@ test('plugins market: install from the marketplace, then the market card is inst
     await expect(hint).toBeHidden({ timeout: 15_000 });
 
     // 详情页动作按钮变为「已安装」且禁用；返回市场首页后卡片也显示已安装状态。
-    const installedButton = dialog.locator(`[data-testid="plugins-market-installed-${VERIFIED_ID}"]`);
+    const installedButton = dialog.locator(
+      `[data-testid="plugins-market-installed-${VERIFIED_ID}"]`,
+    );
     await expect(installedButton).toContainText('已安装 · v1.0.0', { timeout: 30_000 });
     await expect(installedButton).toBeDisabled();
     await dialog.locator('[data-testid="plugins-market-crumb-0"]').click();

@@ -72,10 +72,41 @@ export const generatedAtSchema = z
 
 // --- constants -----------------------------------------------------------------------------
 
-/** 官方市场索引根（只 https）。 */
-export const PLUGIN_INDEX_BASE_URL = 'https://dl.kepcup.com/plugins/v1';
+/**
+ * 官方市场入口根（只 https）：Connect 的插件 API（设计 72 §2.1）。
+ * 索引在 `{base}/index`（`PLUGIN_CONNECT_INDEX_FILE`），详情在 `{base}/{encodeURIComponent(id)}`。
+ * 已发布客户端曾编译进旧域名 `https://dl.kepcup.com/plugins/v1`（静态签名索引）；
+ * 那个旧服务保留给旧版客户端继续用但不再更新，新版直连 Connect。
+ */
+export const PLUGIN_INDEX_BASE_URL = 'https://connect.yihu.team/api/v1/plugins';
+/** 旧官方静态索引根：仅作为老已装插件的 `endpointId` 兼容别名，不再作为新客户端市场地址。 */
+export const PLUGIN_INDEX_LEGACY_BASE_URL = 'https://dl.kepcup.com/plugins/v1';
+/** 官方 Connect 索引端点文件名（`{base}/index`）。 */
+export const PLUGIN_CONNECT_INDEX_FILE = 'index';
+/** 自建静态端点的签名索引文件名（`{base}/index.json`）。 */
 export const PLUGIN_INDEX_FILE = 'index.json';
 export const PLUGIN_INDEX_SIG_FILE = 'index.json.sig';
+
+/** 判断已装插件行里的 `marketplace` 值是否属于旧官方市场 endpointId（升级兼容别名）。 */
+export function isLegacyOfficialPluginEndpointId(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return false;
+  return value.replace(/\/+$/, '') === PLUGIN_INDEX_LEGACY_BASE_URL;
+}
+/**
+ * 已装插件行里的 `marketplace` 是否属于当前市场：当前 endpointId 本身（尾斜杠归一），
+ * 或在官方端点（`official`）下的旧官方 endpointId 别名；自建端点不享受别名。
+ * 注册表与 MarketplaceService 共用这一判据（更新 / 撤销 / 预览一致）。
+ */
+export function isMarketplaceEndpointMatch(
+  stored: string | null | undefined,
+  endpointId: string,
+  official: boolean,
+): boolean {
+  if (typeof stored !== 'string') return false;
+  const normalized = stored.replace(/\/+$/, '');
+  if (normalized === endpointId.replace(/\/+$/, '')) return true;
+  return official && isLegacyOfficialPluginEndpointId(normalized);
+}
 /** 索引体积上限；超过即拒绝（防内存 / 磁盘耗尽）。 */
 export const PLUGIN_INDEX_MAX_BYTES = 8 * 1024 * 1024;
 export const PLUGIN_INDEX_SIG_MAX_BYTES = 1024;
