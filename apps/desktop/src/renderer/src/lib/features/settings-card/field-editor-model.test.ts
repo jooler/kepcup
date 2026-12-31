@@ -137,12 +137,18 @@ describe('valuesFromState / controlDefault / supportsItem', () => {
       ],
     };
     expect(valuesFromState(unsupported, { enabled: true })).toEqual({ enabled: true });
+    // 数字框被清空（null）：不回落字段默认值，提交 NaN 交给适配器拒绝并提示。
+    const taskConcurrency = getSettingItem('general.task-concurrency')!;
+    const cleared = valuesFromState(taskConcurrency, { global: null, perConversation: 12 });
+    expect(Number.isNaN(cleared.global as number)).toBe(true);
+    expect(cleared.perConversation).toBe(12);
   });
 
   it('supports the metadata-driven items and the four special-cased ones', () => {
     for (const id of [
       'general.workbench',
       'general.task-loop',
+      'general.task-concurrency',
       'general.task-view-mode',
       'models.concurrency',
       'general.launch-at-login',
@@ -170,6 +176,8 @@ describe('valuesFromState / controlDefault / supportsItem', () => {
     }
     const source = readFileSync(new URL('./FieldEditorCard.svelte', import.meta.url), 'utf8');
     expect(source).toContain('concurrencyLimitSubmission(limit)');
+    // 通用数字框也不把清空（null）静默补成默认值。
+    expect(source).toContain('state[field.name] = numbers[field.name] as never;');
     const limitBlock = source.slice(
       source.indexOf('data-testid={`${testid}-limit`}'),
       source.indexOf("{:else if special && field.name === 'agent'}"),

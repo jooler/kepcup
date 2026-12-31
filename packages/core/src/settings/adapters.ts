@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import {
   AppError,
   CAPABILITY_SETTING_IDS,
+  TASK_CONCURRENCY_MAX,
+  TASK_CONCURRENCY_MIN,
   interpretAppConnectionSelection,
   matchCatalogConnection,
   VENDOR_DESCRIPTORS,
@@ -1148,6 +1150,56 @@ export function taskLoopAdapter(deps: AdapterDeps): ItemAdapter {
       const normalized = normalizeValues((await deps.settings.get()).taskLoop, next);
       if (!normalized.ok) throw new AppError('INVALID_INPUT', normalized.message);
       await deps.settings.update({ taskLoop: normalized.values as Settings['taskLoop'] });
+    },
+    valuesWiden: () => false,
+  };
+}
+
+/**
+ * 任务并发上限（设置 → 通用 → 任务并发上限）：全局 / 本对话两个整数上限。
+ * 越界不静默夹取（非法值直接报错）；运行时 TaskHost 现读，改完即时生效。
+ */
+export function taskConcurrencyAdapter(deps: AdapterDeps): ItemAdapter {
+  const normalizeValues = (
+    current: Settings['taskConcurrency'],
+    values: SettingValues,
+  ): NormalizeResult => {
+    const next = { ...current };
+    const numbers: Array<{ key: 'global' | 'perConversation'; label: string }> = [
+      { key: 'global', label: '全局并发上限' },
+      { key: 'perConversation', label: '本对话并发上限' },
+    ];
+    for (const entry of numbers) {
+      if (!(entry.key in values)) continue;
+      const parsed = intIn(values[entry.key], TASK_CONCURRENCY_MIN, TASK_CONCURRENCY_MAX);
+      if (parsed === undefined) {
+        return {
+          ok: false,
+          message: `${entry.label}应为 ${TASK_CONCURRENCY_MIN}–${TASK_CONCURRENCY_MAX} 的整数`,
+        };
+      }
+      next[entry.key] = parsed;
+    }
+    return { ok: true, values: next };
+  };
+
+  return {
+    read: async () => {
+      const concurrency = (await deps.settings.get()).taskConcurrency;
+      return snapshot(
+        'configured',
+        { ...concurrency },
+        `全局 ${concurrency.global}；本对话 ${concurrency.perConversation}`,
+      );
+    },
+    normalize: async (_item, values) =>
+      normalizeValues((await deps.settings.get()).taskConcurrency, values),
+    write: async (_item, { next }) => {
+      const normalized = normalizeValues((await deps.settings.get()).taskConcurrency, next);
+      if (!normalized.ok) throw new AppError('INVALID_INPUT', normalized.message);
+      await deps.settings.update({
+        taskConcurrency: normalized.values as Settings['taskConcurrency'],
+      });
     },
     valuesWiden: () => false,
   };

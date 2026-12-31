@@ -1163,6 +1163,14 @@ export class Orchestrator {
           stallTimeoutMs: taskLoop.stallTimeoutMinutes * 60_000,
         };
       },
+      // 任务并发上限（设置 → 通用 → 任务并发上限）：每次线程判定现读，改设置即时生效。
+      taskConcurrencyLimits: async () => {
+        const taskConcurrency = (await deps.settings.get()).taskConcurrency;
+        return {
+          global: taskConcurrency.global,
+          perConversation: taskConcurrency.perConversation,
+        };
+      },
       renderOptions: async (selfBotId, messages) => ({
         ...(await this.#renderOptionsFor(messages)),
         selfBotId,
@@ -1619,6 +1627,11 @@ export class Orchestrator {
   }
 
   // --- voice conversation mode (53 号修订 v3) --------------------------------
+
+  /** 任务并发上限设置变更后重算任务队列（start.ts 订阅 `settings.changed` 调用）。 */
+  async refreshTaskConcurrency(): Promise<void> {
+    await this.#taskHost.refreshConcurrencyLimits();
+  }
 
   /**
    * D123 teardown: release the task host's long-lived peer-wait timers before

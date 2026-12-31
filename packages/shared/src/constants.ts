@@ -907,6 +907,9 @@ export const TASK_IDLE_WINDOW_CALLS = 12;
 export const TASK_CONCURRENCY_PER_CONVERSATION = 6;
 /** Max simultaneously running tasks across all conversations (§2.2). */
 export const TASK_CONCURRENCY_GLOBAL = 8;
+/** 任务并发上限的可配置范围（设置目录条目 `general.task-concurrency`）。 */
+export const TASK_CONCURRENCY_MIN = 1;
+export const TASK_CONCURRENCY_MAX = 64;
 /** Max tasks one supervisor turn may start (§4.1, counted by `origin_run_id`). */
 export const TASK_START_MAX_PER_TURN = 4;
 /** Wall-clock cap of one task (§3.2 reaper): a running task over it is forced to `failed`. */

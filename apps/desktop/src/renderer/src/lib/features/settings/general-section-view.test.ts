@@ -11,6 +11,7 @@ describe('generalSettingsViewForAnchor', () => {
 
   it('returns to the list for anchors that sit on the general page itself', () => {
     expect(generalSettingsViewForAnchor('general-task-loop')).toBe('root');
+    expect(generalSettingsViewForAnchor('general-task-concurrency')).toBe('root');
     expect(generalSettingsViewForAnchor('general-chat-display')).toBe('root');
     expect(generalSettingsViewForAnchor('general-workbench')).toBe('root');
     expect(generalSettingsViewForAnchor('general-show-butler')).toBe('root');

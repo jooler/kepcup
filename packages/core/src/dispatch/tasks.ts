@@ -9,6 +9,8 @@ import {
   CONTINUATION_REPLAY_TOKEN_BUDGET,
   TASK_CAPABILITIES_MAX,
   TASK_CONCURRENCY_GLOBAL,
+  TASK_CONCURRENCY_MAX,
+  TASK_CONCURRENCY_MIN,
   TASK_CONCURRENCY_PER_CONVERSATION,
   TASK_FAILURE_DIGEST_TOKEN_BUDGET,
   TASK_LIST_SETTLED_WINDOW_MS,
@@ -332,6 +334,12 @@ export function buildEffectsBeforeInterruptSegment(effects: readonly ToolEffect[
   ].join('\n');
 }
 
+/** 并发上限的合法范围夹取：非数字 / 非有限值回退固定值，越界（含 0）夹到 [1, 64]。 */
+function clampConcurrencyLimit(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(TASK_CONCURRENCY_MAX, Math.max(TASK_CONCURRENCY_MIN, Math.trunc(value)));
+}
+
 export interface TaskHostLimits {
   perConversation: number;
   global: number;
@@ -385,6 +393,11 @@ export interface TaskHostDeps {
   timeZone: string;
   /** D93: live limits from settings; omitted = the fixed `limits` / constants. */
   taskLoopLimits?: () => Promise<{ maxWallMs: number; stallTimeoutMs: number }>;
+  /**
+   * 任务并发上限（设置 general.task-concurrency）：每次并发判定现读，改设置后即时
+   * 生效；缺省 = 用固定的 `limits` / 常量。
+   */
+  taskConcurrencyLimits?: () => Promise<{ global: number; perConversation: number }>;
   /**
    * Render options of the bot's view (source / inject lines). `messages` are the rows the
    * caller is about to render: the host prefetches their reply targets, because the
@@ -4039,6 +4052,11 @@ export class TaskHost implements TaskToolFacade {
     });
   }
 
+  /** 并发上限设置变更后调用：立即重算队列（调大后已排队任务立刻拉起，并刷新排队原因）。 */
+  async refreshConcurrencyLimits(): Promise<void> {
+    await this.#pump();
+  }
+
   /**
    * §7.4 steps 3–4 (after the blanket interruption and lease / approval
    * cleanup): re-queue submitted tasks, then re-deliver terminal unconsumed
@@ -4589,7 +4607,11 @@ export class TaskHost implements TaskToolFacade {
     try {
       do {
         this.#pumpAgain = false;
+        const concurrency = await this.#liveConcurrencyLimits();
         for (const task of await this.#deps.runs.listTasks({ statuses: ['queued'] })) {
+          // 设置变更（如调小上限）在循环中途到达：停止用旧快照继续拉起，
+          // do-while 会带上新上限重新走一遍。
+          if (this.#pumpAgain) break;
           if (this.#launched.has(task.id)) continue;
           // Stopped, its settlement pending (#unsettled): never launched again.
           if (this.#unsettled.has(task.id)) continue;
@@ -4598,8 +4620,9 @@ export class TaskHost implements TaskToolFacade {
           // 任务失败自动重试：还在退避等待期的任务不到点不启动（定时器或
           // sweep 的 #pump 到点后会再次走到这里）。
           if (task.taskRetryAt != null && task.taskRetryAt > this.#deps.clock.now()) continue;
-          if (this.#launched.size >= this.#limits.global) break;
-          if ((await this.#blockedBy(task)) !== null) continue;
+          if (this.#launched.size >= concurrency.global) break;
+          if ((await this.#blockedBy(task, concurrency)) !== null) continue;
+          if (this.#pumpAgain) break;
           await this.#launch(task);
         }
       } while (this.#pumpAgain);
@@ -4623,9 +4646,10 @@ export class TaskHost implements TaskToolFacade {
       return;
     }
     const seen = new Set<string>();
+    const concurrency = await this.#liveConcurrencyLimits();
     for (const task of queued) {
       seen.add(task.id);
-      const reason = await this.#queueReason(task);
+      const reason = await this.#queueReason(task, concurrency);
       // D123 ③: the queue trace is what the task itself reads later, so it must
       // not depend on a UI publisher being wired (e.g. test hosts).
       this.#noteQueueReason(task, reason);
@@ -4655,13 +4679,17 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** Why a submitted task cannot launch right now (null = it can). */
-  async #blockedBy(task: Run): Promise<string | null> {
-    if (this.#launched.size >= this.#limits.global) {
-      return `等并发额度（全局 ${this.#launched.size}/${this.#limits.global}）`;
+  async #blockedBy(
+    task: Run,
+    concurrency?: { global: number; perConversation: number },
+  ): Promise<string | null> {
+    const limits = concurrency ?? (await this.#liveConcurrencyLimits());
+    if (this.#launched.size >= limits.global) {
+      return `等并发额度（全局 ${this.#launched.size}/${limits.global}）`;
     }
     const inConversation = this.launchedCount(task.conversationId ?? '');
-    if (inConversation >= this.#limits.perConversation) {
-      return `等并发额度（本对话 ${inConversation}/${this.#limits.perConversation}）`;
+    if (inConversation >= limits.perConversation) {
+      return `等并发额度（本对话 ${inConversation}/${limits.perConversation}）`;
     }
     const slot = await this.#launchSlot(task);
     if (slot !== null) {
@@ -4713,7 +4741,10 @@ export class TaskHost implements TaskToolFacade {
     return best;
   }
 
-  async #queueReason(task: Run): Promise<string | null> {
+  async #queueReason(
+    task: Run,
+    concurrency?: { global: number; perConversation: number },
+  ): Promise<string | null> {
     if (isTerminalStatus(task.status)) return null;
     const launched = this.#launched.get(task.id);
     if (launched !== undefined) {
@@ -4723,7 +4754,7 @@ export class TaskHost implements TaskToolFacade {
     // 时间（卡片走「排队中：{reason}」，不唤醒 Bot）。
     const retry = this.#retryWait(task);
     if (retry !== null) return retry.text;
-    return (await this.#blockedBy(task)) ?? '等待启动';
+    return (await this.#blockedBy(task, concurrency)) ?? '等待启动';
   }
 
   /**
@@ -5056,6 +5087,28 @@ export class TaskHost implements TaskToolFacade {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * 任务并发上限：现读设置，非法 / 越界值夹取或回退固定值（0 与非数字不会让队列
+   * 永远排队）。读取失败只告警并回落固定值。
+   */
+  async #liveConcurrencyLimits(): Promise<{ global: number; perConversation: number }> {
+    let global = this.#limits.global;
+    let perConversation = this.#limits.perConversation;
+    try {
+      const live = await this.#deps.taskConcurrencyLimits?.();
+      if (live !== undefined) {
+        global = clampConcurrencyLimit(live.global, global);
+        perConversation = clampConcurrencyLimit(live.perConversation, perConversation);
+      }
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'task concurrency limits lookup failed; using fixed limits',
+      );
+    }
+    return { global, perConversation };
   }
 
   /** D93: settings may change while a task runs; fall back to the fixed limits. */

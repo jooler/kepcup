@@ -196,7 +196,7 @@ kepcup/
 | `MAX_PROACTIVE_PER_DAY` | 5 | 每个 Bot 每天主动消息上限（Profile 可覆盖） |
 | `TURN_MAX_TURNS` | 0 | 对话轮步数上限（0 = 不设上限；是否派任务由提示词引导，不因步数失败） |
 | `TASK_MAX_TURNS` | 0 | 任务 Agent 步数上限（0 = 不设上限） |
-| `TASK_CONCURRENCY_PER_CONVERSATION` / `TASK_CONCURRENCY_GLOBAL` | 3 / 8 | 任务并发：对话级 / 全局 |
+| `TASK_CONCURRENCY_PER_CONVERSATION` / `TASK_CONCURRENCY_GLOBAL` | 6 / 8 | 任务并发：对话级 / 全局（默认值；设置条目 `general.task-concurrency` 可改 1–64） |
 | `TASK_START_MAX_PER_TURN` | 2 | 单个对话轮最多起的任务数 |
 | `TASK_MAX_WALL_MS` | 4 小时 | 单个任务的墙钟上限（reaper 强制 `failed`；任务不设用量上限） |
 | `TASK_SETTLE_SWEEP_MS` | 60000 | 任务结算对账 / reaper 周期 |

@@ -5650,6 +5650,16 @@ export const enUS = {
   'settingsItem.general.task-loop.field.maxWallMinutes': 'Maximum run time (minutes)',
   'settingsItem.general.task-loop.field.maxWallMinutes.hint':
     '0 means unlimited; default is 240 minutes.',
+  'settingsItem.general.task-concurrency.title': 'Task concurrency limit',
+  'settingsItem.general.task-concurrency.summary':
+    'How many tasks may run at once across all conversations and within one conversation; extra tasks queue and start automatically when the limit is raised',
+  'settingsItem.general.task-concurrency.field.global': 'Global concurrency limit',
+  'settingsItem.general.task-concurrency.field.global.hint':
+    'Maximum tasks running at once across all conversations (1–64), default 8.',
+  'settingsItem.general.task-concurrency.field.perConversation':
+    'Per-conversation concurrency limit',
+  'settingsItem.general.task-concurrency.field.perConversation.hint':
+    'Maximum tasks running at once within one conversation (1–64), default 6.',
   'settingsItem.general.task-view-mode.title': 'Task view mode',
   'settingsItem.general.task-view-mode.summary':
     'How the execution process is shown on the task detail page: Default keeps only the first message text, tool calls and final reply; Verbose keeps all text and thinking',

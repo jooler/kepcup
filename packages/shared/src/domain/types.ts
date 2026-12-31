@@ -5,6 +5,10 @@ import {
   SSH_COMMAND_MAX_CHARS,
   SSH_EXEC_MAX_TIMEOUT_MS,
   SSH_MAX_JUMP_DEPTH,
+  TASK_CONCURRENCY_GLOBAL,
+  TASK_CONCURRENCY_MAX,
+  TASK_CONCURRENCY_MIN,
+  TASK_CONCURRENCY_PER_CONVERSATION,
 } from '../constants.js';
 import { botKindSchema } from './bot-kind.js';
 import {
@@ -1410,6 +1414,44 @@ export const taskLoopSettingsInputSchema = z.object({
 export type TaskLoopSettings = z.infer<typeof taskLoopSettingsSchema>;
 
 /**
+ * 任务并发上限（设置 → 通用 → 任务并发上限）：同时运行的任务数上限，超出后新任务
+ * 排队（`等并发额度`），调大后已排队任务自动启动。
+ */
+export const TASK_CONCURRENCY_DEFAULTS = {
+  global: TASK_CONCURRENCY_GLOBAL,
+  perConversation: TASK_CONCURRENCY_PER_CONVERSATION,
+} as const;
+
+const taskConcurrencySettingsShape = z.object({
+  global: z
+    .number()
+    .int()
+    .min(TASK_CONCURRENCY_MIN)
+    .max(TASK_CONCURRENCY_MAX)
+    .default(TASK_CONCURRENCY_DEFAULTS.global)
+    .catch(TASK_CONCURRENCY_DEFAULTS.global),
+  perConversation: z
+    .number()
+    .int()
+    .min(TASK_CONCURRENCY_MIN)
+    .max(TASK_CONCURRENCY_MAX)
+    .default(TASK_CONCURRENCY_DEFAULTS.perConversation)
+    .catch(TASK_CONCURRENCY_DEFAULTS.perConversation),
+});
+/**
+ * 读取用：损坏 / 越界的存量数据逐字段回落默认值（兄弟字段保留），非对象才整份回落，
+ * 不让整份设置解析失败。
+ */
+export const taskConcurrencySettingsSchema = taskConcurrencySettingsShape.catch({
+  ...TASK_CONCURRENCY_DEFAULTS,
+});
+export const taskConcurrencySettingsInputSchema = z.object({
+  global: z.number().int().min(TASK_CONCURRENCY_MIN).max(TASK_CONCURRENCY_MAX).optional(),
+  perConversation: z.number().int().min(TASK_CONCURRENCY_MIN).max(TASK_CONCURRENCY_MAX).optional(),
+});
+export type TaskConcurrencySettings = z.infer<typeof taskConcurrencySettingsSchema>;
+
+/**
  * 任务详情页「执行过程」的视图模式（设置 → 通用 → 任务视图模式）：
  * - `default`：只展示第一条 LLM 消息的文字、工具调用、最后一条无工具调用的
  *   最终回复；中间轮次的文字与思考都隐藏；
@@ -1690,6 +1732,8 @@ export const settingsSchema = z.object({
   conversationCompactionKeepRecentRounds: z.number().int().min(0).max(100).default(0).catch(0),
   /** D93：内置任务 Loop 的空转检测与软预算（设置 → 通用 → 任务 Loop）。 */
   taskLoop: taskLoopSettingsSchema.prefault({}),
+  /** 任务并发上限（设置 → 通用 → 任务并发上限）。 */
+  taskConcurrency: taskConcurrencySettingsSchema.prefault({}),
   /**
    * 任务详情页「执行过程」的视图模式（设置 → 通用 → 任务视图模式）：默认只留
    * 首尾文字与工具调用，啰嗦模式保留完整时间线；缺省 = 默认。

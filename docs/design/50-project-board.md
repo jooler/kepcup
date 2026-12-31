@@ -228,7 +228,7 @@ CREATE UNIQUE INDEX conversations_one_open_per_card
 
 ### 6.5 并发与写租约（Q6）
 
-- 卡片对话各自独立：任务并发上限按卡（`TASK_CONCURRENCY_PER_CONVERSATION=3`）、全局 8；Bot 的单聊与各卡片对话并行（邮箱键含会话）。
+- 卡片对话各自独立：任务并发上限按卡（默认 `TASK_CONCURRENCY_PER_CONVERSATION`=6）、全局默认 8（设置条目 `general.task-concurrency` 可改 1–64）；Bot 的单聊与各卡片对话并行（邮箱键含会话）。
 - 同一工作目录同时仍只有一个写任务（D75）。多张卡同时派给不同 Bot 写同一目录会串行：任务停在 `queued`，`queueReason`=「等写入租约（任务 … 持有）」。**因为每卡一条会话，卡片对话的任务就是这张卡的任务**，卡面据此显示「排队中 · 等写入租约」，不需要新增事项 ↔ 任务的关联。
 - 只读任务不取租约；写任务持租约到结束（默认最长 240 分钟）。用户需要并行写同一仓库时，这是已知限制，由路径作用域写租约（独立设计）解决（Q6）。
 

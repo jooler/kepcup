@@ -275,6 +275,7 @@ import {
   scheduleEntrySchema,
   scheduleSchema,
   settingsSchema,
+  taskConcurrencySettingsInputSchema,
   taskLoopSettingsInputSchema,
   taskViewModeSchema,
   appLanguageSchema,
@@ -827,6 +828,8 @@ export const settingsUpdateInputSchema = z.object({
   workbenchTodoCustomOrder: z.boolean().optional(),
   /** D93 任务 Loop：空转检测与软预算。 */
   taskLoop: taskLoopSettingsInputSchema.optional(),
+  /** 任务并发上限（设置 → 通用 → 任务并发上限）。 */
+  taskConcurrency: taskConcurrencySettingsInputSchema.optional(),
   /**
    * D151 P0.5：系统提示词易变段下沉的内部回滚开关（默认开；不登记设置目录、
    * 不做 UI，仅调试 / 回滚用）。

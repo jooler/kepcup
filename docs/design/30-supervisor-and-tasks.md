@@ -116,7 +116,7 @@
 | ----------- | -------------------------------------------------------------------------------------------------------------------- |
 | `loop_type` | `'task'`                                                                                                             |
 | 触发          | 对话轮的 `start_task`（唯一入口）                                                                                              |
-| 并发          | 对话级 `TASK_CONCURRENCY_PER_CONVERSATION`（建议 3）、全局 `TASK_CONCURRENCY_GLOBAL`；单个对话轮最多起 `TASK_START_MAX_PER_TURN`（建议 2）个 |
+| 并发          | 对话级 / 全局并发上限（默认 `TASK_CONCURRENCY_PER_CONVERSATION`=6 / `TASK_CONCURRENCY_GLOBAL`=8；设置 → 通用 → 任务并发上限条目 `general.task-concurrency` 可改 1–64）；单个对话轮最多起 `TASK_START_MAX_PER_TURN`（建议 2）个 |
 | 引擎          | 内置 pi 或该 Bot 配置的外部 Agent（§8）                                                                                         |
 | 工具面         | 现有完整响应工具面（文件、命令、浏览器、媒体、MCP、连接应用、技能、`delegate_task` / `collect_delegate_results`、交互执行、`send_message`），外加 `ask_user`（§2.4.6）；去掉任务管理、`delegate_to_bot` / `cancel_delegation` 与管家提议；`send_message` 不能 @ 群成员 **D91 修订**：外部能力（MCP、连接应用）不再整批挂——只挂 `start_task.capabilities` 声明的能力（声明工具总数 > `EXTERNAL_TOOLS_INLINE_MAX`=40 则不内联），其余能力经 `capability_search` / `capability_call` 两件套兜底；邮件工具按绑定门控（[35](35-mail-channel.md)），见 [40](40-capability-mounting.md) §4。**D123 修订**：任务面另加兄弟任务协调四件——`send_to_task`（定向消息，steer 投递）、`wait_for_task`(等兄弟任务终态）、`claim` / `release`（写域内路径互斥认领，写工具撞认领即拦）与只读的 `<peer_tasks>` 视野段；仍深度 1，`start_task` / `inject_task` / `cancel_task` 在任务内一律拒绝。见 [59](59-parallel-tasks-and-coordination.md) §4–§5。 |
 | 可写          | 状态行（`runs.last_progress`，不堆气泡）；私有时间线（最终结果 / 失败 / 提问条目，§2.4）；`cwd` 内文件、授权范围内的其他路径 |
@@ -447,7 +447,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 |---|---|---|
 | 为回复留名额 | N > 1 时只读任务只在占用 < N−1 时启动；已持租约的写任务（`leaseHeld`，优先级 0）在占用 < N 且任务合计占用 < N−1 时启动；N = 1 不预留 | **不预留**：对话轮固定走内置引擎，Agent 的名额全归任务（上限随 `features.parallelSessions`，不支持即 1） |
 | 借用 | 厂商被占满且全部被任务占用时，优先级 0 的回复可借 1 个名额——配置上限 N 实际可到 N+1 | **不借用**：上限是进程能同时服务的会话数，不是可借的额度 |
-| 启动封顶 | 对话级 / 全局 / 每对话轮起数（**D140-1 起不再有「同 cwd 一个写任务」**：内置写任务一律共享租约，互斥在文件级认领） | 另按 `agent:{id}` 封顶启动：超出的任务停在 `submitted`（「等智能体并发额度」），不占任务名额、不持租约 |
+| 启动封顶 | 对话级 / 全局（读设置 `general.task-concurrency`，默认 6 / 8）/ 每对话轮起数（**D140-1 起不再有「同 cwd 一个写任务」**：内置写任务一律共享租约，互斥在文件级认领） | 另按 `agent:{id}` 封顶启动：超出的任务停在 `submitted`（「等智能体并发额度」），不占任务名额、不持租约 |
 
 - **等租约时让出名额**：run 在作业内排队等写租约期间把调度名额让出，取得租约后先于排队作业拿回（`SlotYieldingLeaseService` + `Scheduler.yieldSlotWhile`，同一作业的并行等待按深度计数）。持名额者从不等租约，持租约者只等会前进的作业。写任务在提交调度器**之前**取租约（等待期间行仍是 `queued`），被取消时当场释放租约与位置。
 - **顺序约束**：「`agent:*` 不预留、不借用」只在对话轮从不跑在 Agent 上时成立。唯一还落在 `agent:*` 上的优先级 0 作业是经 Agent 的项目组路由判断（`projectMentionOnly` 关掉时）：其超时从**提交**起算，到时按「仅 @ / 回复响应」放行并撤出队列（见 DEV-014）。将来若有对话轮再跑在 Agent 上（§8.4 第 1 级），必须恢复 Agent 的回复预留名额。
@@ -635,7 +635,7 @@ D72 P5 的会话复用是为**串行 run** 设计的：`agent_sessions` 唯一�
 - **不用并行槽位会话池**：池化会让不同任务的上下文在同一会话里接力，增量与已见记录失去「同一条任务谱系」的含义；只有 `continues_task_id` 这种显式接续才值得复用。
 - **继承**：`start_task({continues_task_id})` 在旧任务释放后（D72 的「占有后才 await / 忙碌会话不可复用」已保证不会与旧任务并用）把旧行的 `task_id` 改为新任务（单条 `UPDATE … WHERE task_id = 旧`，失败即新建）；指纹不一致照旧新建。
 - **生命周期**：任务结算后会话行保留 `CONTINUATION_WINDOW_MS` 供接续，超时由 reaper `session/close` + 删行；删除对话 / Bot / 移出群的级联已按行遍历（`listByConversation` / `listByBot` 逐行 `session/delete` + 删行），一对话多行无需改；进程崩溃仍保留行、下次 resume / load。
-- **并发**：任务并发 = `min(TASK_CONCURRENCY_*, agent:{id} 并发)`；`agent:{id}` 并发缺省由 `features.parallelSessions` 决定（不支持 → 1，见 §8.2）。对话轮固定内置，Agent 的名额全归任务、不为回复预留（§5.3）；后台 loop 在上限 > 1 时仍为非后台工作保留一个。经 Agent 的项目组路由判断从提交起计超时、到时按「仅 @ / 回复响应」放行，不会排在长任务后面几小时（见 DEV-014）。
+- **并发**：任务并发 = `min(任务并发上限（设置 general.task-concurrency，默认 TASK_CONCURRENCY_*=6/8）, agent:{id} 并发)`；`agent:{id}` 并发缺省由 `features.parallelSessions` 决定（不支持 → 1，见 §8.2）。对话轮固定内置，Agent 的名额全归任务、不为回复预留（§5.3）；后台 loop 在上限 > 1 时仍为非后台工作保留一个。经 Agent 的项目组路由判断从提交起计超时、到时按「仅 @ / 回复响应」放行，不会排在长任务后面几小时（见 DEV-014）。
 - **迁移**：项目早期不保留旧行（D72 期的行直接清空，下次新建会话）；迁移编号见 [dev/03 §迁移](../dev/03-data-model.md#迁移)（D73 从 main 的下一个空号起编号）。
 - **改动面**：迁移、`domain/agent-sessions.ts`（`upsert` 冲突键、`get` 按任务）、orchestrator 两处 `sessionKey` 与 `#agentRunSetup` / `#recordAgentSession`、engine 的保留会话匹配与 `discardSession`、`mcp-bridge` 的 token 键、`lifecycle.ts`；估 **+0.5–1 周，计入 T5**。
 
@@ -720,7 +720,7 @@ D72 P5 的会话复用是为**串行 run** 设计的：`agent_sessions` 唯一�
 | `packages/core/src/tools/index.ts` | `search_messages` / `get_messages_around` 按 Bot 视角；对话轮新增任务管理工具 |
 | `packages/core/src/agent/loops/conversation-summary.ts` | 只摘共享行 |
 | shared types | `textContentSchema.origin` 增 `'task'`（+ `taskId`）；`messageKindSchema` 增 `task_event`；`TriggerBatch.reason` 增 `'task'` |
-| shared constants                                  | `TURN_MAX_TURNS`（0 = 对话轮不设步数上限）、`TASK_MAX_TURNS`（0 = 任务不设步数上限）、`TASK_CONCURRENCY_PER_CONVERSATION`、`TASK_CONCURRENCY_GLOBAL`、`TASK_START_MAX_PER_TURN`、`TASK_MAX_WALL_MS`、`TASK_SETTLE_SWEEP_MS`、`TASK_EVENT_CONTEXT_MAX_CHARS`、`GRANT_ABSOLUTE_TTL_MS`；实现期新增 `TASK_REDELIVER_MAX_ATTEMPTS`、`TASK_QUESTION_TTL_MS`、`ASK_USER_OPTION_MAX_CHARS`、`SUBAGENT_CLOSE_GRACE_MS`（见 DEV-018） |
+| shared constants                                  | `TURN_MAX_TURNS`（0 = 对话轮不设步数上限）、`TASK_MAX_TURNS`（0 = 任务不设步数上限）、`TASK_CONCURRENCY_PER_CONVERSATION`、`TASK_CONCURRENCY_GLOBAL`（默认值；范围常量 `TASK_CONCURRENCY_MIN` / `TASK_CONCURRENCY_MAX`，设置条目 `general.task-concurrency` 可改 1–64）、`TASK_START_MAX_PER_TURN`、`TASK_MAX_WALL_MS`、`TASK_SETTLE_SWEEP_MS`、`TASK_EVENT_CONTEXT_MAX_CHARS`、`GRANT_ABSOLUTE_TTL_MS`；实现期新增 `TASK_REDELIVER_MAX_ATTEMPTS`、`TASK_QUESTION_TTL_MS`、`ASK_USER_OPTION_MAX_CHARS`、`SUBAGENT_CLOSE_GRACE_MS`（见 DEV-018） |
 
 
 项目处在早期开发阶段，不需要向后兼容、不需要迁移旧数据，因此 `loop_type='response'` 直接改名而不保留别名。
