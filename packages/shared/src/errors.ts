@@ -278,6 +278,10 @@ export const ERROR_CODES = [
   // 插件系统（D104）
   /** 清单 / 包结构 / 路径 / 哈希非法。 */
   'PLUGIN_INVALID',
+  /** 投稿本地预审的独立安全审查判定不通过（含恶意代码等 block 级发现），禁止投稿。 */
+  'PLUGIN_REVIEW_BLOCKED',
+  /** 投稿本地预审的独立安全审查无法完成（无可用模型 / 调用失败 / 无有效结论）。 */
+  'PLUGIN_REVIEW_FAILED',
   /** format_version / engines / platforms 与当前环境不兼容。 */
   'PLUGIN_INCOMPATIBLE',
   /** 与已装内容冲突（技能名 / slug / name@version / 模板 id / 插件 id）。 */

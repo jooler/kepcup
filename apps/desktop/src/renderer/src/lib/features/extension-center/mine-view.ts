@@ -81,10 +81,6 @@ export function validateMinePassword(
   return null;
 }
 
-export function isPluginPackagePath(value: string): boolean {
-  return value.trim().toLowerCase().endsWith('.kepcup');
-}
-
 /** README 图片转存调用面（主进程 `connectPlugins.transferReadmeMedia`）。 */
 export type ReadmeMediaTransfer = (input: {
   markdown: string;

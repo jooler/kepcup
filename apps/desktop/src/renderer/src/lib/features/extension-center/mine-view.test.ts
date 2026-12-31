@@ -7,7 +7,6 @@ import {
   canUnpublishMyPlugin,
   canWithdrawMyPlugin,
   hostingExpiresText,
-  isPluginPackagePath,
   mineDialogCloseComplete,
   mineDialogInitialState,
   mineDialogOpen,
@@ -90,10 +89,6 @@ describe('mine-view actions', () => {
     expect(validateMinePassword(true, 'long-enough', 'long-enough')).toBeNull();
   });
 
-  it('recognizes .kepcup package paths', () => {
-    expect(isPluginPackagePath('/tmp/foo.kepcup')).toBe(true);
-    expect(isPluginPackagePath('/tmp/foo.zip')).toBe(false);
-  });
 });
 
 describe('README media transfer in submission flow', () => {

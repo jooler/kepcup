@@ -179,6 +179,9 @@ export const enUS = {
     'This item is managed by a plugin; uninstall the plugin under Installed',
   'chats.errorCode.PLUGIN_UPGRADE_REQUIRED':
     'This plugin needs a newer KepCup; please upgrade the app first',
+  'chats.errorCode.PLUGIN_REVIEW_BLOCKED': 'Plugin precheck rejected the submission',
+  'chats.errorCode.PLUGIN_REVIEW_FAILED':
+    'Plugin precheck could not be completed; please try again later',
   // D125 P3: plugin runtime error codes (61 §6; shared by the activity drawer and tool failures)
   'chats.errorCode.PLUGIN_CRASHED': 'The plugin crashed and is restarting automatically',
   'chats.errorCode.PLUGIN_TIMEOUT': 'The plugin timed out',
@@ -5735,7 +5738,8 @@ export const enUS = {
   'settingsItem.diagnostics.usage.title': 'Usage',
   'settingsItem.diagnostics.usage.summary': 'Model calls and token usage for each digital employee',
   'settingsItem.diagnostics.storage.title': 'Storage',
-  'settingsItem.diagnostics.storage.summary': 'View app data directory usage and safely clean old files',
+  'settingsItem.diagnostics.storage.summary':
+    'View app data directory usage and safely clean old files',
   'shell.coreLabel': 'Core: {status}',
   'settings.autostartStateOn': 'on',
   'settings.autostartStateOff': 'off',
