@@ -15,6 +15,7 @@ import type {
 } from '@kepcup/chat-store';
 import { conversationTitle, messageSummary } from '../connect-im/connect-im-format';
 import { contactAvatarUrl } from '../contacts/contact-edit';
+import { connectEntryKey, type HiddenEntryLookup } from './sidebar-hidden';
 import {
   UNASSIGNED_SECTION_ID,
   conversationActivityOf,
@@ -161,11 +162,16 @@ export function connectUnreadBadgeText(count: number): string | null {
 /**
  * 左栏列表实际渲染的 Connect 会话视图：官方账号会话（`itemKind === 'official'`）
  * 不进左栏列表，改由底部圆形通知按钮承载；会话数据与未读判定仍保留在原始视图里。
+ * 「从对话列表移除」的会话（`isHidden(connectEntryKey(id))`）同样不进列表——
+ * 纯隐藏，数据与映射表归属都保留，打开该会话时清掉隐藏键即回到列表。
  */
 export function sidebarListConnectViews(
   views: readonly ConnectSidebarView[],
+  isHidden: HiddenEntryLookup = () => false,
 ): ConnectSidebarView[] {
-  return views.filter((view) => view.itemKind !== 'official');
+  return views.filter(
+    (view) => view.itemKind !== 'official' && !isHidden(connectEntryKey(view.conversationId)),
+  );
 }
 
 export interface OfficialNotificationEntry {

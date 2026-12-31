@@ -71,7 +71,7 @@
   import TeamBotEditDialog from '$lib/features/team/TeamBotEditDialog.svelte';
   import TeamProjectCreateDialog from '$lib/features/team/TeamProjectCreateDialog.svelte';
   import { openTeamProjectCreate } from '$lib/features/team/team-project-create.svelte';
-  import type { SourceId } from '$lib/rpc/connections.svelte';
+  import { serverHashOf, type SourceId } from '$lib/rpc/connections.svelte';
   import { core } from '$lib/rpc/client.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
@@ -146,6 +146,12 @@
     type MixedSidebarRow,
   } from './sidebar-connect';
   import { hasOpenSidebarMenu, menuFocusTarget } from './sidebar-menu';
+  import { sidebarHidden } from './sidebar-hidden.svelte';
+  import {
+    connectEntryKey,
+    teamSidebarMenuEntryKey,
+    type TeamSidebarMenuTarget,
+  } from './sidebar-hidden';
   import {
     anchorFromFinalize,
     boardFlipDurationMs,
@@ -176,7 +182,9 @@
    * 预览（无消息且无未读/执行中/待确认信号时预览行整行不渲染，只剩名称与头像
    * 垂直居中）。组内按最后消息时间自动排序（去抖提交，避免频繁更新时闪烁），
    * 置顶条目固定在组内最前。管理操作（置顶 / 移动到分组 / 重命名 /
-   * 复制会话 id / 群设置 / 删除）收进右键上下文菜单，不再有常驻「…」按钮。
+   * 复制会话 id / 从对话列表移除）收进右键上下文菜单，不再有常驻「…」按钮。
+   * 「从对话列表移除」永不删数据：本地会话走归档（`conversations.archive`），
+   * Connect / team-server 条目记本地隐藏键（`sidebarHidden`）。
    * 新建只保留「+」面板里的对话式新建和新建项目组。搜索按钮打开全局
    * 搜索弹框（Bot/会话/设置条目，Cmd+K 同效；搜索层与侧栏触发的模态对话框挂在 App 根）。
    * 设置页（宽屏整页视图）打开时，左栏内容区换成设置分类列表（顶部「返回对话」），
@@ -367,9 +375,17 @@
 
   /** 右键上下文菜单（视口坐标 + 目标会话）。 */
   let contextMenu = $state<{ x: number; y: number; conversationId: string } | null>(null);
-  /** Connect 会话条目的右键菜单（只含「移动到」分组等少量操作）。 */
+  /** Connect 会话条目的右键菜单（移动到分组 + 从对话列表移除）。 */
   let connectContextMenu = $state<{ x: number; y: number; conversationId: string } | null>(null);
   let connectMenuEl = $state<HTMLElement | null>(null);
+  /** team-server 条目（Bot / 真人会话行与名册行）的右键菜单：只有「从对话列表移除」。 */
+  let teamContextMenu = $state<{
+    x: number;
+    y: number;
+    target: TeamSidebarMenuTarget;
+    label: string;
+  } | null>(null);
+  let teamMenuEl = $state<HTMLElement | null>(null);
   /** Connect 侧栏同步防抖：活跃会话频繁变化时只上报窗口内最新一份载荷。 */
   const connectSyncScheduler = createConnectSidebarSyncScheduler((items) => {
     sidebarSections.syncConnect(items);
@@ -493,6 +509,7 @@
       contextMenu: contextMenu !== null,
       sectionMenu: sectionMenu !== null,
       connectContextMenu: connectContextMenu !== null,
+      teamContextMenu: teamContextMenu !== null,
     });
     if (!open) return;
     return registerEscapeLayer({
@@ -512,6 +529,11 @@
   $effect(() => {
     const menu = connectMenuEl;
     if (connectContextMenu === null || menu === null) return;
+    menu.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
+  });
+  $effect(() => {
+    const menu = teamMenuEl;
+    if (teamContextMenu === null || menu === null) return;
     menu.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
   });
   $effect(() => {
@@ -775,8 +797,11 @@
     );
   });
   // 左栏列表实际渲染的 Connect 会话：官方账号会话不进左栏列表（改由底部圆形通知按钮
-  // 承载）；数据、未读判定与 sync 上报仍用完整视图 connectSidebarViews。
-  const sidebarConnectViews = $derived(sidebarListConnectViews(connectSidebarViews));
+  // 承载）；已「从对话列表移除」的会话同样不进列表（sidebarHidden 纯隐藏）。
+  // 数据、未读判定与 sync 上报仍用完整视图 connectSidebarViews。
+  const sidebarConnectViews = $derived(
+    sidebarListConnectViews(connectSidebarViews, (key) => sidebarHidden.isHidden(key)),
+  );
   // 底部官方通知按钮：官方会话有未读才显示（无未读为 null → 不渲染），徽标为未读总数。
   const officialNotification = $derived(officialNotificationOf(connectSidebarViews));
   // 把 Connect 会话的最小元数据同步进 main.db 映射表（同签名去重；在途写入串行）。
@@ -950,6 +975,7 @@
     event.preventDefault();
     sectionMenu = null;
     connectContextMenu = null;
+    teamContextMenu = null;
     renameCancelled = true;
     renamingSectionId = null;
     contextMenu = {
@@ -965,6 +991,7 @@
   function closeContextMenu(): void {
     contextMenu = null;
     connectContextMenu = null;
+    teamContextMenu = null;
     moveMenu = null;
     creatingSection = false;
     sectionDraft = '';
@@ -974,7 +1001,7 @@
     }
   }
 
-  /** Connect 会话条目的右键菜单（只提供「移动到」分组 / 新建分组）。 */
+  /** Connect 会话条目的右键菜单（移动到分组 / 从对话列表移除）。 */
   function openConnectContextMenu(event: MouseEvent, conversationId: string): void {
     event.preventDefault();
     sectionMenu = null;
@@ -985,6 +1012,25 @@
       x: Math.min(event.clientX, window.innerWidth - 220),
       y: Math.min(event.clientY, window.innerHeight - 220),
       conversationId,
+    };
+  }
+
+  /** team-server 条目（Bot / 真人）的右键菜单：只有「从对话列表移除」。 */
+  function openTeamContextMenu(
+    event: MouseEvent,
+    target: TeamSidebarMenuTarget,
+    label: string,
+  ): void {
+    event.preventDefault();
+    sectionMenu = null;
+    closeContextMenu();
+    renameCancelled = true;
+    renamingSectionId = null;
+    teamContextMenu = {
+      x: Math.min(event.clientX, window.innerWidth - 220),
+      y: Math.min(event.clientY, window.innerHeight - 160),
+      target,
+      label,
     };
   }
 
@@ -1304,21 +1350,54 @@
     closeContextMenu();
   }
 
-  function deleteFromContext(): void {
-    if (!contextMenu) return;
-    sidebarDialogs.askDelete(contextMenu.conversationId);
-    closeContextMenu();
-  }
-
   /**
-   * 从对话列表移除（归档）：内容全留，会话仍在通讯录里可恢复。管家聊天例外——
-   * 它是常驻入口，删掉要重开一个空的，仍走物理删除。
+   * 从对话列表移除（归档）：内容全留，会话仍在通讯录里可恢复。
+   * 所有本地会话（含管家聊天）同一条路径：只写 `archived_at`，不删除任何数据。
    */
   async function removeFromContext(): Promise<void> {
     if (!contextMenu) return;
     const conversationId = contextMenu.conversationId;
     closeContextMenu();
     await chat.archiveConversation(conversationId);
+    toast.success(t('sidebar.removedFromList'), { description: t('sidebar.removedFromListHint') });
+  }
+
+  /**
+   * Connect 会话「从对话列表移除」：纯隐藏（sidebarHidden），不删本地聊天库里的任何
+   * 数据，也不改映射表归属；从通讯录 / 搜索打开该会话时自动恢复。正在看的就是它时
+   * 顺带收起聊天页（与本地会话归档后关闭当前会话同口径）。
+   */
+  function removeConnectFromContext(): void {
+    if (connectContextMenu === null) return;
+    const conversationId = connectContextMenu.conversationId;
+    closeContextMenu();
+    sidebarHidden.hide(connectEntryKey(conversationId));
+    if (connectIm.selectedConversationId === conversationId) {
+      connectIm.clearSelectedConversation(conversationId);
+      if (shell.imOpen) shell.closeConnectIm();
+    }
+    toast.success(t('sidebar.removedFromList'), { description: t('sidebar.removedFromListHint') });
+  }
+
+  /**
+   * team-server 条目（Bot / 真人会话行与名册行）「从对话列表移除」：纯隐藏（本地偏好），
+   * 不碰团队服务端数据；从通讯录 / 搜索打开该会话（`chat.select`）时自动恢复。
+   */
+  function removeTeamFromContext(): void {
+    if (teamContextMenu === null) return;
+    const { target } = teamContextMenu;
+    closeContextMenu();
+    sidebarHidden.hide(teamSidebarMenuEntryKey(target));
+    if (target.kind === 'conversation') {
+      const ref = chat.currentRef;
+      if (
+        ref !== null &&
+        serverHashOf(ref.source) === target.serverHash &&
+        ref.id === target.conversationId
+      ) {
+        chat.close();
+      }
+    }
     toast.success(t('sidebar.removedFromList'), { description: t('sidebar.removedFromListHint') });
   }
 </script>
@@ -2488,7 +2567,7 @@
               <BotPairsSection />
             {/if}
             <!-- T7 融合视图：团队会话分组（本机分组之下；未融合时不渲染）。 -->
-            <TeamConversationsGroup {collapsed} />
+            <TeamConversationsGroup {collapsed} onRowContextMenu={openTeamContextMenu} />
           {/if}
         </Sidebar.GroupContent>
       </Sidebar.Group>
@@ -3019,22 +3098,12 @@
       copyConversationId,
       'context-copy-id',
     )}
-    {#if contextIsButler}
-      {@render contextItem(
-        Trash2,
-        t('chats.deleteConversation'),
-        deleteFromContext,
-        'context-delete-conversation',
-        true,
-      )}
-    {:else}
-      {@render contextItem(
-        Archive,
-        t('sidebar.removeFromList'),
-        () => void removeFromContext(),
-        'context-remove-conversation',
-      )}
-    {/if}
+    {@render contextItem(
+      Archive,
+      t('sidebar.removeFromList'),
+      () => void removeFromContext(),
+      'context-remove-conversation',
+    )}
   </div>
   {@render moveSubmenu()}
 {/if}
@@ -3083,8 +3152,47 @@
       <span class="min-w-0 flex-1 truncate">{t('sidebar.moveTo')}</span>
       <ChevronRight class="size-3.5 text-muted-foreground" />
     </button>
+    {@render contextItem(
+      Archive,
+      t('sidebar.removeFromList'),
+      () => void removeConnectFromContext(),
+      'connect-context-remove-conversation',
+    )}
   </div>
   {@render moveSubmenu()}
+{/if}
+
+{#if teamContextMenu}
+  <button
+    type="button"
+    class="app-no-drag fixed inset-0 z-40 cursor-default"
+    aria-label={t('common.close')}
+    onclick={closeContextMenu}
+    use:mountAboveDragRegion
+    oncontextmenu={(event) => {
+      event.preventDefault();
+      closeContextMenu();
+    }}
+    data-testid="team-context-backdrop"
+  ></button>
+  <div
+    bind:this={teamMenuEl}
+    class="sidebar-no-select app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
+    style="left: {teamContextMenu.x}px; top: {teamContextMenu.y}px;"
+    role="menu"
+    tabindex="-1"
+    aria-label={teamContextMenu.label.length > 0 ? teamContextMenu.label : undefined}
+    onkeydown={onMenuKeydown}
+    use:mountAboveDragRegion
+    data-testid="team-context-menu"
+  >
+    {@render contextItem(
+      Archive,
+      t('sidebar.removeFromList'),
+      () => void removeTeamFromContext(),
+      'team-context-remove-conversation',
+    )}
+  </div>
 {/if}
 
 {#if sectionMenu}

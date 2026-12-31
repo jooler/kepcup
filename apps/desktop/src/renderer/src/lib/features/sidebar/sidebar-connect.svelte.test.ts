@@ -33,6 +33,7 @@ import {
   toggleSectionCollapsed,
 } from './sidebar-sections';
 import type { SidebarSectionsState } from './sidebar-sections';
+import { connectEntryKey } from './sidebar-hidden';
 
 function convo(
   conversationId: string,
@@ -493,6 +494,37 @@ describe('Connect 左栏视图', () => {
     const layout = layoutMixedSidebarSections([], views, state, () => 0);
     const unassigned = layout.groups.find((g) => g.id === UNASSIGNED)!;
     expect(unassigned.rows.map((row) => row.id)).toEqual(['c_human', 'c_group']);
+  });
+
+  test('「从对话列表移除」的 Connect 会话不进左栏列表：数据与官方通知不受影响，其它会话照常显示', () => {
+    const state = stateWithConnect([]);
+    const views = buildConnectSidebarViews(
+      state,
+      [
+        convo('c_official', { type: 'official', title: '官方通知', unreadCount: 3 }),
+        convo('c_hidden', { type: 'direct', unreadCount: 4 }),
+        convo('c_self', { type: 'self' }),
+        convo('c_group', { type: 'group', title: '家庭群' }),
+      ],
+      {},
+      members,
+      'u_self',
+    );
+    const hidden = new Set([connectEntryKey('c_hidden')]);
+    const listed = sidebarListConnectViews(views, (key) => hidden.has(key));
+    expect(listed.map((v) => v.conversationId)).toEqual(['c_self', 'c_group']);
+    // 完整视图仍包含被移除的会话（同步上报 / 未读判定口径不变）。
+    expect(views.map((v) => v.conversationId)).toEqual([
+      'c_official',
+      'c_hidden',
+      'c_self',
+      'c_group',
+    ]);
+    // 官方通知只统计官方会话，不受移除影响。
+    expect(officialNotificationOf(views)).toEqual({
+      conversationId: 'c_official',
+      unreadCount: 3,
+    });
   });
 
   test('底部官方通知数据：有未读才返回（徽标计数），未读归零 / 正在查看官方会话时为 null', () => {

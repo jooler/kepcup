@@ -55,12 +55,6 @@ export const enUS = {
   // T5: avatar-sent bubble badge (62.06, reserved for T10; render-only now).
   'chats.avatarOriginBadge': 'Avatar · {name}',
   'chats.resizeHandleDrag': 'Drag to resize',
-  'chats.deleteConversation': 'Delete conversation',
-  'chats.deleteConversationTitle': 'Delete conversation with {name}',
-  'chats.deleteConversationBody':
-    "This conversation's messages, attachments, and run history will be deleted. This can't be undone.",
-  'chats.deleteConversationKeepsBot':
-    'The digital employee will stay in your contacts and you can chat with it again later. To delete the digital employee, go to Settings > Contacts.',
   'chats.retry': 'Retry',
   'chats.runFailed': 'Run failed: {reason}',
   'chats.setupCustomPlaceholder': 'Or type your answer…',

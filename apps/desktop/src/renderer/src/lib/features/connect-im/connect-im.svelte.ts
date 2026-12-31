@@ -33,6 +33,8 @@ import {
   type MediaLimitError,
 } from './connect-im-media';
 import { resetConnectAccountScopedState } from './connect-account-reset';
+import { sidebarHidden } from '$lib/features/sidebar/sidebar-hidden.svelte';
+import { connectEntryKey } from '$lib/features/sidebar/sidebar-hidden';
 import {
   increasedSelfJoinedSeq,
   memberSetChanged,
@@ -978,7 +980,27 @@ export class ConnectImState {
     }
   }
 
+  /**
+   * 清掉当前选中的会话（从对话列表移除正在查看的会话时调用）：选中与消息缓存
+   * 复位，重新进入 Connect 页时 `resumeViewing` 不会把已移除的会话再拉回来。
+   * 不删任何数据：本地聊天库里的会话与消息原样保留。
+   */
+  clearSelectedConversation(conversationId?: string): void {
+    if (this.selectedConversationId === null) return;
+    if (conversationId !== undefined && this.selectedConversationId !== conversationId) return;
+    this.selectedConversationId = null;
+    this.jumpWindowSeq = null;
+    this.#clearHighlight();
+    this.#messagesLoadSeq += 1;
+    this.messages = [];
+    this.messagesHasMore = false;
+    this.loadingMessages = false;
+  }
+
   async selectConversation(conversationId: string): Promise<void> {
+    // 打开会话 = 恢复它：此前若被「从对话列表移除」（左栏纯隐藏），清掉隐藏键让
+    // 它回到左栏（数据一直在本地聊天库，不删任何东西）。
+    sidebarHidden.show(connectEntryKey(conversationId));
     this.jumpWindowSeq = null;
     this.#clearHighlight();
     if (this.selectedConversationId !== conversationId) {

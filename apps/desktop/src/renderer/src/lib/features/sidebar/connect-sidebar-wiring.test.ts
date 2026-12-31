@@ -207,8 +207,11 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
   });
 
   it('左栏官方账号会话条目移除，改由底部圆形通知按钮（扩展中心按钮右侧）承载：有未读才显示、徽标计数、点击打开官方会话', () => {
-    // 列表侧：官方会话不进左栏混排（数据 / 未读判定仍保留在完整视图里）。
-    expect(sidebar).toContain('sidebarListConnectViews(connectSidebarViews)');
+    // 列表侧：官方会话不进左栏混排（数据 / 未读判定仍保留在完整视图里）；
+    // 「从对话列表移除」的会话（sidebarHidden 纯隐藏）同样不进列表。
+    expect(sidebar).toContain(
+      'sidebarListConnectViews(connectSidebarViews, (key) => sidebarHidden.isHidden(key))',
+    );
     expect(sidebar).toContain('officialNotificationOf(connectSidebarViews)');
     expect(sidebar).toContain('}) || sidebarConnectViews.length > 0,');
     const layoutCall = sidebar.slice(
@@ -262,5 +265,55 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
       expect(zhCN, key).toHaveProperty(key);
       expect(enUS, key).toHaveProperty(key);
     }
+  });
+});
+
+describe('左栏「从对话列表移除」：本地 / Connect / team-server 全部纯隐藏', () => {
+  const teamGroup = readFileSync(
+    new URL('../team/TeamConversationsGroup.svelte', import.meta.url),
+    'utf8',
+  );
+  const dialogs = readFileSync(new URL('./SidebarDialogs.svelte', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../../../App.svelte', import.meta.url), 'utf8');
+
+  it('本地对话（含管家）统一走归档，不再有删数据的「删除对话」分支', () => {
+    expect(sidebar).toContain('chat.archiveConversation(conversationId)');
+    expect(sidebar).toContain("'context-remove-conversation'");
+    // 管家聊天不再特殊走物理删除：右键菜单不再有删除对话项，SidebarDialogs 不再有删除确认框。
+    expect(sidebar).not.toContain('context-delete-conversation');
+    expect(sidebar).not.toContain('deleteFromContext');
+    expect(sidebar).not.toContain('askDelete');
+    expect(sidebar).not.toContain('chats.deleteConversation');
+    expect(dialogs).not.toContain('conversation-delete-dialog');
+    expect(dialogs).not.toContain('deleteTargetId');
+  });
+
+  it('Connect 真人条目：右键菜单加「从对话列表移除」→ 纯隐藏，选中时收起聊天页', () => {
+    expect(sidebar).toContain("'connect-context-remove-conversation'");
+    expect(sidebar).toContain('sidebarHidden.hide(connectEntryKey(conversationId))');
+    expect(sidebar).toContain('connectIm.clearSelectedConversation(conversationId)');
+    expect(sidebar).toContain('shell.closeConnectIm()');
+    // 打开会话 = 恢复：选中会话时清掉隐藏键。
+    expect(connectState).toContain('sidebarHidden.show(connectEntryKey(conversationId))');
+    expect(connectState).toContain('clearSelectedConversation(conversationId?: string)');
+  });
+
+  it('team-server 条目：会话行（Bot / 真人）与名册行都可右键移除；打开会话时恢复', () => {
+    expect(sidebar).toContain('onRowContextMenu={openTeamContextMenu}');
+    expect(sidebar).toContain("'team-context-remove-conversation'");
+    expect(sidebar).toContain('sidebarHidden.hide(teamSidebarMenuEntryKey(target))');
+    expect(teamGroup).toContain('visibleTeamConversations');
+    expect(teamGroup).toContain('visibleTeamRosterEntries');
+    expect(teamGroup).toContain('openConversationMenu');
+    expect(teamGroup).toContain('openRosterMenu');
+    // 名册去重仍以全部会话（含已隐藏）为准，隐藏的会话不会以名册行复活。
+    expect(teamGroup).toContain('allRows.map((entry) => entry.row)');
+    const chatStore = readFileSync(new URL('../../stores/chat.svelte.ts', import.meta.url), 'utf8');
+    expect(chatStore).toContain('teamEntryKeysToRestore(serverHash, conversation)');
+    expect(chatStore).toContain('sidebarHidden.show(key)');
+  });
+
+  it('隐藏键在启动渲染左栏前载入（IndexedDB）', () => {
+    expect(app).toContain('sidebarHidden.ready()');
   });
 });

@@ -2,9 +2,7 @@
   import type { BotProfile } from '@kepcup/shared';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
-  import { chat } from '$lib/stores/chat.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
-  import { core } from '$lib/rpc/client.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import * as Tooltip from '$lib/components/ui/tooltip';
@@ -15,39 +13,16 @@
     DialogHeader,
     DialogTitle,
   } from '$lib/components/ui/dialog';
-  import { isButlerConversation } from './butler';
   import { sidebarDialogs as ui } from './sidebar-dialogs.svelte';
 
   /**
-   * 侧栏触发的模态对话框（重命名 / 删除会话），挂在 App 根；状态在
-   * sidebar-dialogs store（宽窄切换时 AppSidebar 整个重挂载，状态不能放在它里面）。
+   * 侧栏触发的模态对话框（重命名 Bot），挂在 App 根；状态在 sidebar-dialogs store
+   *（宽窄切换时 AppSidebar 整个重挂载，状态不能放在它里面）。
    * Tooltip.Provider 自带：宽屏由 Sidebar.Provider 隐式提供、窄屏由 NarrowShell 提供，
    * 挂在 App 根这两者都不覆盖。
+   * 原「删除对话」确认框随「从对话列表移除 = 纯归档 / 隐藏、不删数据」一并移除：
+   * 物理删除只在项目详情页「危险区」。
    */
-  const deleteTargetName = $derived.by(() => {
-    const conversation = chat.conversations.find((c) => c.id === ui.deleteTargetId);
-    if (conversation === undefined) return ui.deleteTargetId ?? '';
-    return conversation.type === 'project'
-      ? (conversation.title ?? ui.deleteTargetId ?? '')
-      : (conversation.bot?.name ?? conversation.directBotId ?? '');
-  });
-
-  // D72 P5: the bot runs an external agent whose own history KepCup does not manage.
-  const deleteTargetUsesAgent = $derived.by(() => {
-    const conversation = chat.conversations.find((c) => c.id === ui.deleteTargetId);
-    return (conversation?.bot?.profile.runtime.agent.id ?? '').length > 0;
-  });
-
-  async function confirmDelete(): Promise<void> {
-    const id = ui.deleteTargetId;
-    ui.deleteTargetId = null;
-    if (!id) return;
-    const wasButlerChat = isButlerConversation(chat.conversations.find((c) => c.id === id));
-    await chat.deleteConversation(id);
-    // 管家（D70）置顶入口不能消失：删的只是聊天记录，随即重开一个空私聊。
-    if (wasButlerChat) await core.call('butler.ensure', {});
-  }
-
   async function saveRename(): Promise<void> {
     const bot = ui.renameBot;
     const name = ui.renameName.trim();
@@ -69,42 +44,6 @@
 </script>
 
 <Tooltip.Provider delayDuration={0}>
-  <Dialog
-    open={ui.deleteTargetId !== null}
-    onOpenChange={(open) => (ui.deleteTargetId = open ? ui.deleteTargetId : null)}
-  >
-    <DialogContent class="max-w-sm" data-testid="conversation-delete-dialog">
-      <DialogHeader>
-        <DialogTitle>{t('chats.deleteConversationTitle', { name: deleteTargetName })}</DialogTitle>
-      </DialogHeader>
-      <ul class="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
-        <li>{t('chats.deleteConversationBody')}</li>
-        <li>{t('chats.deleteConversationKeepsBot')}</li>
-      </ul>
-      {#if deleteTargetUsesAgent}
-        <p class="text-xs text-muted-foreground" data-testid="conversation-delete-agent-note">
-          {t('contacts.deleteAgentNote')}
-        </p>
-      {/if}
-      <DialogFooter>
-        <Button
-          variant="outline"
-          onclick={() => (ui.deleteTargetId = null)}
-          data-testid="conversation-delete-cancel"
-        >
-          {t('contacts.cancel')}
-        </Button>
-        <Button
-          variant="destructive"
-          onclick={confirmDelete}
-          data-testid="conversation-delete-confirm"
-        >
-          {t('chats.deleteConversation')}
-        </Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
-
   <Dialog bind:open={ui.renameOpen}>
     <DialogContent class="max-w-sm" data-testid="bot-rename-dialog">
       <DialogHeader>
