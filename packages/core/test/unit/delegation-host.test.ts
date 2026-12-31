@@ -3860,3 +3860,93 @@ describe('委派结果 follow-up outbox', () => {
     expect(remaining[0]!.status).toBe('pending');
   });
 });
+
+describe('source_message_ids 校验（DelegationHost）', () => {
+  it('跨对话 / 私有条目 / 已撤回 / 超 20 条 / 附件总大小超限均拒绝；纯文本原样附在 message 之后', async () => {
+    const rig = await makeRig();
+    const c = await rig.bots.create({ identity: { name: '丙' } });
+    const otherConv = (await rig.conversations.openDirect(c.id)).conversation.id;
+    const record = (text: string) => ({
+      conversationId: rig.aConv,
+      senderType: 'user' as const,
+      kind: 'text' as const,
+      text,
+    });
+    const seq = Date.now();
+
+    const foreign = await rig.messages.append({
+      conversationId: otherConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '别的对话',
+    });
+    const foreignRelay = await rig.host.relay(rig.identity('run_src_foreign'), {
+      botId: rig.b.id,
+      message: '转一下',
+      sourceMessageIds: [foreign.id],
+    });
+    expect(foreignRelay.ok).toBe(false);
+    expect(foreignRelay.message).toContain('不属于本对话');
+
+    const privateMessage = await rig.messages.append({
+      ...record('任务私有条目'),
+      ownerBotId: rig.a.id,
+    });
+    const privateRelay = await rig.host.relay(rig.identity('run_src_private'), {
+      botId: rig.b.id,
+      message: '转一下',
+      sourceMessageIds: [privateMessage.id],
+    });
+    expect(privateRelay.ok).toBe(false);
+    expect(privateRelay.message).toContain('私有');
+
+    const recalled = await rig.messages.append(record('撤回的消息'));
+    rig.db.prepare("update messages set status = 'recalled' where id = ?").run(recalled.id);
+    const recalledRelay = await rig.host.relay(rig.identity('run_src_recalled'), {
+      botId: rig.b.id,
+      message: '转一下',
+      sourceMessageIds: [recalled.id],
+    });
+    expect(recalledRelay.ok).toBe(false);
+    expect(recalledRelay.message).toContain('已撤回');
+
+    const tooMany = Array.from({ length: 21 }, (_, index) => `msg_too_many_${seq}_${index}`);
+    const manyRelay = await rig.host.relay(rig.identity('run_src_many'), {
+      botId: rig.b.id,
+      message: '转一下',
+      sourceMessageIds: tooMany,
+    });
+    expect(manyRelay.ok).toBe(false);
+    expect(manyRelay.message).toContain('最多 20 条');
+
+    // 纯文本原样附在 message 之后（不截断，不改写；即使没有附件服务也能走）。
+    const longText = `原文开始 ${'很长的内容。'.repeat(400)} 原文结束`;
+    const source = await rig.messages.append(record(longText));
+    const plain = await rig.host.relay(rig.identity('run_src_plain'), {
+      botId: rig.b.id,
+      message: '用户发错到我这边，原样转给你',
+      sourceMessageIds: [source.id],
+    });
+    expect(plain.ok).toBe(true);
+    const relayed = rig.relayDelivered.at(-1)!.message;
+    const relayText = (relayed.content as { text?: string }).text ?? '';
+    expect(relayText.startsWith('用户发错到我这边，原样转给你')).toBe(true);
+    expect(relayText).toContain(longText);
+    expect(relayText).toContain(source.id);
+
+    // 源消息带附件且总大小 > 100MB：明确拒绝。
+    const heavy = await rig.messages.append(record('带超大附件'));
+    rig.db
+      .prepare(
+        "insert into attachments (id, conversation_id, message_id, file_name, mime, size, sha256, rel_path, created_at) values (?, ?, ?, 'big.bin', 'application/octet-stream', ?, '00', 'x', 1)",
+      )
+      .run(`att_heavy_${seq}`, rig.aConv, heavy.id, 100 * 1024 * 1024 + 1);
+    const heavyRelay = await rig.host.relay(rig.identity('run_src_heavy'), {
+      botId: rig.b.id,
+      message: '带附件转一下',
+      sourceMessageIds: [heavy.id],
+    });
+    expect(heavyRelay.ok).toBe(false);
+    expect(heavyRelay.message).toContain('超过上限');
+  });
+});

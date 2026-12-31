@@ -42,6 +42,16 @@ import type { RunsService } from '../domain/runs.js';
 import { inQuietHours, parseQuietHours, quietHoursEndAt } from '../schedule/guard.js';
 import { formatTime } from '../agent/context/conversation.js';
 import type { DelegationToolFacade } from '../tools/delegation-tools.js';
+import {
+  copySourceAttachments,
+  detachAttachmentsBestEffort,
+  renderSourceMessagesBlock,
+  resolveSourceMessages,
+  SOURCE_MESSAGE_BLOCK_HEADER,
+  sourceMessagesHaveAttachments,
+  type CopiedSourceAttachments,
+  type SourceAttachmentStore,
+} from '../domain/source-messages.js';
 
 /**
  * 跨 Bot 委派的宿主侧（D71，docs/design/27-butler-and-delegation.md §3）。
@@ -89,6 +99,11 @@ import type { DelegationToolFacade } from '../tools/delegation-tools.js';
 
 export interface DelegationHostDeps {
   delegations: DelegationsService;
+  /**
+   * 源消息附件复制（`source_message_ids`）：读源附件字节并上传到目标对话。
+   * 缺省（精简单测）= 不带附件复制的环境；带附件的源消息会明确报错。
+   */
+  attachments?: SourceAttachmentStore | undefined;
   bots: BotsService;
   conversations: ConversationsService;
   messages: MessagesService;
@@ -255,9 +270,20 @@ function preview(text: string, max: number): string {
  * 折入过补充消息（update_delegation 在未投递前直接并入 task_text）——拆回
  * 初始委托与逐条追加，渲染层按 Q/A 分组展示。
  */
+const SUPPLEMENT_MARKER = '\n\n【补充】';
+
+/**
+ * 源消息原文 / 委派正文里如果自带 `\n\n【补充】`，会被 update_delegation 并入
+ * 的分隔符混淆（splitDelegationTaskText 把原文误拆成多条中途追加）：写入
+ * task_text / 补充时在「补」与「充」之间插入零宽空格（视觉与语义不变，不再
+ * 命中分隔符）。存量行已写入的文本不改写，读路径照旧解析。
+ */
+function escapeSupplementMarker(text: string): string {
+  return text.split(SUPPLEMENT_MARKER).join('\n\n【补\u200b充】');
+}
+
 function splitDelegationTaskText(taskText: string): { initial: string; supplements: string[] } {
-  const marker = '\n\n【补充】';
-  const parts = taskText.split(marker);
+  const parts = taskText.split(SUPPLEMENT_MARKER);
   return {
     initial: parts[0] ?? '',
     supplements: parts.slice(1).map((part) => part.trim()),
@@ -859,6 +885,7 @@ export class DelegationHost implements DelegationToolFacade {
       task: string;
       intent?: DelegationIntent | undefined;
       server?: string | undefined;
+      sourceMessageIds?: string[] | undefined;
     },
   ): Promise<{ ok: boolean; message: string }> {
     const { botId: fromBotId, conversationId } = identity;
@@ -941,12 +968,42 @@ export class DelegationHost implements DelegationToolFacade {
             message: `${targetName} 不在这个项目组里。项目组里不支持跨对话委派：可以建议用户把它加进项目组后再 @，或请用户去私聊里处理。`,
           };
     }
+    let sourceMessages: Message[];
+    try {
+      sourceMessages = await resolveSourceMessages(
+        this.#deps.messages,
+        conversationId,
+        input.sourceMessageIds,
+      );
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
     if (resolved.kind === 'remote') {
+      if (sourceMessagesHaveAttachments(sourceMessages)) {
+        return {
+          ok: false,
+          message:
+            '跨实例转交暂不支持携带源消息里的附件：请只转述文字（source_message_ids 选不含附件的消息），或把文件放到对方可访问的位置再说明路径。',
+        };
+      }
+      const remoteTask = escapeSupplementMarker(
+        `${task}${renderSourceMessagesBlock(
+          sourceMessages.map((message) => ({ message, attachments: [] })),
+        )}`,
+      );
+      // 跨实例传输 schema 的 task 上限是 DELEGATION_TASK_MAX_CHARS（含源原文块）：
+      // 超限在创建委派行之前显式拒绝，不静默截断源原文。
+      if (remoteTask.length > DELEGATION_TASK_MAX_CHARS) {
+        return {
+          ok: false,
+          message: `跨实例转交时引导语与源消息原文合计需 ≤ ${DELEGATION_TASK_MAX_CHARS} 字（本地委派与 message_bot 转述原文不受此合计限制）：请缩短引导语、改用本地委派，或把内容先落成文件路径再说明位置`,
+        };
+      }
       return await this.#delegateRemote(identity, {
         peer: resolved.peer,
         fromBotId,
         conversationId,
-        task,
+        task: remoteTask,
         intent,
         depth,
       });
@@ -984,7 +1041,7 @@ export class DelegationHost implements DelegationToolFacade {
       fromBotId,
       toBotId,
       fromConversationId: conversationId,
-      taskText: task,
+      taskText: escapeSupplementMarker(task),
       depth,
       fromRunId: identity.runId,
       intent,
@@ -1000,6 +1057,43 @@ export class DelegationHost implements DelegationToolFacade {
     );
     // 先投递再对用户说话：同步投递失败时不发 ack、不写「已委托」卡，避免确认与失败错位。
     await this.#deps.delegations.patch(created.id, { exchangeConversationId: exchange.id });
+    let copied: CopiedSourceAttachments;
+    try {
+      copied = await copySourceAttachments(this.#deps.attachments, {
+        sourceMessages,
+        targetConversationId: exchange.id,
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      const failed = await this.#deps.delegations.transition(created.id, ['submitted'], 'failed', {
+        errorText: `转交失败：${reason}`,
+      });
+      if (failed !== null) this.#publish(failed);
+      return { ok: false, message: `转交给 ${target.name} 失败：${reason}` };
+    }
+    if (sourceMessages.length > 0) {
+      try {
+        await this.#deps.delegations.patch(created.id, {
+          taskText: escapeSupplementMarker(`${task}${renderSourceMessagesBlock(copied.entries)}`),
+          attachmentIds: copied.attachmentIds,
+        });
+      } catch (error) {
+        // 补写任务文本 / 附件 id 失败：已复制的附件没有记录在任何委派行上，
+        // 立刻回收，避免留下无主附件。
+        await detachAttachmentsBestEffort(this.#deps.attachments, copied.attachmentIds);
+        const reason = error instanceof Error ? error.message : String(error);
+        const failed = await this.#deps.delegations.transition(
+          created.id,
+          ['submitted'],
+          'failed',
+          {
+            errorText: `转交失败：${reason}`,
+          },
+        );
+        if (failed !== null) this.#publish(failed);
+        return { ok: false, message: `转交给 ${target.name} 失败：${reason}` };
+      }
+    }
     await this.deliverPending(toBotId);
     const after = await this.#deps.delegations.getOrThrow(created.id);
     let message: string | null = null;
@@ -1197,11 +1291,13 @@ export class DelegationHost implements DelegationToolFacade {
     ) {
       throw new AppError('INVALID_INPUT', 'principalId 非法：应为非空主体标识（≤ 200 字符）');
     }
-    const task = input.task.trim();
-    if (task.length === 0) throw new AppError('INVALID_INPUT', 'task 不能为空');
-    if (task.length > DELEGATION_TASK_MAX_CHARS) {
+    const rawTask = input.task.trim();
+    if (rawTask.length === 0) throw new AppError('INVALID_INPUT', 'task 不能为空');
+    if (rawTask.length > DELEGATION_TASK_MAX_CHARS) {
       throw new AppError('INVALID_INPUT', `task 太长（≤ ${DELEGATION_TASK_MAX_CHARS} 字）`);
     }
+    // 源原文 / 正文里的 `\n\n【补充】` 落库前转义，避免被追加分隔符误拆（幂等）。
+    const task = escapeSupplementMarker(rawTask);
     if (input.intent !== 'request' && input.intent !== 'question' && input.intent !== 'fyi') {
       throw new AppError('INVALID_INPUT', 'intent 只能是 request、question 或 fyi');
     }
@@ -1358,7 +1454,7 @@ export class DelegationHost implements DelegationToolFacade {
    */
   async relay(
     identity: RunIdentity,
-    input: { botId: string; message: string },
+    input: { botId: string; message: string; sourceMessageIds?: string[] | undefined },
   ): Promise<{ ok: boolean; message: string }> {
     const { botId: fromBotId, conversationId } = identity;
     if (fromBotId === null || conversationId === null) {
@@ -1415,6 +1511,16 @@ export class DelegationHost implements DelegationToolFacade {
         message: '代发只能从你与用户的私聊发起：这条对话里不适用。',
       };
     }
+    let sourceMessages: Message[];
+    try {
+      sourceMessages = await resolveSourceMessages(
+        this.#deps.messages,
+        conversationId,
+        input.sourceMessageIds,
+      );
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
     // 限流（每轮每 Bot）与同文去重：只查 B 的私聊。不能只按 fromRunId + fromBotId
     // 统计——同一轮发给 B、C 的消息会互相计数，发给 B 的配额会被 C 吃掉，发给 C
     // 的同样一句话也会被误判成「已经发给 B」。按目标私聊过滤同时把查询收窄到
@@ -1426,18 +1532,23 @@ export class DelegationHost implements DelegationToolFacade {
         ? "coalesce(owner_principal_id, '')"
         : "ifnull(owner_principal_id, '')";
     const dialect = this.#deps.db.dialect;
-    const row = (await this.#deps.db
+    const relayed = (await this.#deps.db
       .prepare(
-        `select count(*) as n, coalesce(sum(case when ${sqlJsonText(dialect, 'content_json', '$.text')} = ? then 1 else 0 end), 0) as dup from messages where conversation_id = (select id from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0 and ${ownerKey} = ?) and ${sqlJsonText(dialect, 'content_json', '$.origin')} = 'relay' and ${sqlJsonText(dialect, 'content_json', '$.relay.fromRunId')} = ? and ${sqlJsonText(dialect, 'content_json', '$.relay.fromBotId')} = ?`,
+        `select ${sqlJsonText(dialect, 'content_json', '$.text')} as content_text from messages where conversation_id = (select id from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0 and ${ownerKey} = ?) and ${sqlJsonText(dialect, 'content_json', '$.origin')} = 'relay' and ${sqlJsonText(dialect, 'content_json', '$.relay.fromRunId')} = ? and ${sqlJsonText(dialect, 'content_json', '$.relay.fromBotId')} = ?`,
       )
-      .get(text, toBotId, sourceOwner ?? '', identity.runId, fromBotId)) as {
-      n: number;
-      dup: number;
-    };
-    if (row.dup > 0) {
+      .all(toBotId, sourceOwner ?? '', identity.runId, fromBotId)) as Array<{
+      content_text: unknown;
+    }>;
+    const prefix = `${text}\n\n${SOURCE_MESSAGE_BLOCK_HEADER}`;
+    const dup = relayed.some(
+      (row) =>
+        typeof row.content_text === 'string' &&
+        (row.content_text === text || row.content_text.startsWith(prefix)),
+    );
+    if (dup) {
       return { ok: false, message: `同样的话这一轮已经代发给 ${target.name} 了，不要重复发送。` };
     }
-    if (row.n >= RELAY_MAX_PER_RUN) {
+    if (relayed.length >= RELAY_MAX_PER_RUN) {
       return {
         ok: false,
         message: `这一轮已经给 ${target.name} 代发了 ${RELAY_MAX_PER_RUN} 条：把要说的合并成一条。`,
@@ -1450,18 +1561,37 @@ export class DelegationHost implements DelegationToolFacade {
     );
     if (home.created)
       this.#deps.publish('conversation.updated', { conversation: home.conversation });
+    let copied: CopiedSourceAttachments;
+    try {
+      copied = await copySourceAttachments(this.#deps.attachments, {
+        sourceMessages,
+        targetConversationId: home.conversation.id,
+      });
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
     const fromBotName = await this.#botName(fromBotId);
-    const message = await this.#deps.messages.append({
-      conversationId: home.conversation.id,
-      senderType: 'user',
-      kind: 'text',
-      text,
-      relay: { fromBotId, fromBotName, fromRunId: identity.runId },
-      // 代发的是 A 对话归属人要说的话：带上与 home 相同的 owner 作为发送主体，
-      // 团队语境里才按「本人的消息」分侧、静默计数，而不是无主体的陌生用户行。
-      ...(sourceOwner !== null ? { senderPrincipalId: sourceOwner } : {}),
-      batchId: `batch_${this.#deps.clock.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    });
+    let message: Message;
+    try {
+      message = await this.#deps.messages.append({
+        conversationId: home.conversation.id,
+        senderType: 'user',
+        kind: 'text',
+        text: `${text}${renderSourceMessagesBlock(copied.entries)}`,
+        relay: { fromBotId, fromBotName, fromRunId: identity.runId },
+        // 代发的是 A 对话归属人要说的话：带上与 home 相同的 owner 作为发送主体，
+        // 团队语境里才按「本人的消息」分侧、静默计数，而不是无主体的陌生用户行。
+        ...(sourceOwner !== null ? { senderPrincipalId: sourceOwner } : {}),
+        ...(copied.attachmentIds.length > 0 ? { attachmentIds: copied.attachmentIds } : {}),
+        batchId: `batch_${this.#deps.clock.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      });
+    } catch (error) {
+      await detachAttachmentsBestEffort(this.#deps.attachments, copied.attachmentIds);
+      return {
+        ok: false,
+        message: `代发失败：${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
     this.#deps.publish('message.created', { conversationId: home.conversation.id, message });
     const delivered = await this.#deps.deliverRelay({
       botId: toBotId,
@@ -1498,7 +1628,12 @@ export class DelegationHost implements DelegationToolFacade {
    */
   async messageBot(
     identity: RunIdentity,
-    input: { botId: string; message: string; server?: string | undefined },
+    input: {
+      botId: string;
+      message: string;
+      server?: string | undefined;
+      sourceMessageIds?: string[] | undefined;
+    },
   ): Promise<{ ok: boolean; message: string }> {
     const { botId: fromBotId, conversationId } = identity;
     if (fromBotId === null || conversationId === null) {
@@ -1529,10 +1664,30 @@ export class DelegationHost implements DelegationToolFacade {
       return { ok: false, message: '不能给自己发消息' };
     }
     const origin = await this.#botChatOriginFor(identity);
+    let sourceMessages: Message[];
+    try {
+      sourceMessages = await resolveSourceMessages(
+        this.#deps.messages,
+        conversationId,
+        input.sourceMessageIds,
+      );
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
     if (resolved.kind === 'remote') {
+      if (sourceMessagesHaveAttachments(sourceMessages)) {
+        return {
+          ok: false,
+          message:
+            '跨实例发消息暂不支持携带源消息里的附件：请只转述文字（source_message_ids 选不含附件的消息），或把文件放到对方可访问的位置再说明路径。',
+        };
+      }
+      const remoteText = `${text}${renderSourceMessagesBlock(
+        sourceMessages.map((message) => ({ message, attachments: [] })),
+      )}`;
       return await this.#messageBotRemote(identity, {
         fromBotId,
-        text,
+        text: remoteText,
         peer: resolved.peer,
         origin,
         runId: identity.runId,
@@ -1577,17 +1732,36 @@ export class DelegationHost implements DelegationToolFacade {
           : `你给 ${target.name} 连续发送的自由对话消息过多（对方还没有回复），已自动暂停；请先结束本轮，冷却后再继续。`,
       };
     }
-    const message = await this.#deps.messages.append({
-      conversationId: pair.id,
-      senderType: 'bot',
-      senderBotId: fromBotId,
-      kind: 'text',
-      text,
-      runId: identity.runId,
-      botChat: true,
-      ...(origin !== null ? { botChatOrigin: origin } : {}),
-      batchId: `batch_${now}_${Math.random().toString(36).slice(2, 8)}`,
-    });
+    let copied: CopiedSourceAttachments;
+    try {
+      copied = await copySourceAttachments(this.#deps.attachments, {
+        sourceMessages,
+        targetConversationId: pair.id,
+      });
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    let message: Message;
+    try {
+      message = await this.#deps.messages.append({
+        conversationId: pair.id,
+        senderType: 'bot',
+        senderBotId: fromBotId,
+        kind: 'text',
+        text: `${text}${renderSourceMessagesBlock(copied.entries)}`,
+        runId: identity.runId,
+        botChat: true,
+        ...(origin !== null ? { botChatOrigin: origin } : {}),
+        ...(copied.attachmentIds.length > 0 ? { attachmentIds: copied.attachmentIds } : {}),
+        batchId: `batch_${now}_${Math.random().toString(36).slice(2, 8)}`,
+      });
+    } catch (error) {
+      await detachAttachmentsBestEffort(this.#deps.attachments, copied.attachmentIds);
+      return {
+        ok: false,
+        message: `发送失败：${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
     this.#deps.publish('message.created', { conversationId: pair.id, message });
     const fromName = await this.#botName(fromBotId);
     // D157 follow-up：如果 caller 是在某个配对会话的 bot_chat 轮里发的这条消息，
@@ -2091,7 +2265,7 @@ export class DelegationHost implements DelegationToolFacade {
     if (delegation.status === 'submitted') {
       // Parked for quiet hours: fold the supplement into the task text — the
       // delegation has not landed anywhere yet, one message carries it all.
-      const merged = `${delegation.taskText}\n\n【补充】${text}`;
+      const merged = `${delegation.taskText}${SUPPLEMENT_MARKER}${escapeSupplementMarker(text)}`;
       const updated = await this.#deps.delegations.patch(delegation.id, { taskText: merged });
       this.#publish(updated);
       return {
@@ -2364,6 +2538,7 @@ export class DelegationHost implements DelegationToolFacade {
     );
     if (cancelled === null) return await this.#deps.delegations.get(delegationId);
     this.#publish(cancelled);
+    await this.#releaseUnboundAttachments(cancelled);
     if (outboundRemote) {
       // 远程 outbound 行没有本地 run / 任务：取消经跨实例缝通知远端。
       const seam = this.#deps.remoteDelegation;
@@ -2579,6 +2754,9 @@ export class DelegationHost implements DelegationToolFacade {
                 // 入站远程任务文本来自另一个实例：按不可信数据包裹后再交给本机 Bot。
                 text: inboundRemote ? untrustedBlock(delegation.taskText) : delegation.taskText,
                 delegation: { delegationId: delegation.id, delegatedBy: delegation.fromBotId },
+                ...(delegation.attachmentIds.length > 0
+                  ? { attachmentIds: delegation.attachmentIds }
+                  : {}),
                 batchId: `batch_${now}_${Math.random().toString(36).slice(2, 8)}`,
               },
               tx,
@@ -3302,6 +3480,29 @@ export class DelegationHost implements DelegationToolFacade {
     return content.phase === 'result' && typeof content.text === 'string' ? content.text : '';
   }
 
+  /**
+   * 委派失败 / 取消且任务消息从未落盘（toMessageId 为空）时，已复制到交换 /
+   * 配对会话的源消息附件没有绑定到任何消息：best-effort detach 回收，避免
+   * 留下无主附件；回收后清空行上的 attachmentIds。
+   */
+  async #releaseUnboundAttachments(delegation: Delegation): Promise<void> {
+    if (delegation.toMessageId !== null || delegation.attachmentIds.length === 0) return;
+    const ids = delegation.attachmentIds;
+    await detachAttachmentsBestEffort(this.#deps.attachments, ids);
+    try {
+      const cleared = await this.#deps.delegations.patch(delegation.id, { attachmentIds: [] });
+      this.#publish(cleared);
+    } catch (error) {
+      this.#deps.logger.warn(
+        {
+          delegationId: delegation.id,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'clearing delegation attachment ids failed',
+      );
+    }
+  }
+
   /** Terminal failure / cancellation with a follow-up to A (no result card since v2). */
   async #fail(
     delegation: Delegation,
@@ -3350,6 +3551,7 @@ export class DelegationHost implements DelegationToolFacade {
     if (settled === null) return;
     const { ended, followup } = settled;
     this.#publish(ended);
+    await this.#releaseUnboundAttachments(ended);
     this.#deps.logger.info(
       { delegationId: ended.id, status: ended.status, errorText },
       'delegation settled',

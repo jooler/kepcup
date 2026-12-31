@@ -3895,6 +3895,8 @@ export const delegationSchema = z.object({
   intent: delegationIntentSchema,
   /** W6: the tasks the delegation follows (`awaiting_tasks`; latest link of each chain). */
   taskIds: z.array(z.string()),
+  /** Copied attachments bound to the delivered task message (main 0103; legacy rows: []). */
+  attachmentIds: z.array(z.string()).default([]),
   /** 跨实例委派方向（main 0097）；本地委派为 null / 缺省。 */
   remoteDirection: delegationRemoteDirectionSchema.nullable().optional(),
   /** 远程对端团队服务器 hash（端口 B 寻址；main 0097）。 */

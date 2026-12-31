@@ -1391,6 +1391,8 @@ export class Orchestrator {
     });
     this.#delegationHost = new DelegationHost({
       delegations: deps.delegations,
+      // 跨员工转述原始内容：把源消息附件复制到目标对话（配对会话 / B 私聊）。
+      attachments: deps.attachments,
       bots: deps.bots,
       conversations: deps.conversations,
       messages: deps.messages,
@@ -8558,8 +8560,13 @@ export class Orchestrator {
     const MAX_IMAGES = 4;
     const MAX_BYTES = 5_000_000;
     const images: Array<{ mimeType: string; base64: string }> = [];
+    // 同一附件可能同时在触发消息与 extraAttachments（如 start_task 与 inject_task
+    // 的 source_message_ids 指向同一条原消息）里出现：按 id 去重，不重复占额度。
+    const seen = new Set<string>();
     const consider = (attachment: Attachment): void => {
       if (images.length >= MAX_IMAGES) return;
+      if (seen.has(attachment.id)) return;
+      seen.add(attachment.id);
       // size 0 会产出空 data 的 image block（部分厂商直接 400），与注入同口径跳过。
       if (
         !attachment.mime.startsWith('image/') ||

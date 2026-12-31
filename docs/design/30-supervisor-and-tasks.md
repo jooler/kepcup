@@ -184,7 +184,7 @@ UX / GX(X) = 对话中对用户可见的消息（用户发言、Bot 回复、任
 | 条目 | 方向 | 写入时机 | 内容 |
 |---|---|---|---|
 | 交代（`brief`） | X → 任务 | `start_task` 写 `submitted` 行之后、返回 task_id 之前（两库各自写，见 §3.2） | 标题、`instruction`、`source_message_ids`、`writes`、`continues_task_id` |
-| 追加（`inject`） | X → 任务 | `inject_task` | 文本、`source_message_ids`、`delivered` / `queued` |
+| 追加（`inject`） | X → 任务 | `inject_task` | 文本、`source_message_ids`、`attachment_paths?`（上传后 claim 到条目）、`delivered` / `queued` |
 | 取消（`cancel`） | X → 任务 | `cancel_task` | 理由；取消不提供改动摘要与整次回退 |
 | 提问（`question`） | 任务 → X | 任务需要用户输入（提问、凭据、setup） | 问题、对应可见问题卡的消息 id |
 | 结果（`result`） | 任务 → X | 任务 `completed`，**先于**终态写入（§3.2） | 最终结果全文（`skip_reply` 时为空；前台任务正文为空时写入兜底说明，见 §3.3） |
@@ -342,7 +342,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 | 工具            | 参数                                                                       | 宿主校验                                                                   | 返回                                                        |
 | ------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------- | --------------------------------------------------------- |
 | `start_task`  | `title`、`instruction`、`source_message_ids`、`writes`、`cwd?`、`continues_task_id?`、`engine?`、`capabilities?`（D91） | 本轮起数未超 `TASK_START_MAX_PER_TURN`；对话级并发未满；`source_message_ids` 属于本对话；`loop_type='turn'`（任务内调用一律拒绝） | `task_id` + 初始状态（`running` 或 `submitted` 及排队原因） |
-| `inject_task` | `task_id`、`text`、`source_message_ids?` | task 属于本（Bot, 对话）且在 `running` | `delivered`（已注入当前轮）/ `queued`（Agent 不支持 steering，任务结束后生效） |
+| `inject_task` | `task_id`、`text?`、`source_message_ids?`、`attachment_paths?`（≤8，三项至少一项非空；只带原消息 / 附件时 text 可省略） | task 属于本（Bot, 对话）且在 `running`；附件路径走网关可读校验（任务可申请授权，对话轮快速失败），失败回收已上传附件 | `delivered`（已注入当前轮）/ `queued`（Agent 不支持 steering，任务结束后生效） |
 | `cancel_task` | `task_id`、`reason`                                                       | 同上，允许 `submitted` / `running`                                          | 取消确认；取消不提供改动摘要与整次回退                                           |
 | `list_tasks`  | `include_other_bots?`（`true` 时追加其它 Bot 正在执行的任务，带所属 Bot 名称与 `bot_id`）                                   | —                                                                      | **自己的任务是 Bot 全域（跨全部对话）**：Bot 作为独立主体返回它在所有对话里的任务（进行中 + 窗口内已结算；id、标题、状态、启动时间、错误、是否可注入；进度不进模型）；不在当前对话里的任务标注 `来源对话：…`（类型 + 标题 / 对方 Bot 名 + conversation_id）且只读（`可注入：否（其它对话）`，`inject_task` / `cancel_task` 等写操作仍只认本对话）；标题 / 错误 / 进度 / 来源标签压成单行并剔除控制符与 bidi 覆写（不伪造额外任务行）；团队部署（`principalScoped`）下其它对话按调用方主体 `conversations.accessibleBy` 过滤（失败按不可见；无主体不列任何其它对话，本对话自身照旧），桌面单用户不过滤；空态「你当前没有任务。」。跨 Bot：只列进行中 / 排队中、排除后台任务，不可注入、只给工作状态（无错误 / 进度 / 写域 / cwd / 认领路径），调用方有主体时只列其可访问会话里的任务；团队部署中无主体的调用（`card` / `bot_direct` 轮次等）不列任何其它 Bot 任务。**任务轮也注册 `list_tasks`（只读、同一跨对话语义，不注册 start / inject / cancel 写操作）**          |
 
@@ -350,6 +350,8 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 > **D91 修订（`start_task.capabilities`）**：可选 `string[]`（取 `<capabilities>` 段里的能力 id，如 `app:github` / `mcp:{serverId}`；去重后 ≤ `TASK_CAPABILITIES_MAX`=8）。宿主按该 Bot 当前能力目录校验，不存在的 id → `INVALID_INPUT` 并列出可用 id；状态非 `ready` 的能力允许声明但结果里会说明不会挂上。校验通过后落库 `runs.task_capabilities`（JSON 数组，非任务为 NULL），任务简报（brief 事件）与 `TaskView` 带 `capabilities`，任务卡与 `<tasks>` 行可见；`continues_task_id` 取被接续任务能力与本次声明的并集；`runs.retry` 沿用行上已存的声明；宿主自己派的任务（§8.4 降级）不声明。任务启动时只解析、只挂「声明 ∩ 当前目录且 ready」的能力，未声明的能力仍可经任务面两件套取用。详见 [40](40-capability-mounting.md) §4。
 
 路由决策集合就是这四个（2026-11 修订移除了原文转发动作：报告在任务卡里看）。「重新执行」= `cancel_task` 然后 `start_task({continues_task_id})`：宿主按 D56 预算把被取消任务的 `run_steps` 回放进新任务上下文（读过哪些文件、试过什么、为什么停），避免重新踩坑。不设 `restart` 原语——它会要求「取消与启动原子化」，而取消在外部 Agent 上有不可忽略的时延（§8.3）。
+
+> **2026-12-31 增补（任务追加附件）**：`inject_task` 新增 `attachment_paths?`（≤8，三项至少一项非空）与 `send_to_task` 同理；上传到当前对话后走既有 `attachmentIds` claim 路径绑定到注入 / `peer_message` 条目，图片进视觉通道；`inject_task.source_message_ids` 源消息里的图片附件也并入视觉通道；源消息须未撤回（已撤回拒绝）。`peer_message` 折进简报时正文已自带附件行与源消息原文（`buildPeerMessage`），简报渲染不再重复。`send_to_task` 的附件在运行中 steer 直接带图，未启动目标由启动简报 `#brief` 回读（`peer_message` 的 `sourceMessageIds` 与附件都折进 injects）。见 [56](56-task-steering-and-bot-detail-tabs.md) / [59](59-parallel-tasks-and-coordination.md) §4.2。
 
 > **D115 修订（用户直注入口）**：用户在任务详情页（[42](42-task-run-view.md) 注入坞）对**非终态**任务的自由文本经新 RPC `tasks.inject` 直达 `TaskHost.injectById`（从 run 行组装 identity 复用 `inject()`），语义与 `inject_task` 完全一致（等问即回答、运行中 steer、未启动并入简报、外部 Agent 不支持 `queued`），注入条目照旧写本节私有 `task_event`——Bot 在时间线与 `<tasks>` 段感知用户插话。用户直注与 `runs.cancel`（`cancelById`）同为绕过对话轮的用户任务入口，不产生对话消息；任务卡注入行（§4.3）对用户直注同样生效；纯附件注入不出注入行（卡上不展示附件，见 [56](56-task-steering-and-bot-detail-tabs.md) §1.2）。见 [56](56-task-steering-and-bot-detail-tabs.md) §1。
 

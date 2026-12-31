@@ -696,6 +696,12 @@ CREATE TRIGGER messages_touch_updated_at
           default: { kind: 'literal', value: '[]' },
         },
         { name: 'exchange_conversation_id', type: 'text' },
+        {
+          name: 'attachments_json',
+          type: 'json',
+          notNull: true,
+          default: { kind: 'literal', value: '[]' },
+        },
         { name: 'remote_direction', type: 'text' },
         { name: 'remote_server_id', type: 'text' },
         { name: 'remote_server_name', type: 'text' },

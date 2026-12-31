@@ -12,8 +12,7 @@ import {
 } from '@kepcup/shared';
 import type { HostToolsProvider, ToolPolicy } from '../principal/types.js';
 import { detectSilenceControlTag } from '../agent/silence-control-tag.js';
-import { readFileSync, statSync, existsSync } from 'node:fs';
-import path from 'node:path';
+import { statSync, existsSync } from 'node:fs';
 import { canonicalPath } from '../infra/paths.js';
 import { untrustedBlock } from '../infra/data-boundary.js';
 import { truncateToBudget } from '../agent/tokens.js';
@@ -91,6 +90,7 @@ import type { BrowserHostRpc } from '../browser/facade.js';
 import type { BrowserTaskLeasePort } from '../browser/leases.js';
 import type { FileReadState } from './fs-state.js';
 import { ensureShareAttachmentCopy, shareAttachmentCopyPath } from '../share/materialize.js';
+import { detachUploadedAttachments, guessMime, uploadAttachmentPaths } from './attachment-paths.js';
 import {
   describeBotConversation,
   resolveBotReadableConversation,
@@ -492,38 +492,6 @@ export interface EnvironmentToolFacade {
 
 const TEXTUAL_MIME = /^(text\/|application\/(json|xml|javascript|x-yaml|sql))/;
 
-const MIME_BY_EXTENSION: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.svg': 'image/svg+xml',
-  '.pdf': 'application/pdf',
-  '.txt': 'text/plain',
-  '.md': 'text/markdown',
-  '.json': 'application/json',
-  '.csv': 'text/csv',
-  '.html': 'text/html',
-  '.zip': 'application/zip',
-  // 生成类媒体产物的投递走这里的扩展名映射（generate_speech 的 mp3/wav/ogg
-  // 与 generate_video 的 mp4，见 media-delivery → attachments.upload 的
-  // guessMime）：缺了会让音频 / 视频附件带上 application/octet-stream，
-  // 渲染层只能退回文件 chip，无法内联播放。
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.ogg': 'audio/ogg',
-  '.m4a': 'audio/mp4',
-  '.flac': 'audio/flac',
-  '.mp4': 'video/mp4',
-  '.webm': 'video/webm',
-  '.mov': 'video/quicktime',
-};
-
-function guessMime(fileName: string): string {
-  return MIME_BY_EXTENSION[path.extname(fileName).toLowerCase()] ?? 'application/octet-stream';
-}
-
 // P08 create_skill (docs/dev/04-agent-runtime.md 工具目录, R 列).
 // 描述与系统提示词 <skill_criteria> 同一口径（何时该建 / 不该建），测试直接断言本常量。
 export const CREATE_SKILL_TOOL_DESCRIPTION =
@@ -722,85 +690,24 @@ export async function buildResponseTools(input: {
           errorCode: 'INVALID_INPUT',
         };
       }
-      const uploaded = [];
-      /** 附件成功上传后先暂存的本地文件卡（消息落库后再登记）。 */
-      const pendingArtifacts: Array<{ path: string; durablePath?: string; size: number }> = [];
-      for (const filePath of params.attachment_paths ?? []) {
-        // Only a path this run may read right now: a grantable one (outside the
-        // workspace / workdir, sensitive locations) asks the user first
-        // (审查 pre-existing HIGH). A turn still fails fast — only a task may
-        // hold on an approval card.
-        let decision = await gateway.checkPath(identity, filePath, 'read');
-        if (decision.kind === 'forbidden') {
-          return {
-            ok: false,
-            content: `附件不在可访问范围内：${filePath}（${decision.reason}）`,
-            errorCode: 'PATH_OUT_OF_SCOPE',
-          };
-        }
-        if (decision.kind !== 'allowed') {
-          if (identity.loopType === 'turn') {
-            return {
-              ok: false,
-              content: `附件不在授权范围内：${filePath}（${decision.reason}）。需要发送它请派任务（start_task），在任务里用 request_access 申请读取。`,
-              errorCode: 'PATH_OUT_OF_SCOPE',
-            };
-          }
-          try {
-            await gateway.ensurePathAccess(identity, filePath, 'read', '发送附件需要读取该路径', {
-              signal: ctx.signal,
-            });
-            decision = await gateway.checkPath(identity, filePath, 'read');
-          } catch (error) {
-            if (error instanceof AppError && error.code === 'APPROVAL_DENIED') {
-              const expired = (error.details as { expired?: boolean } | undefined)?.expired;
-              return {
-                ok: false,
-                content:
-                  expired === true
-                    ? `等待用户授权超时，未发送附件：${filePath}。任务未被阻塞，请改用其他做法或稍后重试。`
-                    : `用户拒绝或取消了附件授权：${filePath}。请改用其他文件或询问用户。`,
-                errorCode: 'APPROVAL_DENIED',
-              };
-            }
-            throw error;
-          }
-          if (decision.kind !== 'allowed') {
-            return {
-              ok: false,
-              content: `附件仍不在授权范围内：${filePath}（${decision.reason}）`,
-              errorCode: 'PATH_OUT_OF_SCOPE',
-            };
-          }
-        }
-        try {
-          const bytes = readFileSync(decision.resolvedPath);
-          const attachment = await deps.attachments.upload({
-            conversationId: identity.conversationId,
-            fileName: path.basename(filePath),
-            mime: guessMime(filePath),
-            bytes,
-          });
-          uploaded.push(attachment);
-          // 先暂存，等消息落库成功再登记：后面任一附件失败 / append 失败时
-          // 不能把没发出去的文件留在本轮文件清单里（含预览读取授权）。
-          // durablePath：附件库里的持久副本，源文件被清理 / workdir 回退后
-          // 预览仍能读到；源路径保留给「打开文件位置」。精简测试装配没有
-          // absolutePath 时省略。
-          const durablePath = deps.attachments.absolutePath?.(attachment);
-          pendingArtifacts.push({
-            path: decision.resolvedPath,
-            ...(durablePath !== undefined ? { durablePath } : {}),
-            size: bytes.length,
-          });
-        } catch (error) {
-          return {
-            ok: false,
-            content: `读取附件失败：${filePath}（${error instanceof Error ? error.message : String(error)}）`,
-            errorCode: 'INVALID_INPUT',
-          };
-        }
+      const uploadOutcome = await uploadAttachmentPaths({
+        identity,
+        conversationId: identity.conversationId,
+        gateway,
+        attachments: deps.attachments,
+        filePaths: params.attachment_paths ?? [],
+        signal: ctx.signal,
+      });
+      if (!uploadOutcome.ok) {
+        return {
+          ok: false,
+          content: uploadOutcome.content,
+          errorCode: uploadOutcome.errorCode,
+        };
       }
+      const uploaded = uploadOutcome.uploaded;
+      /** 附件成功上传后先暂存的本地文件卡（消息落库后再登记）。 */
+      const pendingArtifacts = uploadOutcome.artifacts;
       // D75 §6.2: a task is no project member — it never @-mentions bots
       // (episodes count turns' visible @ triggers only, D92 T1a).
       // 正文里的 `@成员名` 与显式 mention_bot_ids 等价（Bot 打不出结构化 token）：
@@ -816,29 +723,39 @@ export async function buildResponseTools(input: {
                 ...((await deps.resolveTextMentions?.(outgoingText)) ?? []),
               ]),
             ];
-      const message = await deps.messages.append({
-        conversationId: identity.conversationId,
-        senderType: 'bot',
-        senderBotId: identity.botId,
-        kind: 'text',
-        text: outgoingText,
-        replyTo: params.reply_to ?? null,
-        mentions: mentionIds,
-        runId: identity.runId,
-        // D75 §6.1: a task's messages are progress, attributed to the task.
-        ...(isTask ? { taskOrigin: { taskId: identity.runId } } : {}),
-        // 53 号修订 v3：语音对话轮的主动消息同样记 origin:'voice'（语音气泡 +
-        // 自动播报）；任务轮不标（taskOrigin 优先且不外播）。
-        ...(!isTask && deps.voiceMode === true && outgoingText.trim().length > 0
-          ? { voiceMode: true }
-          : {}),
-        ...(!isTask && deps.scheduleSource !== undefined
-          ? { scheduleSource: deps.scheduleSource }
-          : {}),
-        ...(!isTask && deps.todoSource !== undefined ? { todoSource: deps.todoSource } : {}),
-        // 附件在 append 的同一事务里绑定：绑定失败整笔回滚，不留下无附件的空消息。
-        ...(uploaded.length > 0 ? { attachmentIds: uploaded.map((a) => a.id) } : {}),
-      });
+      let message: Awaited<ReturnType<typeof deps.messages.append>>;
+      try {
+        message = await deps.messages.append({
+          conversationId: identity.conversationId,
+          senderType: 'bot',
+          senderBotId: identity.botId,
+          kind: 'text',
+          text: outgoingText,
+          replyTo: params.reply_to ?? null,
+          mentions: mentionIds,
+          runId: identity.runId,
+          // D75 §6.1: a task's messages are progress, attributed to the task.
+          ...(isTask ? { taskOrigin: { taskId: identity.runId } } : {}),
+          // 53 号修订 v3：语音对话轮的主动消息同样记 origin:'voice'（语音气泡 +
+          // 自动播报）；任务轮不标（taskOrigin 优先且不外播）。
+          ...(!isTask && deps.voiceMode === true && outgoingText.trim().length > 0
+            ? { voiceMode: true }
+            : {}),
+          ...(!isTask && deps.scheduleSource !== undefined
+            ? { scheduleSource: deps.scheduleSource }
+            : {}),
+          ...(!isTask && deps.todoSource !== undefined ? { todoSource: deps.todoSource } : {}),
+          // 附件在 append 的同一事务里绑定：绑定失败整笔回滚，不留下无附件的空消息。
+          ...(uploaded.length > 0 ? { attachmentIds: uploaded.map((a) => a.id) } : {}),
+        });
+      } catch (error) {
+        // 落库失败（含附件绑定失败整笔回滚）：回收已上传的附件，不留无主附件。
+        await detachUploadedAttachments(
+          deps.attachments,
+          uploaded.map((a) => a.id),
+        );
+        throw error;
+      }
       // 消息已落库：附件同样是本 run 产出的本地文件，登记为文件卡（D95）。
       // 任务里由任务自己的 run 记账，终态条目带到消费结果的对话轮；只记
       // 文件卡、不记写归因——附件不一定是本 run 写的。
@@ -2214,6 +2131,8 @@ export async function buildResponseTools(input: {
         ? buildTaskTools({
             identity,
             tasks: deps.tasks,
+            gateway,
+            attachments: deps.attachments,
             ...(deps.updateNotice !== undefined ? { updateNotice: deps.updateNotice } : {}),
             // D153: a background turn can only start / steer background tasks
             // (the facade enforces it; the flag lets it refuse a foreground
@@ -2323,7 +2242,7 @@ export async function buildResponseTools(input: {
       : []),
     // D123 §4: task-to-task coordination (never on the turn surface).
     ...(identity.loopType === 'task' && deps.tasks !== undefined
-      ? buildPeerTaskTools({ identity, tasks: deps.tasks })
+      ? buildPeerTaskTools({ identity, tasks: deps.tasks, gateway, attachments: deps.attachments })
       : []),
     // D123 §5: runtime path claims (never on the turn surface).
     ...(identity.loopType === 'task' && deps.tasks !== undefined

@@ -946,6 +946,10 @@ export const TASK_TITLE_MAX_CHARS = 80;
 export const TASK_INSTRUCTION_MAX_CHARS = 8_000;
 /** Max source_message_ids per start_task / inject_task (§2.4.5 verbatim originals). */
 export const TASK_SOURCE_MESSAGES_MAX = 20;
+/** Max attachment_paths per inject_task / send_to_task (path uploads into the task). */
+export const TASK_ATTACHMENTS_MAX = 8;
+/** Per-call total source-attachment copy budget for cross-bot source_message_ids. */
+export const SOURCE_ATTACHMENT_COPY_MAX_BYTES = 100 * 1024 * 1024;
 /**
  * A delivered task result whose consuming turn never reached a terminal state
  * (the delivery got lost in-process) is re-delivered by the reaper after this
