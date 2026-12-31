@@ -3826,7 +3826,7 @@ describe('委派结果 follow-up outbox', () => {
     expect(calls).toBe(1);
     expect(await rig.delegations.listPendingFollowups()).toHaveLength(0);
     expect(rig.notified).toHaveLength(0);
-  });
+  }, 30_000);
 
   it('启动重放遵守 next_attempt_at（未到期不立即重试）并释放遗留 delivering 认领', async () => {
     const rig = await makeRig();

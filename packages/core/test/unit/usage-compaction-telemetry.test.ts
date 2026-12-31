@@ -241,8 +241,14 @@ describe('UsageService.compactionTelemetry (D151 P4)', () => {
 
 describe('usage.compaction RPC binding (D151 P4)', () => {
   it('fills days / startDate / endDate so the shared output schema validates', async () => {
-    const stack = await createTestStack();
+    // Windows 上 SQLite 的 localtime 读系统时区（忽略 TZ 环境变量），而 Node 的
+    // Intl 会跟随 TZ；CI 固定设了 TZ=Asia/Shanghai 来锁定语言环境。这里在 win32
+    // 临时清掉 TZ，让 Node 与 SQLite 都按系统时区计算本地日（Linux/macOS 两者都跟随 TZ）。
+    const savedTz = process.env.TZ;
+    if (process.platform === 'win32') delete process.env.TZ;
+    let stack: Awaited<ReturnType<typeof createTestStack>> | null = null;
     try {
+      stack = await createTestStack();
       const out = (await stack.core.rpc.call('usage.compaction', { days: 3 })) as {
         days: number;
         startDate: string;
@@ -263,7 +269,9 @@ describe('usage.compaction RPC binding (D151 P4)', () => {
       expect(fallback.daily[0]?.date).toBe(fallback.startDate);
       expect(fallback.daily.at(-1)?.date).toBe(fallback.endDate);
     } finally {
-      await stack.cleanup();
+      await stack?.cleanup();
+      if (savedTz === undefined) delete process.env.TZ;
+      else process.env.TZ = savedTz;
     }
   }, 60_000);
 });
