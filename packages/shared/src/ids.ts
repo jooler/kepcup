@@ -51,8 +51,6 @@ export const ID_PREFIXES = {
   wat: 'wat_',
   /** 辅助阅读便签（main.db stickies）。 */
   stc: 'stc_',
-  /** 对话便签（main.db conversation_notes，右栏 Bot 详情「便签」tab）。 */
-  note: 'note_',
   /** 对话上下文压缩记录（D151，main.db conversation_compactions）。 */
   cc: 'cc_',
   /** Bot 自制交互组件（D81，main.db widgets）。 */

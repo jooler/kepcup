@@ -5,7 +5,6 @@ import {
   PANEL_TAB_MAX_CONVERSATIONS,
   PANEL_TAB_ORDER,
   PANEL_TAB_STORAGE_KEY,
-  panelTabAvailable,
   restorePanelTab,
   savePanelTab,
   visiblePanelTabs,
@@ -25,19 +24,16 @@ function fakeStorage(initial: Record<string, string> = {}): PanelTabStorage & {
 }
 
 describe('right panel tab persistence', () => {
-  it('pins the tab order with tasks first, configuration last, excludes the removed folder tab, and filters notes outside direct chats', () => {
-    expect(PANEL_TAB_ORDER).toEqual(['tasks', 'widgets', 'git', 'notes', 'detail']);
-    // Bot 详情的 tab 列表不含「文件夹」tab（已移除，仅保留底层能力）。
+  it('pins the tab order with tasks first, configuration last, and excludes removed tabs', () => {
+    expect(PANEL_TAB_ORDER).toEqual(['tasks', 'widgets', 'git', 'detail']);
+    // Bot 详情的 tab 列表不含已移除的「文件夹」与「便签」tab。
     expect(PANEL_TAB_ORDER as readonly string[]).not.toContain('files');
-    expect(visiblePanelTabs('direct')).toEqual(['tasks', 'widgets', 'git', 'notes', 'detail']);
-    expect(visiblePanelTabs('direct') as string[]).not.toContain('files');
-    // 非私聊：便签不显示，Git 由 RightPanel 按仓库可用性动态过滤。
-    for (const type of ['project', 'card', 'bot_direct', 'dm', null]) {
+    expect(PANEL_TAB_ORDER as readonly string[]).not.toContain('notes');
+    expect(visiblePanelTabs('direct')).toEqual(['tasks', 'widgets', 'git', 'detail']);
+    // Git 由 RightPanel 按仓库可用性动态过滤，所有对话类型顺序一致。
+    for (const type of ['direct', 'project', 'card', 'bot_direct', 'dm', null]) {
       expect(visiblePanelTabs(type)).toEqual(['tasks', 'widgets', 'git', 'detail']);
-      expect(panelTabAvailable('notes', type)).toBe(false);
-      expect(panelTabAvailable('git', type)).toBe(true);
     }
-    expect(panelTabAvailable('notes', 'direct')).toBe(true);
     // 默认落点：第一个可用 tab（「任务」），不再落已移至末位的配置（detail）。
     expect(defaultPanelTab('direct')).toBe('tasks');
     expect(defaultPanelTab('project')).toBe('tasks');
@@ -63,21 +59,22 @@ describe('right panel tab persistence', () => {
     );
     expect(loadPanelTab(storage, 'c1')).toBe('git');
     expect(loadPanelTab(storage, 'c2')).toBeNull();
-    expect(loadPanelTab(storage, 'c3')).toBe('notes');
+    expect(loadPanelTab(storage, 'c3')).toBeNull();
   });
 
   it('falls back to the first available tab when the remembered tab is no longer valid', () => {
     const storage = fakeStorage();
-    // 旧版本记住的「文件夹」tab（files）已移除：读出来是 null，恢复时回退第一个可用 tab。
+    // 旧版本记住的「文件夹」tab（files）与「便签」tab（notes）已移除：读出来是 null，
+    // 恢复时回退第一个可用 tab。
     storage.setItem(
       PANEL_TAB_STORAGE_KEY,
       JSON.stringify({ legacy: 'files', notes: 'notes', tasks: 'tasks' }),
     );
     expect(loadPanelTab(storage, 'legacy')).toBeNull();
     expect(restorePanelTab(storage, 'legacy', 'direct')).toBe('tasks');
-    // 便签在非私聊不适用，也回退第一个可用 tab。
+    expect(loadPanelTab(storage, 'notes')).toBeNull();
+    expect(restorePanelTab(storage, 'notes', 'direct')).toBe('tasks');
     expect(restorePanelTab(storage, 'notes', 'project')).toBe('tasks');
-    expect(restorePanelTab(storage, 'notes', 'direct')).toBe('notes');
     expect(restorePanelTab(storage, 'tasks', 'project')).toBe('tasks');
     // 原来在首位的「详情」tab 改名配置并移到末位：已持久化的旧选择仍正常恢复。
     savePanelTab(storage, 'config', 'detail');
@@ -92,10 +89,10 @@ describe('right panel tab persistence', () => {
   it('overwrites the same conversation without touching the others', () => {
     const storage = fakeStorage();
     savePanelTab(storage, 'c1', 'tasks');
-    savePanelTab(storage, 'c2', 'notes');
+    savePanelTab(storage, 'c2', 'widgets');
     savePanelTab(storage, 'c1', 'detail');
     expect(loadPanelTab(storage, 'c1')).toBe('detail');
-    expect(loadPanelTab(storage, 'c2')).toBe('notes');
+    expect(loadPanelTab(storage, 'c2')).toBe('widgets');
   });
 
   it('treats corrupted or unknown data as empty', () => {
@@ -120,9 +117,9 @@ describe('right panel tab persistence', () => {
     }
     // 重新访问 c0：刷新顺序，最久未访问变成 c1。
     savePanelTab(storage, 'c0', 'widgets');
-    savePanelTab(storage, 'overflow', 'notes');
+    savePanelTab(storage, 'overflow', 'git');
     expect(loadPanelTab(storage, 'c0')).toBe('widgets');
     expect(loadPanelTab(storage, 'c1')).toBeNull();
-    expect(loadPanelTab(storage, 'overflow')).toBe('notes');
+    expect(loadPanelTab(storage, 'overflow')).toBe('git');
   });
 });

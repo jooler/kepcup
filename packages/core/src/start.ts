@@ -113,7 +113,6 @@ import { MessagesService } from './domain/messages.js';
 import { ReportService } from './domain/reports.js';
 import { ReactionsService } from './domain/reactions.js';
 import { StickiesService } from './domain/stickies.js';
-import { ConversationNotesService } from './domain/conversation-notes.js';
 import { SidebarService } from './domain/sidebar.js';
 import { AttachmentsService } from './domain/attachments.js';
 import { JobsService } from './domain/jobs.js';
@@ -715,8 +714,6 @@ export interface CoreDomainServices {
   reactions: ReactionsService;
   /** 辅助阅读便签（main.db stickies）。 */
   stickies: StickiesService;
-  /** 对话便签（main.db conversation_notes，右栏 Bot 详情「便签」tab）。 */
-  conversationNotes: ConversationNotesService;
   /** 左栏对话分组（main.db sidebar_sections / conversation_sidebar）。 */
   sidebar: SidebarService;
   attachments: AttachmentsService;
@@ -1740,7 +1737,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         : {}),
     });
     const reactions = new ReactionsService(mainDb, clock);
-    const conversationNotes = new ConversationNotesService(mainDb, clock);
     const sidebar = new SidebarService(mainDb, clock);
     const delegations = new DelegationsService(mainDb, clock);
     const remoteDelegations = new RemoteDelegationsService(mainDb, clock);
@@ -5140,7 +5136,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       reports,
       reactions,
       stickies,
-      conversationNotes,
       sidebar,
       attachments,
       jobs,

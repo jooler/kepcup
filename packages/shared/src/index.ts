@@ -62,7 +62,6 @@ export * from './domain/plugin-submission.js';
 export * from './domain/readme-media.js';
 export * from './domain/handover.js';
 export * from './domain/stickies.js';
-export * from './domain/conversation-notes.js';
 export * from './domain/git.js';
 export * from './domain/sidebar.js';
 export * from './domain/agent-status.js';

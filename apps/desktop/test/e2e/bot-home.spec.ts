@@ -11,8 +11,8 @@ import { rmHomeTolerant } from './helpers/home-cleanup';
  * Bot Home 底层能力与右栏已移除的「文件夹」tab：
  * - 私聊右栏 tab 列表不含文件夹 tab，DOM 里也没有 bot-home-tab；
  * - 底层 Bot Home RPC 仍可用：写入后 bots.home.info 返回摘要，bots.home.clear 后回到空态；
- * - 非私聊（项目组）：右栏不存在，便签 tab 也不渲染（文件夹 tab 全局不再出现）。
- * 非私聊时「便签隐藏」的顺序由 panel-tab-persist.test.ts 的 visiblePanelTabs 用例钉住
+ * - 非私聊（项目组）：右栏不存在（文件夹 tab 全局不再出现）。
+ * 右栏 tab 顺序由 panel-tab-persist.test.ts 的 visiblePanelTabs 用例钉住
  * （项目外壳不渲染 RightPanel）。
  */
 
@@ -108,11 +108,10 @@ test('bot detail hides removed files tab while bot home RPC still works', async 
     const { botId } = await createBotAndOpenChat(page, '文件夹甲');
 
     await openRightPanel(page);
-    // 私聊 tab 顺序：任务 / 组件 / 便签 / 配置（文件夹 tab 已移除；配置从原首位改名并移到末位）。
+    // 私聊 tab 顺序：任务 / 组件 / 配置（文件夹 tab 已移除；配置从原首位改名并移到末位）。
     expect(await panelTabIds(page)).toEqual([
       'right-panel-tab-tasks',
       'right-panel-tab-widgets',
-      'right-panel-tab-notes',
       'right-panel-tab-detail',
     ]);
     await expect(page.locator('[data-testid="right-panel-tab-files"]')).toHaveCount(0);
@@ -142,7 +141,7 @@ test('bot detail hides removed files tab while bot home RPC still works', async 
   }
 });
 
-test('project conversations render no bot detail right panel or notes tab', async () => {
+test('project conversations render no bot detail right panel', async () => {
   test.setTimeout(120_000);
   const session = await startSession('kepcup-e2e-bot-home-project-');
   try {
@@ -152,11 +151,11 @@ test('project conversations render no bot detail right panel or notes tab', asyn
     await createBotAndOpenChat(page, '项目乙');
     await createProjectViaUi(page, '文件夹项目', ['项目甲', '项目乙']);
 
-    // 项目组外壳接管详情与成员；右栏只服务单聊，因此便签 tab 不渲染（文件夹 tab 已移除）。
+    // 项目组外壳接管详情与成员；右栏只服务单聊，因此整个右栏不渲染（文件夹 tab 已移除）。
     await expect(page.locator('[data-testid="project-header"]')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-testid="right-panel-toggle"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="right-panel"]')).toHaveCount(0);
-    await expect(page.locator('[data-testid="right-panel-tab-notes"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="right-panel-tabs"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="right-panel-tab-files"]')).toHaveCount(0);
   } finally {
     await closeSession(session);

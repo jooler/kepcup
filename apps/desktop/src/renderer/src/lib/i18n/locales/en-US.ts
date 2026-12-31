@@ -1005,19 +1005,10 @@ export const enUS = {
   'rightPanel.tabSkills': 'Skills',
   'rightPanel.tabWidgets': 'Widgets',
   'rightPanel.tabWiki': 'Wiki',
-  // --- D116 tabs (docs/design/56 §2): widgets / tasks / git / notes / configuration ---
+  // --- D116 tabs (docs/design/56 §2): widgets / tasks / git / configuration ---
   'rightPanel.tabDetail': 'Configuration',
   'rightPanel.tabTasks': 'Tasks',
   'rightPanel.tabGit': 'Git',
-  'rightPanel.tabNotes': 'Notes',
-  'rightPanel.notesAdd': 'New note',
-  'rightPanel.notesPlaceholder': 'Write down something worth keeping…',
-  'rightPanel.notesDelete': 'Delete note',
-  'rightPanel.notesCollapse': 'Collapse',
-  'rightPanel.notesExpand': 'Expand',
-  'rightPanel.notesLoadFailed': 'Failed to load notes',
-  'rightPanel.notesSaveFailed': 'Failed to save note',
-  'rightPanel.notesDeleteFailed': 'Failed to delete note',
   // D154 Bot folder occupancy copy (the "~" prefix for delete confirmations; tab copy removed with the tab).
   'botHome.approx': '~',
   // Git tab (shown when the workdir is a git repository, VS Code source-control style) + full-screen diff page.
@@ -1980,7 +1971,6 @@ export const enUS = {
   'messages.copied': 'Copied',
   'messages.copyFailed': 'Copy failed. Select the text and copy it manually.',
   'messages.pinMessage': 'Pin entire message',
-  'messages.appendToNotes': 'Add to notes',
   'messages.insertToComposer': 'Insert into message box',
   'messages.selectionInsertTooLong': 'Selected text is too long to insert into the message box',
   'messages.selectionInsertUnavailable': 'Message box is unavailable; text was not inserted',

@@ -8,7 +8,7 @@
  * 写回该对话的记录，请求若先被消费就会被覆盖回详情——所以只有当前对话已经是
  * 目标对话时才消费。
  */
-import { defaultPanelTab, type PanelTab } from './panel-tab-persist';
+import type { PanelTab } from './panel-tab-persist';
 
 /** 详情 tab 的下钻目标（与 RightPanel 的 PanelDetail 子集一致）。 */
 export type PanelTabRequestDetail =
@@ -32,7 +32,7 @@ export type PanelTabRequestOutcome =
   | {
       kind: 'apply';
       tab: PanelTab;
-      /** undefined = 不动当前下钻（便签与现状一致）；null = 回到菜单首页。 */
+      /** undefined = 不动当前下钻（保持现状）；null = 回到菜单首页。 */
       detail: PanelTabRequestDetail | null | undefined;
     };
 
@@ -43,24 +43,16 @@ export interface PanelTabRequestInput {
   targetConversationId: string | null;
   /** RightPanel 当前承载的对话 id。 */
   conversationId: string | null;
-  /** 当前对话类型（决定便签是否可用）。 */
+  /** 当前对话类型（目前所有 tab 对所有对话类型都可用，字段保留供后续收口）。 */
   conversationType: string | null;
 }
 
 /** 解析请求；返回 null 表示当前没有待消费的请求。 */
 export function resolvePanelTabRequest(input: PanelTabRequestInput): PanelTabRequestOutcome | null {
-  const { requested, targetConversationId, conversationId, conversationType } = input;
+  const { requested, targetConversationId, conversationId } = input;
   if (requested === null) return null;
   if (targetConversationId !== null && targetConversationId !== conversationId) {
     return { kind: 'wait' };
-  }
-  if (requested === 'notes') {
-    // 便签只在私聊可用；不适用时回退第一个可用 tab（任务），下钻状态保持原样。
-    return {
-      kind: 'apply',
-      tab: conversationType === 'direct' ? 'notes' : defaultPanelTab(conversationType),
-      detail: undefined,
-    };
   }
   if (requested === 'tasks') return { kind: 'apply', tab: 'tasks', detail: null };
   const detail: PanelTabRequestDetail | null = DETAIL_REQUEST_KINDS.includes(requested)

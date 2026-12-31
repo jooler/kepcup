@@ -2,16 +2,7 @@
   import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
-  import {
-    X,
-    Monitor,
-    Pencil,
-    Info,
-    Blocks,
-    ListTodo,
-    StickyNote,
-    GitBranch,
-  } from '@lucide/svelte';
+  import { X, Monitor, Pencil, Info, Blocks, ListTodo, GitBranch } from '@lucide/svelte';
   import type { BotProfile, GitStatusResult } from '@kepcup/shared';
   import { t, errorText, type MessageKey } from '$lib/i18n';
   import { connections, type SourceId } from '$lib/rpc/connections.svelte';
@@ -44,7 +35,6 @@
   import BotWidgetsTab from './BotWidgetsTab.svelte';
   import BotTasksPanel from './BotTasksPanel.svelte';
   import BotGitTab from './BotGitTab.svelte';
-  import NotesTab from './NotesTab.svelte';
   import MemberContactPanel from './MemberContactPanel.svelte';
   import DetailHeader from './DetailHeader.svelte';
   import { botTasks } from './bot-tasks.svelte';
@@ -92,7 +82,6 @@
   import { nextFrame, revealSettingsAnchor } from '$lib/features/settings/anchor-scroll';
   import {
     defaultPanelTab,
-    panelTabAvailable,
     restorePanelTab,
     savePanelTab,
     type PanelTab,
@@ -151,8 +140,8 @@
 
   let draft = $state<BotProfile | null>(null);
   /**
-   * D116 多 tab + 便签：头部资料卡下切换 任务（默认，第一位）/ 组件 / Git（工作
-   * 目录是 git 仓库时）/ 便签（仅私聊）/ 配置（原详情二级菜单，末位）。
+   * D116 多 tab：头部资料卡下切换 任务（默认，第一位）/ 组件 / Git（工作
+   * 目录是 git 仓库时）/ 配置（原详情二级菜单，末位）。
    * tab 条手写（不用 components/ui/tabs——bits-ui 输出 data-state 而样式变体
    * 在 data-active 上）。
    *
@@ -242,12 +231,11 @@
     | { kind: 'watches' };
   let detail = $state<PanelDetail | null>(null);
   let workdirSelector = $state<WorkdirSelector | null>(null);
-  /** tab 条的固定顺序（任务 / 组件 / Git / 便签 / 配置）与图标。 */
+  /** tab 条的固定顺序（任务 / 组件 / Git / 配置）与图标。 */
   const PANEL_TABS: Array<{ id: PanelTab; icon: typeof Info }> = [
     { id: 'tasks', icon: ListTodo },
     { id: 'widgets', icon: Blocks },
     { id: 'git', icon: GitBranch },
-    { id: 'notes', icon: StickyNote },
     { id: 'detail', icon: Info },
   ];
 
@@ -269,26 +257,10 @@
     widgets: 'rightPanel.tabWidgets',
     tasks: 'rightPanel.tabTasks',
     git: 'rightPanel.tabGit',
-    notes: 'rightPanel.tabNotes',
   };
 
-  /**
-   * 便签目前只在 Bot 与用户的私聊里提供入口（项目组 / Bot 间对话不显示）；
-   * Git tab 只在工作目录是 git 仓库时加入。
-   */
-  const panelTabs = $derived(
-    PANEL_TABS.filter(
-      (entry) =>
-        panelTabAvailable(entry.id, conversation?.type ?? null) &&
-        (entry.id !== 'git' || gitRepoAvailable),
-    ),
-  );
-
-  // 切到不支持便签的对话时，正在看的便签 tab 退回第一个可用 tab。
-  $effect(() => {
-    if (tab === 'notes' && conversation?.type !== 'direct')
-      tab = defaultPanelTab(conversation?.type ?? null);
-  });
+  /** Git tab 只在工作目录是 git 仓库时加入。 */
+  const panelTabs = $derived(PANEL_TABS.filter((entry) => entry.id !== 'git' || gitRepoAvailable));
 
   // 工作目录不是 git 仓库（或探测失败 / 绑定被移除）时，正在看的 git tab 退回第一个可用 tab。
   $effect(() => {
@@ -298,7 +270,7 @@
 
   // 每个对话记住自己上次打开的 tab：切对话先按新对话的记录恢复（应用重启 /
   // 面板重挂载由上面的初始化 + 本 effect 覆盖），随后 tab 的任何变化都写回
-  // 当前对话。便签的适用性由 storedTab 兜底（非法类型退回默认 tab）。
+  // 当前对话。已移除或非法 tab 由 storedTab 兜底（退回默认 tab）。
   $effect(() => {
     const id = conversationId;
     const type = conversation?.type ?? null;
@@ -314,8 +286,7 @@
   });
 
   // D80（回执卡 / 提议卡的「全部定时任务」）、设置卡深链（'profile' / 'skills'）
-  // 与左栏任务徽标（'tasks'）：一律由 resolvePanelTabRequest 解释。「notes」来自
-  // 消息侧的「追加到便签」——直接切到便签 tab（仅私聊；不适用的对话回退第一个可用 tab）。
+  // 与左栏任务徽标（'tasks'）：一律由 resolvePanelTabRequest 解释。
   //
   // 跨对话请求（任务徽标）带目标对话 id：当前对话还没切到它时先不消费（返回
   // wait 留在 store 里），切到后本 effect 因依赖 conversationId 再跑一次。消费时
@@ -354,13 +325,12 @@
   }
 
   /**
-   * 实际渲染的 tab：探测中 / 不可用的 git、非私聊的 notes 在 effect 复位前先按
-   * 第一个可用 tab（任务）渲染，避免闪到配置页或空白。
+   * 实际渲染的 tab：探测中 / 不可用的 git 在 effect 复位前先按第一个可用 tab
+   * （任务）渲染，避免闪到配置页或空白。
    */
   const viewTab = $derived.by<PanelTab>(() => {
     const fallback = defaultPanelTab(conversation?.type ?? null);
     if (tab === 'git' && !(gitRepoAvailable && conversation !== null)) return fallback;
-    if (tab === 'notes' && conversation?.type !== 'direct') return fallback;
     return tab;
   });
 
@@ -1058,7 +1028,7 @@
         />
       </div>
 
-      <!-- 任务 / 组件（D116）+ Git + 便签（仅私聊）+ 配置。横向居中 +
+      <!-- 任务 / 组件（D116）+ Git + 配置。横向居中 +
            图标；手写 pill 条（components/ui/tabs 的 bits-ui data-state 与样式变体
            不匹配，见 ProjectTabs 注释）。外层横向滚动：右栏可窄到 20%，tab
            放不下时不换行、不裁掉首尾（内层 w-max + mx-auto 让放得下时仍居中）。 -->
@@ -1133,16 +1103,6 @@
               }}
             />
           {/key}
-        </div>
-      {:else if viewTab === 'notes' && conversation?.type === 'direct'}
-        <!-- 便签 tab：仅私聊提供；纯用户数据，不进入 Bot 上下文。按对话重建：切对话
-             时旧实例先 flush 未落库的编辑，新对话从空列表加载（不残留上一对话的条目）。 -->
-        <div class="flex min-h-0 flex-1 flex-col p-4">
-          {#if conversation}
-            {#key conversation.id}
-              <NotesTab conversationId={conversation.id} source={panelSource} />
-            {/key}
-          {/if}
         </div>
       {:else if viewTab === 'widgets'}
         <!-- 组件 tab（D117）：卡片直运行 + 「…」菜单 + 详情下钻。 -->

@@ -115,7 +115,6 @@ test('git tab lists changes, commits, shows graph and opens diffs', async () => 
       '任务',
       '组件',
       'Git',
-      '便签',
       '配置',
     ]);
     await gitTab.click();

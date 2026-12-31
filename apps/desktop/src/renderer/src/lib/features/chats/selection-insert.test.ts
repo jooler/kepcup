@@ -281,18 +281,14 @@ describe('wiring', () => {
 
   it('SelectionPinToolbar renders the insert button and routes to the session at cursor', () => {
     const source = read('./SelectionPinToolbar.svelte');
-    expect(source).toContain(
-      "import { Copy, Pin, StickyNotePlus, TextCursorInput } from '@lucide/svelte';",
-    );
+    expect(source).toContain("import { Copy, Pin, TextCursorInput } from '@lucide/svelte';");
     expect(source).toContain('composerInsertable = true');
     expect(source).toContain('data-testid="insert-selection-to-composer"');
     expect(source).toContain("t('messages.insertToComposer')");
     expect(source).toContain('onmousedown={(event) => event.preventDefault()}');
     expect(source).toContain('session.requestComposerInsertAtCursor(prepared.text)');
     expect(source).toContain('prepareSelectionInsert(text)');
-    expect(source).toContain(
-      'selectionToolbarWidth({ notes: notesTarget !== null, insert: insertAvailable })',
-    );
+    expect(source).toContain('selectionToolbarWidth({ insert: insertAvailable })');
     // 语音模式接管本对话时编辑器被卸载：按钮隐藏，宽度与渲染都跟着 insertAvailable。
     expect(source).toContain("import { voiceMode } from './voice-mode.svelte';");
     expect(source).toContain(
@@ -305,7 +301,7 @@ describe('wiring', () => {
     // 先清选区 / 收起工具栏，再交给会话：插入后工具栏不会悬在原选区上。
     const insertFn = source.slice(
       source.indexOf('function insertIntoComposer'),
-      source.indexOf('function codeOf'),
+      source.indexOf('async function copy'),
     );
     expect(insertFn.indexOf('removeAllRanges')).toBeGreaterThan(-1);
     expect(insertFn.indexOf('requestComposerInsertAtCursor')).toBeGreaterThan(

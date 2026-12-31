@@ -54,15 +54,12 @@ describe('右栏页签请求解析（panel-tab-request）', () => {
     ).toEqual({ kind: 'wait' });
   });
 
-  it("'notes'：私聊进便签、不动下钻；非私聊回退第一个可用 tab（任务）", () => {
+  it("已移除的 'notes'请求归位配置首页", () => {
     expect(resolvePanelTabRequest({ ...base, requested: 'notes' })).toEqual({
       kind: 'apply',
-      tab: 'notes',
-      detail: undefined,
+      tab: 'detail',
+      detail: null,
     });
-    expect(
-      resolvePanelTabRequest({ ...base, requested: 'notes', conversationType: 'project' }),
-    ).toEqual({ kind: 'apply', tab: 'tasks', detail: undefined });
   });
 
   it('设置卡深链 / 通讯录详情：详情子页下钻（memory / skills / wiki / access / schedules / triggers / watches），其余归位首页', () => {

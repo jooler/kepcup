@@ -442,14 +442,6 @@ import {
   stickiesUpdateOutputSchema,
   stickiesDeleteInputSchema,
   stickiesDeleteOutputSchema,
-  notesListInputSchema,
-  notesListOutputSchema,
-  notesCreateInputSchema,
-  notesCreateOutputSchema,
-  notesUpdateInputSchema,
-  notesUpdateOutputSchema,
-  notesDeleteInputSchema,
-  notesDeleteOutputSchema,
   sidebarGetInputSchema,
   sidebarLayoutOutputSchema,
   sidebarSectionsCreateInputSchema,
@@ -3437,22 +3429,6 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         return { ok: true as const };
       },
     ),
-
-    // --- conversation notes（右栏 Bot 详情「便签」tab） ----------------------
-    'notes.list': method(notesListInputSchema, notesListOutputSchema, async (input) => ({
-      notes: await domain.conversationNotes.list(input.conversationId),
-    })),
-    'notes.create': method(notesCreateInputSchema, notesCreateOutputSchema, async (input) => {
-      await domain.conversations.getOrThrow(input.conversationId);
-      return { note: await domain.conversationNotes.create(input) };
-    }),
-    'notes.update': method(notesUpdateInputSchema, notesUpdateOutputSchema, async (input) => ({
-      note: await domain.conversationNotes.update(input.id, input.text),
-    })),
-    'notes.delete': method(notesDeleteInputSchema, notesDeleteOutputSchema, async (input) => {
-      await domain.conversationNotes.remove(input.id);
-      return { ok: true as const };
-    }),
 
     // --- 左栏对话分组（main.db sidebar_sections / conversation_sidebar） ---
     // 每次写入后广播 sidebar.changed（完整投影）：负责人徽标 / 侧栏分组可能在内部
