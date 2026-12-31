@@ -22,6 +22,8 @@ export interface ConnectPluginsApi {
   unpublishPlugin(input: { pluginId: string }): Promise<MyPlugin>;
   submitPlugin(input: {
     filePath: string;
+    /** 上传票据里展示的文件名（预审返回的可读名，如 `io.a__demo-1.0.0.kepcup`）。 */
+    fileName?: string;
     pluginId: string;
     version: string;
     sha256: string;
@@ -34,6 +36,7 @@ export interface ConnectPluginsApi {
     pluginId: string;
     version: string;
     filePath: string;
+    fileName?: string;
     sha256: string;
     sizeBytes: number;
     encrypted: boolean;

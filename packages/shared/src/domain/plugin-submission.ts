@@ -1,61 +1,55 @@
 /**
- * 插件投稿客户端预审规则（设计 72 §4.3 / §7 第 5 条）：包内文本源码文件单文件 ≤500 行。
- * 服务端复审同样按 500 行拒绝（400 `PLUGIN_PACKAGE_LINE_LIMIT`）；客户端在投稿前
+ * 插件投稿客户端预审规则（设计 72 §4.3 / §7 第 5 条）：包内文本源码文件单文件 ≤5000 行。
+ * 服务端复审同样按 5000 行拒绝（400 `PLUGIN_PACKAGE_LINE_LIMIT`）；客户端在投稿前
  * 先做同样检查，超限阻止投稿并提示具体文件与行数。
  */
 
-export const PLUGIN_SOURCE_MAX_LINES = 500;
+export const PLUGIN_SOURCE_MAX_LINES = 5000;
 
-/** 视为文本源码 / 文本配置的扩展名（小写、不含点）。 */
+/**
+ * 视为文本源码的扩展名（小写、不含点）；与 Connect 服务端复审的
+ * `sourceCodeExts`（apps/connect/internal/pluginmarket/submission_package.go）保持同一白名单：
+ * 文档（md / txt）、配置（json / yaml / toml / xml）与图片（svg）不计入行数限制。
+ */
 const TEXT_SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
-  'js',
-  'mjs',
-  'cjs',
   'ts',
   'tsx',
+  'js',
   'jsx',
+  'mjs',
+  'cjs',
+  'mts',
+  'cts',
   'py',
-  'rb',
   'go',
   'rs',
   'java',
   'kt',
   'kts',
   'swift',
-  'c',
-  'cc',
-  'cpp',
-  'h',
-  'hpp',
-  'cs',
+  'rb',
   'php',
+  'lua',
   'sh',
   'bash',
   'zsh',
   'ps1',
   'bat',
   'cmd',
+  'c',
+  'h',
+  'cc',
+  'cpp',
+  'hpp',
+  'cs',
   'sql',
-  'html',
-  'htm',
   'css',
   'scss',
-  'sass',
   'less',
+  'html',
+  'htm',
   'vue',
   'svelte',
-  'json',
-  'jsonc',
-  'yaml',
-  'yml',
-  'toml',
-  'ini',
-  'conf',
-  'md',
-  'markdown',
-  'txt',
-  'xml',
-  'svg',
 ]);
 
 /** 按文件名扩展名判定是否属于需要做行数限制的文本源码文件。 */

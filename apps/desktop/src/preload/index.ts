@@ -286,6 +286,7 @@ const api = {
         ipcRenderer.invoke('platform:connectPlugins:unpublishPlugin', input),
       submitPlugin: (input: {
         filePath: string;
+        fileName?: string;
         pluginId: string;
         version: string;
         sha256: string;
@@ -298,6 +299,7 @@ const api = {
         pluginId: string;
         version: string;
         filePath: string;
+        fileName?: string;
         sha256: string;
         sizeBytes: number;
         encrypted: boolean;

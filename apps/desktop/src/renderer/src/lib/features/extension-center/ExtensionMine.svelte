@@ -32,7 +32,6 @@
     canUnpublishMyPlugin,
     canWithdrawMyPlugin,
     hostingExpiresText,
-    isPluginPackagePath,
     myPluginStatusLabelKey,
     readmeMediaReasonKey,
     shortReadmeMediaUrl,
@@ -51,8 +50,9 @@
    * 已下架插件（含托管到期时间），提供投稿入口、编辑、撤回投稿、自主下架、投稿新版本；
    * 对应 Connect 用户端点（Bearer）。未登录 / 非桌面环境时给出提示。
    *
-   * 投稿前先走本地预审（`plugins.submission.precheck`：ZIP / manifest / 单文件 ≤500 行，
-   * 并计算 sha256 与大小），通过后主进程按预签名 PUT 直传 OSS 再提交。
+   * 投稿前先走本地预审（`plugins.submission.precheck`：选择插件源码目录或 .kepcup 包，
+   * 目录在 core 本地打包成 .kepcup；静态预检 ZIP / manifest / 单文件 ≤5000 行后由独立
+   * 预审 agent 做防恶意代码审查），通过后主进程按预签名 PUT 直传 OSS 再提交。
    */
 
   let { bleed = false }: { bleed?: boolean } = $props();
@@ -188,7 +188,9 @@
   }
 
   async function pickPackage(): Promise<void> {
-    const picked = await window.kepcup?.platform?.selectFile?.(['kepcup']);
+    const picked = await window.kepcup?.platform?.selectDirectory?.({
+      message: t('plugins.mine.pickPackage'),
+    });
     if (picked !== null && picked !== undefined) {
       path = picked;
       precheck = null;
@@ -200,13 +202,6 @@
   async function runPrecheck(): Promise<void> {
     const filePath = path.trim();
     if (filePath.length === 0) return;
-    if (!isPluginPackagePath(filePath)) {
-      precheck = null;
-      precheckError = t('plugins.mine.precheckFailed', {
-        reason: t('plugins.mine.precheckHint'),
-      });
-      return;
-    }
     prechecking = true;
     precheckError = null;
     precheck = null;
@@ -280,9 +275,11 @@
         pluginsApi.transferReadmeMedia?.bind(pluginsApi),
         async (finalReadme) => {
           transferringMedia = false;
+          const uploadPath = currentPrecheck.packagePath ?? path.trim();
           if (currentForm.kind === 'submit') {
             return pluginsApi.submitPlugin({
-              filePath: path.trim(),
+              filePath: uploadPath,
+              fileName: currentPrecheck.fileName,
               pluginId: currentPrecheck.pluginId,
               version: currentPrecheck.version,
               sha256: currentPrecheck.sha256,
@@ -295,7 +292,8 @@
           return pluginsApi.submitPluginVersion({
             pluginId: currentForm.plugin.id,
             version: currentPrecheck.version,
-            filePath: path.trim(),
+            filePath: uploadPath,
+            fileName: currentPrecheck.fileName,
             sha256: currentPrecheck.sha256,
             sizeBytes: currentPrecheck.sizeBytes,
             encrypted,
@@ -588,10 +586,10 @@
                 id="plugins-mine-package-path"
                 class="h-9 flex-1"
                 bind:value={path}
-                placeholder=".kepcup"
+                placeholder={t('plugins.mine.packagePathPlaceholder')}
                 data-testid="plugins-mine-package-path"
               />
-              {#if window.kepcup?.platform?.selectFile !== undefined}
+              {#if window.kepcup?.platform?.selectDirectory !== undefined}
                 <Button
                   size="sm"
                   variant="outline"
@@ -629,6 +627,13 @@
                 sha: precheck.sha256.slice(0, 12),
               })}
             </p>
+            {#if precheck.review !== undefined}
+              <p class="text-xs text-muted-foreground" data-testid="plugins-mine-precheck-review">
+                {t('plugins.mine.precheckReviewSummary', {
+                  summary: precheck.review.summary,
+                })}
+              </p>
+            {/if}
           {/if}
           <label class="flex items-center gap-2 text-xs">
             <input type="checkbox" bind:checked={encrypted} data-testid="plugins-mine-encrypted" />

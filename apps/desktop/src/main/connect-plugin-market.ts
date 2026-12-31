@@ -40,6 +40,7 @@ export type MyPluginView = ConnectSchema<'MyPlugin'>;
 
 export interface SubmitPluginInput {
   filePath: string;
+  fileName?: string;
   pluginId: string;
   version: string;
   sha256: string;
@@ -53,6 +54,7 @@ export interface SubmitPluginVersionInput {
   pluginId: string;
   version: string;
   filePath: string;
+  fileName?: string;
   sha256: string;
   sizeBytes: number;
   encrypted: boolean;
@@ -245,7 +247,7 @@ export class ConnectPluginMarket {
       const ticket = await this.#createUploadTicket({
         pluginId,
         version,
-        fileName: path.basename(filePath).slice(0, 255),
+        fileName: uploadFileName(input?.fileName, filePath),
         sizeBytes: verified.sizeBytes,
         sha256: verified.sha256,
         encrypted,
@@ -282,7 +284,7 @@ export class ConnectPluginMarket {
       const ticket = await this.#createUploadTicket({
         pluginId,
         version,
-        fileName: path.basename(filePath).slice(0, 255),
+        fileName: uploadFileName(input?.fileName, filePath),
         sizeBytes: verified.sizeBytes,
         sha256: verified.sha256,
         encrypted,
@@ -435,6 +437,30 @@ function optionalReadme(value: unknown): string | undefined {
   if (typeof value !== 'string') throw connectRpcError('INVALID_REQUEST', 'README 内容不合法');
   if (Buffer.byteLength(value, 'utf8') > README_MAX_BYTES) {
     throw connectRpcError('INVALID_REQUEST', 'README 不能超过 64KiB');
+  }
+  return value;
+}
+
+/** 上传票据里的文件名：优先用预审返回的可读 fileName（如 `io.a__demo-1.0.0.kepcup`），
+ * 缺省回退本地路径 basename；只接受纯文件名（无路径分隔符 / 控制字符，≤255 字符）。 */
+function uploadFileName(value: unknown, filePath: string): string {
+  if (value === undefined || value === null || value === '') {
+    return path.basename(filePath).slice(0, 255);
+  }
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > 255 ||
+    value === '.' ||
+    value === '..' ||
+    value !== path.basename(value) ||
+    /[\\/]/.test(value) ||
+    [...value].some((ch) => {
+      const code = ch.charCodeAt(0);
+      return code <= 0x1f || code === 0x7f;
+    })
+  ) {
+    throw connectRpcError('INVALID_REQUEST', 'fileName 不合法');
   }
   return value;
 }
