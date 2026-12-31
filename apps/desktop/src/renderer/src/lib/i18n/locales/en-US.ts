@@ -2831,6 +2831,7 @@ export const enUS = {
   'chats.errorCode.ALREADY_EXISTS': 'Object already exists',
   'chats.errorCode.BOT_UNDELETABLE': 'The manager cannot be deleted',
   'sidebar.extensionCenter': 'Extension Center',
+  'sidebar.officialNotifications': 'Official notifications ({count} unread)',
   'extensionCenter.tabs.market': 'Market',
   'extensionCenter.tabs.pending': 'Pending',
   'extensionCenter.tabs.installed': 'Installed',

@@ -158,6 +158,48 @@ export function connectUnreadBadgeText(count: number): string | null {
   return n > CONNECT_UNREAD_BADGE_CAP ? `${CONNECT_UNREAD_BADGE_CAP}+` : String(n);
 }
 
+/**
+ * 左栏列表实际渲染的 Connect 会话视图：官方账号会话（`itemKind === 'official'`）
+ * 不进左栏列表，改由底部圆形通知按钮承载；会话数据与未读判定仍保留在原始视图里。
+ */
+export function sidebarListConnectViews(
+  views: readonly ConnectSidebarView[],
+): ConnectSidebarView[] {
+  return views.filter((view) => view.itemKind !== 'official');
+}
+
+export interface OfficialNotificationEntry {
+  /** 点击通知按钮要打开的官方会话：优先第一个有未读的官方会话。 */
+  conversationId: string;
+  /** 官方账号会话未读总数（>0 才返回，0 时调用方不渲染按钮）。 */
+  unreadCount: number;
+}
+
+/**
+ * 底部「官方通知」圆形按钮的数据：汇总官方账号会话的未读数；全部为 0 返回 null
+ * （按钮不渲染）。未读基准来自 `buildConnectSidebarViews`（正在查看官方会话时
+ * 该会话未读已归零，按钮随之隐藏）。
+ */
+export function officialNotificationOf(
+  views: readonly ConnectSidebarView[],
+): OfficialNotificationEntry | null {
+  let total = 0;
+  let first: ConnectSidebarView | null = null;
+  let firstUnread: ConnectSidebarView | null = null;
+  for (const view of views) {
+    if (view.itemKind !== 'official') continue;
+    first ??= view;
+    const raw = view.unreadCount;
+    const count =
+      typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+    if (count > 0 && firstUnread === null) firstUnread = view;
+    total += count;
+  }
+  if (total <= 0) return null;
+  const target = firstUnread ?? first;
+  return target === null ? null : { conversationId: target.conversationId, unreadCount: total };
+}
+
 /** 正在查看的 Connect 会话 id：聊天页未挂载（未打开 / 在设置页等）时为 null。 */
 export function connectViewingConversationId(
   viewActive: boolean,
@@ -345,6 +387,7 @@ export function localConversationItemKind(conversation: { type: string }): Sideb
  * 混排投影：本地对话仍按 `layoutSidebarSections` 的分组 / 置顶 / 活跃时间排序，
  * Connect 会话按映射表的 `sectionId` 归入同一批分组，与本地对话按
  * 「置顶优先，其次最后活跃时间倒序」混排（同一时刻本地对话在前，保持稳定）。
+ * 官方账号会话（`itemKind === 'official'`）不进左栏列表，这里一律排除。
  */
 export function layoutMixedSidebarSections<TConversation extends { id: string }>(
   conversations: readonly TConversation[],
@@ -355,7 +398,7 @@ export function layoutMixedSidebarSections<TConversation extends { id: string }>
   const normalized = normalizeSidebarSections(state);
   const localLayout = layoutSidebarSections(conversations, normalized, activityOf);
   const connectsBySection = new Map<string, ConnectSidebarView[]>();
-  for (const view of connects) {
+  for (const view of sidebarListConnectViews(connects)) {
     const sectionId = sectionIdFor(normalized, view.sectionId);
     const bucket = connectsBySection.get(sectionId) ?? [];
     bucket.push(view);

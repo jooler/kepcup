@@ -206,6 +206,53 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     // connect-friend-request-stack.test.ts 与 connect-friend-requests.svelte.test.ts 覆盖。
   });
 
+  it('左栏官方账号会话条目移除，改由底部圆形通知按钮（扩展中心按钮右侧）承载：有未读才显示、徽标计数、点击打开官方会话', () => {
+    // 列表侧：官方会话不进左栏混排（数据 / 未读判定仍保留在完整视图里）。
+    expect(sidebar).toContain('sidebarListConnectViews(connectSidebarViews)');
+    expect(sidebar).toContain('officialNotificationOf(connectSidebarViews)');
+    expect(sidebar).toContain('}) || sidebarConnectViews.length > 0,');
+    const layoutCall = sidebar.slice(
+      sidebar.indexOf('layoutMixedSidebarSections('),
+      sidebar.indexOf(');', sidebar.indexOf('layoutMixedSidebarSections(')),
+    );
+    expect(layoutCall).toContain('sidebarConnectViews');
+    // 底部 footer：图标模式与展开模式各有一个圆形通知按钮。
+    const footer = sidebar.slice(
+      sidebar.indexOf('<Sidebar.Footer>'),
+      sidebar.indexOf('</Sidebar.Footer>'),
+    );
+    const modes = footer.split('<SidebarUpdateButton />');
+    expect(modes).toHaveLength(3);
+    for (const mode of modes.slice(0, 2)) {
+      const extIndex = mode.indexOf('data-testid="extension-center-button"');
+      const officialIndex = mode.indexOf('data-testid="sidebar-official-notifications"');
+      const updateIndex = mode.indexOf('<SidebarUpdateButton');
+      // 位于扩展中心按钮右侧（同一行：扩展中心 → 官方通知 → 更新圆钮）。
+      expect(extIndex).toBeGreaterThan(-1);
+      expect(officialIndex).toBeGreaterThan(extIndex);
+      expect(updateIndex).toBe(-1);
+      // 有未读才渲染（officialNotification 为 null 时整个按钮不出现）。
+      expect(mode).toContain('{#if officialNotification !== null}');
+      expect(mode).toContain('openConnectConversation(official.conversationId)');
+      expect(mode).toContain('<Bell class="size-5" aria-hidden="true" />');
+      expect(mode).toContain('data-testid="sidebar-official-notifications-badge"');
+      expect(mode).toContain('{connectUnreadBadgeText(official.unreadCount)}');
+      expect(mode).toContain('bg-destructive');
+      expect(mode).toContain(
+        "aria-label={t('sidebar.officialNotifications', { count: official.unreadCount })}",
+      );
+      expect(mode).toContain(
+        "title={t('sidebar.officialNotifications', { count: official.unreadCount })}",
+      );
+      // 圆形按钮。
+      const button = mode.slice(mode.lastIndexOf('<button', officialIndex));
+      expect(button.slice(0, button.indexOf('>'))).toContain('rounded-full');
+    }
+    // i18n 中英文同位置都有 key。
+    expect(zhCN['sidebar.officialNotifications']).toContain('{count}');
+    expect(enUS['sidebar.officialNotifications']).toContain('{count}');
+  });
+
   it('类型标记文案中英文齐全', () => {
     for (const key of [
       'sidebar.connectKindHuman',

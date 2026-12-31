@@ -12,6 +12,7 @@
     User,
     Bot,
     BadgeCheck,
+    Bell,
     MessagesSquare,
     Settings2,
     BookUser,
@@ -139,6 +140,8 @@
     createConnectSidebarSyncScheduler,
     layoutMixedSidebarSections,
     localConversationItemKind,
+    officialNotificationOf,
+    sidebarListConnectViews,
     type ConnectSidebarView,
     type MixedSidebarRow,
   } from './sidebar-connect';
@@ -771,6 +774,11 @@
       connectContacts.contacts,
     );
   });
+  // 左栏列表实际渲染的 Connect 会话：官方账号会话不进左栏列表（改由底部圆形通知按钮
+  // 承载）；数据、未读判定与 sync 上报仍用完整视图 connectSidebarViews。
+  const sidebarConnectViews = $derived(sidebarListConnectViews(connectSidebarViews));
+  // 底部官方通知按钮：官方会话有未读才显示（无未读为 null → 不渲染），徽标为未读总数。
+  const officialNotification = $derived(officialNotificationOf(connectSidebarViews));
   // 把 Connect 会话的最小元数据同步进 main.db 映射表（同签名去重；在途写入串行）。
   $effect(() => {
     if (!connectImVisible || connectIm.status !== 'ready') {
@@ -809,7 +817,7 @@
       otherCount: sidebarPartition.others.length,
       showBotPairs,
       pairCount: botPairs.pairs.length,
-    }) || connectSidebarViews.length > 0,
+    }) || sidebarConnectViews.length > 0,
   );
   const sectionLayout = $derived(
     layoutSidebarSections(
@@ -822,7 +830,7 @@
   const mixedSectionLayout = $derived(
     layoutMixedSidebarSections(
       sidebarPartition.others,
-      connectSidebarViews,
+      sidebarConnectViews,
       sidebarSections.state,
       (conversation) => activitySnapshot[conversation.id] ?? conversationActivityOf(conversation),
     ),
@@ -2536,6 +2544,28 @@
               {/if}
             </button>
           {/if}
+          {#if officialNotification !== null}
+            {@const official = officialNotification}
+            <!-- 官方通知圆钮（图标模式）：官方账号会话不进左栏列表，有未读才显示；点击打开官方会话。 -->
+            <button
+              type="button"
+              class="app-no-drag relative z-10 flex size-10 shrink-0 cursor-pointer items-center justify-center
+                rounded-full text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+              onclick={() => openConnectConversation(official.conversationId)}
+              aria-label={t('sidebar.officialNotifications', { count: official.unreadCount })}
+              title={t('sidebar.officialNotifications', { count: official.unreadCount })}
+              data-testid="sidebar-official-notifications"
+            >
+              <Bell class="size-5" aria-hidden="true" />
+              <span
+                class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center
+                  rounded-full bg-destructive px-1 text-[10px] leading-none font-medium text-white tabular-nums"
+                data-testid="sidebar-official-notifications-badge"
+              >
+                {connectUnreadBadgeText(official.unreadCount)}
+              </span>
+            </button>
+          {/if}
           <!-- 更新圆钮（ready 普通态 / awaiting-user destructive 确认态，组件内自管）。 -->
           <SidebarUpdateButton />
           <!-- 团队 Web 端的头像在顶部 logo 位，这里不再重复。 -->
@@ -2577,6 +2607,29 @@
                   {plugins.pendingCount}
                 </span>
               {/if}
+            </button>
+          {/if}
+          {#if officialNotification !== null}
+            {@const official = officialNotification}
+            <!-- 官方通知圆钮：在扩展中心按钮右侧；官方账号会话有未读才显示；点击打开官方会话。 -->
+            <button
+              type="button"
+              class="app-no-drag relative z-10 flex size-10 shrink-0 cursor-pointer items-center justify-center
+                rounded-full border border-border bg-white text-muted-foreground transition-colors
+                hover:text-foreground dark:bg-accent"
+              onclick={() => openConnectConversation(official.conversationId)}
+              aria-label={t('sidebar.officialNotifications', { count: official.unreadCount })}
+              title={t('sidebar.officialNotifications', { count: official.unreadCount })}
+              data-testid="sidebar-official-notifications"
+            >
+              <Bell class="size-5" aria-hidden="true" />
+              <span
+                class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center
+                  rounded-full bg-destructive px-1 text-[10px] leading-none font-medium text-white tabular-nums"
+                data-testid="sidebar-official-notifications-badge"
+              >
+                {connectUnreadBadgeText(official.unreadCount)}
+              </span>
             </button>
           {/if}
           <!-- 更新圆钮（同图标模式的复用组件，语义见组件头注释）。 -->
