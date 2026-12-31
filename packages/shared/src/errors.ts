@@ -405,3 +405,44 @@ export class AppError extends Error {
 export function isAppError(value: unknown): value is AppError {
   return value instanceof AppError;
 }
+
+/**
+ * 结构化错误标记（`AppError.details`，2026-12 修订）：失败来自外部来源本身不可得
+ * （远端抓取失败 / 内容不符合入库条件 / 沙箱不可用 / 来源已删除或撤回等「不可抗力」）。
+ * 调用方（wiki 入库终态失败）据此静默留痕，不再发 `app.notice` 通知。
+ * 用 details 标记而非新增错误码：既有错误码映射与调用方零影响。
+ */
+export const APP_ERROR_EXTERNAL_UNAVAILABLE = 'externalUnavailable';
+
+function withUnavailableFlag(details: unknown): Record<string, unknown> {
+  const base =
+    typeof details === 'object' && details !== null && !Array.isArray(details)
+      ? (details as Record<string, unknown>)
+      : {};
+  return { ...base, [APP_ERROR_EXTERNAL_UNAVAILABLE]: true };
+}
+
+/** 新建一条带「外部来源不可抗力」标记的 AppError。 */
+export function externalUnavailableError(
+  code: ErrorCode | string,
+  message: string,
+  details?: unknown,
+): AppError {
+  return new AppError(code, message, withUnavailableFlag(details));
+}
+
+/** 给已有 AppError 打上「外部来源不可抗力」标记（保留 code / message / details）。 */
+export function markExternalUnavailable(error: AppError): AppError {
+  return new AppError(error.code, error.message, withUnavailableFlag(error.details));
+}
+
+/** 是否为带「外部来源不可抗力」标记的错误。 */
+export function isExternalUnavailableError(error: unknown): boolean {
+  if (!(error instanceof AppError)) return false;
+  const details = error.details;
+  return (
+    typeof details === 'object' &&
+    details !== null &&
+    (details as Record<string, unknown>)[APP_ERROR_EXTERNAL_UNAVAILABLE] === true
+  );
+}

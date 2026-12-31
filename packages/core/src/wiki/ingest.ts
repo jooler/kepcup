@@ -4,6 +4,9 @@ import {
   AppError,
   WIKI_SOURCE_MAX_BYTES,
   WIKI_TEXT_SOURCE_MAX_CHARS,
+  externalUnavailableError,
+  isExternalUnavailableError,
+  markExternalUnavailable,
   wikiOwnerSchema,
   type WikiOwner,
 } from '@kepcup/shared';
@@ -79,8 +82,11 @@ interface IngestPayload {
  * 事件驱动 UI），终态失败也只走 app.notice 轻量提示（2026-11 修订，不落库、
  * 不进对话列表）——不再以 internal 事件唤起对话轮：那会用主模型在对话里堆
  * 失败叙述，还诱发一轮轮「错路径 → 失败 → 再登记」的可见循环。路径类错误
- * 在 wiki_enqueue 登记时就同步拒绝（fileSourceCheck）。The whole flow is
- * serialized per owner through the wiki service mutex.
+ * 在 wiki_enqueue 登记时就同步拒绝（fileSourceCheck）。
+ * 2026-12 修订：外部来源不可抗力失败（远端抓取失败 / 内容不合入库条件 /
+ * 沙箱不可用 / 来源已删除或撤回，带 isExternalUnavailableError 标记）终态
+ * 只留 jobs 行与日志，不再发 app.notice。The whole flow is serialized per
+ * owner through the wiki service mutex.
  */
 export async function runWikiIngestJob(deps: WikiIngestJobDeps): Promise<void> {
   const { job } = deps;
@@ -271,23 +277,40 @@ export async function runWikiIngestJob(deps: WikiIngestJobDeps): Promise<void> {
     // 对话列表）。Bot 提交的不再以 internal 事件唤起对话轮——每次终态失败都
     // 会烧一轮主模型、在对话里堆一条失败叙述，还诱发盲目重试；来源与原因在
     // 提示文本里，用户可自行追问或在对话里让 Bot 改正后重新登记。
-    if (job.attempts >= JOB_MAX_ATTEMPTS && triggerConversationId !== null) {
+    // 2026-12 修订：外部来源不可抗力失败（远端抓取失败 / 内容不合入库条件 /
+    // 沙箱不可用 / 来源已删除或撤回）用户无从修正，终态只留 jobs 行与日志，
+    // 不再发 app.notice；重试、留痕与对话静默等其余行为不变。
+    const terminal = job.attempts >= JOB_MAX_ATTEMPTS;
+    if (terminal) {
       const message = error instanceof Error ? error.message : String(error);
-      try {
-        deps.publish('app.notice', {
-          key: `wiki-ingest-failed:${job.id}`,
-          level: 'warning',
-          text: `${owner.kind === 'project' ? '项目 Wiki' : 'Wiki'} 入库失败：${payload.ref.slice(0, 120)}（原因：${message.slice(0, 200)}）`,
-        });
-      } catch (notifyError) {
-        deps.logger.warn(
+      if (isExternalUnavailableError(error)) {
+        deps.logger.info(
           {
             botId,
             jobId: job.id,
-            error: notifyError instanceof Error ? notifyError.message : String(notifyError),
+            owner: `${owner.kind}:${owner.id}`,
+            ref: payload.ref.slice(0, 120),
+            error: message.slice(0, 200),
           },
-          'wiki ingest failure notification failed',
+          'wiki ingest failed (external source unavailable; app.notice suppressed)',
         );
+      } else if (triggerConversationId !== null) {
+        try {
+          deps.publish('app.notice', {
+            key: `wiki-ingest-failed:${job.id}`,
+            level: 'warning',
+            text: `${owner.kind === 'project' ? '项目 Wiki' : 'Wiki'} 入库失败：${payload.ref.slice(0, 120)}（原因：${message.slice(0, 200)}）`,
+          });
+        } catch (notifyError) {
+          deps.logger.warn(
+            {
+              botId,
+              jobId: job.id,
+              error: notifyError instanceof Error ? notifyError.message : String(notifyError),
+            },
+            'wiki ingest failure notification failed',
+          );
+        }
       }
     }
     throw error;
@@ -468,7 +491,8 @@ async function resolveSource(
   if (input.sourceType === 'attachment') {
     const attachment = await deps.attachments.get(input.ref);
     if (attachment === null) {
-      throw new AppError('NOT_FOUND', `附件 ${input.ref} 不存在（可能已随消息删除）`);
+      // 来源附件在排队后被删除：来源本身已不可得，按不可抗力静默（见终态 catch）。
+      throw externalUnavailableError('NOT_FOUND', `附件 ${input.ref} 不存在（可能已随消息删除）`);
     }
     if (input.conversationId !== null && attachment.conversationId !== input.conversationId) {
       throw new AppError('INVALID_INPUT', '附件不属于发起入库的对话');
@@ -479,10 +503,18 @@ async function resolveSource(
     if (attachment.messageId !== null) {
       const message = await deps.messages.getById(attachment.messageId);
       if (message === null || message.status === 'recalled') {
-        throw new AppError('NOT_FOUND', '来源消息已撤回，停止入库');
+        throw externalUnavailableError('NOT_FOUND', '来源消息已撤回，停止入库');
       }
     }
-    const bytes = deps.attachments.readBytes(attachment);
+    let bytes: Buffer;
+    try {
+      bytes = deps.attachments.readBytes(attachment);
+    } catch (error) {
+      throw externalUnavailableError(
+        'NOT_FOUND',
+        `附件 ${attachment.fileName} 不可读（可能已删除）：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
     assertSize(bytes.length, `附件 ${attachment.fileName}`);
     const sniffed = sniffSourceKind(bytes, attachment.fileName, attachment.mime);
     return {
@@ -508,11 +540,23 @@ async function resolveSource(
     };
     // 判定 + 读字节走共用口径（file-source-check.ts）：目录 / 不存在的路径
     // 在这里就报人话，不再以 EISDIR / ENOENT 的形式落到失败通知上。
-    const { bytes } = await readEnqueueFileSource({
-      gateway: deps.gateway,
-      identity,
-      ref: input.ref,
-    });
+    let bytes: Buffer;
+    try {
+      bytes = (
+        await readEnqueueFileSource({
+          gateway: deps.gateway,
+          identity,
+          ref: input.ref,
+        })
+      ).bytes;
+    } catch (error) {
+      // 排队后文件被删除 / 不可读：来源本身已不可得 → 不可抗力静默；越界或
+      // 不是单个文件等可修正错误照常通知。
+      if (error instanceof AppError && error.code === 'NOT_FOUND') {
+        throw markExternalUnavailable(error);
+      }
+      throw error;
+    }
     assertSize(bytes.length, `文件 ${input.ref}`);
     const name = path.basename(input.ref);
     const sniffed = sniffSourceKind(bytes, name);
@@ -539,7 +583,7 @@ async function resolveSource(
     botNetwork: { mode: network.mode, allowDomains: [...network.allowDomains] },
     logger: deps.logger,
   });
-  assertSize(bytes.length, `网页 ${input.ref}`);
+  assertSize(bytes.length, `网页 ${input.ref}`, { external: true });
   const text = bytes.toString('utf8');
   const converted = looksLikeHtml(text) ? htmlToMarkdown(text) : null;
   let name = path.basename(new URL(input.ref).pathname) || 'page';
@@ -558,12 +602,14 @@ async function resolveSource(
   };
 }
 
-function assertSize(bytes: number, what: string): void {
+function assertSize(bytes: number, what: string, options?: { external?: boolean }): void {
   if (bytes > WIKI_SOURCE_MAX_BYTES) {
-    throw new AppError(
-      'INVALID_INPUT',
-      `${what} 超过入库大小上限（${WIKI_SOURCE_MAX_BYTES} 字节）`,
-    );
+    const message = `${what} 超过入库大小上限（${WIKI_SOURCE_MAX_BYTES} 字节）`;
+    // 远端内容超限属于外部来源不合入库条件 → 不可抗力静默；粘贴文本 /
+    // 附件 / 本地文件超限可由用户换小一些的输入，仍照常通知。
+    throw options?.external
+      ? externalUnavailableError('INVALID_INPUT', message)
+      : new AppError('INVALID_INPUT', message);
   }
 }
 

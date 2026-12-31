@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 
-import { AppError } from '@kepcup/shared';
+import { AppError, externalUnavailableError } from '@kepcup/shared';
 
 import type { RunIdentity } from '../agent/types.js';
 import type { ToolGateway } from '../gateway/index.js';
@@ -99,5 +99,16 @@ export async function readEnqueueFileSource(input: {
 }): Promise<{ resolvedPath: string; bytes: Buffer }> {
   const resolved = await resolveFileSource(input);
   if (!resolved.ok) throw new AppError(resolved.code, resolved.message);
-  return { resolvedPath: resolved.resolvedPath, bytes: readFileSync(resolved.resolvedPath) };
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(resolved.resolvedPath);
+  } catch (error) {
+    // stat 之后被删除 / 不可读：来源本身已不可得（不可抗力），带标记让入库
+    // 终态静默留痕，不发 app.notice。
+    throw externalUnavailableError(
+      'NOT_FOUND',
+      `文件不可读：${resolved.resolvedPath}（${error instanceof Error ? error.message : String(error)}）`,
+    );
+  }
+  return { resolvedPath: resolved.resolvedPath, bytes };
 }
