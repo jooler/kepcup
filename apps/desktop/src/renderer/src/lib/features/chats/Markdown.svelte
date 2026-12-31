@@ -9,6 +9,7 @@
   import { setMentionSurface } from './mention-surface-context';
   import type { MentionChipSurface } from './mention-chip-pill';
   import { resolveMarkdownShikiTheme } from './code-block-theme';
+  import { suppressSetextHeadings } from './markdown-setext';
   import MentionLink from './MentionLink.svelte';
   import PlainLink from './PlainLink.svelte';
   import ExternalLinkModal from './ExternalLinkModal.svelte';
@@ -100,6 +101,13 @@
   /** streamdown 运行时上下文（`bind:streamdown`）：自定义表格块读主题类 / 翻译 / 动画态。 */
   let runtime = $state.raw<StreamdownContextType | undefined>(undefined);
 
+  /**
+   * 渲染前中和 setext 标题（`文字\n---` / `文字\n===`）：CommonMark 会把下划线
+   * 上一行解析成 h2/h1，而消息里这类单行 `---` 的意图是分隔线。只改传给
+   * streamdown 的渲染源码，消息原文与 fallback 保持不动。
+   */
+  const renderContent = $derived(suppressSetextHeadings(content));
+
   /** 模块级常量：引用稳定，避免每次渲染都换 components 对象。 */
   const USER_OPTIONS = {
     parseIncompleteMarkdown: false,
@@ -146,7 +154,7 @@
 {#if lazyMarkdown.component}
   {@const Markdown = lazyMarkdown.component}
   <Markdown
-    {content}
+    content={renderContent}
     {controls}
     plugins={lazyMarkdown.plugins}
     {shikiTheme}
