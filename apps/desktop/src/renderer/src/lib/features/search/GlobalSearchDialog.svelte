@@ -3,9 +3,9 @@
   import { tick } from 'svelte';
   import { fly } from 'svelte/transition';
   import type { Component } from 'svelte';
-  import { ChevronLeft, MessageSquare, Search } from '@lucide/svelte';
+  import { ChevronLeft, MessageSquare, Search, SlidersHorizontal } from '@lucide/svelte';
   import { motionMs, MOTION } from '$lib/motion';
-  import type { Bot, MessageSearchHit } from '@kepcup/shared';
+  import type { Bot, Conversation, MessageSearchHit, TeamMember } from '@kepcup/shared';
   import type { ImMessageSearchHit, ImUserSummary } from '@kepcup/chat-store';
   import {
     Activity,
@@ -29,15 +29,28 @@
     type LucideIcon,
   } from '@lucide/svelte';
   import { userPrefersMode } from 'mode-watcher';
-  import { i18n, t } from '$lib/i18n';
+  import { i18n, t, type MessageKey } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
-  import { connections, serverHashOf, type SourceId } from '$lib/rpc/connections.svelte';
+  import {
+    connections,
+    serverHashOf,
+    teamSourceId,
+    type SourceId,
+  } from '$lib/rpc/connections.svelte';
   import { shell, type SettingsSectionId } from '$lib/stores/shell.svelte';
   import { chat, type ConversationView } from '$lib/stores/chat.svelte';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
+  import { delegations } from '$lib/stores/delegations.svelte';
+  import { botPairs } from '$lib/stores/bot-pairs.svelte';
   import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
   import { connectContacts } from '$lib/features/contacts/connect-contacts.svelte';
+  import { friends } from '$lib/features/team/friends.svelte';
+  import { memberProfiles } from '$lib/features/team/member-profiles.svelte';
+  import { openTeamBotChat, openTeamMemberChat } from '$lib/features/team/team-open';
+  import { pairParticipantIds } from '$lib/features/bot-pairs/bot-pairs-view';
+  import { parseConversationPreview } from '$lib/conversation-preview';
+  import { stripMarkdown } from '$lib/strip-markdown';
   import {
     contactDisplayNameForUser,
     contactInitial,
@@ -80,6 +93,23 @@
     MessageSearchController,
     MESSAGE_SEARCH_RESULT_CAP,
   } from './message-search';
+  import {
+    allSearchScopesDisabled,
+    anyScopedSearchPending,
+    clampActiveIndex,
+    emptyResultReason,
+    loadSearchScope,
+    saveSearchScope,
+    scopeAllowsRow,
+    scopedConnectMessageQuery,
+    scopedConnectUserQuery,
+    scopedMessagesQuery,
+    searchScopeGates,
+    toggleSearchScope,
+    type ConversationScopeKind,
+    type SearchScopeKind,
+    type SearchScopeState,
+  } from './search-scope';
 
   /**
    * 全局搜索弹框（侧栏搜索按钮 / Cmd+K）：检索 Bot、会话、消息内容与设置条目。
@@ -110,6 +140,57 @@
   let activeIndex = $state(0);
   let inputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLElement | null>(null);
+
+  // --- 搜索范围设置（对话 / 联系人六类；本机 UI 偏好存 localStorage） ------------
+  let scope = $state<SearchScopeState>(loadSearchScope());
+  let scopeOpen = $state(false);
+
+  const CONVERSATION_SCOPE_OPTIONS: ReadonlyArray<{
+    kind: ConversationScopeKind;
+    labelKey: MessageKey;
+  }> = [
+    { kind: 'botConversation', labelKey: 'search.scopeBotConversation' },
+    { kind: 'projectConversation', labelKey: 'search.scopeProjectConversation' },
+    { kind: 'humanConversation', labelKey: 'search.scopeHumanConversation' },
+    { kind: 'botPairConversation', labelKey: 'search.scopeBotPairConversation' },
+  ];
+  const CONTACT_SCOPE_OPTIONS: ReadonlyArray<{
+    kind: 'botContact' | 'humanContact';
+    labelKey: MessageKey;
+  }> = [
+    { kind: 'botContact', labelKey: 'search.scopeBotContact' },
+    { kind: 'humanContact', labelKey: 'search.scopeHumanContact' },
+  ];
+
+  function toggleScope(kind: SearchScopeKind): void {
+    scope = toggleSearchScope(scope, kind);
+    saveSearchScope(scope);
+  }
+
+  /**
+   * 点面板外部收起范围面板（搜索框与面板包在同一个 data-search-scope-root 容器里）。
+   * 用冒泡 click 而不是 pointerdown：结果行按钮的 click 先派发并激活行，面板随后收起，
+   * 不会在 pointerup 前把面板从文档流里抽掉导致首击落空。
+   */
+  function onScopeClick(event: MouseEvent): void {
+    if (!scopeOpen) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest('[data-search-scope-root]') !== null) return;
+    scopeOpen = false;
+  }
+
+  /** 各远程检索按范围门控的门控表（范围关闭不发请求、不显示加载与错误）。 */
+  const scopeGates = $derived(searchScopeGates(scope));
+  const botPairsScopeOn = $derived(scopeGates.botPairs);
+  const allScopesOff = $derived(allSearchScopesDisabled(scope));
+
+  /** Esc 先收范围面板（捕获阶段拦截，避免同一按 Esc 关掉整个搜索弹框 / 浮动层）。 */
+  function onScopeKeydownCapture(event: KeyboardEvent): void {
+    if (!open || !scopeOpen || event.key !== 'Escape' || event.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    scopeOpen = false;
+  }
 
   // --- 消息内容检索（防抖 + 竞态丢弃） -----------------------------------------
   type SourcedMessageHit = MessageSearchHit & { source: SourceId };
@@ -412,12 +493,29 @@
   // --- 结果行 -----------------------------------------------------------------
 
   type Row =
-    | { kind: 'bot'; key: string; bot: Bot }
-    | { kind: 'conversation'; key: string; conversation: ConversationView }
+    | { kind: 'bot'; key: string; bot: Bot; source: SourceId }
+    | {
+        kind: 'conversation';
+        key: string;
+        conversation: ConversationView;
+        source: SourceId;
+        title: string;
+        pending: boolean;
+        preview: string;
+      }
+    | { kind: 'bot-pair'; key: string; conversation: Conversation; title: string; preview: string }
     | { kind: 'message'; key: string; hit: SourcedMessageHit }
     | { kind: 'connect-member'; key: string; member: ConnectMemberHit }
     | { kind: 'connect-group'; key: string; group: ConnectGroupHit }
     | { kind: 'connect-message'; key: string; hit: ImMessageSearchHit }
+    | {
+        kind: 'team-member';
+        key: string;
+        source: SourceId;
+        member: TeamMember;
+        name: string;
+        avatar: string | null;
+      }
     | { kind: 'settings'; key: string; target: SettingsTarget };
 
   interface SearchGroup {
@@ -495,10 +593,116 @@
     return t('search.senderSystem');
   }
 
+  // --- 跨端数据源（不区分本机 / team-server / Connect） --------------------------
+  interface SourcedBot {
+    source: SourceId;
+    bot: Bot;
+  }
+
+  interface SourcedTeamConversation {
+    source: SourceId;
+    serverHash: string;
+    conversation: ConversationView;
+  }
+
+  interface SourcedTeamContact {
+    source: SourceId;
+    serverHash: string;
+    member: TeamMember;
+  }
+
+  /** 所有端的数字员工：本机名册 + 已融合的 team-server 切片名册。 */
+  const allBots = $derived.by<SourcedBot[]>(() => {
+    const out: SourcedBot[] = contacts.bots.map((bot) => ({ source: 'local' as SourceId, bot }));
+    for (const slice of Object.values(contacts.teamSources)) {
+      if (!slice.connected) continue;
+      const source = teamSourceId(slice.serverHash);
+      for (const bot of slice.bots) out.push({ source, bot });
+    }
+    return out;
+  });
+
+  /** team-server 会话（各已连接来源切片）。 */
+  const teamConversations = $derived.by<SourcedTeamConversation[]>(() => {
+    const out: SourcedTeamConversation[] = [];
+    for (const [serverHash, slice] of Object.entries(chat.team.slices)) {
+      const source = teamSourceId(serverHash);
+      for (const conversation of slice.conversations) {
+        out.push({ source, serverHash, conversation });
+      }
+    }
+    return out;
+  });
+
+  /** team-server 真人联系人（各来源好友切片）。 */
+  const teamContacts = $derived.by<SourcedTeamContact[]>(() => {
+    const out: SourcedTeamContact[] = [];
+    for (const [key, slice] of Object.entries(friends.slices)) {
+      if (!slice.connected) continue;
+      const source = key === 'local' ? ('local' as SourceId) : teamSourceId(key);
+      for (const member of slice.friends) out.push({ source, serverHash: key, member });
+    }
+    return out;
+  });
+
+  function teamConversationTitle(
+    source: SourceId,
+    conversation: ConversationView,
+  ): { title: string; pending: boolean } {
+    if (conversation.type === 'dm') {
+      const view = contacts.dmPeerViewOf(source, conversation.peerPrincipalIds);
+      return { title: view.title, pending: view.pending };
+    }
+    if (conversation.type === 'project') {
+      return { title: conversation.title ?? conversation.id, pending: false };
+    }
+    return {
+      title: conversation.bot?.name ?? conversation.directBotId ?? conversation.id,
+      pending: false,
+    };
+  }
+
+  function teamConversationPreview(
+    source: SourceId,
+    serverHash: string,
+    conversation: ConversationView,
+  ): string {
+    if (messageVisibility.previewHidden(source, conversation.id, conversation.lastPreviewSeq)) {
+      return t('messages.hidden');
+    }
+    return safeConversationPreview({
+      preview: chat.team.slices[serverHash]?.lastMessageText[conversation.id] ?? '',
+      summary: conversation.summary ?? '',
+      hasHiddenMessages: messageVisibility.hasHiddenMessages(source, conversation.id),
+    });
+  }
+
+  function botNameOf(botId: string): string {
+    const bot = contacts.bots.find((item) => item.id === botId);
+    return bot?.name || botId;
+  }
+
+  function pairTitle(conversation: Conversation): string {
+    const ids = pairParticipantIds(conversation);
+    if (ids === null) return conversation.id;
+    return `${botNameOf(ids[0])} ⇄ ${botNameOf(ids[1])}`;
+  }
+
+  function pairPreview(conversation: Conversation): string {
+    const raw = conversation.lastMessageText ?? '';
+    if (raw.length === 0) return '';
+    return parseConversationPreview(stripMarkdown(raw)).text;
+  }
+
   const quickBotRows = $derived(
-    contacts.bots
-      .slice(0, QUICK_BOT_CAP)
-      .map((bot): Row => ({ kind: 'bot', key: `bot-${bot.id}`, bot })),
+    scopeAllowsRow(scope, { kind: 'bot' })
+      ? allBots.slice(0, QUICK_BOT_CAP).map(({ source, bot }): Row => ({
+          kind: 'bot',
+          key: source === 'local' ? `bot-${bot.id}` : `bot-${source}-${bot.id}`,
+          bot,
+          source,
+        }))
+      : [],
   );
 
   const quickSettingRows = $derived(
@@ -523,6 +727,8 @@
     connectMessageQuery === query.trim() ? connectMessageError : null,
   );
   const connectMessageErrorText = $derived.by(() => {
+    // 对应范围关闭时不展示错误条（被关闭范围的限流 / 失败不应暴露到界面上）。
+    if (!scopeGates.connectMessages) return '';
     switch (currentConnectMessageError) {
       case 'too-long':
         return t('search.connectMessageTooLong');
@@ -630,60 +836,201 @@
     });
   });
 
-  /** 有查询：按 员工 → 对话（与已匹配 Bot 的直聊去重）→ 消息 → 真人对话 → 设置 分组，空组不展示。 */
+  /**
+   * 有查询：按 员工 → 对话（本机 + team-server + 数字员工间）→ 消息 → 真人对话 → 设置 分组，
+   * 空组不展示。各组的行都按搜索范围（scope）过滤：只按语义类型归类，不区分本机 /
+   * team-server / Connect 端。
+   */
   const searchGroups = $derived.by<SearchGroup[]>(() => {
     const q = query.trim().toLowerCase();
     if (q.length === 0) return [];
     const matches = (texts: string[]): boolean =>
       texts.some((text) => text.toLowerCase().includes(q));
 
-    const bots = contacts.bots
-      .filter((bot) => matches([bot.name, bot.bio, bot.id]))
-      .slice(0, BOT_CAP);
-    const botIds = new Set(bots.map((bot) => bot.id));
+    // 数字员工（本机 + team-server；受「联系人 · 数字员工」范围控制）。
+    const bots = scopeAllowsRow(scope, { kind: 'bot' })
+      ? allBots
+          .filter((entry) => matches([entry.bot.name, entry.bot.bio, entry.bot.id]))
+          .slice(0, BOT_CAP)
+      : [];
+    const botKeys = new Set(bots.map((entry) => `${entry.source}:${entry.bot.id}`));
 
-    const conversations = chat.conversations
-      .filter(
-        (conversation) =>
-          (conversation.type === 'project' || !botIds.has(conversation.directBotId ?? '')) &&
-          matchesConversationSearch(
-            {
-              title: conversationTitle(conversation),
-              summary: conversation.summary ?? '',
-              preview: conversationPreview(conversation),
-              hasHiddenMessages: messageVisibility.hasHiddenMessages('local', conversation.id),
-            },
-            q,
-          ),
-      )
-      .slice(0, CONVERSATION_CAP);
+    // 对话（本机 + team-server）：按会话类型归入四个对话范围，与来源端无关。
+    const conversationRows: Row[] = [];
+    for (const conversation of chat.conversations) {
+      if (!scopeAllowsRow(scope, { kind: 'conversation', conversationType: conversation.type })) {
+        continue;
+      }
+      // 已作为「数字员工」联系人命中的直聊不重复出对话行（与既有去重一致）。
+      if (
+        conversation.type !== 'project' &&
+        conversation.directBotId != null &&
+        botKeys.has(`local:${conversation.directBotId}`)
+      ) {
+        continue;
+      }
+      const title = conversationTitle(conversation);
+      const preview = conversationPreview(conversation);
+      if (
+        !matchesConversationSearch(
+          {
+            title,
+            summary: conversation.summary ?? '',
+            preview,
+            hasHiddenMessages: messageVisibility.hasHiddenMessages('local', conversation.id),
+          },
+          q,
+        )
+      ) {
+        continue;
+      }
+      conversationRows.push({
+        kind: 'conversation',
+        key: `conversation-${conversation.id}`,
+        conversation,
+        source: 'local',
+        title,
+        pending: conversationTitlePending(conversation),
+        preview,
+      });
+    }
+    for (const entry of teamConversations) {
+      const { source, serverHash, conversation } = entry;
+      if (!scopeAllowsRow(scope, { kind: 'conversation', conversationType: conversation.type })) {
+        continue;
+      }
+      if (
+        conversation.type !== 'project' &&
+        conversation.directBotId != null &&
+        botKeys.has(`${source}:${conversation.directBotId}`)
+      ) {
+        continue;
+      }
+      const titleInfo = teamConversationTitle(source, conversation);
+      const preview = teamConversationPreview(source, serverHash, conversation);
+      if (
+        !matchesConversationSearch(
+          {
+            title: titleInfo.title,
+            summary: conversation.summary ?? '',
+            preview,
+            hasHiddenMessages: messageVisibility.hasHiddenMessages(source, conversation.id),
+          },
+          q,
+        )
+      ) {
+        continue;
+      }
+      conversationRows.push({
+        kind: 'conversation',
+        key: `conversation-${source}-${conversation.id}`,
+        conversation,
+        source,
+        title: titleInfo.title,
+        pending: titleInfo.pending,
+        preview,
+      });
+    }
+    conversationRows.sort((left, right) => {
+      if (left.kind !== 'conversation' || right.kind !== 'conversation') return 0;
+      const at = (row: Row): number => {
+        if (row.kind !== 'conversation') return 0;
+        return row.conversation.lastMessageAt ?? row.conversation.createdAt ?? 0;
+      };
+      return at(right) - at(left);
+    });
+    const conversations = conversationRows.slice(0, CONVERSATION_CAP);
 
-    const messages = currentMessageHits.slice(0, MESSAGE_SEARCH_RESULT_CAP).map((hit): Row => ({
-      kind: 'message',
-      key: `message-${hit.source}-${hit.conversationId}-${hit.messageId}`,
-      hit,
-    }));
+    // 数字员工间的对话（bot_direct 配对会话；本机数据源）。
+    const pairRows: Row[] = scopeAllowsRow(scope, { kind: 'bot-pair' })
+      ? botPairs.pairs
+          .map((item) => ({
+            item,
+            title: pairTitle(item.conversation),
+            preview: pairPreview(item.conversation),
+          }))
+          .filter(({ item, title, preview }) =>
+            matches([title, preview, item.conversation.summary ?? '', item.conversation.id]),
+          )
+          .slice(0, CONVERSATION_CAP)
+          .map(({ item, title, preview }): Row => ({
+            kind: 'bot-pair',
+            key: `bot-pair-${item.conversation.id}`,
+            conversation: item.conversation,
+            title,
+            preview,
+          }))
+      : [];
 
+    // 消息内容命中（本机 + team-server）：按所属会话类型归入对话范围。
+    const messages = scopeGates.messages
+      ? currentMessageHits
+          .filter((hit) =>
+            scopeAllowsRow(scope, {
+              kind: 'conversation',
+              conversationType: hit.conversationType,
+            }),
+          )
+          .slice(0, MESSAGE_SEARCH_RESULT_CAP)
+          .map((hit): Row => ({
+            kind: 'message',
+            key: `message-${hit.source}-${hit.conversationId}-${hit.messageId}`,
+            hit,
+          }))
+      : [];
+
+    // 真人（Connect 端）。
     const connectDirectByUser = buildDirectConversationMap(
       connectIm.conversations,
       connectIm.membersByConversation,
       connectIm.selfUserId,
     );
-    const connectMembers = mergeConnectUserHits(
-      connectLocalMatches.members,
-      currentConnectUsers,
-      connectDirectByUser,
-      connectContacts.contacts,
-      connectIm.selfUserId,
-    ).slice(0, CONNECT_MEMBER_CAP);
-    const connectGroups = connectLocalMatches.groups.slice(0, CONNECT_GROUP_CAP);
+    const connectMembers = scopeAllowsRow(scope, { kind: 'connect-member' })
+      ? mergeConnectUserHits(
+          connectLocalMatches.members,
+          currentConnectUsers,
+          connectDirectByUser,
+          connectContacts.contacts,
+          connectIm.selfUserId,
+        ).slice(0, CONNECT_MEMBER_CAP)
+      : [];
+    const connectGroups = scopeAllowsRow(scope, {
+      kind: 'connect-conversation',
+      conversationType: 'group',
+    })
+      ? connectLocalMatches.groups.slice(0, CONNECT_GROUP_CAP)
+      : [];
     const connectMessages = currentConnectMessageHits
+      .filter((hit) =>
+        scopeAllowsRow(scope, {
+          kind: 'connect-conversation',
+          conversationType: hit.conversationType,
+        }),
+      )
       .slice(0, CONNECT_MESSAGE_SEARCH_CAP)
       .map((hit): Row => ({
         kind: 'connect-message',
         key: `connect-message-${hit.conversationId}-${hit.messageId}`,
         hit,
       }));
+    // team-server 真人联系人（好友切片；受「联系人 · 真人联系人」范围控制）。
+    const teamMembers = scopeAllowsRow(scope, { kind: 'team-member' })
+      ? teamContacts
+          .map((entry) => {
+            const alias = memberProfiles.aliasOf(entry.source, entry.member.id);
+            return {
+              ...entry,
+              name: alias ?? entry.member.displayName,
+              avatar: memberProfiles.avatarOf(
+                entry.source,
+                entry.member.id,
+                entry.member.avatar ?? null,
+              ),
+            };
+          })
+          .filter((entry) => matches([entry.name, entry.member.displayName, entry.member.id]))
+          .slice(0, CONNECT_MEMBER_CAP)
+      : [];
 
     const settings = settingsTargets
       .filter((target) => matches([target.label, target.keywords]))
@@ -694,24 +1041,37 @@
       groups.push({
         key: 'bots',
         heading: t('search.groupBots'),
-        rows: bots.map((bot): Row => ({ kind: 'bot', key: `bot-${bot.id}`, bot })),
+        rows: bots.map(({ source, bot }): Row => ({
+          kind: 'bot',
+          key: source === 'local' ? `bot-${bot.id}` : `bot-${source}-${bot.id}`,
+          bot,
+          source,
+        })),
       });
     }
     if (conversations.length > 0) {
       groups.push({
         key: 'conversations',
         heading: t('search.groupConversations'),
-        rows: conversations.map((conversation): Row => ({
-          kind: 'conversation',
-          key: `conversation-${conversation.id}`,
-          conversation,
-        })),
+        rows: conversations,
+      });
+    }
+    if (pairRows.length > 0) {
+      groups.push({
+        key: 'botPairs',
+        heading: t('search.groupBotPairs'),
+        rows: pairRows,
       });
     }
     if (messages.length > 0) {
       groups.push({ key: 'messages', heading: t('search.groupMessages'), rows: messages });
     }
-    if (connectMembers.length > 0 || connectGroups.length > 0 || connectMessages.length > 0) {
+    if (
+      connectMembers.length > 0 ||
+      teamMembers.length > 0 ||
+      connectGroups.length > 0 ||
+      connectMessages.length > 0
+    ) {
       groups.push({
         key: 'connect',
         heading: t('search.groupConnect'),
@@ -720,6 +1080,14 @@
             kind: 'connect-member',
             key: `connect-member-${member.userId}`,
             member,
+          })),
+          ...teamMembers.map((entry): Row => ({
+            kind: 'team-member',
+            key: `team-member-${entry.serverHash}-${entry.member.id}`,
+            source: entry.source,
+            member: entry.member,
+            name: entry.name,
+            avatar: entry.avatar,
           })),
           ...connectGroups.map((group): Row => ({
             kind: 'connect-group',
@@ -753,30 +1121,54 @@
 
   const isSearching = $derived(query.trim().length > 0);
 
-  // 查询变化：高亮回到第一条；消息内容检索按防抖发起（空查询立即清空）。
+  /** 任一启用范围的在途检索（关闭范围的在途请求不显示「搜索中」）。 */
+  const searchPending = $derived(
+    anyScopedSearchPending(scope, {
+      messages: messageSearchPending,
+      connectUsers: connectSearchPending,
+      connectMessages: connectMessageSearchPending,
+    }),
+  );
+
+  // 查询变化：高亮回到第一条；消息内容检索按防抖发起（空查询 / 范围关闭立即清空）。
   $effect(() => {
     void query;
     activeIndex = 0;
   });
+  // 范围变化：过滤后的结果集改变，高亮回到第一条（避免索引越界后无高亮且 Enter 无效）。
   $effect(() => {
-    messageSearch.update(query);
+    void scope;
+    activeIndex = 0;
+  });
+  $effect(() => {
+    // 对话范围全关时不发 messages.search（空串让控制器清空旧命中并取消在途）。
+    messageSearch.update(scopedMessagesQuery(scope, query));
   });
   $effect(() => () => messageSearch.dispose());
   $effect(() => {
-    connectUserSearch.update(query);
+    // 「真人联系人」范围关闭时不发 searchImUsers。
+    connectUserSearch.update(scopedConnectUserQuery(scope, query));
   });
   $effect(() => () => connectUserSearch.dispose());
   $effect(() => {
     // Connect 状态变化（如 idle / loading / 未登录 → ready）时重跑当前查询：弹框已开且
     // 已有 query 时无需再改输入即可出真人消息命中；update 自带防抖与代次丢弃旧响应。
+    // 「与真人的对话」与「与数字员工的对话」均关闭时不发 searchImMessages。
     void connectIm.status;
-    connectMessageSearch.update(query);
+    connectMessageSearch.update(scopedConnectMessageQuery(scope, query));
   });
   $effect(() => () => connectMessageSearch.dispose());
+  $effect(() => {
+    // 「数字员工间的对话」即使未在左栏显示（showBotPairs 关闭）也拉一次，搜索才能搜到；
+    // 该范围关闭时不拉（弹框打开后开启该范围时再拉）。
+    if (!open || !botPairsScopeOn) return;
+    void botPairs.refresh(true);
+  });
   $effect(() => {
     if (!open) return;
     query = '';
     activeIndex = 0;
+    scopeOpen = false;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     void tick().then(() => inputEl?.focus());
     return () => {
@@ -822,15 +1214,50 @@
     }
   }
 
+  /** 打开 team-server 真人联系人：web 团队端点（local）走 contacts.openDm，桌面切片走该来源连接。 */
+  async function activateTeamMember(source: SourceId, memberId: string): Promise<void> {
+    try {
+      if (source === 'local') {
+        const conversationId = await contacts.openDm(memberId);
+        if (conversationId !== null) await chat.select(conversationId);
+        else toast.error(t('team.rosterOpenFailed'));
+        return;
+      }
+      const ok = await openTeamMemberChat(source, memberId);
+      if (!ok) toast.error(t('team.rosterOpenFailed'));
+    } catch (error) {
+      // local 的 openDm 直接 await RPC（无内部捕获）：失败给可读提示，不留未处理拒绝。
+      toast.error(error instanceof Error ? error.message : t('team.rosterOpenFailed'));
+    }
+  }
+
   function activate(row: Row): void {
     open = false;
     query = '';
     if (row.kind === 'bot') {
-      void chat.openDirect(row.bot.id);
+      if (row.source === 'local') {
+        void chat.openDirect(row.bot.id);
+        return;
+      }
+      // team-server Bot：走该来源连接开直聊（失败 toast，不伪造会话）。
+      void openTeamBotChat(row.source, row.bot.id).then((ok) => {
+        if (!ok) toast.error(t('team.rosterOpenFailed'));
+      });
       return;
     }
     if (row.kind === 'conversation') {
-      void chat.select(row.conversation.id);
+      if (row.source === 'local') void chat.select(row.conversation.id);
+      else void chat.select({ source: row.source, id: row.conversation.id });
+      return;
+    }
+    if (row.kind === 'bot-pair') {
+      delegations.closeDetail();
+      shell.showChats();
+      botPairs.open(row.conversation.id);
+      return;
+    }
+    if (row.kind === 'team-member') {
+      void activateTeamMember(row.source, row.member.id);
       return;
     }
     if (row.kind === 'connect-member') {
@@ -866,7 +1293,7 @@
 
   function moveActive(delta: number): void {
     if (rows.length === 0) return;
-    activeIndex = (activeIndex + delta + rows.length) % rows.length;
+    activeIndex = (clampActiveIndex(activeIndex, rows.length) + delta + rows.length) % rows.length;
     void tick().then(() => {
       listEl?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' });
     });
@@ -878,6 +1305,8 @@
 
   function onWindowKeydown(event: KeyboardEvent): void {
     if (!open || event.isComposing) return;
+    // 焦点在范围面板的复选框上时，Enter / 空格只交给复选框自身，不触发结果行。
+    if (event.target instanceof HTMLInputElement && event.target.type === 'checkbox') return;
     if ((event.metaKey || event.ctrlKey) && event.key >= '1' && event.key <= '9') {
       const row = rows[Number(event.key) - 1];
       if (row) {
@@ -893,7 +1322,7 @@
       event.preventDefault();
       moveActive(-1);
     } else if (event.key === 'Enter') {
-      const row = rows[activeIndex];
+      const row = rows[clampActiveIndex(activeIndex, rows.length)];
       if (row) {
         event.preventDefault();
         activate(row);
@@ -902,7 +1331,8 @@
   }
 </script>
 
-<svelte:window onkeydown={onWindowKeydown} />
+<svelte:window onkeydown={onWindowKeydown} onclick={onScopeClick} />
+<svelte:document onkeydowncapture={onScopeKeydownCapture} />
 
 <!-- 结果区（宽窄两形态共用）：空态 / 搜索平铺 / 快捷入口两组。 -->
 {#snippet rowsList()}
@@ -935,9 +1365,12 @@
         </span>
       {:else if row.kind === 'conversation'}
         {#if row.conversation.type === 'dm'}
-          <!-- dm（T5）：对端成员头像 + 状态点；自我会话显示自己的显示名（2026-11）。
-               text-base 与 Bot 条目首字母同规格。 -->
-          {@const peer = teamContext.dmPeerView(row.conversation.peerPrincipalIds)}
+          <!-- dm：对端成员头像 + 状态点；自我会话显示自己的显示名（2026-11）。
+               text-base 与 Bot 条目首字母同规格。本机走 teamContext，team-server 走来源切片。 -->
+          {@const peer =
+            row.source === 'local'
+              ? teamContext.dmPeerView(row.conversation.peerPrincipalIds)
+              : contacts.dmPeerViewOf(row.source, row.conversation.peerPrincipalIds)}
           <MemberAvatar
             name={peer.pending ? '' : peer.title}
             avatar={peer.avatar}
@@ -964,19 +1397,49 @@
         {/if}
         <span class="grid min-w-0 flex-1 gap-0.5">
           <span class="truncate text-sm font-medium">
-            {#if conversationTitlePending(row.conversation)}
+            {#if row.pending}
               <span
                 class="inline-block h-3.5 w-24 animate-pulse rounded bg-muted align-middle"
                 aria-hidden="true"
               ></span>
             {:else}
-              {conversationTitle(row.conversation)}
+              {row.title}
             {/if}
           </span>
-          {#if conversationPreview(row.conversation).length > 0}
+          {#if row.preview.length > 0}
             <span class="truncate text-xs text-muted-foreground">
-              {conversationPreview(row.conversation)}
+              {row.preview}
             </span>
+          {/if}
+        </span>
+      {:else if row.kind === 'bot-pair'}
+        {@const ids = pairParticipantIds(row.conversation)}
+        <span class="flex size-10 shrink-0 items-center justify-center">
+          {#if ids !== null}
+            <span class="flex -space-x-2">
+              {#each ids as botId, idx (botId)}
+                {@const bot = contacts.bots.find((item) => item.id === botId)}
+                <BotAvatar
+                  {botId}
+                  name={bot?.name ?? botId}
+                  avatar={bot?.avatar ?? null}
+                  accentColor={bot?.accentColor ?? null}
+                  mask={bot?.avatarMask ?? null}
+                  padding={bot?.avatarPadding ?? null}
+                  class="size-7 {idx === 0 ? 'z-10' : 'ring-2 ring-background'}"
+                  fallbackClass="text-[10px]"
+                  animated={false}
+                />
+              {/each}
+            </span>
+          {:else}
+            <MessageSquare class="size-4.5" aria-hidden="true" />
+          {/if}
+        </span>
+        <span class="grid min-w-0 flex-1 gap-0.5">
+          <span class="truncate text-sm font-medium">{row.title}</span>
+          {#if row.preview.length > 0}
+            <span class="truncate text-xs text-muted-foreground">{row.preview}</span>
           {/if}
         </span>
       {:else if row.kind === 'message'}
@@ -1029,6 +1492,19 @@
           <span class="truncate text-sm font-medium">{row.member.displayName}</span>
           <span class="truncate text-xs text-muted-foreground">
             {row.member.isSelf ? t('search.connectSelfKind') : t('search.connectMemberKind')}
+          </span>
+        </span>
+      {:else if row.kind === 'team-member'}
+        <MemberAvatar
+          name={row.name}
+          avatar={row.avatar}
+          state={row.member.state}
+          class="size-10 text-base"
+        />
+        <span class="grid min-w-0 flex-1 gap-0.5">
+          <span class="truncate text-sm font-medium">{row.name}</span>
+          <span class="truncate text-xs text-muted-foreground">
+            {t('search.scopeHumanContact')}
           </span>
         </span>
       {:else if row.kind === 'connect-group'}
@@ -1098,6 +1574,14 @@
     </button>
   {/snippet}
 
+  {#if allScopesOff}
+    <p
+      class="px-2 pt-2 pb-1 text-xs text-muted-foreground"
+      data-testid="global-search-scope-all-off"
+    >
+      {t('search.scopeAllOff')}
+    </p>
+  {/if}
   {#if isSearching && connectMessageErrorText.length > 0}
     <p
       class="px-2 py-1.5 text-xs text-destructive"
@@ -1108,18 +1592,18 @@
     </p>
   {/if}
   {#if rows.length === 0}
-    {#if isSearching && (messageSearchPending || connectSearchPending || connectMessageSearchPending)}
+    {#if isSearching && searchPending}
       <p class="p-6 text-center text-sm text-muted-foreground" data-testid="global-search-loading">
         {t('search.loading')}
       </p>
-    {:else}
+    {:else if emptyResultReason(scope) === 'no-results'}
       <p class="p-6 text-center text-sm text-muted-foreground" data-testid="global-search-empty">
         {t('search.noResults')}
       </p>
     {/if}
   {:else if isSearching}
-    {#if messageSearchPending || connectSearchPending || connectMessageSearchPending}
-      <!-- 已有本地结果时也显示加载态（任一检索仍在途），不让「搜索中」只出现在空结果时。 -->
+    {#if searchPending}
+      <!-- 已有本地结果时也显示加载态（任一启用范围的检索仍在途），不让「搜索中」只出现在空结果时。 -->
       <p class="px-2 py-1.5 text-xs text-muted-foreground" data-testid="global-search-loading">
         {t('search.loading')}
       </p>
@@ -1148,6 +1632,69 @@
   {/if}
 {/snippet}
 
+{#snippet scopePanel()}
+  <div
+    id="global-search-scope-panel"
+    class="border-t px-4 py-2.5 text-left"
+    data-testid="global-search-scope-panel"
+  >
+    <div
+      class="grid gap-1.5"
+      role="group"
+      aria-labelledby="global-search-scope-conversations-label"
+      data-testid="global-search-scope-conversations"
+    >
+      <p
+        id="global-search-scope-conversations-label"
+        class="text-[11px] font-medium text-muted-foreground"
+      >
+        {t('search.scopeConversations')}
+      </p>
+      <div class="flex flex-wrap gap-x-4 gap-y-1.5">
+        {#each CONVERSATION_SCOPE_OPTIONS as option (option.kind)}
+          <label class="flex cursor-pointer items-center gap-1.5 text-xs text-foreground">
+            <input
+              type="checkbox"
+              class="size-3.5 accent-primary"
+              checked={scope[option.kind]}
+              onchange={() => toggleScope(option.kind)}
+              data-testid={`global-search-scope-${option.kind}`}
+            />
+            <span>{t(option.labelKey)}</span>
+          </label>
+        {/each}
+      </div>
+    </div>
+    <div
+      class="mt-2 grid gap-1.5"
+      role="group"
+      aria-labelledby="global-search-scope-contacts-label"
+      data-testid="global-search-scope-contacts"
+    >
+      <p
+        id="global-search-scope-contacts-label"
+        class="text-[11px] font-medium text-muted-foreground"
+      >
+        {t('search.scopeContacts')}
+      </p>
+      <div class="flex flex-wrap gap-x-4 gap-y-1.5">
+        {#each CONTACT_SCOPE_OPTIONS as option (option.kind)}
+          <label class="flex cursor-pointer items-center gap-1.5 text-xs text-foreground">
+            <input
+              type="checkbox"
+              class="size-3.5 accent-primary"
+              checked={scope[option.kind]}
+              onchange={() => toggleScope(option.kind)}
+              data-testid={`global-search-scope-${option.kind}`}
+            />
+            <span>{t(option.labelKey)}</span>
+          </label>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/snippet}
+
 {#if narrow && open}
   <!-- 窄屏全屏浮层：盖住整个应用（像打开新页面），顶部拖拽带让出红绿灯。
        根节点 app-no-drag 盖掉下层延伸上来的 drag 矩形；顶栏是 app-drag，但输入框与按钮必须
@@ -1159,7 +1706,7 @@
     in:fly={{ x: 48, duration: motionMs(MOTION.enter) }}
     out:swipeAwareFlyOut={{ x: 48, duration: motionMs(MOTION.exit) }}
   >
-    <div class="shrink-0 border-b">
+    <div class="shrink-0 border-b" data-search-scope-root>
       <div
         class="app-drag wco-inset-end mx-auto flex h-14 w-full max-w-3xl items-center gap-1 {isMac
           ? 'pr-3 pl-20'
@@ -1185,7 +1732,23 @@
           class="app-no-drag h-10 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           data-testid="global-search-input"
         />
+        <Button
+          variant="ghost"
+          size="icon"
+          class="app-no-drag size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+          onclick={() => (scopeOpen = !scopeOpen)}
+          aria-label={t('search.scopeSettings')}
+          title={t('search.scopeSettings')}
+          aria-expanded={scopeOpen}
+          aria-controls="global-search-scope-panel"
+          data-testid="global-search-scope-button"
+        >
+          <SlidersHorizontal class="size-4" aria-hidden="true" />
+        </Button>
       </div>
+      {#if scopeOpen}
+        <div class="mx-auto w-full max-w-3xl">{@render scopePanel()}</div>
+      {/if}
     </div>
     <div
       class="min-h-0 flex-1 overflow-y-auto p-2"
@@ -1203,16 +1766,34 @@
       data-testid="global-search-dialog"
     >
       <Dialog.Title class="sr-only">{t('search.open')}</Dialog.Title>
-      <div class="flex items-center gap-2.5 border-b px-4">
-        <Search class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <input
-          bind:this={inputEl}
-          bind:value={query}
-          maxlength="200"
-          placeholder={t('search.placeholder')}
-          class="h-14 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
-          data-testid="global-search-input"
-        />
+      <div class="border-b" data-search-scope-root>
+        <div class="flex items-center gap-2.5 px-4">
+          <Search class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <input
+            bind:this={inputEl}
+            bind:value={query}
+            maxlength="200"
+            placeholder={t('search.placeholder')}
+            class="h-14 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            data-testid="global-search-input"
+          />
+          <Button
+            variant="ghost"
+            size="icon"
+            class="size-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+            onclick={() => (scopeOpen = !scopeOpen)}
+            aria-label={t('search.scopeSettings')}
+            title={t('search.scopeSettings')}
+            aria-expanded={scopeOpen}
+            aria-controls="global-search-scope-panel"
+            data-testid="global-search-scope-button"
+          >
+            <SlidersHorizontal class="size-4" aria-hidden="true" />
+          </Button>
+        </div>
+        {#if scopeOpen}
+          {@render scopePanel()}
+        {/if}
       </div>
 
       <div

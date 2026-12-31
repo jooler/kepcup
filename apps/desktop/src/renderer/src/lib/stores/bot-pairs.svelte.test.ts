@@ -191,6 +191,21 @@ describe('botPairs store（Bot 对话分组数据）', () => {
     expect(botPairs.pairs.map((item) => item.conversation.id)).toEqual(['conv_off']);
   });
 
+  it('未激活（左栏分组隐藏）时跳过拉取，force=true 仍可拉取（全局搜索用）', async () => {
+    listResult = [{ conversation: conversation('conv_force'), activeDelegationCount: 0 }];
+    botPairs.setActive(false);
+    await botPairs.refresh();
+    expect(calls.filter((call) => call.method === 'conversations.listPairs')).toHaveLength(0);
+    await botPairs.refresh(true);
+    expect(calls.filter((call) => call.method === 'conversations.listPairs')).toHaveLength(1);
+    expect(botPairs.pairs.map((item) => item.conversation.id)).toEqual(['conv_force']);
+    // force 不会改写激活态，左栏分组仍保持隐藏。
+    botPairs.setActive(false);
+    calls.length = 0;
+    await botPairs.refresh();
+    expect(calls.filter((call) => call.method === 'conversations.listPairs')).toHaveLength(0);
+  });
+
   it('open / close 控制详情覆盖层开关', () => {
     botPairs.open('conv_1');
     expect(botPairs.openConversationId).toBe('conv_1');

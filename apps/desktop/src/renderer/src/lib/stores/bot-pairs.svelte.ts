@@ -133,9 +133,13 @@ export class BotPairsState {
     }, 150);
   }
 
-  /** 拉取配对会话列表；并发触发共享同一次在途拉取。未激活（左栏分组隐藏）时跳过。 */
-  refresh(): Promise<void> {
-    if (!this.#active) return Promise.resolve();
+  /**
+   * 拉取配对会话列表；并发触发共享同一次在途拉取。未激活（左栏分组隐藏）时跳过——
+   * 全局搜索需要「数字员工间的对话」数据时传 `force = true` 绕过激活门控（不改 #active，
+   * 左栏分组不会因此出现）。
+   */
+  refresh(force = false): Promise<void> {
+    if (!this.#active && !force) return Promise.resolve();
     if (this.#pulling !== null) return this.#pulling;
     const pulling = this.#pull().finally(() => {
       if (this.#pulling === pulling) this.#pulling = null;
