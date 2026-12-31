@@ -534,6 +534,17 @@ export const enUS = {
   'settings.providerBaseUrlHint':
     'OpenAI-compatible root; different instances of a vendor can use different URLs',
   'settings.providerBaseUrlInvalid': 'Base URL must be a valid URL',
+  'settings.dashscopeWorkspaceId': 'Workspace ID (workspaceId)',
+  'settings.dashscopeWorkspaceIdPlaceholder': 'e.g. llm-xxxxxxxx',
+  'settings.dashscopeWorkspaceIdHint':
+    'Alibaba Cloud Model Studio workspace ID: once set, the API root automatically switches to the workspace-dedicated domain (https://<workspaceId>.<region>.maas.aliyuncs.com/compatible-mode/v1), which realtime voice models require; a custom base URL entered above still takes precedence.',
+  'settings.dashscopeWorkspaceIdInvalid':
+    'Workspace ID may only contain lowercase letters, digits and hyphens, and cannot start or end with a hyphen',
+  'settings.dashscopeRegion': 'Workspace region',
+  'settings.dashscopeRegionOption.cn-beijing': 'Beijing (cn-beijing)',
+  'settings.dashscopeRegionOption.ap-southeast-1': 'Singapore (ap-southeast-1)',
+  'settings.dashscopeRegionOption.us-east-1': 'United States (us-east-1)',
+  'settings.dashscopeEffectiveBaseUrl': 'Effective base URL: {url}',
   'settings.providerBuiltinCatalogHint':
     'pi catalog instance: the model list comes from pi-ai; just configure an API key.',
   'settings.providerTestNote': 'Tests chat when chat models exist, otherwise probes by capability',

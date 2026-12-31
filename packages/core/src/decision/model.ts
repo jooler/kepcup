@@ -1,6 +1,7 @@
 import {
   AppError,
   matchesCapabilitySlot,
+  resolveProviderBaseUrl,
   type ProviderInstance,
   type ProviderModel,
   type Settings,
@@ -166,6 +167,23 @@ export async function isDecisionModelConfigured(
   }
 }
 
+/**
+ * 决策模型调用的端点根：
+ * - pi 内置目录实例 → ''（baseUrl 在 pi 目录里，由 classifyPiClassifierModel 取目录模型）；
+ * - 百炼 `decision-model*` → `resolveDashScopeSystemOneBaseUrl(生效根)`（生效根与对话 /
+ *   媒体同一口径 `resolveProviderBaseUrl`：填了 workspaceId 且 baseUrl 缺省 / 仍是
+ *   公共根时为业务空间专属根；已是 .maas.aliyuncs.com 时原样补齐 /compatible-mode/v1）；
+ * - 其它 → 生效根原样（无则 ''）。
+ */
+export function resolveDecisionBaseUrl(instance: ProviderInstance, modelId: string): string {
+  if (instance.builtinCatalog) return '';
+  const effectiveBaseUrl = resolveProviderBaseUrl(instance);
+  if (isDashScopeSystemOneModel(instance, modelId)) {
+    return resolveDashScopeSystemOneBaseUrl(effectiveBaseUrl);
+  }
+  return effectiveBaseUrl ?? '';
+}
+
 function mapUsage(usage: ClassifierResult['usage'] | undefined): DecisionUsage | undefined {
   if (usage === undefined) return undefined;
   return {
@@ -230,11 +248,7 @@ export async function completeDecisionModel(
     prompt: input.prompt,
     ...(input.state !== undefined ? { state: input.state } : {}),
   });
-  const baseUrl = instance.builtinCatalog
-    ? ''
-    : isDashScopeSystemOneModel(instance, input.model)
-      ? resolveDashScopeSystemOneBaseUrl(instance.baseUrl)
-      : (instance.baseUrl ?? '');
+  const baseUrl = resolveDecisionBaseUrl(instance, input.model);
   const compat = resolveDecisionCompat(instance, protocolId);
   const startedAt = Date.now();
   let result: ClassifierResult;

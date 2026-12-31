@@ -28,7 +28,7 @@
 | rerank | ✓（原生 text-rerank） | ✗（数据面无 rerank 接口，重排在 VikingDB） |
 | multimodal | ✓ | ✓（seed-2.1 系自带多模态理解） |
 | asr / tts | ✓ | ✗（语音属火山独立语音产品线） |
-| realtime（实时语音） | ✓（qwen-audio-4-live，WebSocket /api-ws/v1/live，需业务空间专属域名） | ✗ |
+| realtime（实时语音） | ✓（qwen-audio-4-live，WebSocket /api-ws/v1/live，需业务空间专属域名——在供应商实例填 `workspaceId` 自动推导） | ✗ |
 | image / video | ✗（DEV-133：交由能力模型插件条目，dashscope-t2i 插件为图片试点） | ✗（同左；seedream / seedance 不再走内置引擎） |
 
 预置模型只登记核验时官方「模型列表」**在售**的 id（下线模型实测/文档均不可用，如方舟 seed-1.6 系、doubao 文本向量）；DEV-133 起 qwen-image / wan 系与 seedream / seedance 系不再出现在内置预置里（图像 / 视频生成由插件条目承载）；datalist 仅供候选，可自由输入其他 id。
@@ -40,7 +40,7 @@ v0.5.6 起为两栏布局（对齐 ZCode 的模型设置）：左栏顶部「**�
 | 位置 | 内容 |
 |---|---|
 | 模型配置 | 默认模型（主/轻量 + 组件审查模型）、并发上限、**能力槽位**（向量 → 重排 → 图片识别 → 语音识别 → 语音生成 → 实时语音 → 决策；DEV-133 起图片 / 视频槽位已删，这两个能力由插件条目承载、入口在扩展中心，每个槽位一条「供应商实例 + 模型」默认选择，候选由模型的**输入 / 输出两区声明**经共用谓词筛选 + 厂商预置 id；**图片识别**（`multimodal`）= 输入含 `image` ∧ 输出含 `text`，**决策**（`decision`）= 输出含 `decision`，决策模型即使用户勾了输入图片也不会进图片识别候选）、向量来源（本地模型 / 上方向量槽位） |
-| 供应商实例详情 | 连接区（baseUrl / Key / 测试连接 / 启停 / 删除）+ 模型列表（模型 ID、上下文、派生能力 badge、编辑弹框：左右两区勾选输入（文本 / 图片 / 视频 / 音频）与输出（文本 / 图片 / 视频 / 音频 / 实时语音 / 向量 / 排序 / 决策）+ 上下文窗口；视频 / 音频输入当前只作元数据；决策 / 实时语音输出与其他输出互斥） |
+| 供应商实例详情 | 连接区（baseUrl / Key / 测试连接 / 启停 / 删除；阿里云百炼实例另有「业务空间 ID（workspaceId）」与「业务空间地域（cn-beijing / ap-southeast-1 / us-east-1）」两个厂商特殊字段，填了即自动推导业务空间专属根并显示当前生效地址）+ 模型列表（模型 ID、上下文、派生能力 badge、编辑弹框：左右两区勾选输入（文本 / 图片 / 视频 / 音频）与输出（文本 / 图片 / 视频 / 音频 / 实时语音 / 向量 / 排序 / 决策）+ 上下文窗口；视频 / 音频输入当前只作元数据；决策 / 实时语音输出与其他输出互斥） |
 | 添加供应商 | **替换右栏容器**（非弹框）：扁平模板网格（不分组），我们的 dashscope / volcengine 两张媒体厂商卡 + ZCode 内置目录 32 张模板卡（同供应商不同端点是独立卡片，OpenAI 兼容根 / Anthropic 端点 / 预置模型 / 图标取自 ZCode 核验数据）+ pi-ai 内置供应商目录 13 家（`builtinCatalog` 实例——模型清单直接来自 pi，注册表不覆盖同名 provider）+ TypeSafe / OpenCode Zen / OpenCode Go 三张决策模型模板，共 50 张 + 创建自定义供应商卡（pi 内置目录模板只能添加一次；实例内模型 id 必须唯一，模板 presets 与 decisionPresets 同 id 时以决策为准）。对话线协议按实例 `api` 字段路由（openai-completions / anthropic-messages / openai-responses，pi 三种都有实现）。 |
 
 模板与媒体能力的边界：dashscope / volcengine 模板带 `vendor`（向量/重排/语音等走原生适配器）；anthropic-messages 端点实例与 pi 目录实例不提供向量 / 重排 / 语音等 OpenAI 兼容媒体能力（能力槽位候选排除）；其余模板与自定义实例为 对话 + 向量 + 标准语音（DEV-133：通用适配器补齐 OpenAI 兼容 `/audio/speech` 与 `/audio/transcriptions`）。唯一例外是**图片识别（multimodal）**：用户已添加的任意供应商实例（含自定义、anthropic-messages / openai-responses 模板与 pi 内置目录实例）只要模型具备图片识别能力就进入候选，运行时经 pi 模型注册表按实例线协议调用（见下文「多模态」）。
@@ -83,7 +83,9 @@ providerInstanceSchema = z.object({
   id: /^(custom:)?[a-z0-9][a-z0-9_-]{0,63}$/, // 注册表 id & 密钥名段
   vendor: vendorIdSchema.nullable().default(null), // null = 自定义 OpenAI 兼容端点
   name: z.string().min(1).max(100),
-  baseUrl: z.string().url(),
+  baseUrl: z.string().url().optional(),
+  workspaceId: dashscopeWorkspaceIdSchema.optional(), // 阿里云百炼业务空间 ID（仅 vendor='dashscope'；DNS 标签）
+  region: dashscopeRegionSchema.optional(),          // 百炼业务空间地域：cn-beijing（默认）/ ap-southeast-1 / us-east-1
   enabled: z.boolean().default(true),
   group: z.string().max(50).optional(),          // 预留分组（UI 暂不开放）
   api: providerApiSchema.default('openai-completions'),
@@ -93,6 +95,17 @@ providerInstanceSchema = z.object({
 });
 
 settingsSchema.modelProviders = z.array(providerInstanceSchema).default([]);
+
+// shared/domain/vendors.ts —— 供应商实例的**生效** API 根（对话 / 决策 / 媒体 / 实时语音共用同一口径）
+resolveProviderBaseUrl(instance): string | undefined;
+// 1) vendor='dashscope' 且填了合法 workspaceId，baseUrl 缺省或仍是百炼公共根
+//    （dashscope.aliyuncs.com / dashscope-intl.aliyuncs.com / dashscope-us.aliyuncs.com 及地域子域
+//    （cn-beijing / cn-hongkong / ap-southeast-1 / us-east-1 等；排除 coding.dashscope.aliyuncs.com
+//    等非地域专有端点）、裸地域 maas 根（cn-beijing / ap-southeast-1 / us-east-1 .maas.aliyuncs.com））
+//    → `https://{workspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1`
+//    （用户不必再手填 API 根；实时语音等通道只在业务空间专属域名上提供；region 运行时非法值
+//    兜底回退 cn-beijing）
+// 2) 其它 → 实例 baseUrl 原样生效（手填的自定义 / 已写好的业务空间专属地址优先，不被 workspaceId 覆盖）
 
 capabilityModelSchema = z.object({
   provider: z.string().min(1).max(80),           // 供应商实例 id

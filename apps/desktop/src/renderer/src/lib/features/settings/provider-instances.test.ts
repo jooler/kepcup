@@ -3,6 +3,7 @@ import type { ProviderInfo, ProviderInstance } from '@kepcup/shared';
 import {
   capabilityModelChoices,
   capabilityProviderCandidates,
+  isValidDashscopeWorkspaceId,
   mergeVendorChatModels,
   modelCapabilityBadges,
   supportsImageRecognition,
@@ -406,5 +407,24 @@ describe('供应商表单的对话模型合并（两区化后不冲掉已编辑�
     });
     expect(vendorChatModelIds(existing)).toEqual(['qwen-vl']);
     expect(vendorChatModelIds(null)).toEqual([]);
+  });
+});
+
+describe('isValidDashscopeWorkspaceId（业务空间 ID 输入校验）', () => {
+  it('接受合法 DNS 标签，拒绝大写 / 下划线 / 点 / 首尾连字符 / 超长 / 空串', () => {
+    expect(isValidDashscopeWorkspaceId('llm-abc123')).toBe(true);
+    expect(isValidDashscopeWorkspaceId('ws')).toBe(true);
+    for (const bad of [
+      '',
+      'WS-demo',
+      'ws_demo',
+      'ws.demo',
+      '-ws',
+      'ws-',
+      'a'.repeat(64),
+      '工作空间',
+    ]) {
+      expect(isValidDashscopeWorkspaceId(bad), bad).toBe(false);
+    }
   });
 });

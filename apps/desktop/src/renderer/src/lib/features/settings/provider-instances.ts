@@ -11,6 +11,7 @@ import type {
   Settings,
 } from '@kepcup/shared';
 import {
+  DASHSCOPE_WORKSPACE_ID_PATTERN,
   deriveCapabilities,
   isChatModel,
   isModelInput,
@@ -35,6 +36,15 @@ export const PROVIDER_API_OPTIONS: readonly ProviderApi[] = [
   'openai-responses',
   'anthropic-messages',
 ];
+
+/**
+ * 阿里云百炼业务空间 ID 校验（与 shared `dashscopeWorkspaceIdSchema` 同一正则）：
+ * 非空值必须是合法 DNS 标签（小写字母 / 数字 / 连字符，首尾不能是连字符），
+ * 空串表示不填（清除，回退实例 baseUrl）。
+ */
+export function isValidDashscopeWorkspaceId(value: string): boolean {
+  return DASHSCOPE_WORKSPACE_ID_PATTERN.test(value);
+}
 
 /** 状态点判定：停用 = 灰；有 Key 且登记了模型 = 绿；其余 = 黄（不完整）。 */
 export function providerNavStatus(instance: ProviderInstance, hasKey: boolean): ProviderNavStatus {

@@ -1,10 +1,10 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { settingsSchema } from '@kepcup/shared';
+import { settingsSchema, type ProviderInstance } from '@kepcup/shared';
 import type { SecretsService } from '../../src/domain/secrets.js';
 import type { CoreLogger } from '../../src/infra/logger.js';
-import { completeDecisionModel } from '../../src/decision/model.js';
+import { completeDecisionModel, resolveDecisionBaseUrl } from '../../src/decision/model.js';
 import { PermissionDecisionService } from '../../src/decision/service.js';
 import {
   buildSystemOneVerdictContext,
@@ -242,6 +242,46 @@ describe('DashScope System One decision model helpers', () => {
       resolveDashScopeSystemOneBaseUrl('https://dashscope-us.aliyuncs.com/compatible-mode/v1'),
     ).toThrow(/workspace|业务空间/i);
     expect(() => resolveDashScopeSystemOneBaseUrl('not a url')).toThrow(/Base URL/);
+  });
+
+  it('resolveDecisionBaseUrl：百炼实例填 workspaceId 时用业务空间专属根（未填沿用 trial 映射 / 手填优先）', () => {
+    const base: ProviderInstance = {
+      id: 'dashscope',
+      vendor: 'dashscope',
+      name: '阿里云百炼',
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      enabled: true,
+      api: 'openai-completions',
+      builtinCatalog: false,
+      models: [],
+    };
+    expect(resolveDecisionBaseUrl({ ...base, workspaceId: 'ws-demo' }, 'decision-model')).toBe(
+      'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    );
+    expect(
+      resolveDecisionBaseUrl(
+        { ...base, workspaceId: 'ws-demo', region: 'ap-southeast-1' },
+        'decision-model',
+      ),
+    ).toBe('https://ws-demo.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1');
+    // 未填 workspaceId：公共根照旧映射到地域 trial 网关（既有行为）。
+    expect(resolveDecisionBaseUrl(base, 'decision-model')).toBe(
+      'https://trial.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    );
+    // 手填的自定义根优先（workspaceId 不覆盖）。
+    expect(
+      resolveDecisionBaseUrl(
+        { ...base, baseUrl: 'https://mock.local/v1', workspaceId: 'ws-demo' },
+        'decision-model',
+      ),
+    ).toBe('https://mock.local/v1');
+    // pi 内置目录实例的根在目录里，保持空串。
+    expect(
+      resolveDecisionBaseUrl(
+        { ...base, builtinCatalog: true, workspaceId: 'ws-demo' },
+        'decision-model',
+      ),
+    ).toBe('');
   });
 
   it('builds the verdict choice question from structured state (or falls back to parsing the prompt)', () => {

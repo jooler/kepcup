@@ -12,6 +12,8 @@ import {
 } from '../constants.js';
 import { botKindSchema } from './bot-kind.js';
 import {
+  dashscopeRegionSchema,
+  dashscopeWorkspaceIdSchema,
   getProviderTemplate,
   isVendorId,
   providerApiSchema,
@@ -550,6 +552,17 @@ export const providerInstanceSchema = z
     vendor: vendorIdSchema.nullable().default(null),
     name: z.string().min(1).max(100),
     baseUrl: z.string().url().optional(),
+    /**
+     * 阿里云百炼业务空间 ID（仅 vendor='dashscope' 实例可填）：填了之后该实例的
+     * API 根地址自动推导为业务空间专属域名
+     * `https://{workspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1`
+     * （实时语音 qwen-audio-4-live 等百炼通道只在专属域名上提供）。仅当 baseUrl
+     * 缺省或仍是百炼公共根时生效，手填的其它 baseUrl 优先（见
+     * `resolveProviderBaseUrl`）。
+     */
+    workspaceId: dashscopeWorkspaceIdSchema.optional(),
+    /** 百炼业务空间地域（仅 vendor='dashscope' 且填了 workspaceId 时有意义；缺省 cn-beijing）。 */
+    region: dashscopeRegionSchema.optional(),
     enabled: z.boolean().default(true),
     /** 预留分组（未来自有供应商的左栏分组展示）；当前 UI 不开放编辑。 */
     group: z.string().max(50).optional(),
@@ -575,6 +588,24 @@ export const providerInstanceSchema = z
       }
       seen.add(model.id);
     });
+    // 业务空间字段是百炼专属（厂商级特殊配置直接落在实例上，与 decisionApi 同一位）：
+    // 其它厂商 / 自定义实例带上它们会被拒绝，避免存了不生效的配置。
+    if (instance.vendor !== 'dashscope') {
+      if (instance.workspaceId !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['workspaceId'],
+          message: 'workspaceId 仅适用于阿里云百炼（dashscope）实例',
+        });
+      }
+      if (instance.region !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['region'],
+          message: 'region 仅适用于阿里云百炼（dashscope）实例',
+        });
+      }
+    }
   });
 export type ProviderInstance = z.infer<typeof providerInstanceSchema>;
 

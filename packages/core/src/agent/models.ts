@@ -5,6 +5,7 @@ import {
   isVendorId,
   maskApiKey,
   matchesCapabilitySlot,
+  resolveProviderBaseUrl,
   VENDOR_DESCRIPTORS,
   type ModelCapability,
   type ModelInput,
@@ -216,7 +217,8 @@ export function findProviderInstance(
  */
 export function providerCompatBaseUrl(settings: Settings, providerId: string): string | null {
   const instance = findProviderInstance(settings, providerId);
-  if (instance) return instance.baseUrl ?? null;
+  // 生效根：百炼实例填了 workspaceId 且 baseUrl 缺省 / 仍是公共根时推导为业务空间专属根。
+  if (instance) return resolveProviderBaseUrl(instance) ?? null;
   if (isVendorId(providerId)) return VENDOR_DESCRIPTORS[providerId].baseUrl;
   return null;
 }
@@ -293,11 +295,12 @@ export function buildModelRegistry(deps: {
       [...wanted].some((capability) => matchesCapabilitySlot(capability, m.input, m.output)),
     );
     if (registeredModels.length === 0) continue;
+    const baseUrl = resolveProviderBaseUrl(instance) ?? '';
     models.setProvider(
       createProvider({
         id: instance.id,
         name: instance.name,
-        baseUrl: instance.baseUrl ?? '',
+        baseUrl,
         auth: {
           apiKey: {
             name: instance.name,
@@ -317,7 +320,7 @@ export function buildModelRegistry(deps: {
           name: m.name ?? m.id,
           api: 'openai-completions',
           provider: instance.id,
-          baseUrl: instance.baseUrl ?? '',
+          baseUrl,
           reasoning: false,
           // P11: models declaring "image" receive browser screenshots.
           input: piModelInput(m.input),
@@ -526,11 +529,12 @@ export async function completeVisionImage(
     if (instance.models.length === 0) {
       throw new AppError('NOT_FOUND', `供应商 ${instance.name} 未登记模型`);
     }
+    const baseUrl = resolveProviderBaseUrl(instance) ?? '';
     models.setProvider(
       createProvider({
         id: instance.id,
         name: instance.name,
-        baseUrl: instance.baseUrl ?? '',
+        baseUrl,
         auth: {
           apiKey: {
             name: instance.name,
@@ -550,7 +554,7 @@ export async function completeVisionImage(
             name: m.name ?? m.id,
             api: 'openai-completions',
             provider: instance.id,
-            baseUrl: instance.baseUrl ?? '',
+            baseUrl,
             reasoning: false,
             input: ['text', 'image'],
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -638,7 +642,7 @@ export async function buildModelRuntime(deps: {
     if (chatModels.length === 0) continue;
     runtime.registerProvider(instance.id, {
       name: instance.name,
-      baseUrl: instance.baseUrl ?? '',
+      baseUrl: resolveProviderBaseUrl(instance) ?? '',
       api: instance.api,
       // 占位 Key（与现行 createProvider 的 `key ?? 'unused'` 同款）：SDK 的
       // prompt 预检要求 provider configured；真实 Key 不写进 config——有存储

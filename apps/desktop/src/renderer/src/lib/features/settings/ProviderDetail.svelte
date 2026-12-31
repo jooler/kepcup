@@ -1,12 +1,24 @@
 <script lang="ts">
-  import type { FetchedProviderModel, ProviderApi, ProviderInstance } from '@kepcup/shared';
-  import { isCustomInstanceId, VENDOR_DESCRIPTORS } from '@kepcup/shared';
+  import type {
+    DashScopeRegion,
+    FetchedProviderModel,
+    ProviderApi,
+    ProviderInstance,
+  } from '@kepcup/shared';
+  import {
+    DASHSCOPE_DEFAULT_REGION,
+    DASHSCOPE_REGIONS,
+    isCustomInstanceId,
+    resolveProviderBaseUrl,
+    VENDOR_DESCRIPTORS,
+  } from '@kepcup/shared';
   import { t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { untrack } from 'svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import {
     formatContextWindow,
+    isValidDashscopeWorkspaceId,
     mergeFetchedProviderModels,
     modelCapabilityBadges,
     providerNavStatus,
@@ -61,6 +73,9 @@
 
   let baseUrl = $state('');
   let appliedBaseUrl = $state<string | null>(null);
+  /** 阿里云百炼业务空间 ID 草稿（失焦 / 回车提交；空串 = 清除）。 */
+  let workspaceId = $state('');
+  let appliedWorkspaceId = $state<string | null>(null);
   let name = $state('');
   let appliedName = $state<string | null>(null);
   let key = $state('');
@@ -83,11 +98,22 @@
       baseUrl = current.baseUrl ?? '';
       appliedBaseUrl = current.baseUrl ?? '';
     }
+    if (untrack(() => appliedWorkspaceId) !== (current.workspaceId ?? '')) {
+      workspaceId = current.workspaceId ?? '';
+      appliedWorkspaceId = current.workspaceId ?? '';
+    }
     if (untrack(() => appliedName) !== current.name) {
       name = current.name;
       appliedName = current.name;
     }
   });
+
+  /** 是否为阿里云百炼实例（只有它显示业务空间 ID / 地域两个厂商特殊字段）。 */
+  const isDashscope = $derived(instance?.vendor === 'dashscope');
+  /** 当前生效的 API 根：填了 workspaceId 且 baseUrl 是公共根时展示推导出的业务空间专属根。 */
+  const effectiveBaseUrl = $derived(
+    instance === null ? null : (resolveProviderBaseUrl(instance) ?? descriptor?.baseUrl ?? null),
+  );
 
   async function patchInstance(patch: Partial<ProviderInstance>): Promise<void> {
     const settings = settingsStore.settings;
@@ -126,6 +152,28 @@
     } catch {
       toast.error(t('settings.providerBaseUrlInvalid'));
       baseUrl = instance.baseUrl ?? '';
+    }
+  }
+
+  /** 业务空间 ID 提交（失焦 / 回车）：空串清除字段；非法字符拒绝并还原。 */
+  async function commitWorkspaceId(): Promise<void> {
+    const current = instance;
+    if (current === null) return;
+    const value = workspaceId.trim();
+    if (value === (current.workspaceId ?? '')) return;
+    if (value.length > 0 && !isValidDashscopeWorkspaceId(value)) {
+      toast.error(t('settings.dashscopeWorkspaceIdInvalid'));
+      workspaceId = current.workspaceId ?? '';
+      return;
+    }
+    await patchInstance({ workspaceId: value.length > 0 ? value : undefined });
+  }
+
+  function onWorkspaceIdKeydown(event: KeyboardEvent & { currentTarget: HTMLInputElement }): void {
+    if (event.isComposing) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      event.currentTarget.blur();
     }
   }
 
@@ -342,8 +390,8 @@
   let fetchedModels = $state<FetchedProviderModel[]>([]);
   let fetchDialogOpen = $state(false);
 
-  /** 拉取端点：实例 baseUrl 优先（vendor 实例兜底描述符默认根）。 */
-  const fetchBaseUrl = $derived(instance?.baseUrl ?? descriptor?.baseUrl ?? null);
+  /** 拉取端点：实例生效根优先（含百炼 workspaceId 推导的业务空间专属根；vendor 实例兜底描述符默认根）。 */
+  const fetchBaseUrl = $derived(effectiveBaseUrl);
 
   async function fetchInstanceModels(): Promise<void> {
     const current = instance;
@@ -468,6 +516,60 @@
           />
           <p class="text-xs text-muted-foreground">{t('settings.providerBaseUrlHint')}</p>
         </div>
+        {#if isDashscope}
+          <!-- 阿里云百炼厂商特殊字段：业务空间 ID + 地域 → 自动推导业务空间专属域名
+               （实时语音 qwen-audio-4-live 只在专属域名上提供；不需要用户手填 baseUrl）。 -->
+          <div class="grid gap-1.5" data-testid={`provider-dashscope-workspace-${instance.id}`}>
+            <Label for={`provider-workspace-id-${instance.id}`}>
+              {t('settings.dashscopeWorkspaceId')}
+            </Label>
+            <Input
+              id={`provider-workspace-id-${instance.id}`}
+              placeholder={t('settings.dashscopeWorkspaceIdPlaceholder')}
+              bind:value={workspaceId}
+              onblur={() => void commitWorkspaceId()}
+              onkeydown={onWorkspaceIdKeydown}
+              data-testid={`provider-workspace-id-${instance.id}`}
+            />
+            <p class="text-xs text-muted-foreground">
+              {t('settings.dashscopeWorkspaceIdHint')}
+            </p>
+          </div>
+          <div class="grid gap-1.5">
+            <Label for={`provider-region-${instance.id}`}>{t('settings.dashscopeRegion')}</Label>
+            <Select.Root
+              type="single"
+              value={instance.region ?? DASHSCOPE_DEFAULT_REGION}
+              onValueChange={(value) => {
+                if (value !== undefined) void patchInstance({ region: value as DashScopeRegion });
+              }}
+            >
+              <Select.Trigger
+                class="w-full"
+                id={`provider-region-${instance.id}`}
+                aria-label={t('settings.dashscopeRegion')}
+                data-testid={`provider-region-${instance.id}`}
+              >
+                {t(`settings.dashscopeRegionOption.${instance.region ?? DASHSCOPE_DEFAULT_REGION}`)}
+              </Select.Trigger>
+              <Select.Content>
+                {#each DASHSCOPE_REGIONS as region (region)}
+                  <Select.Item value={region}>
+                    {t(`settings.dashscopeRegionOption.${region}`)}
+                  </Select.Item>
+                {/each}
+              </Select.Content>
+            </Select.Root>
+          </div>
+          {#if effectiveBaseUrl !== null}
+            <p
+              class="text-xs text-muted-foreground"
+              data-testid={`provider-effective-base-url-${instance.id}`}
+            >
+              {t('settings.dashscopeEffectiveBaseUrl', { url: effectiveBaseUrl })}
+            </p>
+          {/if}
+        {/if}
       {:else}
         <p class="text-xs text-muted-foreground">{t('settings.providerBuiltinCatalogHint')}</p>
       {/if}

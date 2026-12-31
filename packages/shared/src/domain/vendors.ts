@@ -161,6 +161,109 @@ export function isVendorId(id: string): id is VendorId {
   return id in VENDOR_DESCRIPTORS;
 }
 
+/**
+ * 阿里云百炼业务空间地域：业务空间专属域名 `{WorkspaceId}.{region}.maas.aliyuncs.com`
+ * 的 region 段（实时语音 qwen-audio-4-live 等通道只在这个专属域名上提供）。
+ */
+export const DASHSCOPE_REGIONS = ['cn-beijing', 'ap-southeast-1', 'us-east-1'] as const;
+export const dashscopeRegionSchema = z.enum(DASHSCOPE_REGIONS);
+export type DashScopeRegion = z.infer<typeof dashscopeRegionSchema>;
+export const DASHSCOPE_DEFAULT_REGION: DashScopeRegion = 'cn-beijing';
+
+/**
+ * 百炼业务空间 ID（workspaceId）：直接作为专属域名的 DNS 标签，只允许小写字母 /
+ * 数字 / 连字符（1–63 字符，首尾不能是连字符）。
+ */
+export const DASHSCOPE_WORKSPACE_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+export const dashscopeWorkspaceIdSchema = z
+  .string()
+  .min(1)
+  .max(63)
+  .regex(
+    DASHSCOPE_WORKSPACE_ID_PATTERN,
+    '业务空间 ID 只能包含小写字母、数字和连字符（-），且不能以连字符开头或结尾',
+  );
+
+/** 业务空间专属 OpenAI 兼容根：`https://{workspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1`。 */
+export function dashscopeWorkspaceBaseUrl(
+  workspaceId: string,
+  region: DashScopeRegion = DASHSCOPE_DEFAULT_REGION,
+): string {
+  return `https://${workspaceId}.${region}.maas.aliyuncs.com/compatible-mode/v1`;
+}
+
+/**
+ * 百炼公共接入根（非业务空间专属域名）：dashscope.aliyuncs.com /
+ * dashscope-intl.aliyuncs.com / dashscope-us.aliyuncs.com，其地域子域
+ * （cn-beijing / cn-hongkong / ap-southeast-1 / us-east-1 等），以及不带业务空间
+ * 标签的裸地域 maas 根（cn-beijing / ap-southeast-1 / us-east-1 .maas.aliyuncs.com）。
+ * 填了 workspaceId 时这些「公共根」让位于自动推导的业务空间专属根。
+ * 非地域子域不在此列（如 Coding Plan 的 coding.dashscope.aliyuncs.com 是用户手填的
+ * 专有端点，workspaceId 不应覆盖它）。
+ */
+const DASHSCOPE_REGION_LABEL = /^[a-z]{2}(?:-[a-z]+){1,2}(?:-\d+)?$/;
+const DASHSCOPE_BARE_MAAS_HOST = /^[a-z]{2}(?:-[a-z]+){1,2}(?:-\d+)?\.maas\.aliyuncs\.com$/;
+
+export function isDashScopePublicBaseUrl(baseUrl: string): boolean {
+  let host: string;
+  try {
+    host = new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (
+    host === 'dashscope.aliyuncs.com' ||
+    host === 'dashscope-intl.aliyuncs.com' ||
+    host === 'dashscope-us.aliyuncs.com'
+  ) {
+    return true;
+  }
+  if (host.endsWith('.dashscope.aliyuncs.com')) {
+    const label = host.slice(0, -'.dashscope.aliyuncs.com'.length);
+    return DASHSCOPE_REGION_LABEL.test(label);
+  }
+  return DASHSCOPE_BARE_MAAS_HOST.test(host);
+}
+
+/** 实例上解析 API 根地址所需的最小子集（避免 vendors ↔ types 循环依赖）。 */
+export interface ProviderBaseUrlSource {
+  vendor: VendorId | null;
+  baseUrl?: string | undefined;
+  workspaceId?: string | undefined;
+  region?: DashScopeRegion | undefined;
+}
+
+/**
+ * 供应商实例的**生效** API 根地址（对话 / 决策 / 媒体 / 实时语音共用同一口径）：
+ *
+ * 1. 阿里云百炼实例填了合法 `workspaceId`，且 `baseUrl` 缺省或仍是百炼公共根
+ *    （`isDashScopePublicBaseUrl`）→ 自动推导为业务空间专属根
+ *    `https://{workspaceId}.{region}.maas.aliyuncs.com/compatible-mode/v1`
+ *    （用户不必再手填 API 根地址；实时语音等通道只在专属域名上提供）；
+ * 2. 其它情况 → 实例的 `baseUrl` 原样生效（手填的自定义 / 已写好的业务空间
+ *    专属地址优先，不被 `workspaceId` 覆盖）；缺省返回 undefined，由调用方回退
+ *    厂商默认根。
+ *
+ * 非法 `workspaceId` 不参与推导（视为未填）；`region` 在运行时也做兜底校验，
+ * 非法值回退默认地域 `cn-beijing`（不只依赖 schema 落盘校验）。
+ */
+export function resolveProviderBaseUrl(instance: ProviderBaseUrlSource): string | undefined {
+  const explicit = instance.baseUrl?.trim();
+  const hasExplicit = explicit !== undefined && explicit.length > 0;
+  const workspaceId = instance.workspaceId;
+  if (
+    instance.vendor === 'dashscope' &&
+    workspaceId !== undefined &&
+    DASHSCOPE_WORKSPACE_ID_PATTERN.test(workspaceId) &&
+    (!hasExplicit || isDashScopePublicBaseUrl(explicit))
+  ) {
+    const parsedRegion = dashscopeRegionSchema.safeParse(instance.region);
+    const region = parsedRegion.success ? parsedRegion.data : DASHSCOPE_DEFAULT_REGION;
+    return dashscopeWorkspaceBaseUrl(workspaceId, region);
+  }
+  return hasExplicit ? explicit : undefined;
+}
+
 export function getVendorDescriptor(id: string): VendorDescriptor | undefined {
   return isVendorId(id) ? VENDOR_DESCRIPTORS[id] : undefined;
 }

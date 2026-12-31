@@ -494,6 +494,17 @@ export const zhCN = {
   'settings.providerBaseUrl': '接口地址（baseUrl）',
   'settings.providerBaseUrlHint': 'OpenAI 兼容根；同一厂商的不同实例可接不同地址',
   'settings.providerBaseUrlInvalid': '接口地址必须是合法 URL',
+  'settings.dashscopeWorkspaceId': '业务空间 ID（workspaceId）',
+  'settings.dashscopeWorkspaceIdPlaceholder': '例如 llm-xxxxxxxx',
+  'settings.dashscopeWorkspaceIdHint':
+    '阿里云百炼业务空间 ID：填了之后接口地址自动改用业务空间专属域名（https://<workspaceId>.<region>.maas.aliyuncs.com/compatible-mode/v1），实时语音模型必需；上方手填的自定义接口地址仍优先。',
+  'settings.dashscopeWorkspaceIdInvalid':
+    '业务空间 ID 只能包含小写字母、数字和连字符（-），且不能以连字符开头或结尾',
+  'settings.dashscopeRegion': '业务空间地域',
+  'settings.dashscopeRegionOption.cn-beijing': '北京（cn-beijing）',
+  'settings.dashscopeRegionOption.ap-southeast-1': '新加坡（ap-southeast-1）',
+  'settings.dashscopeRegionOption.us-east-1': '美国（us-east-1）',
+  'settings.dashscopeEffectiveBaseUrl': '当前生效的接口地址：{url}',
   'settings.providerBuiltinCatalogHint':
     'pi 内置目录实例：模型清单来自 pi-ai 的内置目录，只需配置 API Key。',
   'settings.providerTestNote': '登记了对话模型测对话接口，否则按能力配置探测',

@@ -2,6 +2,7 @@ import {
   AppError,
   VENDOR_DESCRIPTORS,
   newId,
+  resolveProviderBaseUrl,
   sanitizeDisplayText,
   type CapabilityModelKey,
   type LoopType,
@@ -1139,7 +1140,8 @@ export class MediaService {
       modelId: '',
       context: {
         vendor: instance.vendor ?? 'custom',
-        baseUrl: instance.baseUrl ?? '',
+        // 生效根：百炼实例填了 workspaceId 且 baseUrl 缺省 / 仍是公共根时推导为业务空间专属根。
+        baseUrl: resolveProviderBaseUrl(instance) ?? '',
         apiKey,
         logger: this.#logger,
         ...(this.#fetchImpl !== undefined ? { fetchImpl: this.#fetchImpl } : {}),
