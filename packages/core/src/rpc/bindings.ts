@@ -2889,7 +2889,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         const today = localDateKey(new Date(now), timeZone);
         const startDate = addLocalDays(today, -(days - 1));
         const since = localDateStart(startDate, timeZone);
-        const telemetry = await services.domain!.usage.compactionTelemetry(since);
+        const telemetry = await services.domain!.usage.compactionTelemetry(since, 20, timeZone);
         return {
           days,
           startDate: telemetry.daily[0]?.date ?? startDate,

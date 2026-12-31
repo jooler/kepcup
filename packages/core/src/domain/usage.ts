@@ -1,6 +1,7 @@
 import { newId, type LoopType } from '@kepcup/shared';
 import type { Database, SqlDialect } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
+import { localDateKey } from '../memory/local-date.js';
 
 export interface UsageRecordInput {
   runId: string;
@@ -413,7 +414,11 @@ export class UsageService {
    *   口径 = ΣcacheRead / (Σinput + ΣcacheRead + ΣcacheWrite)，只取对话主循环
    *   （`loop_type='turn'`）；任务 loop 不混入。分母为 0 时命中率为 null。
    */
-  async compactionTelemetry(since: number, limit = 20): Promise<CompactionTelemetry> {
+  async compactionTelemetry(
+    since: number,
+    limit = 20,
+    timeZone?: string,
+  ): Promise<CompactionTelemetry> {
     const cappedLimit = Math.max(1, Math.min(100, Math.floor(limit)));
     const rows = (await this.db
       .prepare(
@@ -482,28 +487,36 @@ export class UsageService {
       }),
     );
 
-    const dailyRows = (await this.db
+    // 逐日聚合按 Intl 时区分桶（与 usage.summary 同口径）。不用 SQLite 的
+    // `localtime`：Windows 上它读系统时区、忽略 TZ 环境变量，与 Node 的 Intl
+    // 时区可能不一致，导致日期键错位、窗口多出一天。
+    const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
+    const turnRows = (await this.db
       .prepare(
-        `select ${localDay(this.db.dialect)} as day,
-                ${sumOf(this.db.dialect, 'input_tokens')} as i,
-                ${sumOf(this.db.dialect, 'cache_read_tokens')} as cr,
-                ${sumOf(this.db.dialect, 'cache_write_tokens')} as cw,
-                count(*) as calls
+        `select created_at, input_tokens, cache_read_tokens, cache_write_tokens
            from usage_ledger
-          where created_at >= ? and loop_type = 'turn'
-          group by day
-          order by day`,
+          where created_at >= ? and loop_type = 'turn'`,
       )
-      .all(since)) as Array<{ day: string; i: number; cr: number; cw: number; calls: number }>;
-    const byDate = new Map(dailyRows.map((row) => [row.day, row]));
-    // 日期边界同样走 SQLite localtime，避免 JS / SQLite 时区口径不一致。
-    const bounds = (await this.db
-      .prepare(
-        `select ${localDay(this.db.dialect, '?')} as start,
-                ${localDay(this.db.dialect, '?')} as end`,
-      )
-      .get(since, this.clock.now())) as { start: string; end: string };
-    const daily = enumerateLocalDayKeys(bounds.start, bounds.end).map(
+      .all(since)) as Array<{
+      created_at: number;
+      input_tokens: number | string;
+      cache_read_tokens: number | string;
+      cache_write_tokens: number | string;
+    }>;
+    type DailyBucket = { i: number; cr: number; cw: number; calls: number };
+    const byDate = new Map<string, DailyBucket>();
+    for (const row of turnRows) {
+      const day = localDateKey(new Date(Number(row.created_at)), zone);
+      const bucket = byDate.get(day) ?? { i: 0, cr: 0, cw: 0, calls: 0 };
+      bucket.i += Number(row.input_tokens) || 0;
+      bucket.cr += Number(row.cache_read_tokens) || 0;
+      bucket.cw += Number(row.cache_write_tokens) || 0;
+      bucket.calls += 1;
+      byDate.set(day, bucket);
+    }
+    const start = localDateKey(new Date(since), zone);
+    const end = localDateKey(new Date(this.clock.now()), zone);
+    const daily = enumerateLocalDayKeys(start, end).map(
       (date): CompactionDailyHitRate => {
         const row = byDate.get(date);
         const inputTokens = row?.i ?? 0;
