@@ -1473,8 +1473,7 @@ export async function buildResponseTools(input: {
         if (error instanceof AppError && error.code === 'APPROVAL_CANCELLED') {
           return {
             ok: false,
-            content:
-              '沙箱外执行审批被新消息或取消中断，命令未执行；可直接重试。',
+            content: '沙箱外执行审批被新消息或取消中断，命令未执行；可直接重试。',
             errorCode: 'APPROVAL_CANCELLED',
           };
         }

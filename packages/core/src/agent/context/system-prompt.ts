@@ -1012,9 +1012,7 @@ function teamworkTurnLines(input: {
   const handoverOnly = handover && !canCollaborate;
 
   if (projectMention) {
-    const projectBits = [
-      '当前是项目组：让其他员工参与直接在消息里 @ 合适的成员，不走委派 / 代发',
-    ];
+    const projectBits = ['当前是项目组：让其他员工参与直接在消息里 @ 合适的成员，不走委派 / 代发'];
     if (message) projectBits.push('对齐信息可用 message_bot');
     if (handover) projectBits.push('propose_handover（长期移交归属）');
     const lines = [`${projectBits.join('；')}。`];
@@ -1082,8 +1080,11 @@ function teamworkRules(input: {
   if (input.background) {
     return [teamworkMemberIntro(tools), ...teamworkBackgroundLines(tools)].join('\n');
   }
-  const { lines, canCollaborate, projectMention, messageOnly, handoverOnly } =
-    teamworkTurnLines({ conversationType: input.conversationType, tools, card: input.card });
+  const { lines, canCollaborate, projectMention, messageOnly, handoverOnly } = teamworkTurnLines({
+    conversationType: input.conversationType,
+    tools,
+    card: input.card,
+  });
   // bot_direct 没有用户在场（最终回复回传给对方 Bot）：分工引导不提「用户」/「对话轮」。
   const proactive =
     input.conversationType === 'bot_direct'
@@ -1101,7 +1102,9 @@ function teamworkRules(input: {
           : messageOnly
             ? TEAMWORK_PROACTIVE_TURN_MESSAGE_ONLY
             : TEAMWORK_PROACTIVE_TURN;
-  const boundary = !canCollaborate ? TEAMWORK_BOUNDARY_NO_TOOLS : TEAMWORK_BOUNDARY_TURN_NO_DELEGATE;
+  const boundary = !canCollaborate
+    ? TEAMWORK_BOUNDARY_NO_TOOLS
+    : TEAMWORK_BOUNDARY_TURN_NO_DELEGATE;
   const blocks = [teamworkMemberIntro(tools), ...lines, proactive];
   if (!canCollaborate) blocks.push(boundary);
   return blocks.join('\n');

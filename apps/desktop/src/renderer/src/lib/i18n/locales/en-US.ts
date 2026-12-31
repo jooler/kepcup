@@ -3773,7 +3773,8 @@ export const enUS = {
   'diagnostics.refreshFailed': "Couldn't get diagnostics info: {reason}",
   'diagnostics.reason': 'Reason: {reason}',
   'storage.title': 'Storage',
-  'storage.intro': 'See how much space the app data directory uses and safely remove old files you choose. Protected data is shown for reference only.',
+  'storage.intro':
+    'See how much space the app data directory uses and safely remove old files you choose. Protected data is shown for reference only.',
   'storage.refresh': 'Refresh',
   'storage.loading': 'Scanning storage usage…',
   'storage.loadFailed': "Couldn't read storage usage: {reason}",
@@ -3786,7 +3787,8 @@ export const enUS = {
   'storage.safetyAutoSafe': 'Cleanable',
   'storage.safetyConfirm': 'Needs confirmation',
   'storage.safetyProtected': 'View only · Protected',
-  'storage.protectedNote': 'Protected data (user assets or runtime environment) is shown for reference only and cannot be cleaned here.',
+  'storage.protectedNote':
+    'Protected data (user assets or runtime environment) is shown for reference only and cannot be cleaned here.',
   'storage.oldest': 'Oldest file: {date}',
   'storage.orphan': 'Orphaned, auto-cleanable: {size} ({files} files)',
   'storage.referenced': 'Still referenced: {size}',
@@ -3794,7 +3796,8 @@ export const enUS = {
   'storage.legacyJson': 'Uncompressed .json: {files} ({size})',
   'storage.compressibleJson': 'Compressible .json (past default threshold): {files} ({size})',
   'storage.reclaimable': 'Reclaimable now: {size}',
-  'storage.deletableRuns': 'Terminal runs deletable at the default threshold ({days} days): {count}',
+  'storage.deletableRuns':
+    'Terminal runs deletable at the default threshold ({days} days): {count}',
   'storage.dbMain': 'Main file {size}',
   'storage.dbWal': 'WAL {size}',
   'storage.dbShm': 'SHM {size}',
@@ -3804,7 +3807,8 @@ export const enUS = {
   'storage.paramInvalid': 'Enter an integer between {min} and {max}',
   'storage.cleanup': 'Clean selected ({count})',
   'storage.confirmTitle': 'Clean the following items?',
-  'storage.confirmIrreversible': 'Cleaning cannot be undone. Make sure the selected items are what you want to remove.',
+  'storage.confirmIrreversible':
+    'Cleaning cannot be undone. Make sure the selected items are what you want to remove.',
   'storage.confirmCancel': 'Cancel',
   'storage.confirmRun': 'Clean now',
   'storage.actionWithDays': '{label} (older than {days} days)',
@@ -3846,31 +3850,44 @@ export const enUS = {
   'storage.category.runs-db': 'Run records DB (runs.db)',
   'storage.category.main-db': 'Main database (main.db)',
   'storage.action.clean-orphan-requests.label': 'Clean orphan request archives',
-  'storage.action.clean-orphan-requests.desc': 'Delete request archives no longer referenced by any run step and older than 24 hours.',
+  'storage.action.clean-orphan-requests.desc':
+    'Delete request archives no longer referenced by any run step and older than 24 hours.',
   'storage.action.prune-old-requests.label': 'Delete old request archives',
-  'storage.action.prune-old-requests.desc': 'Delete request payload archives of terminal runs past the retention period. Run records stay; only viewing old payloads degrades.',
+  'storage.action.prune-old-requests.desc':
+    'Delete request payload archives of terminal runs past the retention period. Run records stay; only viewing old payloads degrades.',
   'storage.action.compress-old-requests.label': 'Compress old request archives',
-  'storage.action.compress-old-requests.desc': 'Compress uncompressed request archives (.json) older than the given days to .json.gz in place.',
+  'storage.action.compress-old-requests.desc':
+    'Compress uncompressed request archives (.json) older than the given days to .json.gz in place.',
   'storage.action.clean-unreferenced-media.label': 'Clean unreferenced extracted media',
-  'storage.action.clean-unreferenced-media.desc': 'Manually scan all remaining request archives and delete extracted media not referenced by any of them (after the 7-day grace period); reads every archive and can take a while.',
+  'storage.action.clean-unreferenced-media.desc':
+    'Manually scan all remaining request archives and delete extracted media not referenced by any of them (after the 7-day grace period); reads every archive and can take a while.',
   'storage.action.clean-unreferenced-widget-posters.label': 'Clean unreferenced widget posters',
-  'storage.action.clean-unreferenced-widget-posters.desc': 'Delete preview posters no longer referenced by any widget after the 24-hour grace period.',
+  'storage.action.clean-unreferenced-widget-posters.desc':
+    'Delete preview posters no longer referenced by any widget after the 24-hour grace period.',
   'storage.action.clear-logs.label': 'Clear logs',
-  'storage.action.clear-logs.desc': 'Delete rotated historical log files (the active log and the decision log are kept).',
+  'storage.action.clear-logs.desc':
+    'Delete rotated historical log files (the active log and the decision log are kept).',
   'storage.action.prune-backups.label': 'Prune backups',
-  'storage.action.prune-backups.desc': 'Keep only the newest N main.db backups and delete older ones.',
+  'storage.action.prune-backups.desc':
+    'Keep only the newest N main.db backups and delete older ones.',
   'storage.action.clear-cache.label': 'Clear cache',
-  'storage.action.clear-cache.desc': 'Clear regenerable caches such as package downloads; they are fetched again when needed.',
+  'storage.action.clear-cache.desc':
+    'Clear regenerable caches such as package downloads; they are fetched again when needed.',
   'storage.action.clear-browser-cache.label': 'Clear browser cache',
-  'storage.action.clear-browser-cache.desc': 'Clear regenerable caches of the built-in browser; login state and site data are kept.',
+  'storage.action.clear-browser-cache.desc':
+    'Clear regenerable caches of the built-in browser; login state and site data are kept.',
   'storage.action.clear-expired-share.label': 'Clear expired share staging',
-  'storage.action.clear-expired-share.desc': 'Delete expired or failed staged files in the share inbox.',
+  'storage.action.clear-expired-share.desc':
+    'Delete expired or failed staged files in the share inbox.',
   'storage.action.purge-old-runs.label': 'Delete old run records',
-  'storage.action.purge-old-runs.desc': 'Delete terminal run records and their steps older than the given days, clearing their request archives first; active tasks are unaffected.',
+  'storage.action.purge-old-runs.desc':
+    'Delete terminal run records and their steps older than the given days, clearing their request archives first; active tasks are unaffected.',
   'storage.action.vacuum-dbs.label': 'Reclaim database space',
-  'storage.action.vacuum-dbs.desc': 'Run checkpoint and VACUUM on main.db / runs.db to reclaim free pages; this can take a while.',
+  'storage.action.vacuum-dbs.desc':
+    'Run checkpoint and VACUUM on main.db / runs.db to reclaim free pages; this can take a while.',
   'storage.action.gc-workdir-checkpoints.label': 'Compact workdir checkpoints',
-  'storage.action.gc-workdir-checkpoints.desc': 'Run git gc on workdir checkpoint repositories to merge loose objects without deleting history.',
+  'storage.action.gc-workdir-checkpoints.desc':
+    'Run git gc on workdir checkpoint repositories to merge loose objects without deleting history.',
   'settings.version': 'Version',
   'settings.autostartApplied': 'Launch at login is {state}.',
   'sidebar.startChatTitle': 'Start a new conversation',
@@ -6540,7 +6557,8 @@ export const enUS = {
   'connectIm.notLoggedInTitle': 'Not signed in to KepCup Connect',
   'connectIm.notLoggedInHint': 'Sign in from Settings → Profile → KepCup Connect first.',
   'connectIm.goSettings': 'Open settings to sign in',
-  'connectIm.contactNotInContacts': "This person is not in your contacts, so remarks can't be edited.",
+  'connectIm.contactNotInContacts':
+    "This person is not in your contacts, so remarks can't be edited.",
   'connectIm.retry': 'Retry',
   'connectIm.emptyChatHint': 'Pick a conversation from the sidebar, or start one from Contacts',
   'connectIm.groupTitleLabel': 'Group name',
