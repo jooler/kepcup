@@ -39,6 +39,8 @@ export function fillDailyPoints(
       date,
       inputTokens: total?.inputTokens ?? 0,
       outputTokens: total?.outputTokens ?? 0,
+      cacheReadTokens: total?.cacheReadTokens ?? 0,
+      cacheWriteTokens: total?.cacheWriteTokens ?? 0,
       tokens: total?.tokens ?? 0,
       calls: total?.calls ?? 0,
     };
@@ -125,7 +127,7 @@ export async function buildUsageStats(params: UsageStatsParams): Promise<UsageSt
     totals: {
       inputTokens,
       outputTokens,
-      tokens: inputTokens + outputTokens,
+      tokens: inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens,
       cacheReadTokens,
       cacheWriteTokens,
       calls,

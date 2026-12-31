@@ -2822,8 +2822,13 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
       const days = input.days ?? 7;
       const now = services.clock.now();
-      const dayMs = 24 * 60 * 60 * 1000;
-      const since = now - days * dayMs;
+      // 与 usage.stats 的窗口对齐：按本地日取整（含最早一整天）。旧口径以 now 为
+      // 锚点会横跨 N+1 个日历日（多出前一天的一段），与 usage.stats 的 N 个本地
+      // 自然日不一致。
+      const since = localDateStart(
+        addLocalDays(localDateKey(new Date(now), timeZone), -(days - 1)),
+        timeZone,
+      );
       const buckets = new Map<
         string,
         {
@@ -2832,6 +2837,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
           date: string;
           inputTokens: number;
           outputTokens: number;
+          cacheReadTokens: number;
+          cacheWriteTokens: number;
           costUsd: number | null;
           agentId?: string;
           turns?: number;
@@ -2851,12 +2858,16 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
           date,
           inputTokens: 0,
           outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
           costUsd: null,
           calls: 0,
           ...(agentId !== null ? { agentId, turns: 0 } : {}),
         };
         bucket.inputTokens += entry.inputTokens;
         bucket.outputTokens += entry.outputTokens;
+        bucket.cacheReadTokens += entry.cacheReadTokens;
+        bucket.cacheWriteTokens += entry.cacheWriteTokens;
         bucket.calls += 1;
         if (bucket.turns !== undefined) bucket.turns += 1;
         if (entry.costUsd !== null) bucket.costUsd = (bucket.costUsd ?? 0) + entry.costUsd;

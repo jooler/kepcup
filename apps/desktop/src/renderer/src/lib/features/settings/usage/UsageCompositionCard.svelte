@@ -25,6 +25,7 @@
     label: string;
     inputTokens: number;
     outputTokens: number;
+    cacheTokens: number;
     tokens: number;
     calls: number;
   }
@@ -38,6 +39,7 @@
           label: loopLabel(row.loopType),
           inputTokens: row.inputTokens,
           outputTokens: row.outputTokens,
+          cacheTokens: row.cacheReadTokens + row.cacheWriteTokens,
           tokens: row.tokens,
           calls: row.calls,
         }));
@@ -51,6 +53,7 @@
           // 工具返回内容进上下文（输入侧），调用参数是模型输出侧。
           inputTokens: row.resultTokens,
           outputTokens: row.callTokens,
+          cacheTokens: 0,
           tokens: row.tokens,
           calls: row.calls,
         }));
@@ -62,6 +65,7 @@
         label: botName(row.botId),
         inputTokens: row.inputTokens,
         outputTokens: row.outputTokens,
+        cacheTokens: row.cacheReadTokens + row.cacheWriteTokens,
         tokens: row.tokens,
         calls: row.calls,
       }));
@@ -130,6 +134,11 @@
         mode === 'tool' ? 'settings.usageToolCall' : 'settings.usageOutput',
       )}</span
     >
+    {#if mode !== 'tool'}
+      <span class="inline-flex items-center gap-1"
+        ><span class="size-2 rounded-sm bg-violet-500"></span>{t('settings.usageCache')}</span
+      >
+    {/if}
   </div>
 
   {#if rows.length === 0}
@@ -150,6 +159,10 @@
             <span
               class="h-full bg-emerald-500"
               style={`width:${(row.outputTokens / maxTokens) * 100}%`}
+            ></span>
+            <span
+              class="h-full bg-violet-500"
+              style={`width:${(row.cacheTokens / maxTokens) * 100}%`}
             ></span>
           </span>
           <span class="w-16 shrink-0 text-right text-muted-foreground tabular-nums"

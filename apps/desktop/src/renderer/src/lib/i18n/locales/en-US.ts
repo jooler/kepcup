@@ -2261,7 +2261,7 @@ export const enUS = {
   'settings.usageSection': 'Usage',
   'settings.usageViewStats': 'Statistics',
   'settings.usageNote':
-    'Totals come from the local usage ledger; trends, model shares, and composition follow the 7-day / 30-day range.',
+    'Tokens include input, output, cache read and cache write (matching vendor usage); totals come from the local usage ledger, and trends, model shares, and composition follow the 7-day / 30-day range.',
   'settings.usageEmpty': 'No model usage yet.',
   'settings.usageCompaction': 'Conversation compaction',
   'settings.usageCompactionHint':
@@ -2279,7 +2279,7 @@ export const enUS = {
   'settings.usageCompactionSource':
     'Conversation main loop (turn) only; context is an approximate prompt token count (input + cache read + cache write).',
   'settings.usageLoadFailed': 'Failed to load usage: {reason}',
-  'settings.usageTotalTokens': 'Total tokens',
+  'settings.usageTotalTokens': 'Total tokens (incl. cache)',
   'settings.usagePeakTokens': 'Peak tokens',
   'settings.usageLongestChat': 'Longest chat',
   'settings.usageCurrentStreak': 'Current streak',
@@ -2288,8 +2288,8 @@ export const enUS = {
   'settings.usageCalls': '{n} calls',
   'settings.usageActiveDays': '{n} active days',
   'settings.usageLastActive': 'Last active {date}',
-  'settings.usageCacheRead': 'Cache read {tokens}',
-  'settings.usageCacheWrite': 'Cache write {tokens}',
+  'settings.usageCacheRead': 'incl. cache read {tokens}',
+  'settings.usageCacheWrite': 'incl. cache write {tokens}',
   'settings.usageCost': 'Total cost {amount}',
   'settings.usageDayUnit': 'days',
   'settings.usageCallsUnit': 'calls',
@@ -2315,8 +2315,9 @@ export const enUS = {
   'settings.usageComposition': 'Composition',
   'settings.usageByLoop': 'By task',
   'settings.usageByBot': 'By employee',
-  'settings.usageByLoopHint': 'Which loops consume tokens (input / output split)',
-  'settings.usageByBotHint': 'Which digital employees consume tokens (input / output split)',
+  'settings.usageByLoopHint': 'Which loops consume tokens (input / output / cache split)',
+  'settings.usageByBotHint':
+    'Which digital employees consume tokens (input / output / cache split)',
   'settings.usageByTool': 'By tool',
   'settings.usageByToolHint':
     'Which tools fill the context (result / call args, estimated; built-in tasks only)',
@@ -2324,6 +2325,7 @@ export const enUS = {
   'settings.usageToolCall': 'Call args',
   'settings.usageInput': 'Input',
   'settings.usageOutput': 'Output',
+  'settings.usageCache': 'Cache',
   'settings.usageOther': 'Other',
   'settings.usageNoData': 'No data in this range',
   'settings.usageDetails': 'Daily details',
@@ -2337,6 +2339,8 @@ export const enUS = {
   'settings.usageColumnLoop': 'Type',
   'settings.usageColumnCalls': 'Calls',
   'settings.usageColumnTokens': 'Tokens (input/output)',
+  'settings.usageColumnCache': 'Cache (read/write)',
+  'settings.usageColumnTotal': 'Total',
   'settings.usageColumnCost': 'Cost',
   'settings.usageAgentSection': 'Subscriptions / external agents',
   'settings.usageAgentNote':

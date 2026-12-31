@@ -37,7 +37,8 @@
         tokens: 0,
       });
       current.turns += entry.turns ?? entry.calls ?? 0;
-      current.tokens += entry.inputTokens + entry.outputTokens;
+      current.tokens +=
+        entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens;
     }
     return Object.values(aggregated).sort((a, b) => b.turns - a.turns);
   });

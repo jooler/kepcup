@@ -4666,6 +4666,8 @@ export const usageSummaryEntrySchema = z.object({
   date: z.string(),
   inputTokens: z.number(),
   outputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
   costUsd: z.number().nullable(),
   /** 账本行数（= 调用次数；媒体调用一行一次，token 可能为 0）。 */
   calls: z.number().int().optional(),
@@ -4691,7 +4693,9 @@ export const usageDailyPointSchema = z.object({
   date: z.string(),
   inputTokens: z.number(),
   outputTokens: z.number(),
-  /** input + output（与用量明细一致，缓存读写单列）。 */
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
+  /** 总消耗 Token：input + output + cacheRead + cacheWrite。 */
   tokens: z.number(),
   calls: z.number().int(),
 });
@@ -4703,6 +4707,8 @@ export const usageModelTotalSchema = z.object({
   model: z.string(),
   inputTokens: z.number(),
   outputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
   tokens: z.number(),
   calls: z.number().int(),
   costUsd: z.number().nullable(),
@@ -4716,6 +4722,8 @@ export const usageDailyModelPointSchema = z.object({
   model: z.string(),
   inputTokens: z.number(),
   outputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
   tokens: z.number(),
 });
 export type UsageDailyModelPoint = z.infer<typeof usageDailyModelPointSchema>;
@@ -4725,6 +4733,8 @@ export const usageLoopTotalSchema = z.object({
   loopType: loopTypeSchema,
   inputTokens: z.number(),
   outputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
   tokens: z.number(),
   calls: z.number().int(),
 });
@@ -4735,6 +4745,8 @@ export const usageBotTotalSchema = z.object({
   botId: z.string().nullable(),
   inputTokens: z.number(),
   outputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
   tokens: z.number(),
   calls: z.number().int(),
 });

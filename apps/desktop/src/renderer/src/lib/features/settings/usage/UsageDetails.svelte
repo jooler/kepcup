@@ -47,13 +47,25 @@
     return `${entry.inputTokens} / ${entry.outputTokens}`;
   }
 
+  function cacheText(entry: UsageSummaryEntry): string {
+    return `${entry.cacheReadTokens} / ${entry.cacheWriteTokens}`;
+  }
+
+  function totalText(entry: UsageSummaryEntry): string {
+    return `${totalTokens(entry)}`;
+  }
+
   function agentName(agentId: string | undefined): string {
     if (agentId === undefined) return '';
     return agentsStore.get(agentId)?.name ?? agentId;
   }
 
   function agentTokenText(entry: UsageSummaryEntry): string {
-    return entry.inputTokens + entry.outputTokens > 0 ? tokenText(entry) : '—';
+    return totalTokens(entry) > 0 ? tokenText(entry) : '—';
+  }
+
+  function totalTokens(entry: UsageSummaryEntry): number {
+    return entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens;
   }
 
   function costText(entry: UsageSummaryEntry): string {
@@ -83,6 +95,8 @@
                   <th class="py-1 font-normal">{t('settings.usageColumnLoop')}</th>
                   <th class="py-1 font-normal">{t('settings.usageColumnCalls')}</th>
                   <th class="py-1 font-normal">{t('settings.usageColumnTokens')}</th>
+                  <th class="py-1 font-normal">{t('settings.usageColumnCache')}</th>
+                  <th class="py-1 font-normal">{t('settings.usageColumnTotal')}</th>
                   <th class="py-1 font-normal">{t('settings.usageColumnCost')}</th>
                 </tr>
               </thead>
@@ -102,6 +116,12 @@
                     <td class="py-1 tabular-nums" data-testid="usage-entry-tokens"
                       >{tokenText(entry)}</td
                     >
+                    <td class="py-1 tabular-nums" data-testid="usage-entry-cache"
+                      >{cacheText(entry)}</td
+                    >
+                    <td class="py-1 tabular-nums" data-testid="usage-entry-total"
+                      >{totalText(entry)}</td
+                    >
                     <td class="py-1 tabular-nums">{costText(entry)}</td>
                   </tr>
                 {/each}
@@ -119,6 +139,8 @@
                     <th class="py-1 font-normal">{t('settings.usageColumnAgent')}</th>
                     <th class="py-1 font-normal">{t('settings.usageColumnTurns')}</th>
                     <th class="py-1 font-normal">{t('settings.usageColumnTokens')}</th>
+                    <th class="py-1 font-normal">{t('settings.usageColumnCache')}</th>
+                    <th class="py-1 font-normal">{t('settings.usageColumnTotal')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -131,7 +153,15 @@
                       <td class="py-1 tabular-nums">{entry.date}</td>
                       <td class="py-1">{agentName(entry.agentId)}</td>
                       <td class="py-1 tabular-nums">{entry.turns ?? 0}</td>
-                      <td class="py-1 tabular-nums">{agentTokenText(entry)}</td>
+                      <td class="py-1 tabular-nums" data-testid="usage-agent-tokens"
+                        >{agentTokenText(entry)}</td
+                      >
+                      <td class="py-1 tabular-nums" data-testid="usage-agent-cache"
+                        >{cacheText(entry)}</td
+                      >
+                      <td class="py-1 tabular-nums" data-testid="usage-agent-total"
+                        >{totalText(entry)}</td
+                      >
                     </tr>
                   {/each}
                 </tbody>

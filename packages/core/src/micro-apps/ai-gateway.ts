@@ -534,6 +534,8 @@ export class MicroAppAiGateway {
     let text = '';
     let inputTokens = 0;
     let outputTokens = 0;
+    let cacheReadTokens = 0;
+    let cacheWriteTokens = 0;
     let costUsd: number | null = null;
     try {
       for await (const event of stream) {
@@ -546,6 +548,8 @@ export class MicroAppAiGateway {
           const usage = event.message.usage;
           inputTokens = usage.input;
           outputTokens = usage.output;
+          cacheReadTokens = usage.cacheRead ?? 0;
+          cacheWriteTokens = usage.cacheWrite ?? 0;
           costUsd = usage.cost?.total ?? null;
           const finalText = textOf(event.message);
           if (finalText.length > text.length) {
@@ -607,6 +611,8 @@ export class MicroAppAiGateway {
       route.modelRef,
       inputTokens,
       outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
       costUsd,
     );
     return text;
@@ -641,6 +647,8 @@ export class MicroAppAiGateway {
     modelRef: string,
     inputTokens: number,
     outputTokens: number,
+    cacheReadTokens: number,
+    cacheWriteTokens: number,
     costUsd: number | null,
   ): Promise<void> {
     const tokens = inputTokens + outputTokens;
@@ -661,6 +669,8 @@ export class MicroAppAiGateway {
       model: modelRef.slice(provider.length + 1),
       inputTokens,
       outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
       costUsd,
     });
   }
