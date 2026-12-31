@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MyPlugin } from '../connect-account/platform-connect-plugins';
+import { readFileSync } from 'node:fs';
 import {
   canEditMyPlugin,
   canSubmitVersionFor,
@@ -7,6 +8,10 @@ import {
   canWithdrawMyPlugin,
   hostingExpiresText,
   isPluginPackagePath,
+  mineDialogCloseComplete,
+  mineDialogInitialState,
+  mineDialogOpen,
+  mineDialogRequestClose,
   myPluginStatusLabelKey,
   readmeMediaReasonKey,
   shortReadmeMediaUrl,
@@ -197,5 +202,64 @@ describe('README media transfer in submission flow', () => {
       'https://cdn.example.com/a.png',
     );
     expect(shortReadmeMediaUrl('x'.repeat(80), 10)).toBe(`${'x'.repeat(9)}…`);
+  });
+});
+
+describe('mine dialog close lifecycle', () => {
+  // 退场动画（175ms）期间 form 必须保留，否则 DialogContent 只剩 p-4 空壳淡出。
+  it('keeps form after close request and clears only on onOpenChangeComplete(false)', () => {
+    const opened = mineDialogOpen({ kind: 'submit' });
+    expect(opened.open).toBe(true);
+    expect(opened.form?.kind).toBe('submit');
+
+    const closing = mineDialogRequestClose(opened);
+    expect(closing.open).toBe(false);
+    expect(closing.form?.kind).toBe('submit');
+
+    // 动画结束、且仍处于关闭态，才清空表单。
+    const cleared = mineDialogCloseComplete(closing, false);
+    expect(cleared.open).toBe(false);
+    expect(cleared.form).toBeNull();
+
+    // 重复回调 / 打开完成回调（true）不会误清空。
+    expect(mineDialogCloseComplete(cleared, false)).toBe(cleared);
+    expect(mineDialogCloseComplete(closing, true)).toBe(closing);
+  });
+
+  it('does not let a stale close completion wipe a reopened dialog', () => {
+    const closing = mineDialogRequestClose(mineDialogOpen({ kind: 'submit' }));
+    const reopened = mineDialogOpen({ kind: 'edit', plugin: plugin() });
+    expect(closing.open).toBe(false);
+    expect(mineDialogCloseComplete(reopened, false)).toBe(reopened);
+    expect(reopened.open).toBe(true);
+    expect(reopened.form?.kind).toBe('edit');
+  });
+
+  it('requesting close on an already closed dialog is a no-op', () => {
+    const initial = mineDialogInitialState();
+    expect(mineDialogRequestClose(initial)).toBe(initial);
+    expect(initial).toEqual({ open: false, form: null });
+  });
+
+  it('ExtensionMine.svelte wires open separately from form and clears on onOpenChangeComplete', () => {
+    const source = readFileSync(new URL('./ExtensionMine.svelte', import.meta.url), 'utf8');
+    // 弹框 open 不再直接由 form 判空派生。
+    expect(source).not.toContain('open={form !== null}');
+    expect(source).toContain('open={dialogOpen}');
+    expect(source).toContain('onOpenChangeComplete={handleOpenChangeComplete}');
+    // 关闭请求不直接清 form：closeForm 只走 mineDialogRequestClose。
+    const closeFn = source.slice(
+      source.indexOf('function closeForm('),
+      source.indexOf('function handleOpenChangeComplete('),
+    );
+    expect(closeFn).toContain('mineDialogRequestClose(dialog)');
+    expect(closeFn).not.toContain('form = null');
+    // 清理只在动画完成回调里做。
+    const completeFn = source.slice(
+      source.indexOf('function handleOpenChangeComplete('),
+      source.indexOf('async function pickPackage('),
+    );
+    expect(completeFn).toContain('mineDialogCloseComplete(dialog, next)');
+    expect(completeFn).toContain('resetForm()');
   });
 });

@@ -37,8 +37,13 @@
     readmeMediaReasonKey,
     shortReadmeMediaUrl,
     sortMyPlugins,
+    mineDialogCloseComplete,
+    mineDialogInitialState,
+    mineDialogOpen,
+    mineDialogRequestClose,
     validateMinePassword,
     withTransferredReadme,
+    type MineDialogState,
   } from './mine-view';
 
   /**
@@ -52,12 +57,6 @@
 
   let { bleed = false }: { bleed?: boolean } = $props();
 
-  type FormMode =
-    | { kind: 'submit' }
-    | { kind: 'version'; plugin: MyPlugin }
-    | { kind: 'edit'; plugin: MyPlugin }
-    | null;
-
   let auth = $state<'loading' | 'signed-out' | 'ready' | 'unavailable'>('loading');
   let api = $state<ConnectPluginsApi | null>(null);
   let items = $state<MyPlugin[]>([]);
@@ -65,7 +64,11 @@
   let error = $state<string | null>(null);
   let busy = $state<string | null>(null);
 
-  let form = $state<FormMode>(null);
+  // open 与 form 分离：关闭时先收起弹框，等退场动画结束（onOpenChangeComplete(false)）
+  // 再清空 form，避免动画期间内容已被卸载、只剩空壳淡出。
+  let dialog = $state<MineDialogState>(mineDialogInitialState());
+  let dialogOpen = $derived(dialog.open);
+  let form = $derived(dialog.form);
   let saving = $state(false);
   let transferringMedia = $state(false);
   let formError = $state<string | null>(null);
@@ -156,12 +159,12 @@
 
   function openSubmit(): void {
     resetForm();
-    form = { kind: 'submit' };
+    dialog = mineDialogOpen({ kind: 'submit' });
   }
 
   function openVersion(plugin: MyPlugin): void {
     resetForm();
-    form = { kind: 'version', plugin };
+    dialog = mineDialogOpen({ kind: 'version', plugin });
   }
 
   function openEdit(plugin: MyPlugin): void {
@@ -169,11 +172,18 @@
     editName = plugin.name;
     editDescription = plugin.description;
     editReadme = plugin.readmeMarkdown ?? '';
-    form = { kind: 'edit', plugin };
+    dialog = mineDialogOpen({ kind: 'edit', plugin });
   }
 
+  /** 请求关闭：只收起弹框，表单内容保留到退场动画结束后再清空。 */
   function closeForm(): void {
-    form = null;
+    dialog = mineDialogRequestClose(dialog);
+  }
+
+  function handleOpenChangeComplete(next: boolean): void {
+    const cleared = mineDialogCloseComplete(dialog, next);
+    if (cleared === dialog) return;
+    dialog = cleared;
     resetForm();
   }
 
@@ -251,7 +261,7 @@
   }
 
   async function submitPackage(): Promise<void> {
-    if (api === null || form === null || precheck === null) return;
+    if (api === null || !dialog.open || form === null || precheck === null) return;
     if (form.kind !== 'submit' && form.kind !== 'version') return;
     const passwordProblem = validateMinePassword(encrypted, password, passwordConfirm);
     if (passwordProblem !== null) {
@@ -296,7 +306,7 @@
       );
       notifyReadmeMedia(transferResult);
       toast.success(t('plugins.mine.submitted'));
-      closeForm();
+      if (dialog.form === currentForm) closeForm();
       await load();
     } catch (caught) {
       formError = t('plugins.mine.actionFailed', { reason: reasonOf(caught) });
@@ -309,7 +319,7 @@
   }
 
   async function saveEdit(): Promise<void> {
-    if (api === null || form === null || form.kind !== 'edit') return;
+    if (api === null || !dialog.open || form === null || form.kind !== 'edit') return;
     const currentForm = form;
     const pluginsApi = api;
     saving = true;
@@ -331,7 +341,7 @@
       );
       notifyReadmeMedia(transferResult);
       toast.success(t('plugins.mine.updated'));
-      closeForm();
+      if (dialog.form === currentForm) closeForm();
       await load();
     } catch (caught) {
       formError = t('plugins.mine.actionFailed', { reason: reasonOf(caught) });
@@ -527,10 +537,11 @@
 </div>
 
 <Dialog
-  open={form !== null}
+  open={dialogOpen}
   onOpenChange={(next) => {
     if (!next) closeForm();
   }}
+  onOpenChangeComplete={handleOpenChangeComplete}
 >
   <DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-xl" data-testid="plugins-mine-dialog">
     {#if form !== null}

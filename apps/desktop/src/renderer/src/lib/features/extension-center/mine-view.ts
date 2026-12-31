@@ -140,6 +140,42 @@ export function readmeMediaReasonKey(reason: ReadmeMediaFailureReason): ReadmeMe
   }
 }
 
+/**
+ * 「我的」投稿 / 编辑弹框的打开状态与表单内容分离：
+ * 关闭时只把 open 置 false，form 保留到 bits-ui 退场动画结束（`onOpenChangeComplete(false)`）
+ * 再清空。否则退场动画期间内容早已卸载，只剩 DialogContent 的 p-4 空壳淡出（看到一帧单行元素）。
+ */
+export type MineDialogForm =
+  { kind: 'submit' } | { kind: 'version'; plugin: MyPlugin } | { kind: 'edit'; plugin: MyPlugin };
+
+export interface MineDialogState {
+  open: boolean;
+  form: MineDialogForm | null;
+}
+
+export function mineDialogInitialState(): MineDialogState {
+  return { open: false, form: null };
+}
+
+export function mineDialogOpen(form: MineDialogForm): MineDialogState {
+  return { open: true, form };
+}
+
+/** 请求关闭：只收起弹框，保留 form 供退场动画期间继续渲染。 */
+export function mineDialogRequestClose(state: MineDialogState): MineDialogState {
+  if (!state.open) return state;
+  return { ...state, open: false };
+}
+
+/**
+ * 退场动画结束（bits-ui `onOpenChangeComplete(false)`）后才清空 form；
+ * 若期间已被重新打开（快速关闭再打开），保留新的 form，避免延迟清理覆盖新内容。
+ */
+export function mineDialogCloseComplete(state: MineDialogState, open: boolean): MineDialogState {
+  if (open || state.open || state.form === null) return state;
+  return { open: false, form: null };
+}
+
 /** 提示里的 URL 截断（过长外链避免 toast 堆满）。 */
 export function shortReadmeMediaUrl(url: string, maxLength = 60): string {
   if (url.length <= maxLength) return url;
