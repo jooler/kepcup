@@ -6,10 +6,12 @@ import {
   desktopCapturer,
   dialog,
   ipcMain,
+  nativeImage,
   screen,
   systemPreferences,
   type DesktopCapturerSource,
   type Display,
+  type NativeImage,
 } from 'electron';
 import { DEVTOOLS_ENABLED } from './devtools';
 import {
@@ -47,6 +49,13 @@ import {
   type ScreenshotSaveResult,
   type ScreenshotWindowCandidate,
 } from './screenshot-capture';
+import {
+  BITMAP_FORMAT_SAMPLE_PNG_BASE64,
+  detectBitmapPixelFormat,
+  encodeBitmapToPngDataUrl,
+  MAX_ENCODE_PIXELS,
+  type ScreenshotBitmapPixelFormat,
+} from './screenshot-encode';
 import {
   createScreenshotWindowEnumerator,
   type ScreenshotWindowEnumerator,
@@ -89,6 +98,11 @@ export interface ScreenshotHostOptions {
   getPicturesDir?: () => string;
   /** 写文件实现（测试可注入）。 */
   writeFile?: (path: string, data: Buffer) => Promise<void>;
+  /**
+   * 钉图窗创建成功后的异步加载失败 / 渲染进程崩溃时的用户提示（默认弹警告对话框；
+   * 测试可注入）。
+   */
+  notifyPinFailed?: (reason: string) => void;
   /** 保存对话框实现（测试可注入）。 */
   showSaveDialog?: (
     parent: BrowserWindow | null,
@@ -151,7 +165,13 @@ export class ScreenshotHost {
   #enumerator: ScreenshotWindowEnumerator;
   #displayListenersRegistered = false;
   #prewarmed = false;
+  /** 池窗口机制已启用（prewarm 过或按需建过池窗口）：显示器重插后需要补建。 */
+  #poolArmed = false;
   #displayListenerCleanup: Array<() => void> = [];
+  /** 原始位图通道顺序（首次抓屏时探测并缓存；null = 不可用，回落 toDataURL）。 */
+  #bitmapFormat: ScreenshotBitmapPixelFormat | null | undefined = undefined;
+  /** 原始位图编码回落 toDataURL 只记一条 warn（避免刷屏）。 */
+  #encodeFallbackLogged = false;
 
   constructor(options: ScreenshotHostOptions) {
     this.#options = options;
@@ -198,34 +218,51 @@ export class ScreenshotHost {
 
   /**
    * 预热（应用启动且主窗口首屏就绪后的空闲时机调用；失败静默降级）：
-   * 1. 触发一次轻量抓屏，初始化捕获子系统（macOS 未授权时不触发，避免启动即弹权限框）；
-   * 2. 预热窗口枚举（悬停吸附用）；
-   * 3. 按当前显示器预创建隐藏 overlay 窗口并加载渲染入口，后续截图复用。
+   * 1. **先**同步按当前显示器预创建隐藏 overlay 窗口并加载渲染入口（不等待任何抓屏）；
+   * 2. 预热窗口枚举（悬停吸附用，后台跑）；
+   * 3. 最后按整屏物理像素真实抓一次（1×1 缩略图走不到整屏像素管线；这一步在
+   *    窗口池就绪之后才 await，慢或挂起都不影响池窗口可用；macOS 未授权时跳过，
+   *    避免启动即弹权限框）。
    */
   async prewarm(): Promise<void> {
     if (this.#disposed || this.#prewarmed) return;
     this.#registerDisplayListeners();
     this.#prewarmed = true;
-    const status = this.#checkScreenPermission();
-    if (process.platform !== 'darwin' || status === 'granted') {
-      try {
-        await desktopCapturer.getSources({
-          types: ['screen'],
-          thumbnailSize: { width: 1, height: 1 },
-          fetchWindowIcons: false,
-        });
-      } catch {
-        // 预热失败不影响正常截图（按需抓屏会重试并给出错误）。
-      }
+    this.#poolArmed = true;
+    const displays = screen.getAllDisplays();
+    // 池窗口必须先建好：之前先 await 1×1 抓屏，抓屏慢 / 挂起时点击截图会退化成
+    // 按需建窗 + 加载整页（「预热没生效」的主因之一）。
+    for (const display of displays) {
+      this.#tryEnsureOverlay(display);
     }
     try {
       this.#enumerator.prewarm();
     } catch {
       // 窗口枚举只是增强，失败降级为手动框选。
     }
-    if (this.#disposed) return;
-    for (const display of screen.getAllDisplays()) {
-      this.#tryEnsureOverlay(display);
+    const status = this.#checkScreenPermission();
+    if (process.platform !== 'darwin' || status === 'granted') {
+      const warmSize = { width: 0, height: 0 };
+      for (const display of displays) {
+        const size = capturePhysicalSize({
+          widthDip: display.size.width,
+          heightDip: display.size.height,
+          scaleFactor: display.scaleFactor,
+        });
+        warmSize.width = Math.max(warmSize.width, size.width);
+        warmSize.height = Math.max(warmSize.height, size.height);
+      }
+      if (warmSize.width > 0 && warmSize.height > 0) {
+        try {
+          await desktopCapturer.getSources({
+            types: ['screen'],
+            thumbnailSize: warmSize,
+            fetchWindowIcons: false,
+          });
+        } catch {
+          // 预热失败不影响正常截图（按需抓屏会重试并给出错误）。
+        }
+      }
     }
   }
 
@@ -281,6 +318,8 @@ export class ScreenshotHost {
         return screenshotErrorResult('capture-failed', 'no display is available');
       }
 
+      // 悬停窗口列表与抓屏并行（命中预热缓存，overlay 首次请求不用等 osascript）。
+      void this.#enumerator.list().catch(() => undefined);
       const captured = await this.#captureDisplays(displays);
       // dispose() 可能在 await getSources 期间发生：不再开 overlay。
       if (this.#disposed) {
@@ -296,8 +335,6 @@ export class ScreenshotHost {
         return screenshotErrorResult('capture-failed', 'no screen thumbnail could be captured');
       }
 
-      // 悬停窗口列表提前触发刷新（命中预热缓存，overlay 首次请求不用等 osascript）。
-      void this.#enumerator.list().catch(() => undefined);
       const promise = this.#openOverlays(captured);
       if (promise === null) {
         return screenshotErrorResult('overlay-failed', 'failed to open screenshot overlay');
@@ -332,7 +369,8 @@ export class ScreenshotHost {
     this.#displayListenersRegistered = true;
     const onAdded = (_event: unknown, display: Display): void => {
       if (this.#disposed) return;
-      if (this.#pool.size > 0) this.#tryEnsureOverlay(display);
+      // 池空也可能是预热后 / 按需截图后显示器休眠 / 断开被全部移除：只要池机制启用过就补建。
+      if (this.#poolArmed) this.#tryEnsureOverlay(display);
     };
     const onRemoved = (_event: unknown, display: Display): void => {
       const entry = this.#pool.get(display.id);
@@ -389,7 +427,12 @@ export class ScreenshotHost {
         }
       }),
     );
-    const captured: CapturedDisplay[] = [];
+    const matchedItems: Array<{
+      display: Display;
+      thumbnail: NativeImage;
+      imageWidth: number;
+      imageHeight: number;
+    }> = [];
     for (let index = 0; index < displays.length; index++) {
       const display = displays[index]!;
       const sources = sourcesByKey.get(sizesPerDisplay[index]!.key) ?? [];
@@ -408,16 +451,103 @@ export class ScreenshotHost {
       if (thumbnail == null || thumbnail.isEmpty()) continue;
       const imageSize = thumbnail.getSize();
       if (imageSize.width < 1 || imageSize.height < 1) continue;
-      const dataUrl = thumbnail.toDataURL();
-      if (typeof dataUrl !== 'string' || dataUrl.length === 0) continue;
-      captured.push({
+      matchedItems.push({
         display,
-        dataUrl,
+        thumbnail,
         imageWidth: imageSize.width,
         imageHeight: imageSize.height,
       });
     }
+    // 逐屏编码（不并行）：单屏就有位图 + RGBA 中转 + 扫描线多份大缓冲，多屏并行会
+    // 成倍抬高主进程内存峰值；deflate 本身在 libuv 线程池异步执行，主进程不阻塞。
+    const captured: CapturedDisplay[] = [];
+    for (const item of matchedItems) {
+      const dataUrl = await this.#encodeThumbnail(
+        item.thumbnail,
+        item.imageWidth,
+        item.imageHeight,
+      );
+      if (dataUrl.length === 0) continue;
+      captured.push({
+        display: item.display,
+        dataUrl,
+        imageWidth: item.imageWidth,
+        imageHeight: item.imageHeight,
+      });
+    }
     return captured;
+  }
+
+  /** 探测原始位图通道顺序（用内嵌的 1×1 已知颜色 PNG 往返 nativeImage）；失败返回 null。 */
+  #detectBitmapFormat(): ScreenshotBitmapPixelFormat | null {
+    if (this.#bitmapFormat !== undefined) return this.#bitmapFormat;
+    try {
+      if (typeof nativeImage?.createFromBuffer !== 'function') {
+        this.#bitmapFormat = null;
+        return null;
+      }
+      const sampleImage = nativeImage.createFromBuffer(
+        Buffer.from(BITMAP_FORMAT_SAMPLE_PNG_BASE64, 'base64'),
+      );
+      const sample = sampleImage.toBitmap();
+      this.#bitmapFormat = detectBitmapPixelFormat(sample);
+    } catch {
+      this.#bitmapFormat = null;
+    }
+    return this.#bitmapFormat;
+  }
+
+  /**
+   * 缩略图 → PNG data URL：优先原始像素 + 异步 zlib（等级 1）编码（不阻塞主进程、
+   * 比同步 Skia PNG 快），任何条件不满足都回落到 NativeImage.toDataURL()（首次回落
+   * 打一条 warn 便于排查）。
+   *
+   * 注：`toBitmap()` 默认按 sRGB 输出（Electron 未暴露源图原始色彩空间，无法显式
+   * 透传），宽色域（P3）/ HDR 屏颜色可能与 `toDataURL()` 略有差异，需真机对比。
+   */
+  async #encodeThumbnail(thumbnail: NativeImage, width: number, height: number): Promise<string> {
+    const pixelCount = width * height;
+    const format = this.#detectBitmapFormat();
+    if (format === null) {
+      this.#logEncodeFallback('bitmap pixel format not detected');
+    } else if (
+      typeof thumbnail.toBitmap === 'function' &&
+      Number.isSafeInteger(pixelCount) &&
+      pixelCount <= MAX_ENCODE_PIXELS
+    ) {
+      try {
+        const bitmap = thumbnail.toBitmap();
+        // 必须严格等于 w*h*4：字节数对不上说明 NativeImage 的表示缩放和 getSize 不一致，
+        // 宁可直接回落 toDataURL，避免把像素按错误步长编码成花屏。
+        if (bitmap.byteLength === pixelCount * 4) {
+          const dataUrl = await encodeBitmapToPngDataUrl({
+            pixels: bitmap,
+            width,
+            height,
+            pixelFormat: format,
+          });
+          if (dataUrl !== null) return dataUrl;
+          this.#logEncodeFallback('png encoder returned null');
+        } else {
+          this.#logEncodeFallback(
+            `bitmap size mismatch (${bitmap.byteLength} != ${pixelCount * 4})`,
+          );
+        }
+      } catch (error) {
+        this.#logEncodeFallback(error instanceof Error ? error.message : String(error));
+      }
+    } else {
+      this.#logEncodeFallback('bitmap encode unavailable or oversize');
+    }
+    const fallback = thumbnail.toDataURL();
+    return typeof fallback === 'string' ? fallback : '';
+  }
+
+  /** 原始位图编码回落 toDataURL 只记一条 warn（避免每屏 / 每次截图刷屏）。 */
+  #logEncodeFallback(reason: string): void {
+    if (this.#encodeFallbackLogged) return;
+    this.#encodeFallbackLogged = true;
+    console.warn('[screenshot] bitmap encode unavailable, falling back to toDataURL:', reason);
   }
 
   /** 取（或按需创建）某显示器的 overlay 窗口；失败返回 null（降级继续其它屏）。 */
@@ -431,6 +561,7 @@ export class ScreenshotHost {
     try {
       const entry = this.#createOverlayEntry(display);
       this.#pool.set(display.id, entry);
+      this.#poolArmed = true;
       return entry;
     } catch (error) {
       console.warn(
@@ -531,7 +662,12 @@ export class ScreenshotHost {
       }
     });
     if (process.platform === 'darwin') {
-      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      // skipTransformProcessType：否则 Electron 会把整个进程翻成 UIElement（accessory），
+      // 应用会从 Dock 消失、只剩托盘图标（开发实例预热约 1.5s 后必现）。
+      win.setVisibleOnAllWorkspaces(true, {
+        visibleOnFullScreen: true,
+        skipTransformProcessType: true,
+      });
     }
     win.setAlwaysOnTop(true, 'screen-saver');
     if (target.kind === 'url') {
@@ -892,7 +1028,15 @@ export class ScreenshotHost {
     if (payload === null) return { ok: false, error: 'invalid screenshot payload' };
     const config = session.configs.get(senderId);
     const scaleFactor = config?.displayScaleFactor ?? 1;
-    return this.#openPinWindow(payload, scaleFactor);
+    const result = this.#openPinWindow(payload, scaleFactor);
+    if (result.ok) {
+      // 钉图成功即立刻结束本次截图会话（等同放弃本次截图：不保存、隐藏遮罩、
+      // 释放 busy、还焦点给主窗口），已创建的钉图窗保留；同步失败（载荷非法 /
+      // 超上限 / 创建异常）保留框选状态让用户重试或取消。钉图窗创建后的异步加载
+      // 失败 / 渲染进程崩溃由 failPin 收口并弹用户提示（见 #openPinWindow）。
+      this.#finishSession(session, screenshotCanceledResult(), true);
+    }
+    return result;
   }
 
   #openPinWindow(payload: ScreenshotPngPayload, scaleFactor: number): ScreenshotPinResult {
@@ -966,7 +1110,10 @@ export class ScreenshotHost {
       this.#pins.set(wcId, entry);
       // 加载失败 / 渲染进程崩溃时关窗收口：否则 1.5s 兜底会把窗口 show 成没有 Esc /
       // 关闭按钮的 #111111 黑框（钉图渲染层未挂载，关不掉）。
+      let pinFailed = false;
       const failPin = (message: string): void => {
+        if (pinFailed) return;
+        pinFailed = true;
         console.warn('[screenshot] pinned window failed:', message);
         if (entry.showTimer !== null) {
           clearTimeout(entry.showTimer);
@@ -974,6 +1121,8 @@ export class ScreenshotHost {
         }
         this.#pins.delete(wcId);
         if (!win.isDestroyed()) win.destroy();
+        // 会话已因钉图成功而收口（选区已关闭），异步失败时必须让用户知道截图未保留。
+        this.#notifyPinFailed(message);
       };
       // 同 overlay：锁定窗口标题，避免被页面 <title> 覆盖后按标题排除工具窗失准。
       win.webContents.on('page-title-updated', (event) => event.preventDefault());
@@ -999,7 +1148,11 @@ export class ScreenshotHost {
         this.#pins.delete(wcId);
       });
       if (process.platform === 'darwin') {
-        win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+        // 同 overlay 池窗口：不能翻转进程类型，否则 Dock 图标消失。
+        win.setVisibleOnAllWorkspaces(true, {
+          visibleOnFullScreen: true,
+          skipTransformProcessType: true,
+        });
       }
       win.setAlwaysOnTop(true, 'floating');
       if (target.kind === 'url') {
@@ -1017,7 +1170,10 @@ export class ScreenshotHost {
     return this.#pins.get(senderId)?.config ?? null;
   }
 
-  /** 钉图窗首帧图像就绪后显示（避免先露背景）；兜底定时器也会走到这里。 */
+  /**
+   * 钉图窗首帧图像就绪后显示（避免先露背景）；兜底定时器也会走到这里。
+   * 用 showInactive：钉图成功时已把焦点还给主窗口，不能再被钉图窗抢回焦点。
+   */
   #showPinFor(senderId: number): void {
     const pin = this.#pins.get(senderId);
     if (pin === undefined) return;
@@ -1025,7 +1181,37 @@ export class ScreenshotHost {
       clearTimeout(pin.showTimer);
       pin.showTimer = null;
     }
-    if (!pin.window.isDestroyed() && !pin.window.isVisible()) pin.window.show();
+    if (!pin.window.isDestroyed() && !pin.window.isVisible()) pin.window.showInactive();
+  }
+
+  /** 钉图窗异步失败提示：默认弹警告对话框（保证用户可见），测试可注入。 */
+  #notifyPinFailed(message: string): void {
+    const notify = this.#options.notifyPinFailed;
+    if (notify !== undefined) {
+      try {
+        notify(message);
+      } catch {
+        // 测试注入回调异常不影响收口。
+      }
+      return;
+    }
+    const options = {
+      type: 'warning' as const,
+      title: '钉图失败',
+      message: '钉图窗口加载失败，截图未保留，请重新截图。',
+      detail: message,
+      buttons: ['知道了'],
+    };
+    try {
+      const parent = this.#options.getParentWindow();
+      const pending =
+        parent !== null && !parent.isDestroyed()
+          ? dialog.showMessageBox(parent, options)
+          : dialog.showMessageBox(options);
+      void pending?.catch?.(() => undefined);
+    } catch {
+      // 对话框无法弹出时不再升级（日志已记录）。
+    }
   }
 
   #closePinFor(senderId: number): void {

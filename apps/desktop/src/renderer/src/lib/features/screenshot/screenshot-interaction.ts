@@ -24,6 +24,7 @@ import {
   resizeSelection,
   type SelectionHandle,
 } from './screenshot-selection';
+import type { ScreenshotPinResult } from './screenshot-types';
 
 /**
  * 截图 overlay 的交互状态机（纯逻辑，不依赖 DOM / Svelte，便于 node 单测）：
@@ -275,6 +276,24 @@ export function undoPatch(
 ): OverlayPatch | null {
   if (state.textEdit !== null) return null;
   return { shapes: undoLastShape(state.shapes), draft: null };
+}
+
+export type ScreenshotPinActionOutcome =
+  { kind: 'pinned' } | { kind: 'failed'; reason: string | null };
+
+/**
+ * 钉图 IPC 结果 → 界面动作：成功立刻结束本次截图会话（等同放弃本次截图，
+ * 钉图窗已由主进程保留；钉图窗创建后的异步加载失败由主进程弹用户提示）；
+ * 同步失败保留选区让用户重试或取消，并给出失败原因。
+ */
+export function pinActionOutcome(
+  result: ScreenshotPinResult | null | undefined,
+): ScreenshotPinActionOutcome {
+  if (result === null || result === undefined) return { kind: 'failed', reason: null };
+  if (result.ok) return { kind: 'pinned' };
+  const reason =
+    typeof result.error === 'string' && result.error.trim().length > 0 ? result.error : null;
+  return { kind: 'failed', reason };
 }
 
 /** 悬停候选按矩形值比较（同一窗口内不重复赋值触发重绘）。 */

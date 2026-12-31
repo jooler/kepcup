@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   commitTextPatch,
+  pinActionOutcome,
   pointerDownOutcome,
   pointerMovePatch,
   pointerUpOutcome,
@@ -260,5 +261,16 @@ describe('截图交互状态机（纯函数）', () => {
     expect(sameRect({ x: 1, y: 2, width: 3, height: 4 }, { x: 1, y: 2, width: 3, height: 5 })).toBe(
       false,
     );
+  });
+
+  it('钉图结果：成功结束截图会话；失败保留状态并带原因', () => {
+    expect(pinActionOutcome({ ok: true })).toEqual({ kind: 'pinned' });
+    expect(pinActionOutcome({ ok: false, error: 'too many pinned screenshots (max 16)' })).toEqual({
+      kind: 'failed',
+      reason: 'too many pinned screenshots (max 16)',
+    });
+    expect(pinActionOutcome({ ok: false, error: '   ' })).toEqual({ kind: 'failed', reason: null });
+    expect(pinActionOutcome(null)).toEqual({ kind: 'failed', reason: null });
+    expect(pinActionOutcome(undefined)).toEqual({ kind: 'failed', reason: null });
   });
 });

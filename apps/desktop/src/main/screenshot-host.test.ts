@@ -1,3 +1,4 @@
+import { inflateSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import {
@@ -71,6 +72,9 @@ const h = vi.hoisted(() => {
     ipcOn: new Map<string, (event: { sender: { id: number } }, ...args: unknown[]) => void>(),
     getSourcesImpl: null as null | (() => Promise<Array<Record<string, unknown>>>),
     getSourcesCalls: 0,
+    getSourcesOptions: [] as Array<Record<string, unknown>>,
+    /** nativeImage 探测样例返回的位图通道顺序（null = 探测失败，回落 toDataURL）。 */
+    nativeBitmapFormat: null as 'bgra' | 'rgba' | null,
     sent: [] as Array<{ wcId: number; channel: string; args: unknown[] }>,
     screenListeners: new Map<string, Set<(...args: unknown[]) => void>>(),
     saveDialogResult: { canceled: false, filePath: '/tmp/pictures/shot.png' } as {
@@ -80,6 +84,7 @@ const h = vi.hoisted(() => {
     failWindowCreation: false,
     failLoad: false,
     writtenFiles: [] as Array<{ path: string; size: number }>,
+    messageBoxes: [] as Array<Record<string, unknown>>,
   };
 
   class FakeBrowserWindow extends FakeEmitter {
@@ -151,7 +156,10 @@ const h = vi.hoisted(() => {
       this.visible = true;
       this.shownInactive += 1;
     }
-    setVisibleOnAllWorkspaces(): void {}
+    visibleOnAllWorkspaces: Array<{ visible: boolean; options: Record<string, unknown> }> = [];
+    setVisibleOnAllWorkspaces(visible: boolean, options?: Record<string, unknown>): void {
+      this.visibleOnAllWorkspaces.push({ visible, options: { ...(options ?? {}) } });
+    }
     setAlwaysOnTop(): void {}
     loadURL(url: string): Promise<void> {
       this.loaded = { url };
@@ -187,6 +195,7 @@ const h = vi.hoisted(() => {
       isEmpty: () => false,
       getSize: () => ({ width: 800, height: 600 }),
       toDataURL: () => 'data:image/png;base64,AAAA',
+      toBitmap: () => Buffer.alloc(0),
     };
     state.sources = [{ display_id: '1', name: 'Screen 1', thumbnail }];
     state.mediaStatus = 'granted';
@@ -195,12 +204,15 @@ const h = vi.hoisted(() => {
     state.ipcOn.clear();
     state.getSourcesImpl = null;
     state.getSourcesCalls = 0;
+    state.getSourcesOptions = [];
+    state.nativeBitmapFormat = null;
     state.sent = [];
     state.screenListeners.clear();
     state.saveDialogResult = { canceled: false, filePath: '/tmp/pictures/shot.png' };
     state.failWindowCreation = false;
     state.failLoad = false;
     state.writtenFiles = [];
+    state.messageBoxes = [];
     FakeBrowserWindow.nextWindowId = 1;
     FakeBrowserWindow.nextWebContentsId = 100;
   };
@@ -212,15 +224,33 @@ vi.mock('electron', () => ({
   app: { isPackaged: true, getPath: () => '/tmp/pictures' },
   BrowserWindow: h.FakeBrowserWindow,
   desktopCapturer: {
-    getSources: (_opts: unknown) => {
+    getSources: (opts: unknown) => {
       h.state.getSourcesCalls += 1;
+      h.state.getSourcesOptions.push({ ...(opts as Record<string, unknown>) });
       return h.state.getSourcesImpl === null
         ? Promise.resolve(h.state.sources)
         : h.state.getSourcesImpl();
     },
   },
+  nativeImage: {
+    createFromBuffer: () => ({
+      toBitmap: () => {
+        if (h.state.nativeBitmapFormat === 'bgra') {
+          return Buffer.from([0x56, 0x34, 0x12, 0xff]);
+        }
+        if (h.state.nativeBitmapFormat === 'rgba') {
+          return Buffer.from([0x12, 0x34, 0x56, 0xff]);
+        }
+        return Buffer.from([1, 2, 3, 0xff]);
+      },
+    }),
+  },
   dialog: {
     showSaveDialog: () => Promise.resolve(h.state.saveDialogResult),
+    showMessageBox: (parentOrOptions: unknown, maybeOptions?: unknown) => {
+      h.state.messageBoxes.push((maybeOptions ?? parentOrOptions) as Record<string, unknown>);
+      return Promise.resolve({ response: 0 });
+    },
   },
   ipcMain: {
     handle: (
@@ -356,6 +386,22 @@ async function startCaptureWithOverlay(parent: FakeWindow): Promise<{
   const pending = capture(parent);
   await vi.waitFor(() => expect(overlayWindows().length).toBe(1));
   return { pending, overlay: overlayWindows()[0]! };
+}
+
+/** 复用已有池窗口再开一次截图（等到新一轮 begin 已发出）。 */
+async function startNextCapture(
+  parent: FakeWindow,
+  overlay: FakeWindow,
+  expectedBeginCount: number,
+): Promise<{ pending: Promise<unknown> }> {
+  const pending = capture(parent);
+  await vi.waitFor(() =>
+    expect(sentFor(overlay.webContents.id, SCREENSHOT_CHANNEL_OVERLAY_BEGIN).length).toBe(
+      expectedBeginCount,
+    ),
+  );
+  // 包一层对象返回：async 函数直接 return 一个 Promise 会把「截图会话结算」一起 await 掉。
+  return { pending };
 }
 
 describe('ScreenshotHost（主进程截图宿主）', () => {
@@ -595,6 +641,8 @@ describe('ScreenshotHost（主进程截图宿主）', () => {
         displayScaleFactor: 1,
         imageWidth: 800,
         imageHeight: 600,
+        // 位图探测不可用时回落到 NativeImage.toDataURL（mock 返回值）。
+        dataUrl: 'data:image/png;base64,AAAA',
       });
 
       // overlay 渲染首帧后发 ready → 窗口显示并聚焦（光标所在屏）。
@@ -616,6 +664,42 @@ describe('ScreenshotHost（主进程截图宿主）', () => {
       expect(overlayWindows().length).toBe(1);
       emit(SCREENSHOT_CHANNEL_OVERLAY_DONE, warm.webContents.id, { kind: 'cancel' });
       await expect(second).resolves.toEqual({ ok: false, canceled: true });
+    });
+
+    it('macOS：overlay 与钉图窗不翻转进程类型（skipTransformProcessType），避免 Dock 图标消失', async () => {
+      const parent = new h.FakeBrowserWindow({});
+      const host = makeHost(parent);
+      await host.prewarm();
+      const overlay = overlayWindows()[0]!;
+
+      const pending = capture(parent);
+      await vi.waitFor(() =>
+        expect(sentFor(overlay.webContents.id, SCREENSHOT_CHANNEL_OVERLAY_BEGIN).length).toBe(1),
+      );
+      emit(SCREENSHOT_CHANNEL_OVERLAY_READY, overlay.webContents.id);
+      expect(
+        invoke(SCREENSHOT_CHANNEL_OVERLAY_PIN, overlay.webContents.id, {
+          pngDataUrl: pngDataUrl(40, 30),
+          width: 40,
+          height: 30,
+        }),
+      ).toEqual({ ok: true });
+      const pin = pinWindows()[0]!;
+
+      if (process.platform === 'darwin') {
+        const expected = [
+          {
+            visible: true,
+            options: { visibleOnFullScreen: true, skipTransformProcessType: true },
+          },
+        ];
+        expect(overlay.visibleOnAllWorkspaces).toEqual(expected);
+        expect(pin.visibleOnAllWorkspaces).toEqual(expected);
+      }
+
+      invoke(SCREENSHOT_CHANNEL_PIN_CLOSE, pin.webContents.id);
+      // 钉图成功即结束本次截图会话（capture 返回取消），无需再发 done。
+      await expect(pending).resolves.toEqual({ ok: false, canceled: true });
     });
 
     it('prewarm 重复调用幂等；dispose 销毁池窗口与枚举器', async () => {
@@ -641,6 +725,114 @@ describe('ScreenshotHost（主进程截图宿主）', () => {
         expect(h.state.getSourcesCalls).toBe(0);
       }
       expect(overlayWindows().length).toBe(1);
+    });
+
+    it('prewarm 先建好池窗口、再按整屏物理尺寸预热抓屏（抓屏挂起也不挡池窗口）', async () => {
+      h.state.displays = [
+        {
+          id: 1,
+          bounds: { x: 0, y: 0, width: 800, height: 600 },
+          workArea: { x: 0, y: 0, width: 800, height: 600 },
+          size: { width: 800, height: 600 },
+          scaleFactor: 2,
+        },
+      ];
+      let resolveSources: ((sources: Array<Record<string, unknown>>) => void) | null = null;
+      h.state.getSourcesImpl = () =>
+        new Promise((resolve) => {
+          resolveSources = resolve;
+        });
+      const parent = new h.FakeBrowserWindow({});
+      const host = makeHost(parent);
+      const warming = host.prewarm();
+      // 抓屏预热还挂着，池窗口必须已经建好（点击截图不会退化为按需建窗 + 加载整页）。
+      await vi.waitFor(() => expect(overlayWindows().length).toBe(1));
+      await vi.waitFor(() => expect(resolveSources).not.toBeNull());
+      // 预热抓屏请求的是整屏物理像素（不是 1×1 的捷径）。
+      expect(h.state.getSourcesOptions[0]).toMatchObject({
+        types: ['screen'],
+        thumbnailSize: { width: 1600, height: 1200 },
+      });
+      resolveSources!(h.state.sources);
+      await expect(warming).resolves.toBeUndefined();
+    });
+
+    it('预热后显示器被全部移除（休眠 / 断开）再接入：display-added 仍补建池窗口', async () => {
+      const parent = new h.FakeBrowserWindow({});
+      const host = makeHost(parent);
+      await host.prewarm();
+      expect(overlayWindows().filter((win) => !win.isDestroyed()).length).toBe(1);
+
+      const removed = h.state.displays[0]!;
+      h.state.displays = [];
+      for (const listener of h.state.screenListeners.get('display-removed') ?? []) {
+        listener({}, removed);
+      }
+      expect(overlayWindows().filter((win) => !win.isDestroyed()).length).toBe(0);
+
+      const added = {
+        id: 5,
+        bounds: { x: 0, y: 0, width: 1280, height: 800 },
+        workArea: { x: 0, y: 0, width: 1280, height: 800 },
+        size: { width: 1280, height: 800 },
+        scaleFactor: 1,
+      };
+      h.state.displays = [added];
+      for (const listener of h.state.screenListeners.get('display-added') ?? []) {
+        listener({}, added);
+      }
+      const alive = overlayWindows().filter((win) => !win.isDestroyed());
+      expect(alive.length).toBe(1);
+      expect(alive[0]!.bounds.width).toBe(1280);
+    });
+
+    it('抓屏编码走原始位图异步 PNG 编码（探测到 BGRA 时换序为 RGBA）', async () => {
+      h.state.nativeBitmapFormat = 'bgra';
+      const width = 800;
+      const height = 600;
+      const pixels = Buffer.alloc(width * height * 4);
+      // 首像素 BGRA：B=0x30, G=0x20, R=0x10, A=0xff
+      pixels[0] = 0x30;
+      pixels[1] = 0x20;
+      pixels[2] = 0x10;
+      pixels[3] = 0xff;
+      const thumbnail = {
+        isEmpty: () => false,
+        getSize: () => ({ width, height }),
+        toDataURL: () => 'data:image/png;base64,AAAA',
+        toBitmap: () => pixels,
+      };
+      h.state.sources = [{ display_id: '1', name: 'Screen 1', thumbnail }];
+      const parent = new h.FakeBrowserWindow({});
+      makeHost(parent);
+      const { pending, overlay } = await startCaptureWithOverlay(parent);
+      await vi.waitFor(() =>
+        expect(sentFor(overlay.webContents.id, SCREENSHOT_CHANNEL_OVERLAY_BEGIN).length).toBe(1),
+      );
+      const begin = sentFor(overlay.webContents.id, SCREENSHOT_CHANNEL_OVERLAY_BEGIN)[0] as {
+        dataUrl: string;
+        imageWidth: number;
+        imageHeight: number;
+      };
+      expect(begin.imageWidth).toBe(width);
+      expect(begin.imageHeight).toBe(height);
+      expect(begin.dataUrl).not.toBe('data:image/png;base64,AAAA');
+      expect(begin.dataUrl.startsWith(SCREENSHOT_PNG_DATA_URL_PREFIX)).toBe(true);
+      const png = Buffer.from(begin.dataUrl.slice(SCREENSHOT_PNG_DATA_URL_PREFIX.length), 'base64');
+      expect(png.subarray(12, 16).toString('ascii')).toBe('IHDR');
+      expect(png.readUInt32BE(16)).toBe(width);
+      expect(png.readUInt32BE(20)).toBe(height);
+      // IHDR 尺寸 / 位深 / 颜色类型：8-bit RGBA。
+      expect([...png.subarray(24, 29)]).toEqual([8, 6, 0, 0, 0]);
+      // 解码回来首像素应为 RGBA = R 0x10, G 0x20, B 0x30, A 0xff。
+      const idatLength = png.readUInt32BE(33);
+      const idat = png.subarray(41, 41 + idatLength);
+      const raw = inflateSync(idat);
+      expect(raw[0]).toBe(0);
+      expect([...raw.subarray(1, 5)]).toEqual([0x10, 0x20, 0x30, 0xff]);
+
+      emit(SCREENSHOT_CHANNEL_OVERLAY_DONE, overlay.webContents.id, { kind: 'cancel' });
+      await expect(pending).resolves.toEqual({ ok: false, canceled: true });
     });
 
     it('预热创建失败时降级为 capture 按需创建', async () => {
@@ -855,6 +1047,45 @@ describe('ScreenshotHost（主进程截图宿主）', () => {
       expect(overlay.isVisible()).toBe(false);
     });
 
+    it('钉图成功立刻结束截图会话（等同放弃截图）；失败保留框选状态', async () => {
+      const parent = new h.FakeBrowserWindow({});
+      makeHost(parent);
+      const { pending, overlay } = await startCaptureWithOverlay(parent);
+      emit(SCREENSHOT_CHANNEL_OVERLAY_READY, overlay.webContents.id);
+      expect(overlay.isVisible()).toBe(true);
+      const payload = { pngDataUrl: pngDataUrl(40, 30), width: 40, height: 30 };
+
+      // 非法钉图载荷：失败不结束会话。
+      expect(
+        invoke(SCREENSHOT_CHANNEL_OVERLAY_PIN, overlay.webContents.id, {
+          pngDataUrl: pngDataUrl(40, 30),
+          width: 1,
+          height: 30,
+        }),
+      ).toMatchObject({ ok: false });
+      let settled = false;
+      void pending.then(() => {
+        settled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
+      expect(overlay.isVisible()).toBe(true);
+
+      // 成功：立刻结束会话（capture 返回 canceled、隐藏 overlay、还焦点），钉图窗保留。
+      expect(invoke(SCREENSHOT_CHANNEL_OVERLAY_PIN, overlay.webContents.id, payload)).toEqual({
+        ok: true,
+      });
+      await expect(pending).resolves.toEqual({ ok: false, canceled: true });
+      expect(overlay.isVisible()).toBe(false);
+      expect(parent.focused).toBe(1);
+      expect(pinWindows().length).toBe(1);
+      expect(sentFor(overlay.webContents.id, SCREENSHOT_CHANNEL_OVERLAY_END).length).toBe(1);
+      // 会话已结束：同一窗口不再接受钉图。
+      expect(invoke(SCREENSHOT_CHANNEL_OVERLAY_PIN, overlay.webContents.id, payload)).toMatchObject(
+        { ok: false, error: 'no active screenshot session' },
+      );
+    });
+
     it('钉图：创建置顶钉图窗，init 只返回给钉图窗口，close 关闭窗口，dispose 清理', async () => {
       const parent = new h.FakeBrowserWindow({});
       const host = makeHost(parent);
@@ -884,6 +1115,9 @@ describe('ScreenshotHost（主进程截图宿主）', () => {
       expect(pin.isVisible()).toBe(false);
       emit(SCREENSHOT_CHANNEL_PIN_READY, pin.webContents.id);
       expect(pin.isVisible()).toBe(true);
+      // 显示不抢回焦点（showInactive），主窗口保持键盘焦点。
+      expect(pin.shownInactive).toBe(1);
+      expect(pin.showCount).toBe(0);
       // 非钉图窗口的 ready 不会误显示任何窗口。
       emit(SCREENSHOT_CHANNEL_PIN_READY, 9999);
 
@@ -891,13 +1125,23 @@ describe('ScreenshotHost（主进程截图宿主）', () => {
       expect(init).toMatchObject({ width: 400, height: 300, scaleFactor: 1 });
       expect(invoke(SCREENSHOT_CHANNEL_PIN_INIT, 9999)).toBeNull();
 
-      // 第二张钉图：位置阶梯错开。
+      // 钉图成功即结束本次截图会话。
+      await expect(pending).resolves.toEqual({ ok: false, canceled: true });
+      expect(overlay.isVisible()).toBe(false);
+      expect(parent.focused).toBe(1);
+      expect(
+        sentFor(overlay.webContents.id, SCREENSHOT_CHANNEL_OVERLAY_END).length,
+      ).toBeGreaterThanOrEqual(1);
+
+      // 第二张钉图：新开一次截图，位置阶梯错开。
+      const { pending: pending2 } = await startNextCapture(parent, overlay, 2);
       expect(invoke(SCREENSHOT_CHANNEL_OVERLAY_PIN, overlay.webContents.id, payload)).toEqual({
         ok: true,
       });
       const pins2 = pinWindows();
       expect(pins2.length).toBe(2);
       expect(pins2[1]!.bounds.x).not.toBe(pin.bounds.x);
+      await expect(pending2).resolves.toEqual({ ok: false, canceled: true });
 
       // close 只关闭发起窗口。
       invoke(SCREENSHOT_CHANNEL_PIN_CLOSE, pin.webContents.id);
@@ -906,33 +1150,41 @@ describe('ScreenshotHost（主进程截图宿主）', () => {
 
       host.dispose();
       expect(pins2[1]!.isDestroyed()).toBe(true);
-      await expect(pending).resolves.toEqual({ ok: false, canceled: true });
     });
 
-    it('钉图：渲染层未回 ready 时按兜底延迟显示；超过 16 张拒绝', async () => {
+    it('钉图：渲染层未回 ready 时按兜底延迟显示；超过 16 张拒绝且失败保留会话可取消', async () => {
       const parent = new h.FakeBrowserWindow({});
       makeHost(parent, { pinShowFallbackMs: 10 });
-      const { pending, overlay } = await startCaptureWithOverlay(parent);
+      const firstCapture = await startCaptureWithOverlay(parent);
+      const overlay = firstCapture.overlay;
       const payload = { pngDataUrl: pngDataUrl(40, 30), width: 40, height: 30 };
 
-      expect(invoke(SCREENSHOT_CHANNEL_OVERLAY_PIN, overlay.webContents.id, payload)).toEqual({
-        ok: true,
-      });
-      const first = pinWindows()[0]!;
-      expect(first.isVisible()).toBe(false);
-      await vi.waitFor(() => expect(first.isVisible()).toBe(true));
-
-      for (let index = 1; index < 16; index++) {
+      // 每次成功钉图都立刻结束本次会话（放弃截图），下一张需要新开一次截图。
+      let pending = firstCapture.pending;
+      for (let index = 0; index < 16; index++) {
+        if (index > 0) pending = (await startNextCapture(parent, overlay, index + 1)).pending;
         expect(invoke(SCREENSHOT_CHANNEL_OVERLAY_PIN, overlay.webContents.id, payload)).toEqual({
           ok: true,
         });
+        await expect(pending).resolves.toEqual({ ok: false, canceled: true });
+        expect(pinWindows().length).toBe(index + 1);
       }
+      const first = pinWindows()[0]!;
+      await vi.waitFor(() => expect(first.isVisible()).toBe(true));
+
+      // 第 17 张：超上限被拒，且失败时保留本次截图的选区 / 会话（不自动收口）。
+      const { pending: rejectedPending } = await startNextCapture(parent, overlay, 17);
       const rejected = invoke(SCREENSHOT_CHANNEL_OVERLAY_PIN, overlay.webContents.id, payload);
       expect(rejected).toMatchObject({ ok: false });
       expect((rejected as { error: string }).error).toContain('16');
-
+      let settled = false;
+      void rejectedPending.then(() => {
+        settled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
       emit(SCREENSHOT_CHANNEL_OVERLAY_DONE, overlay.webContents.id, { kind: 'cancel' });
-      await pending;
+      await expect(rejectedPending).resolves.toEqual({ ok: false, canceled: true });
     });
 
     it('保存：showSaveDialog 抛错时恢复 overlay 显示并返回错误', async () => {
@@ -1031,47 +1283,86 @@ describe('ScreenshotHost（主进程截图宿主）', () => {
       pin.webContents.emit('page-title-updated', pinEvent, 'KepCup');
       expect(pinEvent.preventDefault).toHaveBeenCalledTimes(1);
 
-      emit(SCREENSHOT_CHANNEL_OVERLAY_DONE, overlay.webContents.id, { kind: 'cancel' });
-      await pending;
+      await expect(pending).resolves.toEqual({ ok: false, canceled: true });
     });
 
     it('钉图：加载失败 / 渲染进程崩溃时关窗收口，不按兜底显示成黑框', async () => {
       const parent = new h.FakeBrowserWindow({});
       makeHost(parent, { pinShowFallbackMs: 20 });
-      const { pending, overlay } = await startCaptureWithOverlay(parent);
+      const firstCapture = await startCaptureWithOverlay(parent);
+      const overlay = firstCapture.overlay;
       const payload = { pngDataUrl: pngDataUrl(40, 30), width: 40, height: 30 };
 
       expect(invoke(SCREENSHOT_CHANNEL_OVERLAY_PIN, overlay.webContents.id, payload)).toEqual({
         ok: true,
       });
+      await expect(firstCapture.pending).resolves.toEqual({ ok: false, canceled: true });
       const first = pinWindows()[0]!;
       first.webContents.emit('did-fail-load', {}, -2, 'ERR_FAILED', '', true);
       expect(first.isDestroyed()).toBe(true);
       expect(invoke(SCREENSHOT_CHANNEL_PIN_INIT, first.webContents.id)).toBeNull();
+      // 异步加载失败：会话已收口也要给用户可见提示（弹警告对话框）。
+      expect(h.state.messageBoxes.length).toBe(1);
+      expect(h.state.messageBoxes[0]).toMatchObject({ type: 'warning', title: '钉图失败' });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(first.isVisible()).toBe(false);
 
+      const { pending: secondPending } = await startNextCapture(parent, overlay, 2);
       expect(invoke(SCREENSHOT_CHANNEL_OVERLAY_PIN, overlay.webContents.id, payload)).toEqual({
         ok: true,
       });
+      await expect(secondPending).resolves.toEqual({ ok: false, canceled: true });
       const second = pinWindows()[1]!;
       second.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
       expect(second.isDestroyed()).toBe(true);
+      expect(h.state.messageBoxes.length).toBe(2);
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(second.isVisible()).toBe(false);
 
-      // 子资源加载失败（非主框架）不关窗。
+      // 子资源加载失败（非主框架）不关窗、不弹提示。
+      const { pending: thirdPending } = await startNextCapture(parent, overlay, 3);
       expect(invoke(SCREENSHOT_CHANNEL_OVERLAY_PIN, overlay.webContents.id, payload)).toEqual({
         ok: true,
       });
+      await expect(thirdPending).resolves.toEqual({ ok: false, canceled: true });
       const third = pinWindows()[2]!;
       third.webContents.emit('did-fail-load', {}, -2, 'ERR_FAILED', '', false);
       expect(third.isDestroyed()).toBe(false);
+      expect(h.state.messageBoxes.length).toBe(2);
       emit(SCREENSHOT_CHANNEL_PIN_READY, third.webContents.id);
       expect(third.isVisible()).toBe(true);
+    });
 
+    it('未预热直接用 capture 创建池窗口后，显示器拔插仍会补建池窗口', async () => {
+      const parent = new h.FakeBrowserWindow({});
+      makeHost(parent);
+      expect(overlayWindows().length).toBe(0);
+      const { pending, overlay } = await startCaptureWithOverlay(parent);
+      expect(overlayWindows().filter((win) => !win.isDestroyed()).length).toBe(1);
       emit(SCREENSHOT_CHANNEL_OVERLAY_DONE, overlay.webContents.id, { kind: 'cancel' });
-      await pending;
+      await expect(pending).resolves.toEqual({ ok: false, canceled: true });
+
+      const removed = h.state.displays[0]!;
+      h.state.displays = [];
+      for (const listener of h.state.screenListeners.get('display-removed') ?? []) {
+        listener({}, removed);
+      }
+      expect(overlayWindows().filter((win) => !win.isDestroyed()).length).toBe(0);
+
+      const added = {
+        id: 9,
+        bounds: { x: 0, y: 0, width: 1024, height: 768 },
+        workArea: { x: 0, y: 0, width: 1024, height: 768 },
+        size: { width: 1024, height: 768 },
+        scaleFactor: 1,
+      };
+      h.state.displays = [added];
+      for (const listener of h.state.screenListeners.get('display-added') ?? []) {
+        listener({}, added);
+      }
+      const alive = overlayWindows().filter((win) => !win.isDestroyed());
+      expect(alive.length).toBe(1);
+      expect(alive[0]!.bounds.width).toBe(1024);
     });
 
     it('overlay:init 只在活跃会话内返回当前窗口配置', async () => {

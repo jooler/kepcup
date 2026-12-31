@@ -30,6 +30,7 @@
   } from './screenshot-geometry';
   import {
     commitTextPatch,
+    pinActionOutcome,
     pointerDownOutcome,
     pointerMovePatch,
     pointerUpOutcome,
@@ -475,10 +476,16 @@
               height: composed.height,
             })
           : null;
-      if (result === null) {
-        showStatus(t('composer.screenshotPinFailed', { reason: t('common.actionFailed') }));
-      } else if (!result.ok) {
-        showStatus(t('composer.screenshotPinFailed', { reason: result.error }));
+      const outcome = pinActionOutcome(result);
+      if (outcome.kind === 'pinned') {
+        // 钉图成功：钉图窗已由主进程保留，立刻放弃本次截图会话（不等确认 / 保存）。
+        finishWith({ kind: 'cancel' });
+      } else {
+        showStatus(
+          t('composer.screenshotPinFailed', {
+            reason: outcome.reason ?? t('common.actionFailed'),
+          }),
+        );
       }
     } catch (error) {
       showStatus(

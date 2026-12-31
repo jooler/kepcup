@@ -38,6 +38,15 @@ describe('Composer 截图接线（静态守卫）', () => {
     expect(host).toContain("win.setAlwaysOnTop(true, 'screen-saver')");
     expect(host).toContain("win.setAlwaysOnTop(true, 'floating')");
     expect(host).toContain('setVisibleOnAllWorkspaces(true');
+    // Dock 修复跨平台静态守卫：两处调用都必须带 skipTransformProcessType，
+    // 否则 macOS 上 Electron 会把进程翻成 UIElement，Dock 图标消失（CI 的 Linux /
+    // Windows 不跑 darwin 分支的运行期断言，靠这条拦住）。
+    const workspaceCalls = host.match(/setVisibleOnAllWorkspaces\(\s*true,\s*\{[^}]*\}/g) ?? [];
+    expect(workspaceCalls.length).toBe(2);
+    for (const call of workspaceCalls) {
+      expect(call).toMatch(/visibleOnFullScreen:\s*true/);
+      expect(call).toMatch(/skipTransformProcessType:\s*true/);
+    }
     expect(host).toContain(
       "win.webContents.on('will-navigate', (event) => event.preventDefault())",
     );
@@ -58,6 +67,8 @@ describe('Composer 截图接线（静态守卫）', () => {
     expect(host).toContain('parseScreenshotOverlayDone(raw, {');
     expect(host).toContain('imageWidth: config.imageWidth');
     expect(host).toContain('SCREENSHOT_CHANNEL_OVERLAY_BEGIN');
+    expect(host).toContain('encodeBitmapToPngDataUrl(');
+    expect(host).toContain('detectBitmapPixelFormat(');
     expect(host).toContain('SCREENSHOT_CHANNEL_OVERLAY_READY');
     expect(host).toContain('SCREENSHOT_CHANNEL_OVERLAY_END');
     expect(host).toContain('SCREENSHOT_CHANNEL_OVERLAY_WINDOWS');
@@ -133,6 +144,8 @@ describe('Composer 截图接线（静态守卫）', () => {
     expect(overlay).toContain('screenshotOverlayWindows');
     expect(overlay).toContain('screenshotOverlaySave');
     expect(overlay).toContain('screenshotOverlayPin');
+    expect(overlay).toContain('pinActionOutcome');
+    expect(interaction).toContain('pinActionOutcome');
     expect(overlay).toContain("event.key === 'Escape'");
     expect(overlay).toContain('oncontextmenu');
     expect(overlay).toContain('onpointerdown={onPointerDown}');
