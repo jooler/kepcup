@@ -4678,6 +4678,7 @@ export const zhCN = {
   'chats.errorCode.MAIL_ATTACHMENT_TOO_LARGE': '附件超过 25MB 下载上限',
   'chats.errorCode.MAIL_ATTACHMENT_WRITE_FAILED': '附件保存到本机失败',
   'chats.errorCode.MAIL_PARSE_FAILED': '邮件内容无法解析，取不出附件',
+  'chats.errorCode.MAIL_SEARCH_FAILED': '邮件服务器拒绝了这次搜索条件',
   'chats.errorCode.PERMISSION_CEILING': '授权级别超出允许的上限，请选择更低的级别',
   'chats.errorCode.FORBIDDEN': '没有权限执行这个操作',
   'chats.errorCode.BOT_NOT_VISIBLE': '这个数字员工对你不可见',

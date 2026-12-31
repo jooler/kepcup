@@ -241,6 +241,8 @@ export const ERROR_CODES = [
   'MAIL_ATTACHMENT_WRITE_FAILED',
   /** 邮件原文无法解析（MIME 解析失败 / 原文为空，取不出附件）。 */
   'MAIL_PARSE_FAILED',
+  /** 服务器拒绝了条件搜索（SEARCH 回 NO/BAD）：不是「没有符合条件的邮件」。 */
+  'MAIL_SEARCH_FAILED',
   // macOS 分享接收（D94，docs/design/44-macos-share-extension.md）
   /** manifest / 路径 / 文件 / hash / 大小非法。 */
   'SHARE_INTAKE_INVALID',

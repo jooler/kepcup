@@ -1597,3 +1597,90 @@ describe('cancelling an in-flight command (round 3 R1)', () => {
     await until(() => openedClient !== null && openedClient.aborted, 'late connection aborted');
   });
 });
+
+describe('mail_search: server criteria and local fallback', () => {
+  it('searches by from and subject on the server', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    local.imap.addMessage(
+      sampleMessage('Weekly report', 'x', { from: 'Alice <alice@ynteractive.com>' }),
+    );
+    local.imap.addMessage(sampleMessage('Other note', 'x', { from: 'Bob <bob@example.com>' }));
+    await createAccount(local, [bot.id]);
+
+    const byFrom = await local.mail.searchMessages(bot.id, direct.id, {
+      query: { from: 'ynteractive.com' },
+    });
+    expect(byFrom).toContain('Weekly report');
+    expect(byFrom).not.toContain('Other note');
+    expect(local.imap.searchCommands.some((cmd) => cmd.includes('FROM "ynteractive.com"'))).toBe(
+      true,
+    );
+
+    const bySubject = await local.mail.searchMessages(bot.id, direct.id, {
+      query: { subject: 'Other' },
+    });
+    expect(bySubject).toContain('Other note');
+    expect(bySubject).not.toContain('Weekly report');
+  });
+
+  it('filters non-ASCII (Chinese) subjects locally and says so', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const uid = local.imap.addMessage(sampleMessage('=?utf-8?B?5ZGo5oql?=', 'x'));
+    local.imap.addMessage(sampleMessage('unrelated', 'x'));
+    await createAccount(local, [bot.id]);
+
+    const found = await local.mail.searchMessages(bot.id, direct.id, {
+      query: { subject: '周报' },
+    });
+    expect(found).toContain(`UID ${uid}`);
+    expect(found).toContain('本地筛选');
+    // 非 ASCII 条件不发给服务器（不少服务器对 UTF-8 / 字面量 SEARCH 回 NO/BAD）。
+    expect(local.imap.searchCommands.every((cmd) => !/SUBJECT/i.test(cmd))).toBe(true);
+  });
+
+  it('falls back to local filtering when the server rejects conditional SEARCH with NO/BAD', async () => {
+    const local = await setup({
+      imap: {
+        rejectSearchPattern: /\b(FROM|TO|SUBJECT)\b/i,
+        rejectSearchReply: 'NO [BADCHARSET] Charset not supported',
+      },
+    });
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const uid = local.imap.addMessage(
+      sampleMessage('Invoice', 'x', { from: 'Alice <alice@ynteractive.com>' }),
+    );
+    local.imap.addMessage(sampleMessage('Other', 'x', { from: 'Bob <bob@example.com>' }));
+    await createAccount(local, [bot.id]);
+
+    const found = await local.mail.searchMessages(bot.id, direct.id, {
+      query: { from: 'ynteractive.com' },
+    });
+    expect(found).toContain(`UID ${uid}`);
+    expect(found).not.toContain('Other');
+    expect(found).toContain('Charset not supported');
+    expect(found).toContain('本地筛选');
+  });
+
+  it('verifies empty server results locally when the server silently drops criteria', async () => {
+    const local = await setup({ imap: { searchIgnoresConditions: true } });
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const uid = local.imap.addMessage(
+      sampleMessage('Invoice', 'x', { from: 'Alice <alice@ynteractive.com>' }),
+    );
+    local.imap.addMessage(sampleMessage('Other', 'x', { from: 'Bob <bob@example.com>' }));
+    await createAccount(local, [bot.id]);
+
+    const found = await local.mail.searchMessages(bot.id, direct.id, {
+      query: { from: 'ynteractive.com' },
+    });
+    expect(found).toContain(`UID ${uid}`);
+    expect(found).not.toContain('Other');
+    expect(found).toContain('本地');
+  });
+});

@@ -36,8 +36,12 @@ import {
   MAIL_ATTACHMENT_MAX_BYTES,
   MAIL_FROM_MAX_CHARS,
   MAIL_FULL_SOURCE_MAX_BYTES,
+  MAIL_SEARCH_LOCAL_BATCH_SIZE,
+  MAIL_SEARCH_LOCAL_SCAN_MAX,
   MAIL_SUBJECT_MAX_CHARS,
   formatAddressList,
+  hasNonAsciiMailSearchText,
+  matchesMailSearch,
   mailSnippet,
   oneLineMailField,
   parseMailAttachment,
@@ -158,6 +162,33 @@ function folderName(folder: string | undefined): string {
   const path = (folder ?? '').trim();
   if (path === '' || path.toUpperCase() === 'INBOX') return '收件箱';
   return `「${path}」`;
+}
+
+function isMailSearchFailed(error: unknown): error is AppError {
+  return error instanceof AppError && error.code === 'MAIL_SEARCH_FAILED';
+}
+
+/** 查询里是否有文本/日期/未读/标签条件（只有 UID 窗口不算）。 */
+function hasSearchCondition(query: MailSearchQuery): boolean {
+  return (
+    Boolean(query.from) ||
+    Boolean(query.to) ||
+    Boolean(query.subject) ||
+    Boolean(query.since) ||
+    query.unseen === true ||
+    Boolean(query.keyword)
+  );
+}
+
+/** 本地降级搜索的说明行：必须写清只在本地检查了多少封，别让结果看起来像完整服务器搜索。 */
+function localSearchNote(
+  reason: string,
+  local: { scanned: number; truncated: boolean },
+): string {
+  const scope = local.truncated
+    ? `最近 ${local.scanned} 封（窗口内更早的邮件未参与本地筛选）`
+    : `最近 ${local.scanned} 封`;
+  return `（${reason}：已在本地筛选${scope}）`;
 }
 
 /** flags → 清单行尾的注记：已读/未读、星标、自定义标签。 */
@@ -1222,11 +1253,126 @@ export class MailService {
         ? { keyword: cleanMailTag(input.query.keyword, 'keyword 标签') }
         : {}),
     };
-    const messages = await this.#withFolder(account, input.folder, async (client) => {
-      const uids = (await client.search(query)).sort((a, b) => b - a).slice(0, limit);
-      return client.fetch(uids, false);
-    });
-    return this.#envelopeListing(botId, conversationId, account, messages, input.folder);
+    const found = await this.#withFolder(account, input.folder, (client) =>
+      this.#searchInFolder(client, query, limit),
+    );
+    const listing = await this.#envelopeListing(
+      botId,
+      conversationId,
+      account,
+      found.messages,
+      input.folder,
+    );
+    return found.note === null ? listing : `${found.note}\n${listing}`;
+  }
+
+  /**
+   * 条件搜索：优先服务器 SEARCH；以下情况退到「同一 UID 窗口内取信封 + 本地筛选」，
+   * 并在结果里显式注明（绝不把服务器拒绝/不支持伪装成「没有符合条件的邮件」）：
+   * - from/to/subject 含非 ASCII（中文等）：服务器对 UTF-8 / 字面量 SEARCH 的支持参差不齐
+   *   （常见回 NO [BADCHARSET] 或 BAD），非 ASCII 条件一律本地判，ASCII 条件仍先发给服务器收窄；
+   * - 服务器拒绝了条件 SEARCH（imap.ts 抛 MAIL_SEARCH_FAILED，带服务器应答）；
+   * - 服务器回 OK 但空结果而查询带条件：核对一次，防止服务器吞掉条件（静默当没命中）。
+   * 本地筛选只看最近 {@link MAIL_SEARCH_LOCAL_SCAN_MAX} 封（按 UID 从新到旧、分批 FETCH 信封）。
+   */
+  async #searchInFolder(
+    client: MailImap,
+    query: MailSearchQuery,
+    limit: number,
+  ): Promise<{ messages: FetchedMail[]; note: string | null }> {
+    const textFields = [query.from, query.to, query.subject];
+    const hasNonAscii = textFields.some(
+      (value) => value !== undefined && hasNonAsciiMailSearchText(value),
+    );
+    const asciiQuery: MailSearchQuery = {
+      ...(query.from !== undefined && !hasNonAsciiMailSearchText(query.from)
+        ? { from: query.from }
+        : {}),
+      ...(query.to !== undefined && !hasNonAsciiMailSearchText(query.to) ? { to: query.to } : {}),
+      ...(query.subject !== undefined && !hasNonAsciiMailSearchText(query.subject)
+        ? { subject: query.subject }
+        : {}),
+      ...(query.since !== undefined ? { since: query.since } : {}),
+      ...(query.unseen !== undefined ? { unseen: query.unseen } : {}),
+      ...(query.keyword !== undefined ? { keyword: query.keyword } : {}),
+      ...(query.minUid !== undefined ? { minUid: query.minUid } : {}),
+    };
+    if (hasNonAscii) {
+      let candidates: number[] | null = null;
+      try {
+        candidates = await client.search(hasSearchCondition(asciiQuery) ? asciiQuery : {});
+      } catch (error) {
+        if (!isMailSearchFailed(error)) throw error;
+      }
+      if (candidates === null) candidates = await this.#windowUids(client, query);
+      const local = await this.#localFilter(client, candidates, query, limit);
+      return {
+        messages: local.messages,
+        note: localSearchNote('含非 ASCII 条件，已改为在本地筛选', local),
+      };
+    }
+    let uids: number[];
+    try {
+      uids = await client.search(query);
+    } catch (error) {
+      if (!isMailSearchFailed(error)) throw error;
+      const candidates = await this.#windowUids(client, query);
+      const local = await this.#localFilter(client, candidates, query, limit);
+      return { messages: local.messages, note: localSearchNote(error.message, local) };
+    }
+    if (uids.length === 0 && hasSearchCondition(query)) {
+      const candidates = await this.#windowUids(client, query);
+      const local = await this.#localFilter(client, candidates, query, limit);
+      if (local.messages.length > 0) {
+        return {
+          messages: local.messages,
+          note: localSearchNote('服务器搜索未命中，已在本地核对', local),
+        };
+      }
+      return { messages: [], note: null };
+    }
+    const newest = uids.sort((a, b) => b - a).slice(0, limit);
+    return { messages: await client.fetch(newest, false), note: null };
+  }
+
+  /** 不带文本条件的 UID 窗口清单（list 用的同一条路径，服务器应无条件支持）。 */
+  async #windowUids(client: MailImap, query: MailSearchQuery): Promise<number[]> {
+    return await client.search(
+      query.minUid !== undefined ? { minUid: query.minUid } : {},
+    );
+  }
+
+  /** 在候选 UID 里按本地条件筛选：从新到旧分批 FETCH 信封，凑够 limit 或到扫描上限为止。 */
+  async #localFilter(
+    client: MailImap,
+    candidateUids: readonly number[],
+    query: MailSearchQuery,
+    limit: number,
+  ): Promise<{ messages: FetchedMail[]; scanned: number; truncated: boolean }> {
+    const candidates = candidateUids
+      .filter((uid) => Number.isSafeInteger(uid) && uid > 0)
+      .sort((a, b) => b - a);
+    const scan = candidates.slice(0, MAIL_SEARCH_LOCAL_SCAN_MAX);
+    const matches: FetchedMail[] = [];
+    let scanned = 0;
+    for (
+      let start = 0;
+      start < scan.length && matches.length < limit;
+      start += MAIL_SEARCH_LOCAL_BATCH_SIZE
+    ) {
+      const batch = scan.slice(start, start + MAIL_SEARCH_LOCAL_BATCH_SIZE);
+      const fetched = await client.fetch(batch, false);
+      scanned += batch.length;
+      for (const mail of fetched) {
+        if (matchesMailSearch(mail, query)) matches.push(mail);
+      }
+    }
+    matches.sort((a, b) => b.uid - a.uid);
+    return {
+      messages: matches.slice(0, limit),
+      scanned,
+      truncated: candidates.length > scan.length,
+    };
   }
 
   // --- 邮箱内部写操作（D144）：只动用户已绑定的邮箱，可逆、低风险，不出审批卡 -----------------

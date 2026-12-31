@@ -1,5 +1,6 @@
 import { ImapFlow } from 'imapflow';
 import {
+  AppError,
   MAIL_IDLE_REFRESH_MS,
   MAIL_IMAP_ID_NAME,
   MAIL_IMAP_ID_VERSION,
@@ -11,6 +12,7 @@ import {
   MAIL_RESPONSE_FRAME_HEADROOM_BYTES,
   MAIL_SNIPPET_SOURCE_MAX_BYTES,
   mailHostNeedsImapId,
+  oneLineMailField,
   parseMailSource,
   safeIsoDate,
   type FetchedMail,
@@ -202,6 +204,13 @@ class ImapflowMail implements MailImap {
     return typeof mailbox === 'object' && mailbox !== null ? mailbox.path : null;
   }
 
+  /**
+   * UID SEARCH。直接用底层 exec 发命令而不是 client.search()：imapflow 的 SEARCH 命令
+   * 在服务器回 NO/BAD（例如不支持 CHARSET UTF-8 / 字面量 / 某个搜索键）时 catch 掉错误
+   * 并返回 false，上层会把它当成「没有符合条件的邮件」——本方法把 NO/BAD 抛成
+   * MAIL_SEARCH_FAILED（带服务器应答文本），让服务层决定降级到本地筛选。
+   * 文本值一律加引号（RFC 3501 astring，避免不严谨的服务器对裸 atom 解析失败）。
+   */
   async search(query: MailSearchQuery): Promise<number[]> {
     const mailbox = this.client.mailbox;
     const uidNext =
@@ -209,18 +218,102 @@ class ImapflowMail implements MailImap {
     const lower = mailSearchUidLowerBound(uidNext, {
       ...(query.minUid !== undefined ? { minUid: query.minUid } : {}),
     });
-    const criteria: Record<string, unknown> = {
-      uid: `${lower}:*`,
+    const attributes: SearchAttribute[] = [
+      { type: 'ATOM', value: 'UID' },
+      { type: 'SEQUENCE', value: `${lower}:*` },
+    ];
+    if (query.unseen === true) attributes.push({ type: 'ATOM', value: 'UNSEEN' });
+    if (query.keyword) {
+      attributes.push(
+        { type: 'ATOM', value: 'KEYWORD' },
+        { type: 'ATOM', value: query.keyword },
+      );
+    }
+    if (query.from) {
+      attributes.push({ type: 'ATOM', value: 'FROM' }, { type: 'STRING', value: query.from });
+    }
+    if (query.to) {
+      attributes.push({ type: 'ATOM', value: 'TO' }, { type: 'STRING', value: query.to });
+    }
+    if (query.subject) {
+      attributes.push(
+        { type: 'ATOM', value: 'SUBJECT' },
+        { type: 'STRING', value: query.subject },
+      );
+    }
+    if (query.since) {
+      const date = formatImapSearchDate(query.since);
+      if (date !== null) {
+        attributes.push({ type: 'ATOM', value: 'SINCE' }, { type: 'STRING', value: date });
+      }
+    }
+    const results = new Set<number>();
+    const addUid = (value: unknown): void => {
+      const uid = typeof value === 'number' ? value : Number(value);
+      if (Number.isSafeInteger(uid) && uid > 0) results.add(uid);
     };
-    if (query.unseen === true) criteria.seen = false;
-    if (query.keyword) criteria.keyword = query.keyword;
-    if (query.from) criteria.from = query.from;
-    if (query.to) criteria.to = query.to;
-    if (query.subject) criteria.subject = query.subject;
-    if (query.since) criteria.since = new Date(`${query.since}T00:00:00Z`);
-    const found = await this.client.search(criteria, { uid: true });
-    const uids = Array.isArray(found) ? found : [];
-    return uids.filter((uid) => Number.isInteger(uid) && uid > 0);
+    let expanded = 0;
+    const addSequenceSet = (set: string): void => {
+      for (const part of set.split(',')) {
+        const [fromText, toText] = part.split(':');
+        const from = Number(fromText);
+        if (!Number.isSafeInteger(from) || from <= 0) continue;
+        if (toText === undefined) {
+          addUid(from);
+          expanded += 1;
+          continue;
+        }
+        const to = Number(toText);
+        if (!Number.isSafeInteger(to) || to < from) continue;
+        // 远端给的区间可能离谱（RFC 9051 的 ESEARCH ALL）：与库内一样设总量上限。
+        for (let uid = from; uid <= to && expanded < 20_000; uid += 1) {
+          results.add(uid);
+          expanded += 1;
+        }
+      }
+    };
+    let response: { next?: () => void };
+    try {
+      response = await (
+        this.client as unknown as {
+          exec(
+            command: string,
+            attributes: SearchAttribute[],
+            options: { untagged: Record<string, (data: { attributes?: unknown[] }) => void> },
+          ): Promise<{ next?: () => void }>;
+        }
+      ).exec('UID SEARCH', attributes, {
+        untagged: {
+          SEARCH: (data) => {
+            for (const attribute of data.attributes ?? []) {
+              const value = (attribute as { value?: unknown } | null)?.value;
+              addUid(value);
+            }
+          },
+          // IMAP4rev2 服务器可能用 ESEARCH 回答普通 SEARCH：解析 ALL 里的序列集合。
+          ESEARCH: (data) => {
+            const tokens = flattenSearchAttributes(data.attributes ?? []);
+            for (let index = 0; index + 1 < tokens.length; index += 1) {
+              if (String(tokens[index]?.value ?? '').toUpperCase() !== 'ALL') continue;
+              const set = tokens[index + 1]?.value;
+              if (typeof set === 'string') addSequenceSet(set);
+            }
+          },
+        },
+      });
+    } catch (error) {
+      const extra = error as { responseStatus?: unknown; responseText?: unknown };
+      const status = typeof extra.responseStatus === 'string' ? extra.responseStatus.toUpperCase() : '';
+      if (status !== 'NO' && status !== 'BAD') throw error;
+      const text =
+        typeof extra.responseText === 'string' ? oneLineMailField(extra.responseText, 200) : '';
+      throw new AppError(
+        'MAIL_SEARCH_FAILED',
+        `邮件服务器拒绝了搜索（${status}${text ? `：${text}` : ''}）。可能是服务器不支持该搜索条件或 UTF-8 搜索。`,
+      );
+    }
+    response.next?.();
+    return [...results].sort((a, b) => a - b);
   }
 
   async fetch(
@@ -501,7 +594,7 @@ async function toFetchedMail(
   return {
     uid: message.uid,
     from: parsed?.from || envelopeFrom(envelope),
-    to: parsed?.to ?? [],
+    to: parsed?.to ?? envelopeTo(envelope),
     subject: parsed?.subject || envelope?.subject || '',
     // Date 头不可解析时 imapflow 把 envelope.date 留成原始字符串（mailparser 则悄悄换成「现在」）：
     // 信封日期有效就用它，否则用服务器的 INTERNALDATE，最后才用正文解析出的日期。
@@ -518,4 +611,40 @@ function envelopeFrom(envelope: { from?: Array<{ name?: string; address?: string
   if (!first) return '';
   if (first.name && first.address) return `${first.name} <${first.address}>`;
   return first.address ?? first.name ?? '';
+}
+
+/** 信封只取（不取正文）时也要给出收件人，本地降级搜索按 to 过滤需要它。 */
+function envelopeTo(envelope: { to?: Array<{ name?: string; address?: string }> } | undefined): string[] {
+  return (envelope?.to ?? [])
+    .map((entry) => {
+      if (entry.name && entry.address) return `${entry.name} <${entry.address}>`;
+      return entry.address ?? entry.name ?? '';
+    })
+    .filter((value) => value.length > 0);
+}
+
+interface SearchAttribute {
+  type: 'ATOM' | 'SEQUENCE' | 'STRING';
+  value: string;
+}
+
+/** IMAP SEARCH 的 SINCE 日期格式：DD-Mon-YYYY（UTC 日期部分）。无效日期返回 null（同 imapflow 的跳过行为）。 */
+function formatImapSearchDate(since: string): string | null {
+  const date = new Date(`${since}T00:00:00Z`);
+  const time = date.getTime();
+  if (!Number.isFinite(time)) return null;
+  const [year, month, day] = date.toISOString().slice(0, 10).split('-');
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const monthName = months[Number(month) - 1];
+  if (year === undefined || monthName === undefined || day === undefined) return null;
+  return `${day}-${monthName}-${year}`;
+}
+
+function flattenSearchAttributes(attributes: readonly unknown[]): Array<{ value?: unknown }> {
+  const out: Array<{ value?: unknown }> = [];
+  for (const item of attributes) {
+    if (Array.isArray(item)) out.push(...flattenSearchAttributes(item));
+    else if (item !== null && typeof item === 'object') out.push(item as { value?: unknown });
+  }
+  return out;
 }

@@ -4929,6 +4929,7 @@ export const enUS = {
   'chats.errorCode.MAIL_ATTACHMENT_TOO_LARGE': 'The attachment exceeds the 25MB download limit',
   'chats.errorCode.MAIL_ATTACHMENT_WRITE_FAILED': "Couldn't save the attachment copy locally",
   'chats.errorCode.MAIL_PARSE_FAILED': "The message content couldn't be parsed",
+  'chats.errorCode.MAIL_SEARCH_FAILED': 'The mail server rejected this search',
   'chats.errorCode.PERMISSION_CEILING':
     'That permission level is above the allowed ceiling; pick a lower one',
   'chats.errorCode.FORBIDDEN': "You don't have permission to do that",

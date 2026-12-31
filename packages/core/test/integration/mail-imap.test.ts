@@ -321,6 +321,58 @@ describe('mailbox write ops (D144)', () => {
   });
 });
 
+describe('search criteria and server rejections', () => {
+  it('sends quoted criteria and filters by from / to / subject / since on the server', async () => {
+    const server = await startServer({ advertiseIdle: false });
+    const hit = server.addMessage(
+      sampleMessage('Weekly report', 'x', { from: 'Alice <alice@ynteractive.com>' }),
+    );
+    const second = server.addMessage(sampleMessage('Other', 'x', { from: 'Bob <bob@example.com>' }));
+    const client = await open(server);
+    await client.selectInbox();
+    await expect(client.search({ from: 'ynteractive.com' })).resolves.toEqual([hit]);
+    expect(server.lastSearchCommand).toContain('FROM "ynteractive.com"');
+    await expect(client.search({ to: 'bob@example.com' })).resolves.toEqual([hit, second]);
+    await expect(client.search({ to: 'nobody@example.com' })).resolves.toEqual([]);
+    await expect(client.search({ subject: 'weekly' })).resolves.toEqual([hit]);
+    await expect(client.search({ subject: 'nonexistent' })).resolves.toEqual([]);
+    await expect(client.search({ since: '2026-10-01' })).resolves.toEqual([hit, second]);
+    await expect(client.search({ since: '2026-11-01' })).resolves.toEqual([]);
+  });
+
+  it('throws MAIL_SEARCH_FAILED with the server reply when the server rejects SEARCH (never an empty list)', async () => {
+    const server = await startServer({
+      advertiseIdle: false,
+      rejectSearchPattern: /FROM/,
+      rejectSearchReply: 'NO [BADCHARSET] Charset not supported',
+    });
+    server.addMessage(sampleMessage('hello', 'x'));
+    const client = await open(server);
+    await client.selectInbox();
+    await expect(client.search({ from: 'alice' })).rejects.toMatchObject({
+      code: 'MAIL_SEARCH_FAILED',
+      message: expect.stringContaining('Charset not supported'),
+    });
+    // 裸 UID 窗口搜索照常（mail_list 依赖它）。
+    await expect(client.search({})).resolves.toEqual([1]);
+  });
+
+  it('does not turn a BAD reply into an empty result', async () => {
+    const server = await startServer({
+      advertiseIdle: false,
+      rejectSearchPattern: /SUBJECT/,
+      rejectSearchReply: 'BAD Command syntax error',
+    });
+    server.addMessage(sampleMessage('hello', 'x'));
+    const client = await open(server);
+    await client.selectInbox();
+    await expect(client.search({ subject: 'hello' })).rejects.toMatchObject({
+      code: 'MAIL_SEARCH_FAILED',
+      message: expect.stringContaining('BAD'),
+    });
+  });
+});
+
 describe('abort (forced close, round 3 R1)', () => {
   it('closes synchronously without LOGOUT and drops an in-flight fetch instead of parsing it', async () => {
     const server = await startServer({ advertiseIdle: false });
