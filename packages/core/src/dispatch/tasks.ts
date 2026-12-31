@@ -4625,8 +4625,10 @@ export class TaskHost implements TaskToolFacade {
           if (this.#pumpAgain) break;
           await this.#launch(task);
         }
+        // 发布排队原因期间仍可能收到重排队请求（#pumpAgain）：放在循环里，
+        // 避免请求落在 while 判定之后被吞掉（任务停在 submitted 不再拉起）。
+        await this.#publishQueueReasons();
       } while (this.#pumpAgain);
-      await this.#publishQueueReasons();
     } catch (error) {
       // The database closed under a background pump (shutdown): there is nothing
       // left to start — stay silent (the rest of the close paths are too).

@@ -190,6 +190,8 @@ describe('0073 tool_usage_ledger migration', () => {
       db.exec('drop table if exists connect_conversation_sidebar;');
       // 0101（委派 follow-up outbox）新表同位置摘除，否则回拨重放 0101 会因表已存在失败。
       db.exec('drop table if exists delegation_followups;');
+      // 0103（委派附件）挂在 delegations 的增量列同位置摘除，否则回拨重放 0103 会因列已存在失败。
+      db.exec('alter table delegations drop column attachments_json;');
       db.pragma('user_version = 72');
       db.prepare(
         `insert into usage_ledger (id, run_id, bot_id, conversation_id, loop_type, provider, model,

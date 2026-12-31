@@ -18,9 +18,15 @@ function sourceFiles(dir: string): string[] {
 
 describe('README check list', () => {
   const idPattern = /'((?:manifest|remote|auth|tool|tools|ui|mcp|plugin)\.[a-z0-9-]+)'/g;
+  // 文件名等字面量也长得像 check id（如 pack.ts 的 'plugin.json'），不是 check id。
+  const FILENAME_LITERALS = new Set(['plugin.json']);
   const ids = new Set<string>();
   for (const file of sourceFiles(join(root, 'src'))) {
-    for (const match of readFileSync(file, 'utf8').matchAll(idPattern)) ids.add(match[1] as string);
+    for (const match of readFileSync(file, 'utf8').matchAll(idPattern)) {
+      const id = match[1] as string;
+      if (FILENAME_LITERALS.has(id)) continue;
+      ids.add(id);
+    }
   }
   const readme = readFileSync(join(root, 'README.md'), 'utf8');
   const anchors = new Set(
