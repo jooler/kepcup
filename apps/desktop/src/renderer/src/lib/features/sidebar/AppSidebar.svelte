@@ -1471,7 +1471,7 @@
           >
         {/if}
       </Tooltip.Trigger>
-      <Tooltip.Content side="right">{entry.label}</Tooltip.Content>
+      <Tooltip.Content side="right" class="sidebar-no-select">{entry.label}</Tooltip.Content>
     </Tooltip.Root>
   {:else}
     <button
@@ -1516,7 +1516,7 @@
         >
           <ArrowLeft class="size-5" />
         </Tooltip.Trigger>
-        <Tooltip.Content side="right">{t('settings.backToChats')}</Tooltip.Content>
+        <Tooltip.Content side="right" class="sidebar-no-select">{t('settings.backToChats')}</Tooltip.Content>
       </Tooltip.Root>
       <div role="separator" class="my-1 h-px w-6 shrink-0 bg-foreground/10"></div>
     {:else}
@@ -1548,7 +1548,7 @@
 {#snippet moveSubmenu()}
   {#if moveMenu && (connectContextMenu !== null || (contextMenu !== null && !contextIsButler))}
     <div
-      class="app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
+      class="sidebar-no-select app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
       style="left: {moveMenu.x}px; top: {moveMenu.y}px;"
       role="group"
       aria-label={t('sidebar.moveTo')}
@@ -1911,7 +1911,7 @@
             <ListTodo size={12} aria-hidden="true" />
             {activeTaskCount}
           </Tooltip.Trigger>
-          <Tooltip.Content side="right" align="center">
+          <Tooltip.Content side="right" align="center" class="sidebar-no-select">
             {t('sidebar.activeTaskBadge', { count: activeTaskCount })}
           </Tooltip.Content>
         </Tooltip.Root>
@@ -1946,7 +1946,7 @@
         {/if}
       </button>
     </DropdownMenu.Trigger>
-    <DropdownMenu.Content {side} {align} class="min-w-40">
+    <DropdownMenu.Content {side} {align} class="sidebar-no-select min-w-40">
       <!-- 连接手机（D96）：拉起配对二维码小窗；未开启远程遥控时小窗先出
            「勾选即开启」门槛（见 RemotePairDialog）。桌面端点专属——web 端点
            本来就在浏览器里，手机访问同一网址即可。 -->
@@ -2018,7 +2018,7 @@
      容器自己挂 app-no-drag。 -->
 <Sidebar.Root
   collapsible="none"
-  class="app-drag relative border-r {sidebarLayout.transitionClass}"
+  class="sidebar-no-select app-drag relative border-r {sidebarLayout.transitionClass}"
   data-testid="sidebar"
 >
   <!-- 头部：拖拽区 + 搜索/新增。macOS 红绿灯让出左侧空间；win/linux 左上放
@@ -2136,7 +2136,7 @@
                           {pendingFriendRequestBadge}
                         </span>
                       </Tooltip.Trigger>
-                      <Tooltip.Content side="right">
+                      <Tooltip.Content side="right" class="sidebar-no-select">
                         {t('contacts.friendRequestsEntry')}
                       </Tooltip.Content>
                     </Tooltip.Root>
@@ -2186,7 +2186,7 @@
                       >
                         {@render workbenchIcon()}
                       </Tooltip.Trigger>
-                      <Tooltip.Content side="right">{t('sidebar.workbench')}</Tooltip.Content>
+                      <Tooltip.Content side="right" class="sidebar-no-select">{t('sidebar.workbench')}</Tooltip.Content>
                     </Tooltip.Root>
                   </Sidebar.MenuItem>
                 </Sidebar.Menu>
@@ -2296,7 +2296,7 @@
                            名称一行、单行预览一行，超宽各自截断（上限 16rem）。 -->
                           <Tooltip.Content
                             side="right"
-                            class="flex max-w-64 flex-col items-stretch gap-0.5"
+                            class="sidebar-no-select flex max-w-64 flex-col items-stretch gap-0.5"
                           >
                             <span class="truncate text-sm">
                               {isNamePending(conversation) ? '' : nameOf(conversation)}
@@ -2360,7 +2360,7 @@
                           </Tooltip.Trigger>
                           <Tooltip.Content
                             side="right"
-                            class="flex max-w-64 flex-col items-stretch gap-0.5"
+                            class="sidebar-no-select flex max-w-64 flex-col items-stretch gap-0.5"
                           >
                             <span class="truncate text-sm">{view.title}</span>
                             {#if view.preview.length > 0}
@@ -2816,7 +2816,7 @@
   <!-- 窄屏（33-narrow-layout）：全屏浮层带背景色盖住底层（像打开新页面），
        顶部拖拽带让出红绿灯，返回按钮关闭；页面级滚动（不再限 300px）。 -->
   <div
-    class="app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"
+    class="sidebar-no-select app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"
     use:mountAboveDragRegion
     data-testid="start-chat-layer"
   >
@@ -2853,7 +2853,7 @@
     data-testid="start-chat-backdrop"
   ></button>
   <div
-    class="app-no-drag fixed top-3 z-50 w-[26rem] max-w-[calc(100vw-var(--sidebar-width,16rem)-1.5rem)] rounded-2xl border bg-popover p-2 shadow-xl"
+    class="sidebar-no-select app-no-drag fixed top-3 z-50 w-[26rem] max-w-[calc(100vw-var(--sidebar-width,16rem)-1.5rem)] rounded-2xl border bg-popover p-2 shadow-xl"
     style="left: calc(var(--sidebar-width, 16rem) + 0.75rem);"
     use:mountAboveDragRegion
     data-testid="start-chat-panel"
@@ -2902,7 +2902,7 @@
     data-testid="conversation-context-backdrop"
   ></button>
   <div
-    class="app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
+    class="sidebar-no-select app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
     style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
     role="menu"
     aria-label={contextConversation && !isNamePending(contextConversation)
@@ -3001,7 +3001,7 @@
   ></button>
   <div
     bind:this={connectMenuEl}
-    class="app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
+    class="sidebar-no-select app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
     style="left: {connectContextMenu.x}px; top: {connectContextMenu.y}px;"
     role="menu"
     tabindex="-1"
@@ -3050,7 +3050,7 @@
   ></button>
   <div
     bind:this={sectionMenuEl}
-    class="app-no-drag fixed z-50 w-44 rounded-xl border bg-popover p-1 shadow-xl"
+    class="sidebar-no-select app-no-drag fixed z-50 w-44 rounded-xl border bg-popover p-1 shadow-xl"
     style="left: {sectionMenu.x}px; top: {sectionMenu.y}px;"
     role="menu"
     tabindex="-1"
@@ -3094,6 +3094,9 @@
      副本与侧栏同底色、去掉边框与焦点环，否则行内容透在下层列表上难以辨认；
      阴影只用来标出副本范围。 */
   :global(#dnd-action-dragged-el[data-sidebar-section]) {
+    /* 副本挂在 body 下，吃不到左栏根的 .sidebar-no-select 继承；拖拽副本同样禁止选中。 */
+    -webkit-user-select: none;
+    user-select: none;
     /* mac vibrancy / win 亚克力下 --sidebar 自带 alpha（65% / 85%），直接当底色
        克隆仍是半透明的。把它经背景图叠在不透明的 --background 上，合成出与侧栏
        同色但不透明的底；非材质平台 --sidebar 本就不透明，合成结果不变。
@@ -3108,5 +3111,31 @@
       0 4px 6px -1px rgb(0 0 0 / 0.1),
       0 2px 4px -2px rgb(0 0 0 / 0.1);
     overflow: hidden;
+  }
+
+  /* 左栏整体禁止选中与拖拽（文本 / 图片都不能被高亮选中后复制）：
+     user-select 沿 DOM 树继承，根元素 Sidebar.Root 一条即覆盖整棵左栏子树；
+     浮在左栏上方但渲染在 Sidebar.Root 之外的浮层挂同一个类：
+       · 模板内 fixed 定位的内容型浮层：右键菜单 / 移动子菜单 /「+」面板 / 窄屏新增页；
+       · 以组件 portal 渲染到 body、吃不到根类继承的 DropdownMenu.Content（用户头像
+         下拉菜单）与 Tooltip.Content（悬停提示），逐个挂类。
+     模态对话框（重命名 Bot、添加好友、团队 Bot 编辑、更新进度等）刻意不覆盖：用户
+     需要在框内选中 / 复制文本，且它们本就挂在 body 下独立层级。
+     空转的 * 选择器不用，避免逐元素命中。
+     输入控件是唯一例外：分组重命名、+ 面板搜索等输入框必须能选字与编辑。 */
+  :global(.sidebar-no-select) {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  :global(.sidebar-no-select img) {
+    -webkit-user-drag: none;
+  }
+  /* 只对文本类输入控件放开选字；checkbox / radio / range / file / color 等非文本
+     控件仍保持不可选（type 排除写法对齐 app.css）。 */
+  :global(.sidebar-no-select input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color'])),
+  :global(.sidebar-no-select textarea),
+  :global(.sidebar-no-select [contenteditable]:not([contenteditable='false'])) {
+    -webkit-user-select: text;
+    user-select: text;
   }
 </style>
