@@ -1,12 +1,21 @@
 import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorkflowInputSummary, WorkflowsGetOutput, WorkflowsListItem } from '@kepcup/shared';
+import type {
+  WorkflowInputSummary,
+  WorkflowRunHistoryItem,
+  WorkflowVersion,
+  WorkflowsGetOutput,
+  WorkflowsListItem,
+  WorkflowsRunsOutput,
+  WorkflowsVersionsOutput,
+} from '@kepcup/shared';
 import type { SourceId } from '$lib/rpc/connections.svelte';
 
 /**
  * 右栏「产物 → 工作流」控制器（BotWorkflowsTabController）的行为：列表 / 详情读取与失败
  * 重试、运行（无参数直跑 / 有参数弹表单并校验必填与数字 / 防重 / 运行中禁删 / 无会话落点 /
- * 失败保留表单）、删除二次确认后刷新列表（成功 / 失败）。
+ * 失败保留表单）、删除二次确认后刷新列表（成功 / 失败）；P1：详情编辑保存（基础校验 /
+ * 服务端失败 / 未修改不保存）、另存为新工作流、运行历史分页、版本预览与回滚确认。
  */
 
 const mocks = vi.hoisted(() => ({
@@ -38,7 +47,17 @@ vi.mock('$lib/i18n', () => ({
   errorText: (_code: string | undefined, fallback: string) => fallback,
 }));
 
-const { BotWorkflowsTabController } = await import('./bot-workflows-tab.svelte');
+const { BotWorkflowsTabController, WORKFLOW_RUNS_PAGE_SIZE, WORKFLOW_VERSIONS_LIMIT } =
+  await import('./bot-workflows-tab.svelte');
+
+const VALID_CONTENT = `---
+name: 流程 wf-a
+steps:
+  - id: s1
+    type: tool
+    tool: read
+---
+说明`;
 
 function input(name: string, overrides: Partial<WorkflowInputSummary> = {}): WorkflowInputSummary {
   return { name, type: 'string', description: '', required: false, ...overrides };
@@ -60,7 +79,10 @@ function listItem(
   };
 }
 
-function detailOf(item: WorkflowsListItem): WorkflowsGetOutput {
+function detailOf(
+  item: WorkflowsListItem,
+  overrides: Partial<WorkflowsGetOutput> = {},
+): WorkflowsGetOutput {
   return {
     workflowId: item.workflowId,
     name: item.name,
@@ -73,8 +95,37 @@ function detailOf(item: WorkflowsListItem): WorkflowsGetOutput {
     timeoutMs: 60000,
     scripts: [],
     updatedAt: item.updatedAt,
+    ...overrides,
   };
 }
+
+function runItem(
+  runId: string,
+  overrides: Partial<WorkflowRunHistoryItem> = {},
+): WorkflowRunHistoryItem {
+  return {
+    runId,
+    taskId: `task_${runId}`,
+    status: 'completed',
+    createdAt: 2000,
+    startedAt: 2100,
+    finishedAt: 2200,
+    errorSummary: null,
+    conversationId: 'conv_1',
+    ...overrides,
+  };
+}
+
+function runsPage(runs: WorkflowRunHistoryItem[], hasMore = false): WorkflowsRunsOutput {
+  return { runs, hasMore };
+}
+
+function versionItem(commit: string, overrides: Partial<WorkflowVersion> = {}): WorkflowVersion {
+  return { commit, message: `save wf-a`, createdAt: 1500, current: false, ...overrides };
+}
+
+const NO_RUNS: WorkflowsRunsOutput = { runs: [], hasMore: false };
+const NO_VERSIONS: WorkflowsVersionsOutput = { versions: [] };
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve!: (value: T) => void;
@@ -111,6 +162,29 @@ function mount(initial: { botId: string; conversationId?: string; source?: Sourc
   return { tab, props };
 }
 
+function callsOf(method: string) {
+  return mocks.calls.filter((call) => call.method === method);
+}
+
+/** 在已挂载且列表已加载后进入详情（同时喂详情 / 运行历史 / 版本历史三条响应的排队）。 */
+async function openDetail(
+  tab: InstanceType<typeof BotWorkflowsTabController>,
+  wf: WorkflowsListItem,
+  opts: {
+    detail?: Partial<WorkflowsGetOutput>;
+    runs?: WorkflowsRunsOutput;
+    versions?: WorkflowsVersionsOutput;
+  } = {},
+): Promise<void> {
+  mocks.responses.push(
+    detailOf(wf, opts.detail),
+    opts.runs ?? NO_RUNS,
+    opts.versions ?? NO_VERSIONS,
+  );
+  tab.openDetail(wf.workflowId);
+  await settle();
+}
+
 beforeEach(() => {
   mocks.calls.length = 0;
   mocks.responses.length = 0;
@@ -124,7 +198,7 @@ afterEach(() => {
 
 describe('BotWorkflowsTabController', () => {
   it('挂载即拉列表；失败进错误态，重试可恢复', async () => {
-    const wf = listItem('wf_a');
+    const wf = listItem('wf-a');
     mocks.responses.push(new Error('boom'), { workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1', conversationId: 'conv_1' });
     await settle();
@@ -135,50 +209,60 @@ describe('BotWorkflowsTabController', () => {
 
     await tab.loadList();
     expect(tab.loadError).toBeNull();
-    expect(tab.workflows.map((entry) => entry.workflowId)).toEqual(['wf_a']);
+    expect(tab.workflows.map((entry) => entry.workflowId)).toEqual(['wf-a']);
   });
 
-  it('进入详情拉 workflows.get，返回列表清空详情', async () => {
-    const wf = listItem('wf_a', { inputs: [input('topic', { required: true })] });
+  it('进入详情拉详情 / 运行历史 / 版本历史，返回列表清空', async () => {
+    const wf = listItem('wf-a', { inputs: [input('topic', { required: true })] });
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1', conversationId: 'conv_1' });
     await settle();
 
-    mocks.responses.push(detailOf(wf));
-    tab.openDetail('wf_a');
-    await settle();
-    expect(tab.detailId).toBe('wf_a');
-    expect(mocks.calls[1]).toEqual({
+    await openDetail(tab, wf);
+    expect(tab.detailId).toBe('wf-a');
+    expect(callsOf('workflows.get')[0]).toEqual({
       method: 'workflows.get',
-      payload: { botId: 'bot_1', workflowId: 'wf_a' },
+      payload: { botId: 'bot_1', workflowId: 'wf-a' },
     });
-    expect(tab.detail?.name).toBe('流程 wf_a');
+    expect(callsOf('workflows.runs')[0]).toEqual({
+      method: 'workflows.runs',
+      payload: { botId: 'bot_1', workflowId: 'wf-a', limit: WORKFLOW_RUNS_PAGE_SIZE },
+    });
+    expect(callsOf('workflows.versions')[0]).toEqual({
+      method: 'workflows.versions',
+      payload: { botId: 'bot_1', workflowId: 'wf-a', limit: WORKFLOW_VERSIONS_LIMIT },
+    });
+    expect(tab.detail?.name).toBe('流程 wf-a');
+    expect(tab.runsLoaded).toBe(true);
+    expect(tab.versionsLoaded).toBe(true);
 
     tab.backToList();
     await settle();
     expect(tab.detailId).toBeNull();
     expect(tab.detail).toBeNull();
+    expect(tab.runs).toEqual([]);
+    expect(tab.versions).toEqual([]);
   });
 
   it('详情加载失败进错误态，可重试', async () => {
-    const wf = listItem('wf_a');
+    const wf = listItem('wf-a');
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1' });
     await settle();
-    mocks.responses.push(new Error('boom'));
-    tab.openDetail('wf_a');
+    mocks.responses.push(new Error('boom'), NO_RUNS, NO_VERSIONS);
+    tab.openDetail('wf-a');
     await settle();
     expect(tab.detailError).toBe('workflowsTab.actionFailed');
     expect(tab.detail).toBeNull();
 
     mocks.responses.push(detailOf(wf));
-    await tab.loadDetail('wf_a');
+    await tab.loadDetail('wf-a');
     expect(tab.detailError).toBeNull();
-    expect(tab.detail?.workflowId).toBe('wf_a');
+    expect(tab.detail?.workflowId).toBe('wf-a');
   });
 
   it('无效定义不可运行', async () => {
-    const wf = listItem('wf_a', { valid: false, error: '缺步骤' });
+    const wf = listItem('wf-a', { valid: false, error: '缺步骤' });
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1', conversationId: 'conv_1' });
     await settle();
@@ -189,7 +273,7 @@ describe('BotWorkflowsTabController', () => {
   });
 
   it('有参数时弹表单并预填默认值；必填缺失 / 数字非法阻断提交', async () => {
-    const wf = listItem('wf_a', {
+    const wf = listItem('wf-a', {
       inputs: [
         input('topic', { required: true }),
         input('count', { type: 'number', default: 3 }),
@@ -202,7 +286,7 @@ describe('BotWorkflowsTabController', () => {
 
     tab.requestRun(wf);
     expect(tab.runOpen).toBe(true);
-    expect(tab.runTarget).toEqual({ workflowId: 'wf_a', name: '流程 wf_a', inputs: wf.inputs });
+    expect(tab.runTarget).toEqual({ workflowId: 'wf-a', name: '流程 wf-a', inputs: wf.inputs });
     expect(tab.runValues).toEqual({ topic: '', count: '3', dry: true });
 
     await tab.submitRun();
@@ -219,26 +303,24 @@ describe('BotWorkflowsTabController', () => {
   });
 
   it('提交成功后带 inputs 调 workflows.run、toast 并刷新列表与详情', async () => {
-    const wf = listItem('wf_a', {
+    const wf = listItem('wf-a', {
       inputs: [input('topic', { required: true }), input('count', { type: 'number' })],
     });
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1', conversationId: 'conv_1' });
     await settle();
-    mocks.responses.push(detailOf(wf));
-    tab.openDetail('wf_a');
-    await settle();
+    await openDetail(tab, wf);
 
     tab.requestRun({ ...wf, valid: true });
     tab.setRunValue('topic', '周报');
     tab.setRunValue('count', '5');
-    mocks.responses.push({ taskId: 't1', runId: 'r1' }, { workflows: [wf] }, detailOf(wf));
+    mocks.responses.push({ taskId: 't1', runId: 'r1' }, { workflows: [wf] }, detailOf(wf), NO_RUNS);
     await tab.submitRun();
-    expect(mocks.calls[2]).toEqual({
+    expect(callsOf('workflows.run')[0]).toEqual({
       method: 'workflows.run',
       payload: {
         botId: 'bot_1',
-        workflowId: 'wf_a',
+        workflowId: 'wf-a',
         conversationId: 'conv_1',
         inputs: { topic: '周报', count: 5 },
       },
@@ -248,15 +330,13 @@ describe('BotWorkflowsTabController', () => {
     expect(tab.runTarget).toBeNull();
     expect(tab.running).toBe(false);
     expect(tab.runningWorkflowId).toBeNull();
-    expect(mocks.calls[3]).toEqual({ method: 'workflows.list', payload: { botId: 'bot_1' } });
-    expect(mocks.calls[4]).toEqual({
-      method: 'workflows.get',
-      payload: { botId: 'bot_1', workflowId: 'wf_a' },
-    });
+    expect(callsOf('workflows.list')).toHaveLength(2);
+    expect(callsOf('workflows.get')).toHaveLength(2);
+    expect(callsOf('workflows.runs')).toHaveLength(2);
   });
 
   it('无参数的工作流直接运行（不弹表单，不带 inputs）', async () => {
-    const wf = listItem('wf_a');
+    const wf = listItem('wf-a');
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1', conversationId: 'conv_1' });
     await settle();
@@ -264,15 +344,15 @@ describe('BotWorkflowsTabController', () => {
     tab.requestRun(wf);
     expect(tab.runOpen).toBe(false);
     await settle();
-    expect(mocks.calls[1]).toEqual({
+    expect(callsOf('workflows.run')[0]).toEqual({
       method: 'workflows.run',
-      payload: { botId: 'bot_1', workflowId: 'wf_a', conversationId: 'conv_1' },
+      payload: { botId: 'bot_1', workflowId: 'wf-a', conversationId: 'conv_1' },
     });
     expect(mocks.toast.success).toHaveBeenCalledWith('workflowsTab.started');
   });
 
   it('运行进行中：防重提交、禁用删除入口、running 置位', async () => {
-    const wf = listItem('wf_a', { inputs: [input('topic', { required: true })] });
+    const wf = listItem('wf-a', { inputs: [input('topic', { required: true })] });
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1', conversationId: 'conv_1' });
     await settle();
@@ -283,11 +363,11 @@ describe('BotWorkflowsTabController', () => {
     mocks.responses.push(() => pending.promise);
     const submitting = tab.submitRun();
     expect(tab.running).toBe(true);
-    expect(tab.runningWorkflowId).toBe('wf_a');
+    expect(tab.runningWorkflowId).toBe('wf-a');
 
     // 重复提交不发起第二次 workflows.run。
     await tab.submitRun();
-    expect(mocks.calls.filter((call) => call.method === 'workflows.run')).toHaveLength(1);
+    expect(callsOf('workflows.run')).toHaveLength(1);
     // 运行进行中不允许请求删除。
     tab.requestDelete(wf);
     expect(tab.deleteTarget).toBeNull();
@@ -297,21 +377,21 @@ describe('BotWorkflowsTabController', () => {
     await submitting;
     expect(tab.running).toBe(false);
     expect(tab.runOpen).toBe(false);
-    expect(mocks.calls.filter((call) => call.method === 'workflows.run')).toHaveLength(1);
+    expect(callsOf('workflows.run')).toHaveLength(1);
   });
 
   it('没有会话落点时拒绝运行并 toast 提示', async () => {
-    const wf = listItem('wf_a');
+    const wf = listItem('wf-a');
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1' });
     await settle();
     await tab.startRun(wf, {});
     expect(mocks.toast.error).toHaveBeenCalledWith('workflowsTab.noConversation');
-    expect(mocks.calls.filter((call) => call.method === 'workflows.run')).toHaveLength(0);
+    expect(callsOf('workflows.run')).toHaveLength(0);
   });
 
   it('运行失败：toast + 表单内错误，保留对话框与输入', async () => {
-    const wf = listItem('wf_a', { inputs: [input('topic', { required: true })] });
+    const wf = listItem('wf-a', { inputs: [input('topic', { required: true })] });
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1', conversationId: 'conv_1' });
     await settle();
@@ -327,13 +407,13 @@ describe('BotWorkflowsTabController', () => {
   });
 
   it('删除要二次确认：确认后调 workflows.delete、toast 并刷新列表', async () => {
-    const wf = listItem('wf_a');
+    const wf = listItem('wf-a');
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1' });
     await settle();
 
     tab.requestDelete(wf);
-    expect(tab.deleteTarget?.workflowId).toBe('wf_a');
+    expect(tab.deleteTarget?.workflowId).toBe('wf-a');
     tab.cancelDelete();
     expect(tab.deleteTarget).toBeNull();
     expect(mocks.calls).toHaveLength(1);
@@ -343,7 +423,7 @@ describe('BotWorkflowsTabController', () => {
     await tab.confirmDelete();
     expect(mocks.calls[1]).toEqual({
       method: 'workflows.delete',
-      payload: { botId: 'bot_1', workflowId: 'wf_a' },
+      payload: { botId: 'bot_1', workflowId: 'wf-a' },
     });
     expect(mocks.toast.success).toHaveBeenCalledWith('workflowsTab.deleted');
     expect(tab.deleteTarget).toBeNull();
@@ -353,7 +433,7 @@ describe('BotWorkflowsTabController', () => {
   });
 
   it('删除失败（ok false / RPC 异常）不关确认框、不刷新列表', async () => {
-    const wf = listItem('wf_a');
+    const wf = listItem('wf-a');
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1' });
     await settle();
@@ -361,26 +441,29 @@ describe('BotWorkflowsTabController', () => {
     mocks.responses.push({ ok: false });
     await tab.confirmDelete();
     expect(mocks.toast.error).toHaveBeenCalledWith('workflowsTab.actionFailed');
-    expect(tab.deleteTarget?.workflowId).toBe('wf_a');
+    expect(tab.deleteTarget?.workflowId).toBe('wf-a');
     expect(mocks.calls).toHaveLength(2);
 
     mocks.responses.push(new Error('boom'));
     await tab.confirmDelete();
     expect(mocks.calls).toHaveLength(3);
     expect(tab.deleting).toBe(false);
-    expect(tab.deleteTarget?.workflowId).toBe('wf_a');
+    expect(tab.deleteTarget?.workflowId).toBe('wf-a');
   });
 
-  it('换 Bot 重拉列表并复位详情 / 运行 / 删除状态', async () => {
-    const wf = listItem('wf_a');
+  it('换 Bot 重拉列表并复位详情 / 运行 / 删除 / 历史状态', async () => {
+    const wf = listItem('wf-a');
     mocks.responses.push({ workflows: [wf] });
     const { tab, props } = mount({ botId: 'bot_1' });
     await settle();
-    mocks.responses.push(detailOf(wf));
-    tab.openDetail('wf_a');
-    await settle();
+    await openDetail(tab, wf, {
+      runs: runsPage([runItem('r1')]),
+      versions: { versions: [versionItem('abc1234', { current: true })] },
+    });
     tab.requestDelete(wf);
     tab.requestRun(wf);
+    expect(tab.runs).toHaveLength(1);
+    expect(tab.versions).toHaveLength(1);
 
     mocks.responses.push({ workflows: [] });
     props.botId = 'bot_2';
@@ -389,10 +472,799 @@ describe('BotWorkflowsTabController', () => {
     expect(tab.detail).toBeNull();
     expect(tab.deleteTarget).toBeNull();
     expect(tab.runOpen).toBe(false);
+    expect(tab.runs).toEqual([]);
+    expect(tab.versions).toEqual([]);
     expect(tab.workflows).toEqual([]);
     expect(mocks.calls[mocks.calls.length - 1]).toEqual({
       method: 'workflows.list',
       payload: { botId: 'bot_2' },
     });
+  });
+});
+
+describe('BotWorkflowsTabController P1：编辑与另存为', () => {
+  it('编辑保存成功：基础校验通过 → workflows.save → 刷新详情 / 列表 / 版本并退出编辑', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1', conversationId: 'conv_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+
+    tab.startEdit();
+    expect(tab.editing).toBe(true);
+    expect(tab.draft).toBe(VALID_CONTENT);
+    expect(tab.dirty).toBe(false);
+
+    const next = `${VALID_CONTENT}\n补充说明`;
+    tab.setDraft(next);
+    expect(tab.dirty).toBe(true);
+
+    mocks.responses.push(
+      // 保存前重拉服务端内容（与编辑基线一致才继续）。
+      detailOf(wf, { content: VALID_CONTENT }),
+      { ok: true, workflowId: 'wf-a', valid: true },
+      detailOf(wf, { content: next }),
+      { workflows: [wf] },
+      { versions: [versionItem('abc1234', { current: true })] },
+    );
+    const ok = await tab.saveEdit();
+    expect(ok).toBe(true);
+    expect(callsOf('workflows.save').at(-1)).toEqual({
+      method: 'workflows.save',
+      payload: { botId: 'bot_1', workflowId: 'wf-a', content: next },
+    });
+    expect(mocks.toast.success).toHaveBeenCalledWith('workflowsTab.saved');
+    expect(tab.editing).toBe(false);
+    expect(tab.editError).toBeNull();
+    expect(tab.saving).toBe(false);
+    expect(tab.detail?.content).toBe(next);
+    expect(callsOf('workflows.get')).toHaveLength(3);
+    expect(callsOf('workflows.list')).toHaveLength(2);
+    expect(callsOf('workflows.versions')).toHaveLength(2);
+  });
+
+  it('基础校验失败：不调 RPC，提示待翻译的文案键', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+
+    tab.startEdit();
+    tab.setDraft('不是 frontmatter');
+    const ok = await tab.saveEdit();
+    expect(ok).toBe(false);
+    expect(tab.editError).toBe('workflowsTab.draftBadFrontmatter');
+    expect(callsOf('workflows.save')).toHaveLength(0);
+    expect(tab.editing).toBe(true);
+    expect(tab.draft).toBe('不是 frontmatter');
+    expect(tab.saving).toBe(false);
+  });
+
+  it('服务端校验失败（ok:false）：显示服务端原因并保留编辑态', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+
+    tab.startEdit();
+    tab.setDraft(`${VALID_CONTENT}\n改`);
+    mocks.responses.push(detailOf(wf, { content: VALID_CONTENT }), {
+      ok: false,
+      workflowId: 'wf-a',
+      valid: false,
+      error: 'steps 必填',
+    });
+    const ok = await tab.saveEdit();
+    expect(ok).toBe(false);
+    expect(tab.editError).toBe('steps 必填');
+    expect(mocks.toast.error).toHaveBeenCalledWith('steps 必填');
+    expect(tab.editing).toBe(true);
+    expect(tab.draft).toBe(`${VALID_CONTENT}\n改`);
+    expect(tab.saving).toBe(false);
+  });
+
+  it('保存 RPC 异常：落到 saveFailed 文案并保留编辑态', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+
+    tab.startEdit();
+    tab.setDraft(`${VALID_CONTENT}\n改`);
+    mocks.responses.push(detailOf(wf, { content: VALID_CONTENT }), new Error('boom'));
+    const ok = await tab.saveEdit();
+    expect(ok).toBe(false);
+    expect(tab.editError).toBe('workflowsTab.saveFailed');
+    expect(mocks.toast.error).toHaveBeenCalledWith('workflowsTab.saveFailed');
+    expect(tab.editing).toBe(true);
+    expect(tab.saving).toBe(false);
+  });
+
+  it('未修改时不触发保存；取消编辑清空草稿与错误', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+
+    tab.startEdit();
+    expect(await tab.saveEdit()).toBe(false);
+    expect(callsOf('workflows.save')).toHaveLength(0);
+
+    tab.setDraft('bad');
+    await tab.saveEdit();
+    expect(tab.editError).toBe('workflowsTab.draftBadFrontmatter');
+    tab.cancelEdit();
+    expect(tab.editing).toBe(false);
+    expect(tab.draft).toBe('');
+    expect(tab.editError).toBeNull();
+  });
+
+  it('另存为：非法 id / 重复 id 阻断；成功后改写 frontmatter id、调同一保存入口并切到新工作流', async () => {
+    const wf = listItem('wf-a');
+    const withId = `---\nid: wf-a\nname: 流程 wf-a\nsteps:\n  - id: s1\n    type: tool\n    tool: read\n---\n`;
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: withId } });
+
+    tab.openSaveAs();
+    expect(tab.saveAsOpen).toBe(true);
+
+    tab.setSaveAsId('Bad_Id');
+    expect(await tab.confirmSaveAs()).toBe(false);
+    expect(tab.saveAsError).toBe('workflowsTab.saveAsInvalidId');
+
+    tab.setSaveAsId('wf-a');
+    expect(await tab.confirmSaveAs()).toBe(false);
+    expect(tab.saveAsError).toBe('workflowsTab.saveAsDuplicate');
+
+    const wfNew = listItem('wf-new');
+    const rewritten = withId.replace('id: wf-a', 'id: wf-new');
+    tab.setSaveAsId('wf-new');
+    mocks.responses.push(
+      // 另存前重拉列表查重。
+      { workflows: [wf] },
+      { ok: true, workflowId: 'wf-new', valid: true },
+      { workflows: [wf, wfNew] },
+      detailOf(wfNew, { content: rewritten }),
+      NO_RUNS,
+      NO_VERSIONS,
+    );
+    expect(await tab.confirmSaveAs()).toBe(true);
+    expect(callsOf('workflows.save').at(-1)).toEqual({
+      method: 'workflows.save',
+      payload: { botId: 'bot_1', workflowId: 'wf-new', content: rewritten },
+    });
+    expect(mocks.toast.success).toHaveBeenCalledWith('workflowsTab.saveAsDone');
+    expect(tab.saveAsOpen).toBe(false);
+    expect(tab.saving).toBe(false);
+    await settle();
+    expect(tab.detailId).toBe('wf-new');
+    expect(tab.detail?.workflowId).toBe('wf-new');
+    expect(callsOf('workflows.list')).toHaveLength(3);
+  });
+
+  it('另存为失败（ok:false / RPC 异常）保留对话框与错误', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+
+    tab.openSaveAs();
+    tab.setSaveAsId('wf-new');
+    mocks.responses.push(
+      { workflows: [wf] },
+      { ok: false, workflowId: 'wf-new', valid: false, error: 'id 冲突' },
+    );
+    expect(await tab.confirmSaveAs()).toBe(false);
+    expect(tab.saveAsOpen).toBe(true);
+    expect(tab.saveAsError).toBe('id 冲突');
+
+    mocks.responses.push({ workflows: [wf] }, new Error('boom'));
+    expect(await tab.confirmSaveAs()).toBe(false);
+    expect(tab.saveAsError).toBe('workflowsTab.saveFailed');
+    expect(tab.saveAsOpen).toBe(true);
+    expect(tab.saving).toBe(false);
+  });
+});
+
+describe('BotWorkflowsTabController P1：运行历史', () => {
+  it('加载更多按最后一条 (createdAt, runId) 作为 before 游标追加，没有更多时不再请求', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    const first = runsPage(
+      [
+        runItem('r2', { createdAt: 3000, status: 'failed', errorSummary: '脚本报错' }),
+        runItem('r1', { createdAt: 2000, conversationId: null }),
+      ],
+      true,
+    );
+    await openDetail(tab, wf, { runs: first });
+    expect(tab.runs.map((run) => run.runId)).toEqual(['r2', 'r1']);
+    expect(tab.runsHasMore).toBe(true);
+
+    mocks.responses.push(runsPage([runItem('r0', { createdAt: 1000 })], false));
+    await tab.loadMoreRuns();
+    expect(callsOf('workflows.runs').at(-1)).toEqual({
+      method: 'workflows.runs',
+      payload: {
+        botId: 'bot_1',
+        workflowId: 'wf-a',
+        limit: WORKFLOW_RUNS_PAGE_SIZE,
+        before: { createdAt: 2000, runId: 'r1' },
+      },
+    });
+    expect(tab.runs.map((run) => run.runId)).toEqual(['r2', 'r1', 'r0']);
+    expect(tab.runsHasMore).toBe(false);
+    expect(tab.runsLoading).toBe(false);
+
+    await tab.loadMoreRuns();
+    expect(callsOf('workflows.runs')).toHaveLength(2);
+  });
+
+  it('运行历史加载失败进入错误态，可重试恢复', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    mocks.responses.push(detailOf(wf), new Error('boom'), NO_VERSIONS);
+    tab.openDetail('wf-a');
+    await settle();
+    expect(tab.runsError).toBe('workflowsTab.actionFailed');
+    expect(tab.runs).toEqual([]);
+    expect(tab.runsLoaded).toBe(false);
+
+    mocks.responses.push(runsPage([runItem('r1')], false));
+    await tab.loadRuns(true);
+    expect(tab.runsError).toBeNull();
+    expect(tab.runsLoaded).toBe(true);
+    expect(tab.runs.map((run) => run.runId)).toEqual(['r1']);
+  });
+});
+
+describe('BotWorkflowsTabController P1：版本历史与回滚', () => {
+  it('点击版本调用 workflows.versionGet 预览内容，再点同一版本收起', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, {
+      versions: {
+        versions: [
+          versionItem('aaaaaaa1111', { current: true }),
+          versionItem('bbbbbbb2222', { createdAt: 1200 }),
+        ],
+      },
+    });
+    expect(tab.versions.map((version) => version.commit)).toEqual(['aaaaaaa1111', 'bbbbbbb2222']);
+
+    mocks.responses.push({
+      workflowId: 'wf-a',
+      commit: 'bbbbbbb2222',
+      content: '旧版本内容',
+      createdAt: 1200,
+    });
+    await tab.previewVersion('bbbbbbb2222');
+    expect(callsOf('workflows.versionGet').at(-1)).toEqual({
+      method: 'workflows.versionGet',
+      payload: { botId: 'bot_1', workflowId: 'wf-a', commit: 'bbbbbbb2222' },
+    });
+    expect(tab.previewCommit).toBe('bbbbbbb2222');
+    expect(tab.previewContent).toBe('旧版本内容');
+    expect(tab.previewLoading).toBe(false);
+
+    await tab.previewVersion('bbbbbbb2222');
+    expect(tab.previewCommit).toBeNull();
+    expect(tab.previewContent).toBeNull();
+    expect(callsOf('workflows.versionGet')).toHaveLength(1);
+  });
+
+  it('版本预览失败显示错误，不残留 loading', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, {
+      versions: { versions: [versionItem('aaaaaaa1111', { current: true })] },
+    });
+
+    mocks.responses.push(new Error('boom'));
+    await tab.previewVersion('aaaaaaa1111');
+    expect(tab.previewError).toBe('workflowsTab.actionFailed');
+    expect(tab.previewContent).toBeNull();
+    expect(tab.previewLoading).toBe(false);
+    expect(tab.previewCommit).toBe('aaaaaaa1111');
+  });
+
+  it('版本列表加载失败进入错误态，可重试', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    mocks.responses.push(detailOf(wf), NO_RUNS, new Error('boom'));
+    tab.openDetail('wf-a');
+    await settle();
+    expect(tab.versionsError).toBe('workflowsTab.actionFailed');
+    expect(tab.versions).toEqual([]);
+    expect(tab.versionsLoaded).toBe(false);
+
+    mocks.responses.push({ versions: [versionItem('aaaaaaa1111', { current: true })] });
+    await tab.loadVersions();
+    expect(tab.versionsError).toBeNull();
+    expect(tab.versionsLoaded).toBe(true);
+    expect(tab.versions).toHaveLength(1);
+  });
+
+  it('回滚必须二次确认：确认后调 workflows.restoreVersion 并刷新详情 / 列表 / 版本', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    const old = versionItem('bbbbbbb2222', { createdAt: 1200 });
+    const current = versionItem('aaaaaaa1111', { current: true });
+    await openDetail(tab, wf, {
+      detail: { content: VALID_CONTENT },
+      versions: { versions: [current, old] },
+    });
+
+    tab.requestRestore(old);
+    expect(tab.restoreTarget?.commit).toBe('bbbbbbb2222');
+    tab.cancelRestore();
+    expect(tab.restoreTarget).toBeNull();
+    expect(callsOf('workflows.restoreVersion')).toHaveLength(0);
+
+    tab.startEdit();
+    tab.setDraft(`${VALID_CONTENT}\n草稿`);
+    mocks.responses.push({
+      workflowId: 'wf-a',
+      commit: 'bbbbbbb2222',
+      content: '旧版本内容',
+      createdAt: 1200,
+    });
+    await tab.previewVersion('bbbbbbb2222');
+    expect(tab.previewContent).toBe('旧版本内容');
+
+    tab.requestRestore(old);
+    mocks.responses.push(
+      { ok: true, commit: 'ccccccc3333', workflowId: 'wf-a' },
+      detailOf(wf, { content: VALID_CONTENT }),
+      { workflows: [wf] },
+      { versions: [versionItem('ccccccc3333', { current: true }), current, old] },
+    );
+    await tab.confirmRestore();
+    expect(callsOf('workflows.restoreVersion')[0]).toEqual({
+      method: 'workflows.restoreVersion',
+      payload: { botId: 'bot_1', workflowId: 'wf-a', commit: 'bbbbbbb2222' },
+    });
+    expect(mocks.toast.success).toHaveBeenCalledWith('workflowsTab.versionRestored');
+    expect(tab.restoreTarget).toBeNull();
+    expect(tab.restoring).toBe(false);
+    expect(tab.editing).toBe(false);
+    expect(tab.draft).toBe('');
+    expect(tab.previewCommit).toBeNull();
+    expect(callsOf('workflows.get')).toHaveLength(2);
+    expect(callsOf('workflows.list')).toHaveLength(2);
+    expect(callsOf('workflows.versions')).toHaveLength(2);
+    expect(tab.versions[0]?.commit).toBe('ccccccc3333');
+  });
+
+  it('回滚失败（RPC 异常 / ok:false）toast 报错、保留确认框', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    const old = versionItem('bbbbbbb2222', { createdAt: 1200 });
+    await openDetail(tab, wf, { versions: { versions: [old] } });
+
+    tab.requestRestore(old);
+    mocks.responses.push(new Error('boom'));
+    await tab.confirmRestore();
+    expect(mocks.toast.error).toHaveBeenCalledWith('workflowsTab.actionFailed');
+    expect(tab.restoreTarget?.commit).toBe('bbbbbbb2222');
+    expect(tab.restoring).toBe(false);
+
+    mocks.responses.push({ ok: false, commit: '', workflowId: 'wf-a' });
+    await tab.confirmRestore();
+    expect(tab.restoreTarget?.commit).toBe('bbbbbbb2222');
+    expect(tab.restoring).toBe(false);
+    expect(callsOf('workflows.restoreVersion')).toHaveLength(2);
+  });
+
+  it('保存 / 运行进行中不可发起回滚；回滚进行中忽略重复确认', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1', conversationId: 'conv_1' });
+    await settle();
+    const old = versionItem('bbbbbbb2222', { createdAt: 1200 });
+    await openDetail(tab, wf, {
+      detail: { content: VALID_CONTENT },
+      versions: { versions: [old] },
+    });
+
+    tab.startEdit();
+    tab.setDraft(`${VALID_CONTENT}\n改`);
+    mocks.responses.push(new Error('pending'));
+    const saving = tab.saveEdit();
+    expect(tab.saving).toBe(true);
+    tab.requestRestore(old);
+    expect(tab.restoreTarget).toBeNull();
+    await saving;
+
+    tab.requestRestore(old);
+    const pending = deferred<unknown>();
+    mocks.responses.push(() => pending.promise);
+    const restoring = tab.confirmRestore();
+    expect(tab.restoring).toBe(true);
+    await tab.confirmRestore();
+    expect(callsOf('workflows.restoreVersion')).toHaveLength(1);
+    tab.cancelRestore();
+    expect(tab.restoreTarget?.commit).toBe('bbbbbbb2222');
+    pending.resolve({ ok: false, commit: '', workflowId: 'wf-a' });
+    await restoring;
+    expect(tab.restoring).toBe(false);
+  });
+});
+
+describe('BotWorkflowsTabController P1 审查遗留守卫', () => {
+  it('未保存草稿：返回列表先弹确认，确认才离开；取消保留草稿', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+
+    tab.startEdit();
+    tab.setDraft(`${VALID_CONTENT}\n草稿`);
+    tab.requestBack();
+    expect(tab.pendingDiscard).toBe('back');
+    expect(tab.detailId).toBe('wf-a');
+    expect(tab.editing).toBe(true);
+
+    tab.cancelDiscard();
+    expect(tab.pendingDiscard).toBeNull();
+    expect(tab.detailId).toBe('wf-a');
+    expect(tab.draft).toBe(`${VALID_CONTENT}\n草稿`);
+
+    tab.requestBack();
+    tab.confirmDiscard();
+    await settle();
+    expect(tab.pendingDiscard).toBeNull();
+    expect(tab.detailId).toBeNull();
+    expect(tab.editing).toBe(false);
+    expect(tab.draft).toBe('');
+  });
+
+  it('没有改动时返回列表不弹确认', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+
+    tab.startEdit();
+    tab.requestBack();
+    await settle();
+    expect(tab.pendingDiscard).toBeNull();
+    expect(tab.detailId).toBeNull();
+  });
+
+  it('未保存草稿时切 Bot：先拦下；取消后仍写回原 Bot，保存完成才切到新 Bot', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab, props } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+
+    tab.startEdit();
+    const draft = `${VALID_CONTENT}\n草稿`;
+    tab.setDraft(draft);
+    props.botId = 'bot_2';
+    await settle();
+    expect(tab.pendingDiscard).toBe('switch');
+    expect(tab.detail?.workflowId).toBe('wf-a');
+    expect(callsOf('workflows.list')).toHaveLength(1);
+
+    tab.cancelDiscard();
+    expect(tab.pendingDiscard).toBeNull();
+    expect(tab.draft).toBe(draft);
+
+    mocks.responses.push(
+      detailOf(wf, { content: VALID_CONTENT }),
+      { ok: true, workflowId: 'wf-a', valid: true },
+      { workflows: [wf] },
+    );
+    expect(await tab.saveEdit()).toBe(true);
+    expect(callsOf('workflows.save').at(-1)).toEqual({
+      method: 'workflows.save',
+      payload: { botId: 'bot_1', workflowId: 'wf-a', content: draft },
+    });
+    await settle();
+    expect(callsOf('workflows.list').at(-1)).toEqual({
+      method: 'workflows.list',
+      payload: { botId: 'bot_2' },
+    });
+    expect(tab.detailId).toBeNull();
+    expect(tab.workflows).toEqual([wf]);
+  });
+
+  it('未保存草稿时切 Bot：确认放弃后直接切到新 Bot', async () => {
+    const wf = listItem('wf-a');
+    const wfB = listItem('wf-b');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab, props } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+    tab.startEdit();
+    tab.setDraft(`${VALID_CONTENT}\n草稿`);
+    props.botId = 'bot_2';
+    await settle();
+    expect(tab.pendingDiscard).toBe('switch');
+
+    mocks.responses.push({ workflows: [wfB] });
+    tab.confirmDiscard();
+    await settle();
+    expect(tab.pendingDiscard).toBeNull();
+    expect(tab.draft).toBe('');
+    expect(tab.detailId).toBeNull();
+    expect(callsOf('workflows.list').at(-1)).toEqual({
+      method: 'workflows.list',
+      payload: { botId: 'bot_2' },
+    });
+    expect(tab.workflows).toEqual([wfB]);
+  });
+
+  it('保存前重拉服务端内容：与编辑基线不一致时弹覆盖确认，确认后才覆盖保存', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+    tab.startEdit();
+    const draft = `${VALID_CONTENT}\n草稿`;
+    tab.setDraft(draft);
+
+    mocks.responses.push(detailOf(wf, { content: `${VALID_CONTENT}\nBOT 改过` }));
+    expect(await tab.saveEdit()).toBe(false);
+    expect(tab.saveConflict).toBe(true);
+    expect(callsOf('workflows.save')).toHaveLength(0);
+    expect(tab.editing).toBe(true);
+    expect(tab.draft).toBe(draft);
+    expect(tab.saving).toBe(false);
+
+    tab.cancelOverwriteSave();
+    expect(tab.saveConflict).toBe(false);
+    expect(tab.editing).toBe(true);
+
+    mocks.responses.push(detailOf(wf, { content: `${VALID_CONTENT}\nBOT 改过` }));
+    expect(await tab.saveEdit()).toBe(false);
+    expect(tab.saveConflict).toBe(true);
+
+    mocks.responses.push(
+      { ok: true, workflowId: 'wf-a', valid: true },
+      detailOf(wf, { content: draft }),
+      { workflows: [wf] },
+      { versions: [versionItem('abc1234', { current: true })] },
+    );
+    expect(await tab.confirmOverwriteSave()).toBe(true);
+    expect(callsOf('workflows.save').at(-1)).toEqual({
+      method: 'workflows.save',
+      payload: { botId: 'bot_1', workflowId: 'wf-a', content: draft },
+    });
+    expect(tab.saveConflict).toBe(false);
+    expect(tab.editing).toBe(false);
+    expect(tab.detail?.content).toBe(draft);
+  });
+
+  it('保存进行中草稿又被改动：保存成功保留编辑态与新草稿', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+    tab.startEdit();
+    const submitted = `${VALID_CONTENT}\n第一次`;
+    tab.setDraft(submitted);
+
+    const pendingSave = deferred<unknown>();
+    mocks.responses.push(detailOf(wf, { content: VALID_CONTENT }), () => pendingSave.promise);
+    const saving = tab.saveEdit();
+    await settle();
+    expect(tab.saving).toBe(true);
+    const later = `${VALID_CONTENT}\n第二次`;
+    tab.setDraft(later);
+    mocks.responses.push(detailOf(wf, { content: submitted }));
+    pendingSave.resolve({ ok: true, workflowId: 'wf-a', valid: true });
+    expect(await saving).toBe(true);
+    expect(callsOf('workflows.save').at(-1)).toEqual({
+      method: 'workflows.save',
+      payload: { botId: 'bot_1', workflowId: 'wf-a', content: submitted },
+    });
+    expect(tab.editing).toBe(true);
+    expect(tab.draft).toBe(later);
+    expect(tab.detail?.content).toBe(submitted);
+    expect(tab.dirty).toBe(true);
+    expect(tab.saving).toBe(false);
+  });
+
+  it('含脚本的工作流禁止另存：直接拦下，不调任何 RPC', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, {
+      detail: { content: VALID_CONTENT, scripts: ['scripts/run.mjs'] },
+    });
+    expect(tab.saveAsScriptsBlocked).toBe(true);
+    tab.openSaveAs();
+    tab.setSaveAsId('wf-new');
+    expect(await tab.confirmSaveAs()).toBe(false);
+    expect(tab.saveAsError).toBe('workflowsTab.saveAsScriptsBlocked');
+    expect(tab.saveAsOpen).toBe(true);
+    expect(callsOf('workflows.save')).toHaveLength(0);
+    expect(callsOf('workflows.list')).toHaveLength(1);
+  });
+
+  it('另存为查重以重拉的服务端列表为准：内存列表过期时仍拦下重复 id', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+    tab.openSaveAs();
+    tab.setSaveAsId('wf-new');
+    mocks.responses.push({ workflows: [wf, listItem('wf-new')] });
+    expect(await tab.confirmSaveAs()).toBe(false);
+    expect(tab.saveAsError).toBe('workflowsTab.saveAsDuplicate');
+    expect(callsOf('workflows.save')).toHaveLength(0);
+    expect(tab.saving).toBe(false);
+  });
+
+  it('另存为：带 BOM 与行内注释的 frontmatter 也能改写 id 并保存', async () => {
+    const wf = listItem('wf-a');
+    const content = `\uFEFF---\nid: wf-a # 备注\nname: 流程\nsteps:\n  - id: s1\n    type: tool\n---\n`;
+    const rewritten = `\uFEFF---\nid: wf-new\nname: 流程\nsteps:\n  - id: s1\n    type: tool\n---\n`;
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content } });
+    tab.openSaveAs();
+    tab.setSaveAsId('wf-new');
+    mocks.responses.push(
+      { workflows: [wf] },
+      { ok: true, workflowId: 'wf-new', valid: true },
+      { workflows: [wf, listItem('wf-new')] },
+      detailOf(listItem('wf-new'), { content: rewritten }),
+      NO_RUNS,
+      NO_VERSIONS,
+    );
+    expect(await tab.confirmSaveAs()).toBe(true);
+    expect(callsOf('workflows.save').at(-1)).toEqual({
+      method: 'workflows.save',
+      payload: { botId: 'bot_1', workflowId: 'wf-new', content: rewritten },
+    });
+  });
+
+  it('loadDetail 过期响应不落地：A 的详情在途时切到 B', async () => {
+    const wfA = listItem('wf-a');
+    const wfB = listItem('wf-b');
+    mocks.responses.push({ workflows: [wfA, wfB] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    const pendingA = deferred<unknown>();
+    mocks.responses.push(() => pendingA.promise, NO_RUNS, NO_VERSIONS);
+    tab.openDetail('wf-a');
+    await settle();
+    mocks.responses.push(detailOf(wfB), NO_RUNS, NO_VERSIONS);
+    tab.openDetail('wf-b');
+    await settle();
+    expect(tab.detail?.workflowId).toBe('wf-b');
+    expect(tab.detailId).toBe('wf-b');
+
+    pendingA.resolve(detailOf(wfA));
+    await settle();
+    expect(tab.detail?.workflowId).toBe('wf-b');
+    expect(tab.detailLoading).toBe(false);
+  });
+
+  it('保存在途时切到别的工作流：保存返回后不覆盖当前详情', async () => {
+    const wfA = listItem('wf-a');
+    const wfB = listItem('wf-b');
+    mocks.responses.push({ workflows: [wfA, wfB] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wfA, { detail: { content: VALID_CONTENT } });
+    tab.startEdit();
+    tab.setDraft(`${VALID_CONTENT}\n草稿`);
+    const pendingSave = deferred<unknown>();
+    mocks.responses.push(detailOf(wfA, { content: VALID_CONTENT }), () => pendingSave.promise);
+    const saving = tab.saveEdit();
+    await settle();
+    expect(tab.saving).toBe(true);
+
+    mocks.responses.push(detailOf(wfB), NO_RUNS, NO_VERSIONS);
+    tab.openDetail('wf-b');
+    await settle();
+    expect(tab.detail?.workflowId).toBe('wf-b');
+
+    mocks.responses.push({ workflows: [wfA, wfB] });
+    pendingSave.resolve({ ok: true, workflowId: 'wf-a', valid: true });
+    expect(await saving).toBe(true);
+    await settle();
+    expect(tab.detailId).toBe('wf-b');
+    expect(tab.detail?.workflowId).toBe('wf-b');
+    expect(tab.detail?.content).toBe('# workflow');
+  });
+
+  it('刷新详情保留旧内容直到新值到达（不闪 loading）', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+    const pendingDetail = deferred<unknown>();
+    mocks.responses.push(() => pendingDetail.promise);
+    const refreshing = tab.loadDetail('wf-a');
+    expect(tab.detailLoading).toBe(true);
+    expect(tab.detail?.workflowId).toBe('wf-a');
+    const next = `${VALID_CONTENT}\n更新`;
+    pendingDetail.resolve(detailOf(wf, { content: next }));
+    await refreshing;
+    expect(tab.detailLoading).toBe(false);
+    expect(tab.detail?.content).toBe(next);
+  });
+
+  it('加载更多运行记录失败：保留已有记录、置 runsError 且可重试', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { runs: runsPage([runItem('r2', { createdAt: 3000 })], true) });
+
+    mocks.responses.push(new Error('boom'));
+    await tab.loadMoreRuns();
+    expect(tab.runsError).toBe('workflowsTab.actionFailed');
+    expect(tab.runs.map((run) => run.runId)).toEqual(['r2']);
+    expect(tab.runsHasMore).toBe(true);
+    expect(tab.runsLoading).toBe(false);
+
+    mocks.responses.push(runsPage([runItem('r1', { createdAt: 2000 })], false));
+    await tab.loadMoreRuns();
+    expect(tab.runsError).toBeNull();
+    expect(tab.runs.map((run) => run.runId)).toEqual(['r2', 'r1']);
+    expect(tab.runsHasMore).toBe(false);
+  });
+
+  it('当前版本不允许回滚；保存进行中 confirmRestore 不发起回滚', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    const current = versionItem('aaaaaaa1111', { current: true });
+    const old = versionItem('bbbbbbb2222', { createdAt: 1200 });
+    await openDetail(tab, wf, {
+      detail: { content: VALID_CONTENT },
+      versions: { versions: [current, old] },
+    });
+    tab.requestRestore(current);
+    expect(tab.restoreTarget).toBeNull();
+    tab.requestRestore(old);
+    expect(tab.restoreTarget?.commit).toBe('bbbbbbb2222');
+
+    tab.startEdit();
+    tab.setDraft(`${VALID_CONTENT}\n改`);
+    mocks.responses.push(detailOf(wf, { content: VALID_CONTENT }), new Error('pending'));
+    const saving = tab.saveEdit();
+    expect(tab.saving).toBe(true);
+    await tab.confirmRestore();
+    expect(callsOf('workflows.restoreVersion')).toHaveLength(0);
+    await saving;
+    expect(tab.restoring).toBe(false);
   });
 });
