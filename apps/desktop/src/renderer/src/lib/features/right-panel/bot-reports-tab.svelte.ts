@@ -16,7 +16,8 @@ import { nextReportCursor, panelReportDocument } from './report-list';
  * 便于在 node 环境做行为级测试（仓库惯例，同 BotGroupLeaderController / bot-tasks）：
  * - 挂载 / 换 Bot / 换来源：清空并拉第一页（`present.listReports`，每页 30 条）；
  * - 「加载更多」：用当前列表最后一条的 (createdAt, messageId) 作游标，按 messageId 去重；
- * - 点击条目：把条目转成 host 'panel' / session null 的独立文档交给同一个 reportViewer；
+ * - 点击条目：把条目转成 host 'panel' / session null 的独立文档交给同一个 reportViewer
+ *   （宽屏 / 抽屉由 ChatsArea 覆盖对话 pane、不盖右栏；窄屏由本分类组件挂浮层）；
  * - 换 Bot / 换来源 / 换会话 / 离开分类 / 卸载：收起右栏打开的报告浮层。
  */
 

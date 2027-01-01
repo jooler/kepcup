@@ -3,9 +3,12 @@
    * 右栏「产物 → 报告」（2027-01-01）：按时间倒序列出该 Bot 在对话里用 present 发出的
    * report 展示卡（`present.listReports`，新在前；键集分页「加载更多」）——标题 / 摘要 /
    * 时间 / 来源会话。点击任一条打开报告阅读浮层：与在对话里点报告卡看到的是同一个
-   * ReportViewer（同一套排版与关闭方式），区别只是文档不绑定当前会话（host 'panel'，
-   * 固定覆盖层盖在中部 + 右栏之上，窄屏盖满整窗，左栏保持可见）。关闭（Esc / 关闭按钮）、
-   * 离开报告分类、换 Bot / 换会话 / 收起面板时浮层随之收起。
+   * ReportViewer（同一套排版与关闭方式），文档不绑定当前会话（host 'panel'）。
+   * 浮层覆盖范围只限对话组件、不盖右栏：宽屏并排 / 抽屉形态都由 ChatsArea 在对话
+   * pane 内渲染（对话组件常驻底层，关闭瞬间恢复、不重建）；只有窄屏例外——右栏
+   * 本身是全屏覆盖层（BotDetailOverlay z-40），本组件在其上以 Portal 挂同一浮层，
+   * 右栏列表置 inert。关闭（Esc / 关闭按钮）、离开报告分类、换 Bot / 换会话 / 收起
+   * 面板时浮层随之收起。
    *
    * 状态与行为在 `bot-reports-tab.svelte.ts`（BotReportsTabController，node 可测）；
    * 本组件只做渲染。
@@ -17,7 +20,6 @@
   import { t } from '$lib/i18n';
   import type { SourceId } from '$lib/rpc/connections.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
-  import { sidebarLayout } from '$lib/features/sidebar/sidebar-layout.svelte';
   import { reportViewer } from '$lib/features/present/report-viewer.svelte';
   import ReportViewer from '$lib/features/present/ReportViewer.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -60,13 +62,12 @@
   }
 
   const panelReportOpen = $derived(reportViewer.open && reportViewer.current?.host === 'panel');
-  // 与 WidgetViewer 同一几何：宽屏占中部 + 右栏（左栏保持可见），窄屏盖满整窗。
-  const overlayLeft = $derived(narrowLayout.narrow ? '0px' : `${sidebarLayout.effectiveWidth}px`);
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col" data-testid={testid}>
-  <!-- 报告浮层开着时列表置 inert（浮层在 body 下的 Portal 里，不受影响），焦点不落到被盖住的条目上。 -->
-  <div class="flex min-h-0 flex-1 flex-col gap-3" inert={panelReportOpen}>
+  <!-- 宽屏 / 抽屉形态下列表保持可点（浮层在 ChatsArea 的对话 pane 里，不盖右栏，点另一条即切换报告）；
+       只有窄屏浮层盖在右栏之上（Portal），列表才置 inert，焦点不落到被盖住的条目上。 -->
+  <div class="flex min-h-0 flex-1 flex-col gap-3" inert={narrowLayout.narrow && panelReportOpen}>
     <DetailHeader title={t('rightPanel.artifactReports')} {onBack} testid="artifact-back-home" />
     {#if tab.loading && !tab.loaded}
       <p class="text-sm text-muted-foreground" data-testid={`${testid}-loading`}>…</p>
@@ -146,11 +147,12 @@
     {/if}
   </div>
 
-  {#if panelReportOpen}
+  {#if narrowLayout.narrow && panelReportOpen}
+    <!-- 窄屏：右栏（BotDetailOverlay z-40）本身盖满整窗，浮层盖在其上；宽屏并排 / 抽屉形态
+         由 ChatsArea 在对话 pane 内渲染（只盖对话、不盖右栏）。 -->
     <Portal>
       <div
-        class="app-no-drag native-safe-area fixed inset-y-0 right-0 z-50 flex flex-col bg-background"
-        style:left={overlayLeft}
+        class="app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"
         data-testid="report-panel-overlay"
       >
         <ReportViewer />

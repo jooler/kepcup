@@ -10,9 +10,11 @@ import type { MessageViewerHost } from '../chats/message-viewer-scope';
  * 切到别的会话再切回来恢复（park / restore，docs/design/12-ui-layout.md「会话内二级视图
  * 与状态缓存」）；显式关闭（关闭按钮 / Esc）或会话消失才丢弃。
  *
- * 右栏「产物 → 报告」打开的文档不绑定会话（`session: null`、`host: 'panel'`）：由
- * BotReportsTab 以固定覆盖层渲染同一个 ReportViewer，不参与 park / restore，也不做
- * 会话归属的失效判定；关闭 / 离开报告列表时直接关闭。
+ * 右栏「产物 → 报告」打开的文档不绑定会话（`session: null`、`host: 'panel'`），复用
+ * 同一个 ReportViewer：宽屏并排 / 抽屉形态由 ChatsArea 在对话 pane 的覆盖层栈渲染
+ * （只盖对话组件、不盖右栏，ChatView 常驻底层不重建，关闭即恢复）；窄屏右栏本身是
+ * 全屏覆盖层，由 BotReportsTab 在其上挂浮层。不参与 park / restore，也不做会话归属
+ * 的失效判定；关闭 / 离开报告列表时直接关闭。
  */
 export interface ReportViewerSession {
   readonly conversationId: string | null;
@@ -30,7 +32,7 @@ export interface ReportPayload {
   readonly conclusion?: string;
 }
 
-/** 报告阅读浮层的宿主：会话 pane（主对话 / 看板卡片对话）或右栏「产物 → 报告」的固定覆盖层。 */
+/** 报告阅读浮层的宿主：会话 pane（主对话 / 看板卡片对话）或右栏「产物 → 报告」打开的独立文档。 */
 export type ReportViewerHost = MessageViewerHost | 'panel';
 
 export interface OpenReportDocument {
@@ -41,7 +43,7 @@ export interface OpenReportDocument {
   conversationId: string;
   /** 会话内浮层的宿主会话；右栏「产物 → 报告」打开的独立文档为 null（不参与失效 / 缓存）。 */
   session: ReportViewerSession | null;
-  /** 渲染浮层的宿主 scope（主会话 pane / 看板卡片对话 / 右栏固定覆盖层）。 */
+  /** 渲染浮层的宿主 scope（主会话 pane / 看板卡片对话 / 右栏报告文档：宽屏在对话 pane 内，窄屏浮于右栏层上）。 */
   host: ReportViewerHost;
   report: ReportPayload;
 }

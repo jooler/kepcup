@@ -426,7 +426,7 @@ steps:
 - 需求：Bot 在对话里用 `present` 发的 **report 展示卡**（`messages` 中 `kind='card'`、`cardType='present'`、`present.kind='report'`、`present.botId`=发卡 Bot）在「产物」首页增加「报告」分类：按时间倒序列出（新在前），点击查看，效果与在对话里点报告卡一致。
 - 数据：`present.listReports { botId, limit?, before?: { createdAt, messageId } }` → `{ reports: PresentReportListItem[], total, hasMore }`；条目 = 卡消息 id / seq、来源会话 id 与标题、`createdAt`、`report: { title, summary, sections, conclusion? }`。SQL 走 `json_extract`（双语法 helper）过滤 + `created_at desc, id desc` 键集分页；`status='recalled'`、非法 / 损坏卡跳过；`botId` 只认 `present.botId`（存量无 botId 的旧卡不归属）。
 - 权限：`present.listReports` 在 team-server 策略表里 `deny`（团队端无报告投影），所以「报告」分类与「工作流」一样 `localOnly=true`：团队来源隐藏。调用带主体时（`currentCaller`）按主体可见会话过滤。
-- UI：`BotReportsTab.svelte` 列表卡片（`ChartColumn` 图标 + 标题 + 摘要 + 时间 · 来源会话），每页 30 条 + 「加载更多」；错误有重试，空态一句提示。点击 → `reportViewer.show(host: 'panel', session: null)`；`BotReportsTab` 在 `Portal` 里以 `fixed inset-y-0 right-0 z-50` 覆盖层渲染**同一个** `ReportViewer`（宽屏 `left = 左栏宽`，盖中部 + 右栏，左栏保持可见；窄屏盖满整窗）。该文档不绑定会话、不参与 park / restore / 失效判定；关闭（Esc / 关闭按钮）、离开报告分类、换 Bot / 换会话 / 卸载时收起。
+- UI：`BotReportsTab.svelte` 列表卡片（`ChartColumn` 图标 + 标题 + 摘要 + 时间 · 来源会话），每页 30 条 + 「加载更多」；错误有重试，空态一句提示。点击 → `reportViewer.show(host: 'panel', session: null)`；由 `ChatsArea` 在对话 pane 的覆盖层栈里渲染**同一个** `ReportViewer`（宽屏并排 z-40 只盖对话 pane、不盖右栏；宽屏中窄抽屉形态在 wide 容器挂 z-[35] 覆盖层、右边界让出 `PANEL_DRAWER_WIDTH` 抽屉列；窄屏右栏本身是全屏层，由 `BotReportsTab` 在 `Portal` 里盖满整窗）。`ChatView` 始终常驻底层（`inert` + `aria-hidden`，不卸载），关闭浮层即瞬间恢复对话、不重建。该文档不绑定会话、不参与 park / restore / 失效判定；关闭（Esc / 关闭按钮）、离开报告分类、换 Bot / 换会话 / 卸载时收起。
 - 已知边界：`BotReportsTab` 只在右栏内渲染浮层；关掉右栏或切换到其它 tab 即关闭（不保留会话间状态）。
 
 ### 3.6 F. 分阶段计划与工作量

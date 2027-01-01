@@ -5,7 +5,7 @@ import type { OpenReportDocument, ReportPayload } from '$lib/features/present/re
  * 右栏「产物 → 报告」的纯逻辑（不依赖 DOM / RPC，便于 node 单测）：
  * - 列表条目的展示标题（卡片标题为空时回退到占位文案，与对话里的报告封面卡一致）；
  * - 把列表条目转成右栏报告阅读浮层的文档（host='panel'、不绑定会话，复用对话里同一个
- *   ReportViewer 组件）；
+ *   ReportViewer 组件；宽屏由 ChatsArea 覆盖对话 pane、不盖右栏）；
  * - 翻页游标（当前列表最后一条的 (createdAt, messageId)）。
  */
 

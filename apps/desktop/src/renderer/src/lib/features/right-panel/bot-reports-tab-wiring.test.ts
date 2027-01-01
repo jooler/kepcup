@@ -4,8 +4,9 @@ import { describe, expect, it } from 'vitest';
 /**
  * 右栏「产物 → 报告」接线守卫（2027-01-01）——只守行为测试覆盖不到的「模板 / 样式接线」：
  * - BotArtifactsTab 为 reports 分类渲染 BotReportsTab；
- * - BotReportsTab 用控制器（BotReportsTabController）的状态渲染，浮层在右栏内以 Portal 挂
- *   同一个 ReportViewer（z-50，宽屏左边界 = 左栏宽度，窄屏盖满整窗），浮层开着时列表 inert。
+ * - BotReportsTab 用控制器（BotReportsTabController）的状态渲染；宽屏 / 抽屉形态下浮层归
+ *   ChatsArea（只盖对话 pane、不盖右栏，列表保持可点），只有窄屏（右栏本身是全屏层）才在
+ *   BotReportsTab 里用 Portal 盖满整窗并把列表置 inert。
  *
  * 加载 / 翻页 / 打开浮层 / 收起浮层等行为见 `bot-reports-tab.svelte.test.ts`。
  */
@@ -38,20 +39,27 @@ describe('产物 tab 的「报告」分类（模板接线）', () => {
     expect(source).toContain("t('reportsTab.retry')");
   });
 
-  it('由 Portal 固定覆盖层挂同一个 ReportViewer，浮层开着时列表 inert', () => {
+  it('只有窄屏才用 Portal 盖满整窗并把列表 inert（宽屏不再盖右栏、不 inert 列表）', () => {
     const source = read('./BotReportsTab.svelte');
     expect(source).toContain(
       "import ReportViewer from '$lib/features/present/ReportViewer.svelte';",
     );
     expect(source).toContain("import { Portal } from 'bits-ui';");
-    expect(source).toContain("reportViewer.open && reportViewer.current?.host === 'panel'");
-    expect(source).toContain('class="flex min-h-0 flex-1 flex-col gap-3" inert={panelReportOpen}');
     expect(source).toContain(
-      'class="app-no-drag native-safe-area fixed inset-y-0 right-0 z-50 flex flex-col bg-background"',
+      "import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';",
     );
-    expect(source).toContain('style:left={overlayLeft}');
+    expect(source).not.toContain('sidebarLayout');
+    expect(source).not.toContain('overlayLeft');
+    expect(source).toContain("reportViewer.open && reportViewer.current?.host === 'panel'");
+    expect(source).toContain(
+      'class="flex min-h-0 flex-1 flex-col gap-3" inert={narrowLayout.narrow && panelReportOpen}',
+    );
+    expect(source).toContain('{#if narrowLayout.narrow && panelReportOpen}');
+    expect(source).toContain(
+      'class="app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"',
+    );
+    expect(source).not.toContain('fixed inset-y-0 right-0');
     expect(source).toContain('<ReportViewer />');
-    expect(source).toContain("narrowLayout.narrow ? '0px' : `${sidebarLayout.effectiveWidth}px`");
   });
 
   it('控制器走 present.listReports 与 panelReportDocument 打开 host panel 文档', () => {
