@@ -55,7 +55,7 @@
 | 硬件 | `hardware.microphone` / `hardware.camera`（renderer） | confirm | `sensor` |
 | 通用 | `general.theme` / `general.language`（renderer，语言只认 `zh-CN` 等已注册的）/ `general.launch-at-login` / `general.workbench`（D90）/ `general.task-loop`（D93：空转检测与软预算） | confirm | `appearance` / `field-editor` |
 | 后台 | `background.tasks` / `background.budget` | confirm | `background-tasks` / `field-editor` |
-| （原无人值守分区已于 2026-12-31 移除；原分区内容改为 `schedules` 分区，污点外发保护开关归入「通用」） | — | — | — |
+| （原无人值守分区已于 2026-12-31 移除；原分区内容改为 `schedules` 分区，污点外发保护开关归入「通用」。2027-01-02：「定时与监看」设置分区也已移除——与工作台「事项」重复；`schedules.schedule` 深链改开该 Bot 的定时任务详情，`schedules.*` 目录条目与工具保留） | — | — | — |
 | 环境 | `environment.toolchains` / `environment.sandbox` / `environment.allowlist` | user-only | `environment-toolchains` / `environment-sandbox` / `environment-allowlist` |
 | MCP 管理 | `developer.custom-mcp` / `.oauth-clients` / `.mcpb`（2026-10-15 起 `group: 'mcp'`、深链扩展中心「MCP」；`developer.*` id 为兼容保留。原 `developer.mode` 随「设置 → 开发者模式」分区移除，见设计 29 §16.2） | link（永久） | 无 |
 | 诊断 | `diagnostics.status` / `diagnostics.usage` | 只读 | 无 |

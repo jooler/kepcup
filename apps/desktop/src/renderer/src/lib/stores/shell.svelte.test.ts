@@ -170,6 +170,19 @@ describe('旧深链改开扩展中心（设置页里的扩展中心分类）', (
     expect(shell.narrowSettingsOpen).toBe(true);
     expect(shell.narrowSettingsSection).toBe('connect');
   });
+
+  it('openSettings("schedules") 旧深链回退「通用」（定时与监看分区已移除）', () => {
+    shell.openSettings('schedules');
+    expect(shell.settingsOpen).toBe(true);
+    expect(shell.settingsSection).toBe('general');
+  });
+
+  it('openSettings("schedules") 窄屏同样回退「通用」分区', () => {
+    setNarrow(true);
+    shell.openSettings('schedules');
+    expect(shell.narrowSettingsOpen).toBe(true);
+    expect(shell.narrowSettingsSection).toBe('general');
+  });
 });
 
 describe('窄屏断点滞回（宽度 → narrow，真实 store）', () => {

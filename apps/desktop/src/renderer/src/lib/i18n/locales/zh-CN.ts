@@ -3189,7 +3189,6 @@ export const zhCN = {
 
   // --- P10 主动消息与调度 -------------------------------------------------------------
   'rightPanel.tabSchedules': '定时任务',
-  'settings.schedulesSection': '定时任务',
   'schedules.hint':
     '到期的定时任务会让数字员工主动发消息；受各数字员工的免打扰时段与每日上限约束。',
   'schedules.emptyConversation': '当前对话没有进行中的定时任务。',
@@ -3784,7 +3783,6 @@ export const zhCN = {
   'settings.navProfile': '个人资料',
   'settings.navConnect': 'KepCup Connect',
   'settings.navContacts': '通讯录',
-  'settings.navSchedules': '定时与监看',
   'settings.navEnvironment': '环境',
   'settings.navUsage': '用量',
   'settings.navStorage': '存储',

@@ -3339,7 +3339,6 @@ export const enUS = {
   'wiki.sources.deleteHint':
     'After deletion, pages that reference it will be cleaned up during the next review',
   'rightPanel.tabSchedules': 'Scheduled tasks',
-  'settings.schedulesSection': 'Scheduled tasks',
   'schedules.hint':
     "Due scheduled tasks prompt the digital employee to send a message; subject to each digital employee's quiet hours and daily limit.",
   'schedules.emptyConversation': 'This chat has no active scheduled tasks.',
@@ -3967,7 +3966,6 @@ export const enUS = {
   'settings.navProfile': 'Profile',
   'settings.navConnect': 'KepCup Connect',
   'settings.navContacts': 'Contacts',
-  'settings.navSchedules': 'Schedules & watches',
   'settings.navEnvironment': 'Environment',
   'settings.navUsage': 'Usage',
   'settings.navStorage': 'Storage',

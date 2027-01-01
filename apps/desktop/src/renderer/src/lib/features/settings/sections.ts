@@ -6,8 +6,14 @@
  * 「插件」分区已并入扩展中心的「设置」页签（原「市场 / 已安装」行右侧新增）：
  * 旧深链 `plugins` 与 `mcp` / `developer` 一样由 `shell.openSettings` 改开扩展中心，
  * 不再渲染成设置分区。
+ *
+ * 「定时与监看」分区已移除（与工作台「事项」重复）：旧深链 / 持久化 id `schedules`
+ * 与旧深链别名一样兜底回退到「通用」，不再渲染成设置分区。
  */
 import { isTeamHidden } from '../team/surface-gate';
+
+/** 旧深链 / 已移除分区 id（不是真实设置分区，渲染前先展开 / 回退）。 */
+type LegacySettingsSectionId = 'mcp' | 'developer' | 'plugins' | 'schedules';
 
 export type SettingsSectionId =
   | 'general'
@@ -23,7 +29,6 @@ export type SettingsSectionId =
   | 'connect'
   | 'contacts'
   | 'team'
-  | 'schedules'
   | 'remote'
   /** 「团队服务器」独立分区（连接远程执行中心；桌面端点动态插入）。 */
   | 'team-server'
@@ -35,11 +40,13 @@ export type SettingsSectionId =
   /** 旧深链 id：shell.openSettings 改开扩展中心，不会渲染成设置分区。 */
   | 'mcp'
   | 'developer'
-  | 'plugins';
+  | 'plugins'
+  /** 已移除分区的旧 id（原「定时与监看」，并入工作台「事项」）：回退「通用」。 */
+  | 'schedules';
 
 export interface ResolvedSection {
   /** 实际渲染的分区（旧深链别名已展开）。 */
-  section: Exclude<SettingsSectionId, 'mcp' | 'developer' | 'plugins'>;
+  section: Exclude<SettingsSectionId, LegacySettingsSectionId>;
 }
 
 /**
@@ -54,9 +61,7 @@ export type SettingsPageSection = ResolvedSection['section'] | 'extension-center
  * 不能 import settings-section-labels 拿清单——顺序在这里静态声明，标题与
  * 可见性的事实源仍在 settings-section-labels。
  */
-const SECTION_FALLBACK_ORDER: ReadonlyArray<
-  Exclude<SettingsSectionId, 'mcp' | 'developer' | 'plugins'>
-> = [
+const SECTION_FALLBACK_ORDER: ReadonlyArray<Exclude<SettingsSectionId, LegacySettingsSectionId>> = [
   'profile',
   'general',
   'hardware',
@@ -67,7 +72,6 @@ const SECTION_FALLBACK_ORDER: ReadonlyArray<
   'power',
   'contacts',
   'team',
-  'schedules',
   'remote',
   'team-server',
   // 桌面专属分区排在团队可见分区之后：团队端点隐藏 profile 时优先回落到
@@ -83,6 +87,7 @@ const SECTION_FALLBACK_ORDER: ReadonlyArray<
 /**
  * 展开旧深链别名：`mcp` / `developer` / `plugins` 正常情况下由 shell 改开扩展中心，
  * 到不了这里；万一落到设置分区渲染（兜底），渲染「通用」而不是已移除的分区。
+ * `schedules`（已移除的「定时与监看」分区）同样回退「通用」。
  * 其余分区原样返回。
  *
  * 团队端点（T5）深链回落：分区被 `team.bootstrap.surfaces.hidden` 隐藏时，深链
@@ -90,8 +95,10 @@ const SECTION_FALLBACK_ORDER: ReadonlyArray<
  * `isTeamHidden` 恒 false，行为与现状一致。
  */
 export function resolveSettingsSection(id: SettingsSectionId): ResolvedSection {
-  if (id === 'mcp' || id === 'developer' || id === 'plugins') return { section: 'general' };
-  const section = id as Exclude<SettingsSectionId, 'mcp' | 'developer' | 'plugins'>;
+  if (id === 'mcp' || id === 'developer' || id === 'plugins' || id === 'schedules') {
+    return { section: 'general' };
+  }
+  const section = id as Exclude<SettingsSectionId, LegacySettingsSectionId>;
   if (isTeamHidden(section)) {
     const fallback = SECTION_FALLBACK_ORDER.find((candidate) => !isTeamHidden(candidate));
     if (fallback !== undefined) return { section: fallback };
@@ -102,7 +109,7 @@ export function resolveSettingsSection(id: SettingsSectionId): ResolvedSection {
 /**
  * 这些设置分区 id（旧深链别名）应改开扩展中心，返回对应的扩展中心页签：
  * `mcp` / `developer` → 「已安装」的 MCP 筛选；`plugins` → 「设置」页签。
- * 其余分区返回 null（正常打开设置分区）。
+ * 其余分区（含已移除的 `schedules`）返回 null（正常打开设置分区）。
  */
 export function settingsSectionExtensionTarget(id: SettingsSectionId): 'mcp' | 'settings' | null {
   if (id === 'mcp' || id === 'developer') return 'mcp';

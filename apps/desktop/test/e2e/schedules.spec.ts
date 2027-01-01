@@ -13,8 +13,9 @@ import { rmHomeTolerant } from './helpers/home-cleanup';
  * calls the schedule tool inside a real response run, the real single-timer
  * service arms the real clock, and a due task is delivered through the real
  * Mailbox (reason='scheduled') — the bot posts proactively. The right-panel tab
- * and the settings overview render schedules.list; cancellation is the two-step
- * confirm over schedules.cancel.
+ * renders schedules.list; cancellation is the two-step confirm over
+ * schedules.cancel. (The settings-page「定时与监看」section was removed —
+ * schedules live in the workbench「事项」and this bot-details tab.)
  */
 
 function emptyReflection() {
@@ -95,22 +96,6 @@ async function waitReady(page: Page): Promise<void> {
   }
 }
 
-async function openSettings(page: Page): Promise<void> {
-  // 弹框可能已开着（嵌套向导关闭后设置仍在）：先 Escape 归零再走菜单入口。
-  await page.keyboard.press('Escape');
-  await expect(page.locator('[data-testid="settings-page"]')).toBeHidden();
-  await page.locator('[data-testid="user-menu-trigger"]').click();
-  await page.locator('[data-testid="menu-settings"]').click();
-  await expect(page.locator('[data-testid="settings-page-content"]')).toBeVisible();
-}
-
-async function backToChats(page: Page): Promise<void> {
-  // 设置是弹框（主区域常驻对话）：Escape 关闭即可回到对话。
-  await page.keyboard.press('Escape');
-  await expect(page.locator('[data-testid="settings-page"]')).toBeHidden();
-  await expect(page.locator('[data-testid="chat-view"]')).toBeVisible({ timeout: 15_000 });
-}
-
 async function openSchedulesTab(page: Page): Promise<void> {
   // 右栏默认收起：需要时经顶部药丸展开（toggle 语义，不能盲点）。
   if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
@@ -145,7 +130,7 @@ async function scheduleViaChat(
   ).toBeVisible({ timeout: 30_000 });
 }
 
-test('schedules tab and settings overview: list display and two-step cancel', async () => {
+test('schedules tab: list display and two-step cancel', async () => {
   test.setTimeout(240_000);
   const session = await startSession('kepcup-e2e-schedules-');
   const { page, llm } = session;
@@ -180,18 +165,7 @@ test('schedules tab and settings overview: list display and two-step cancel', as
     // Nothing defers this task (no quiet hours, daily cap not reached).
     await expect(item.locator('[data-testid="schedule-deferred"]')).toHaveCount(0);
 
-    // --- settings overview: the same task under the bot's name --------------
-    await openSettings(page);
-    await page.locator('[data-testid="settings-nav-schedules"]').click();
-    const section = page.locator('[data-testid="settings-schedules"]');
-    const globalItem = section
-      .locator('[data-testid^="schedule-item-"]')
-      .filter({ hasText: '看报表' });
-    await expect(globalItem).toBeVisible({ timeout: 15_000 });
-    await expect(globalItem.locator('[data-testid="schedule-bot"]')).toHaveText('阿点');
-
-    // --- back to the chat: two-step cancel removes the task everywhere ------
-    await backToChats(page);
+    // --- two-step cancel removes the task -----------------------------------
     await openSchedulesTab(page);
     await item.locator('[data-testid^="schedule-cancel-"]').click();
     await expect(item.locator('[data-testid="schedule-cancel-confirm"]')).toBeVisible();
@@ -207,13 +181,6 @@ test('schedules tab and settings overview: list display and two-step cancel', as
         .filter({ hasText: '提醒用户看报表' })
         .locator('[data-testid="schedule-receipt"]'),
     ).toHaveAttribute('data-schedule-status', 'cancelled', { timeout: 15_000 });
-
-    // The settings overview follows (schedules.list is live on refresh).
-    await openSettings(page);
-    await page.locator('[data-testid="settings-nav-schedules"]').click();
-    await expect(page.locator('[data-testid="settings-schedules-list-empty"]')).toBeVisible({
-      timeout: 15_000,
-    });
   } finally {
     await closeSession(session);
   }

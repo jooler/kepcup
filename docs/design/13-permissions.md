@@ -178,7 +178,7 @@ Bot 使用外部智能体引擎（Claude Agent / Codex 等，见 [28-external-ag
 - **沙箱与外网**：与之前完全控制档一致——网络策略为 `open` 且沙箱可用时脱离沙箱执行；污点期不脱离沙箱（命令仍在沙箱内断网执行，`request_network` 的 `egress` 审批自动批准）；只读 run（D75）仍只读。Bot 网络策略为 `allowlist` / `none` 时保留沙箱。
 - **自动批准的访问授权**按「仅这一次」处理，级别关闭后不遗留授权；`ssh_exec` / `ssh_sftp` 自动批准不建 grant。检查点照常生成，可以回退。
 - **旧数据兼容**：`settings.unattended` 字段已从 `settingsSchema` 移除，旧库里的 `settings.unattended` 在读取时被 schema 静默剥离、不影响启动；审计与审批里历史的 `via: 'unattended'`（以及更早无 `via`）行保留只读兼容（`approvalDecisionSchema` 仍接受该值，Bot 详情的「污点外发」旧汇总只统计这些历史行，不再计入 `bypass` 行）。RPC `unattended.get/enable/disable/summary`、事件 `unattended.changed` / `platform.unattended`、设置目录条目 `unattended.enable/disable`、桌面端托盘与横幅、team-server 的 `unattended.*` 拒绝规则已一并删除。
-- 桌面端设置：原来的「无人值守」分区改为「定时与监看」（`schedules`）；污点外发保护开关移到「通用」分区（锚点 `general-taint-guard`）。
+- 桌面端设置：原来的「无人值守」分区改为「定时与监看」（`schedules`）；污点外发保护开关移到「通用」分区（锚点 `general-taint-guard`）。（2027-01-01：「定时与监看」分区已移除——与工作台「事项」重复，设置页不再有该入口；定时任务改在工作台「事项」与员工详情的定时详情管理。）
 
 ## 权限级别
 

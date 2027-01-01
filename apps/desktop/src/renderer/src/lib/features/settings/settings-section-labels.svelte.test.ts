@@ -48,6 +48,19 @@ describe('settings section labels follow locale switches', () => {
     }
   });
 
+  it('已移除的「定时与监看」分区不在导航清单里，标题也回退到「设置」', () => {
+    const prev = i18n.locale;
+    try {
+      i18n.setLocale('zh-CN');
+      expect(settingsSectionSources.map((s) => s.id)).not.toContain('schedules');
+      expect(visibleSectionSources(false).map((s) => s.id)).not.toContain('schedules');
+      expect(visibleSectionSources(true).map((s) => s.id)).not.toContain('schedules');
+      expect(sectionLabel('schedules' as never)).toBe('设置');
+    } finally {
+      i18n.setLocale(prev);
+    }
+  });
+
   it('关于分区在导航末位，标题随语言切换', () => {
     const prev = i18n.locale;
     try {

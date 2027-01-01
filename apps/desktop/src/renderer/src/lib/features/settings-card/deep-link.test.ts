@@ -33,6 +33,12 @@ describe('settingDeepLinkAction（设置卡「在设置中打开」）', () => {
       section: 'general',
       anchor: null,
     });
+    // 已移除的「定时与监看」分区深链回退「通用」。
+    expect(settingDeepLinkAction({ surface: 'settings', section: 'schedules' }, {}, null)).toEqual({
+      kind: 'settings',
+      section: 'general',
+      anchor: null,
+    });
     expect(
       settingDeepLinkAction({ surface: 'extension-center', section: 'nope' }, {}, null),
     ).toEqual({
@@ -56,6 +62,14 @@ describe('settingDeepLinkAction（设置卡「在设置中打开」）', () => {
       kind: 'bot-panel',
       tab: 'profile',
       anchor: 'bot-network',
+      botId: 'bot_b',
+    });
+    // 设置页「定时与监看」分区已移除：schedules.schedule 深链改开该 Bot 的定时任务详情。
+    const schedule = getSettingItem('schedules.schedule')!;
+    expect(settingDeepLinkAction(schedule.deepLink, { botId: 'bot_b' }, 'conv_1')).toEqual({
+      kind: 'bot-panel',
+      tab: 'schedules',
+      anchor: null,
       botId: 'bot_b',
     });
     const project = getSettingItem('project.members')!;

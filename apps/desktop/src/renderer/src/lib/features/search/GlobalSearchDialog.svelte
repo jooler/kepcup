@@ -13,15 +13,16 @@
     BookUser,
     Box,
     Cable,
-    CalendarClock,
     Cpu,
     Database,
     HardDrive,
+    Info,
     Monitor,
     Moon,
     Palette,
     Settings2,
     ShieldCheck,
+    Smartphone,
     Sun,
     SunMoon,
     UserRound,
@@ -392,13 +393,12 @@
         anchor: 'sandbox',
       },
       {
-        id: 'nav-schedules',
-        icon: CalendarClock,
-        label: t('settings.schedulesSection'),
-        subtitle: `${parent} · ${t('settings.navSchedules')}`,
-        keywords: 'schedule cron',
-        section: 'schedules',
-        anchor: 'schedules',
+        id: 'nav-remote',
+        icon: Smartphone,
+        label: t('settings.navRemote'),
+        subtitle: parent,
+        keywords: 'remote control phone 远程遥控 远程控制',
+        section: 'remote',
       },
       {
         id: 'theme-auto',
@@ -486,11 +486,19 @@
         keywords: 'diagnostics logs',
         section: 'diagnostics',
       },
+      {
+        id: 'nav-about',
+        icon: Info,
+        label: t('settings.navAbout'),
+        subtitle: parent,
+        keywords: 'about version 关于',
+        section: 'about',
+      },
     ];
     return all.filter((target) => !isTeamHidden(target.section));
   });
 
-  /** 高频设置（产品钦定的 9 条，顺序固定；见 search-rows.ts）。 */
+  /** 高频设置（产品钦定的 8 条，顺序固定；见 search-rows.ts）。 */
   const quickSettingsIds = QUICK_SETTING_IDS;
 
   const quickSettings = $derived(

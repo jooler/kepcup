@@ -848,7 +848,9 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     scope: 'bot',
     write: viaTool('schedule', 'confirm'),
     card: null,
-    deepLink: { surface: 'settings', section: 'schedules', anchor: 'schedules' },
+    // 设置页「定时与监看」分区已移除（与工作台「事项」重复）：深链改开该 Bot 的
+    // 定时任务详情（与 schedules.watch 同落点）。
+    deepLink: { surface: 'bot-panel', section: 'schedules' },
     store: { kind: 'none' },
   }),
   item({
