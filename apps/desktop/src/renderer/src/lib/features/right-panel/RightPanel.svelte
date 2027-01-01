@@ -33,7 +33,7 @@
   } from '$lib/features/bot-panel/bot-config-sections';
   import BotMenu from './BotMenu.svelte';
   import BotArtifactsTab from './BotArtifactsTab.svelte';
-  import BotTasksPanel from './BotTasksPanel.svelte';
+  import BotTasksTab from './BotTasksTab.svelte';
   import BotGitTab from './BotGitTab.svelte';
   import MemberContactPanel from './MemberContactPanel.svelte';
   import DetailHeader from './DetailHeader.svelte';
@@ -1079,11 +1079,12 @@
       </div>
 
       {#if viewTab === 'tasks'}
-        <!-- 任务 tab（D116，默认第一位）：该 Bot 拉起的全部任务，行点击进主区任务详情页。
-             外层只留纵向 padding：水平留白下沉到 BotTasksPanel 各子元素，
-             滚动容器横向贴到面板最右缘，滚动条不再右侧留 16px 空隙。 -->
+        <!-- 任务 tab（D116 + OKR，默认第一位）：顶部 OKR 区（目标 - 关键结果），
+             下方是该 Bot 拉起的全部任务，行点击进主区任务详情页。外层只留纵向
+             padding：水平留白下沉到 BotTasksTab / BotTasksPanel 各子元素，滚动
+             容器横向贴到面板最右缘，滚动条不再右侧留 16px 空隙。 -->
         <div class="flex min-h-0 flex-1 flex-col py-4">
-          <BotTasksPanel botId={bot.id} source={panelSource} />
+          <BotTasksTab botId={bot.id} source={panelSource} />
         </div>
       {:else if viewTab === 'git' && conversation}
         <!-- Git tab：工作目录是 git 仓库时动态出现；高保真 VS Code 源代码管理
