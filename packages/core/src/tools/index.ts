@@ -83,6 +83,7 @@ import { buildCapabilityTools } from './capability-tools.js';
 import { buildInkcopAgentTools, type InkcopToolFacade } from './inkcop-tools.js';
 import type { CapabilityDiscovery } from '../capabilities/discovery.js';
 import { buildWidgetTools, type WidgetToolFacade } from './widget-tools.js';
+import { buildWorkflowTools, type WorkflowToolFacade } from './workflow-tools.js';
 import { buildPresentTools, type PresentToolFacade } from './present-tools.js';
 import { buildSettingsTools, type SettingsToolFacade } from './settings-tools.js';
 import { buildSshTools, type SshToolFacade } from './ssh-tools.js';
@@ -408,6 +409,12 @@ export interface ResponseToolDeps {
    */
   widgets?: WidgetToolFacade | undefined;
   /**
+   * Bot 工作流（D74，docs/design/74-bot-workflows.md）：任务面注册 workflow_list /
+   * workflow_get / workflow_save / workflow_delete / workflow_run；对话轮只注册只读的
+   * workflow_list / workflow_get。
+   */
+  workflows?: WorkflowToolFacade | undefined;
+  /**
    * 声明式展示卡（D87 P4 L1，设计 32 §12.1）：present 时对话轮与任务都注册 `present`（只发一条
    * 卡片消息，没有其他副作用，不破坏对话轮的只读纪律）。
    */
@@ -525,6 +532,9 @@ export const BACKGROUND_DENIED_TURN_TOOLS = [
   'propose_handover',
   'widget_publish',
   'widget_craft',
+  'workflow_save',
+  'workflow_delete',
+  'workflow_run',
   'settings_change',
   'inspect_task_process',
 ] as const;
@@ -536,6 +546,9 @@ export const BACKGROUND_DENIED_TASK_TOOLS = [
   'offer_schedule',
   'widget_publish',
   'widget_craft',
+  'workflow_save',
+  'workflow_delete',
+  'workflow_run',
   'settings_change',
   // 跨员工工具：任务面本就不注册（对话轮专属），列入同一批防御清单，
   // 宿主 / MCP 同名工具在后台任务里同样被 finalizeSurface 拿下。
@@ -2015,6 +2028,16 @@ export async function buildResponseTools(input: {
   const widgetTools =
     deps.widgets !== undefined ? buildWidgetTools({ identity, widgets: deps.widgets }) : [];
 
+  // Bot 工作流（D74）：任务面五个工具；对话轮只给只读的 workflow_list / workflow_get。
+  const workflowTools =
+    deps.workflows !== undefined
+      ? buildWorkflowTools({
+          identity,
+          workflows: deps.workflows,
+          includeWrites: identity.loopType === 'task',
+        })
+      : [];
+
   // 声明式展示卡（D87 P4 L1）：对话轮与任务都有。
   const presentTools =
     deps.present !== undefined ? buildPresentTools({ identity, present: deps.present }) : [];
@@ -2169,6 +2192,8 @@ export async function buildResponseTools(input: {
       ...mailTools,
       ...sshTools,
       ...presentTools,
+      // D74：对话轮只挂只读的 workflow_list / workflow_get。
+      ...workflowTools,
       // 对话轮提问卡：初始化访谈用 ask_question（setup 工具面），不重复挂。
       ...(deps.questions !== undefined && deps.setup === undefined
         ? [buildAskUserTool({ identity, askTurn: deps.questions.ask.bind(deps.questions) })]
@@ -2235,6 +2260,7 @@ export async function buildResponseTools(input: {
     ...presentTools,
     ...settingsTools,
     ...widgetTools,
+    ...workflowTools,
     // §2.4.6: a task asks the user on a question card bound to it.
     ...(identity.loopType === 'task' && deps.tasks?.ask !== undefined
       ? [buildAskUserTool({ identity, ask: deps.tasks.ask.bind(deps.tasks) })]

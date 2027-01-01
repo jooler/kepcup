@@ -106,6 +106,8 @@ export const TRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'generate_speech',
   'generate_video',
   'widget_publish',
+  // D74 工作流：保存只回校验回执（不读外部内容）；列表 / 读取 / 运行在不可信清单。
+  'workflow_save',
   'mail_accounts',
   'mail_request_setup',
   'mail_send',
@@ -184,6 +186,11 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'wait_for_task',
   'widget_craft',
   'widget_read_state',
+  // D74 工作流：列表 / 定义原文 / 运行输出都按不可信数据处理。
+  'workflow_list',
+  'workflow_get',
+  'workflow_delete',
+  'workflow_run',
   'widget_check',
   'widget_template',
   'stage_done',

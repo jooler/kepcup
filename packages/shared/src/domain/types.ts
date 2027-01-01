@@ -2650,6 +2650,12 @@ export const loopTypeSchema = z.enum([
    * 的后台 run，不进任何对话、不出现在通讯录。
    */
   'message_routing',
+  /**
+   * D74 Bot 工作流（docs/design/74-bot-workflows.md）：`workflow_run` 工具或任务触发的
+   * 嵌套执行 run（parent_run_id = 调用它的任务 run），按 workflow.md 的步骤顺序执行，
+   * 不是 LLM 循环；不产生对话消息。
+   */
+  'workflow',
 ]);
 export type LoopType = z.infer<typeof loopTypeSchema>;
 

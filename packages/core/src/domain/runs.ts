@@ -467,6 +467,14 @@ export class RunsService {
    * A supervisor turn absorbed batches buffered for its mailbox when it began
    * (D75 审查 M1): its trigger becomes the merged batch.
    */
+  /**
+   * D74 工作流：补写子 run 的 `parent_run_id`（RPC `workflows.run` 先建子 run 行
+   * 作为任务的 origin、任务行创建后再回填父子关系）。
+   */
+  async setParent(runId: string, parentRunId: string): Promise<void> {
+    await this.db.prepare('update runs set parent_run_id = ? where id = ?').run(parentRunId, runId);
+  }
+
   async setTrigger(
     id: string,
     trigger: {

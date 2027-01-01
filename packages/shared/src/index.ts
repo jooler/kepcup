@@ -28,6 +28,7 @@ export * from './domain/apps-ui.js';
 export * from './domain/iframe-defaults.js';
 export * from './domain/file-preview.js';
 export * from './domain/widgets-ui.js';
+export * from './domain/workflows.js';
 export * from './domain/widget-craft.js';
 export * from './domain/micro-app.js';
 export * from './micro-app-sdk/spec.js';

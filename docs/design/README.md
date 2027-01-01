@@ -81,6 +81,8 @@
 
 | [73-realtime-voice-conversation.md](73-realtime-voice-conversation.md) | 实时语音对话（**设计稿，待用户拍板（2026-12-31）**；现状基于 v0.6.37 实测）：区分「语音输入」（保留，ASR 说话变文字仍发文本）与「实时语音对话」（新，像打电话，直接调 `realtime` 能力模型的 WebSocket 会话，全双工可打断）；现有 53 号拼装式（ASR→对话模型→TTS）降级为回退；core `RealtimeCallService` 托管会话 + 新增 `media.realtime.*` RPC / 事件，渲染层 AudioWorklet 采集与流式播放，通话转写按 `origin: 'realtime_voice'` 归档进对话；含现状梳理、取舍、实施分期（P0 真机验证 → P1 core → P2 渲染层 → P3 归档 → P4 完善）与 11 条待拍板点 |
 
+| [74-bot-workflows.md](74-bot-workflows.md) | 数字员工工作流与右栏「产物」tab（**P0 已实施（2027-01-01，按 §3.7 推荐默认落地）；P1 / P2 未做**；现状基于 v0.6.38 工作树实测）：Bot 把固定流程固化成人类可读的 `workflow.md`（YAML 步骤：script / llm / tool）+ `scripts/`，存于 `bots/{id}/home/workflows/{slug}/`；core `WorkflowService` 宿主状态机按步骤执行（脚本走沙箱命令与同一套审批/黑名单，llm 走路由，tool 走工具网关），运行复用任务体系（`loop_type='workflow'`，任务卡/取消/并发/用量）；Bot 工具 `workflow_list/get/save/delete/run`；右栏「组件」tab 改名「产物」，二级页面含 组件、工作流（未来可扩展分类），组件沿用 `widgets.list/runCard/delete`，工作流新 RPC `workflows.list/get/run/delete`；含现状实测、存储取舍、权限边界、P0–P2 分期（P0 约 3–4 人日）与 9 条待拍板点 |
+
 ## 尚未讨论（暂不入文档）
 
 - 暂无

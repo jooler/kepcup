@@ -241,6 +241,13 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   stage_done: 'none',
   submit_review: 'none',
 
+  // --- 工作流（D74 docs/design/74-bot-workflows.md）：定义读写是 Bot 自己的文件；运行 = 步骤各自记账 ---
+  workflow_list: 'none',
+  workflow_get: 'none',
+  workflow_save: 'local',
+  workflow_delete: 'local',
+  workflow_run: 'local',
+
   // --- 技能、引导、管家 ---
   create_skill: 'local',
   save_profile: 'local',

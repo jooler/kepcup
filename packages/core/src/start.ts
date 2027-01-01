@@ -317,6 +317,7 @@ import {
   type WidgetPreviewHostRpc,
 } from './widgets/preview.js';
 import { bindWidgetsUiMethods } from './rpc/widgets-ui-bindings.js';
+import { WorkflowService } from './workflows/service.js';
 import { bindFilesPreviewMethods } from './rpc/files-preview-bindings.js';
 import { ConnectorCatalog } from './apps/catalog.js';
 import { createGuardedMcpFetch, LocalConnectors } from './apps/local-connectors.js';
@@ -943,6 +944,8 @@ export interface CoreServices {
   widgets: WidgetService | null;
   /** D87 组件制作 loop（widget_craft 的执行体；基准评测直接调用）；null with `widgets`. */
   widgetCraft: WidgetCraftService | null;
+  /** D74 Bot 工作流（定义文件存储 + 步骤执行）；未装配时为 null（相关 RPC 报 NOT_IMPLEMENTED）。 */
+  workflows: WorkflowService | null;
   /** D112 微应用模型网关（ai.chat / ai.session：隔离 / 流式 / 预算 / 记账）；null with `widgets`. */
   microAppAi: MicroAppAiGateway | null;
   /** D112 P2 微应用数据面（collections / context 摘要 / 诊断 / 审计）；null with `widgets`. */
@@ -1348,6 +1351,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     appUi: null,
     widgets: null,
     widgetCraft: null,
+    workflows: null,
     microAppAi: null,
     microAppStore: null,
     connectedApps: null,
@@ -3505,6 +3509,20 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     };
 
     const browserTaskLeases = new BrowserTaskLeases();
+    // D74 Bot 工作流：定义文件在 Bot Home 的 workflows/ 下，执行走嵌套 run（loop_type='workflow'）。
+    const workflowService = new WorkflowService({
+      paths,
+      runs,
+      usage,
+      secrets,
+      clock,
+      logger,
+      gateway,
+      engine,
+      router: llmRouter,
+      settings,
+      bots,
+    });
     const orchestrator = new Orchestrator({
       engine,
       effects,
@@ -3616,6 +3634,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         },
       },
       widgetCraft,
+      workflows: workflowService,
+      effectRecorder,
       skills: {
         // P2 注入模型：orchestrator 传入本次 run 的有效启用集，透传给技能装配。
         promptSection: async (botId, extraPluginIds) => skills.promptSection(botId, extraPluginIds),
@@ -5195,6 +5215,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       worktrees,
     };
     services.orchestrator = orchestrator;
+    services.workflows = workflowService;
     // 任务并发上限（设置 → 通用 → 任务并发上限）改动后立刻重算任务队列：
     // 调大上限时已排队任务不必等下一趟 sweep（≤60s）就能启动，排队原因同步刷新；
     // codemode worker 池上限（未显式设置 env 时）也随全局上限同步。

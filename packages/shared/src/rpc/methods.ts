@@ -150,6 +150,16 @@ import {
   widgetsUiStorageOutputSchema,
 } from '../domain/widgets-ui.js';
 import {
+  workflowsDeleteInputSchema,
+  workflowsDeleteOutputSchema,
+  workflowsGetInputSchema,
+  workflowsGetOutputSchema,
+  workflowsListInputSchema,
+  workflowsListOutputSchema,
+  workflowsRunInputSchema,
+  workflowsRunOutputSchema,
+} from '../domain/workflows.js';
+import {
   microAppsAiCancelInputSchema,
   microAppsAiChatInputSchema,
   microAppsAiDisposeInputSchema,
@@ -3971,6 +3981,11 @@ export const rpcMethodSchemas = {
   'widgets.publish': { input: widgetsPublishInputSchema, output: widgetsPublishOutputSchema },
   // D117 组件直接运行（Bot 详情「组件」tab 卡片点击，docs/design/56 §3）。
   'widgets.runCard': { input: widgetsRunCardInputSchema, output: widgetsRunCardOutputSchema },
+  // D74 Bot 工作流（docs/design/74-bot-workflows.md）：右栏「产物 → 工作流」管理入口。
+  'workflows.list': { input: workflowsListInputSchema, output: workflowsListOutputSchema },
+  'workflows.get': { input: workflowsGetInputSchema, output: workflowsGetOutputSchema },
+  'workflows.run': { input: workflowsRunInputSchema, output: workflowsRunOutputSchema },
+  'workflows.delete': { input: workflowsDeleteInputSchema, output: workflowsDeleteOutputSchema },
   // D112 微应用（docs/design/55-bot-micro-app-runtime.md）：能力面专属入口（预检 / 诊断 / 管理）。
   'microApps.preflight': {
     input: microAppsPreflightInputSchema,
@@ -5291,6 +5306,10 @@ export const APP_METHODS = [
   'widgets.delete',
   'widgets.publish',
   'widgets.runCard',
+  'workflows.list',
+  'workflows.get',
+  'workflows.run',
+  'workflows.delete',
   'microApps.preflight',
   'microApps.ai.chat',
   'microApps.ai.sessionCreate',

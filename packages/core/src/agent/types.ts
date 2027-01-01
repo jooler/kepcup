@@ -29,6 +29,8 @@ export type LoopType =
   | 'widget_authoring'
   /** D156 后台消息路由（无 botId / conversationId，不产生对话消息）。 */
   | 'message_routing'
+  /** D74 Bot 工作流（workflow.md 的步骤顺序执行，非 LLM 循环）。 */
+  | 'workflow'
   /** D75 对话轮（替代原 'response'；只读，执行期由工具网关硬拒写）。 */
   | 'turn'
   /** D75 任务（task_writes=false 时只读）。 */

@@ -216,6 +216,12 @@ export interface TaskOutcome {
   setup?: SetupRequirement;
   /** Machine-readable reason (error_json.reason), e.g. W3 `permission_revoked`. */
   errorReason?: TaskErrorReason;
+  /**
+   * D74: whether a failed task may enter the automatic retry ladder. Default
+   * (undefined) = yes. Workflow tasks set `false`: a workflow re-run from step 1
+   * would repeat side effects (messages, file writes, external calls).
+   */
+  retryable?: boolean;
 }
 
 /**
@@ -3131,6 +3137,7 @@ export class TaskHost implements TaskToolFacade {
       this.#autoRetryDelaysMs.length > 0 &&
       outcome.status === 'failed' &&
       outcome.setup === undefined &&
+      outcome.retryable !== false &&
       attempts < this.#autoRetryDelaysMs.length &&
       task.status !== 'queued' &&
       task.botId !== null &&

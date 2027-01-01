@@ -288,12 +288,15 @@ describe('system prompt assembly', () => {
       'offer_schedule',
       'widget_publish',
       'widget_craft',
+      'workflow_save',
+      'workflow_delete',
+      'workflow_run',
       'settings_change',
     ]) {
       expect(turnBackground, tool).toContain(tool);
     }
     expect(turnBackground).toContain(
-      '本轮工具面没有跨员工的协作 / 委派工具（message_bot、delegate_to_bot、relay_to_bot、cancel_delegation、update_delegation、list_delegations、propose_handover），也没有 inspect_task_process、present、schedule、offer_schedule、widget_publish、widget_craft、settings_change；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
+      '本轮工具面没有跨员工的协作 / 委派工具（message_bot、delegate_to_bot、relay_to_bot、cancel_delegation、update_delegation、list_delegations、propose_handover），也没有 inspect_task_process、present、schedule、offer_schedule、widget_publish、widget_craft、workflow_save、workflow_delete、workflow_run、settings_change；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
     );
     expect(turn).not.toContain('宿主上下文：这是一项后台任务');
     expect(turn.indexOf('<self_management>')).toBeLessThan(turn.indexOf('<background_context>'));
@@ -323,12 +326,15 @@ describe('system prompt assembly', () => {
       'offer_schedule',
       'widget_publish',
       'widget_craft',
+      'workflow_save',
+      'workflow_delete',
+      'workflow_run',
       'settings_change',
     ]) {
       expect(taskBackground, tool).toContain(tool);
     }
     expect(taskBackground).toContain(
-      '本任务工具面没有这些工具：send_message、message_bot、delegate_to_bot、relay_to_bot、cancel_delegation、update_delegation、list_delegations、propose_handover、present、schedule、offer_schedule、widget_publish、widget_craft、settings_change；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
+      '本任务工具面没有这些工具：send_message、message_bot、delegate_to_bot、relay_to_bot、cancel_delegation、update_delegation、list_delegations、propose_handover、present、schedule、offer_schedule、widget_publish、widget_craft、workflow_save、workflow_delete、workflow_run、settings_change；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
     );
     expect(task).not.toContain('宿主上下文：本轮是后台事务');
     expect(task.indexOf('<self_management>')).toBeLessThan(task.indexOf('<background_context>'));

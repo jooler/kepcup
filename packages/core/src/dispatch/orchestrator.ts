@@ -69,7 +69,9 @@ import {
   type TaskChanges,
   type TaskEventContent,
   type TextMentionCandidate,
+  type WorkflowInputValue,
 } from '@kepcup/shared';
+import type { SandboxNetworkPolicy } from '../sandbox/types.js';
 import type { MailService } from '../mail/service.js';
 import type { SettingsCatalogHost } from '../settings/host.js';
 import {
@@ -128,11 +130,26 @@ import { buildPeerTasksSegment, buildTasksSegment } from '../agent/context/tasks
 import type {
   AgentEngine,
   AgentSessionMode,
+  EngineEvent,
   EngineUsage,
   RunHandle,
+  RunOutcome,
   RunIdentity,
+  RunSpec,
+  ToolContext,
   ToolDefinition,
+  ToolResult,
 } from '../agent/types.js';
+import type { WorkflowService } from '../workflows/service.js';
+import {
+  buildWorkflowTaskInstruction,
+  parseWorkflowTaskInstruction,
+  type WorkflowTaskSpec,
+} from '../workflows/marker.js';
+import type { WorkflowToolFacade } from '../tools/workflow-tools.js';
+import { formatWorkflowRunResult } from '../tools/workflow-tools.js';
+import { executeToolSafely } from '../agent/tool-execution.js';
+import type { EffectRecorder } from '../agent/effects/recorder.js';
 import type {
   BotVisibilityHook,
   ExtraBotsProvider,
@@ -478,6 +495,11 @@ export interface OrchestratorDeps {
    */
   effects?: ToolEffectsStore;
   /**
+   * D74 工作流 tool 步骤的副作用记录器（与引擎工具同一份 recorder）：让工作流里
+   * 的 send_message / 外部工具也进台账。缺省 = 只记审批不记台账（精简装配）。
+   */
+  effectRecorder?: EffectRecorder;
+  /**
    * D72 外部智能体引擎：`runtime.agent.id` 解析为外部智能体的 Bot 的任务由它
    * 驱动（三态：'' 跟随应用默认、'builtin' 显式内置——两者都不用它）；
    * 缺省（精简测试装配）时这类 Bot 的 run 以失败结算。`discardSession`（P5）
@@ -499,6 +521,11 @@ export interface OrchestratorDeps {
    * 改走外部 Agent。缺省 = 只用内置模型（P6 之前的行为）。
    */
   llmRouter?: LlmRouter;
+  /**
+   * D74 Bot 工作流（docs/design/74-bot-workflows.md）：工具门面与任务执行都用它；
+   * 缺省（精简装配 / 老测试夹具）= 不注册工作流工具、工作流任务直接失败。
+   */
+  workflows?: WorkflowService | null;
   /**
    * D72 P4 本机 Agent 状态（AgentsService）：run 门禁按安装 / 登录状态给出
    * 结构化 setup（`{kind:'agent'}`），run 因未登录失败时回写登录态。缺省
@@ -1240,6 +1267,29 @@ export class Orchestrator {
         // Synchronous, before any await: the same turn's next start_task may consult the
         // `startBlocked` guard, and a just-cancelled task must already count as terminal.
         this.#noteTaskLifecycle(run);
+        // D74：工作流任务在真正执行前就被停止（排队中取消 / 执行前失败）时，RPC 预建的
+        // `loop_type='workflow'` 子 run 还停在 queued——这里兜底置为终态，否则它会永久
+        // queued 并计入 runs.listActive()（挡住更新闸门等）。已经开跑的子 run 由执行体
+        // 自己结算（状态已不是 queued），不在此列。
+        if (run.loopType === 'task' && run.status !== 'completed' && deps.workflows != null) {
+          try {
+            const children = await deps.runs.listActiveByParent(run.id);
+            for (const child of children) {
+              if (child.loopType !== 'workflow' || child.status !== 'queued') continue;
+              const terminal = run.status === 'cancelled' ? 'cancelled' : 'failed';
+              await deps.runs.update(child.id, {
+                status: terminal,
+                summary: `工作流任务未执行即结束（${run.status}）`,
+                error: `工作流任务未执行即结束（${run.status}）`,
+              });
+            }
+          } catch (error) {
+            deps.logger.warn(
+              { runId: run.id, error: error instanceof Error ? error.message : String(error) },
+              'workflow orphan run settle failed',
+            );
+          }
+        }
         await deps.grants.expireForRun(run.id);
         // D140-3：task / once 的网络放行随 run 结束失效（与 once 授权同位置）。
         await deps.taint?.expireNetworkForRun(run.id);
@@ -5836,6 +5886,10 @@ export class Orchestrator {
     const taskWorktree =
       exec.kind === 'task' ? await this.#deps.workdirs.taskWorktreeOfTask(exec.task) : null;
     const loopType = isTask ? ('task' as const) : ('turn' as const);
+    // D74：RPC `workflows.run` 建的任务在简报第一行带工作流标记 —— 这类任务不走
+    // LLM 循环，而是由 WorkflowService 按 workflow.md 的步骤顺序直接执行。
+    const workflowSpec: WorkflowTaskSpec | null =
+      exec.kind === 'task' ? parseWorkflowTaskInstruction(exec.brief.instruction) : null;
     // D151 P0.5「系统提示词易变段下沉」：本 run 读一次回滚开关。开启时
     // `<my_state>` / `<relevant_memories>` / 当前时间 / `<workdir>` 移出 system，
     // 放进对话段之后的 `<run_context>`（内置引擎；外部智能体的 run 段已有这些）。
@@ -5885,6 +5939,9 @@ export class Orchestrator {
           error,
           ...(setup !== undefined ? { setup } : {}),
           ...(resultText !== undefined ? { resultText } : {}),
+          // D74：工作流任务失败不走自动重试——步骤可能已经发过消息 / 写过文件 / 调过
+          // 外部接口，从第 1 步重跑会把副作用重复最多 8 档。
+          ...(workflowSpec !== null ? { retryable: false } : {}),
         });
         return tail ? async () => this.#taskHost.settleTail(runId) : null;
       }
@@ -5990,13 +6047,14 @@ export class Orchestrator {
       // `{kind:'agent'}` → 对话内 Agent 设置卡，完成后自动重试）。
       // `runtime.agent` is the bot's task engine — a task of an external-agent
       // bot runs on the agent in a session of its own (§8.5); a turn never does.
-      const agentId = isTask ? await this.#taskAgentIdOf(bot) : '';
+      const agentId = isTask && workflowSpec === null ? await this.#taskAgentIdOf(bot) : '';
       // D151 P0.5：「易变段下沉」只对内置引擎生效。外部智能体（ACP）的 run 段
       // （buildAgentRunContext）本就携带当前时间 / 记忆 / workdir，且会话在 Agent
       // 进程内单调追加、没有「system + 对话段」前缀可保——保持旧 system 拼法
       // （含 lazy workdir），避免 fallback / session prompt 少段。
       const stableBuiltinPrompt = promptCacheStability && agentId.length === 0;
-      const engine = isTask ? await this.#engineFor(bot) : this.#deps.engine;
+      const engine =
+        isTask && workflowSpec === null ? await this.#engineFor(bot) : this.#deps.engine;
       if (agentId.length > 0) {
         if (engine === null) {
           await settle('failed', '外部智能体引擎不可用');
@@ -6016,7 +6074,7 @@ export class Orchestrator {
           );
           return;
         }
-      } else if (modelRef.length === 0) {
+      } else if (modelRef.length === 0 && workflowSpec === null) {
         // The setup card retries this trigger once a model is configured.
         handled = true;
         await settle('failed', '未配置模型：请在设置页选择默认主模型或在员工配置中指定', {
@@ -6621,6 +6679,35 @@ export class Orchestrator {
         this.#deps.media?.entrySummariesFor !== undefined && identity.botId !== null
           ? await this.#deps.media.entrySummariesFor(identity.botId).catch(() => undefined)
           : undefined;
+      // D74：工作流工具门面的 per-run 绑定（`workflow_run` 的 tool 步骤要用本轮
+      // 工具面；responseTools 在 toolDeps 之后构建，用可变引用晚绑定）。
+      const workflowToolsRef: { tools: ToolDefinition[] } = { tools: [] };
+      const workflowFacade: WorkflowToolFacade | undefined =
+        this.#deps.workflows != null
+          ? {
+              list: async ({ botId }) => await this.#deps.workflows!.list(botId),
+              get: async ({ botId, workflowId }) =>
+                await this.#deps.workflows!.get(botId, workflowId),
+              save: async ({ botId, workflowId, content }) =>
+                await this.#deps.workflows!.save(botId, workflowId, content),
+              delete: async ({ botId, workflowId }) =>
+                await this.#deps.workflows!.delete(botId, workflowId),
+              run: async (runInput) => {
+                const result = await this.#runWorkflowSync({
+                  identity: runInput.identity,
+                  workflowId: runInput.workflowId,
+                  ...(runInput.inputs !== undefined ? { inputs: runInput.inputs } : {}),
+                  signal: runInput.signal,
+                  progress: runInput.progress,
+                  tools: workflowToolsRef.tools,
+                  network,
+                  conversationId: batch.conversationId,
+                  spill: toolOutputSpill,
+                });
+                return result;
+              },
+            }
+          : undefined;
       const toolDeps: ResponseToolDeps = {
         ...(scheduleSource !== null ? { scheduleSource } : {}),
         ...(todoSource !== null ? { todoSource } : {}),
@@ -6698,6 +6785,7 @@ export class Orchestrator {
             }),
         // D81：组件工具只在任务分支注册（tools/index.ts），门面这里无条件给。
         ...(this.#deps.widgets != null ? { widgets: this.#deps.widgets } : {}),
+        ...(workflowFacade !== undefined ? { workflows: workflowFacade } : {}),
         // D87 P4 L1：展示卡对话轮与任务都有（只发一条卡片消息）。
         present: {
           emit: async ({ identity: presenter, kind, title, data }) => {
@@ -7370,6 +7458,7 @@ export class Orchestrator {
             : {}),
         }),
       });
+      workflowToolsRef.tools = responseTools;
       // 62.11 C8 提示词同步：最终工具名集合（含宿主工具、已过策略）驱动
       // buildSystemPrompt 的 has* 标志，被拒工具不再被静态规则点名。
       const finalToolNames = new Set(responseTools.map((tool) => tool.name));
@@ -7476,7 +7565,7 @@ export class Orchestrator {
         groupLeaderMembersPromise ??= this.#groupLeaderMemberSummaries(bot.id, botGroup.sectionId);
         return groupLeaderMembersPromise;
       };
-      const handle = engine!.startRun({
+      const engineSpec: RunSpec = {
         identity,
         model: modelRef,
         // D145 M2（Phase B）：codemode 只进内置引擎的任务 run（O2 任务面 only，
@@ -7724,7 +7813,20 @@ export class Orchestrator {
         // not fail a turn for taking more steps, dispatched or not. Tasks stay
         // on TASK_MAX_TURNS (0 = unlimited; wall + token budget remain).
         limits: { maxTurns: isTask ? TASK_MAX_TURNS : TURN_MAX_TURNS },
-      });
+      };
+      const handle: RunHandle =
+        workflowSpec !== null && this.#deps.workflows != null
+          ? this.#startWorkflowHandle({
+              workflowSpec,
+              identity,
+              botId: batch.botId,
+              conversationId: batch.conversationId,
+              network,
+              tools: responseTools,
+              spill: toolOutputSpill,
+              ...(exec.kind === 'task' ? { controlSignal: exec.control.signal } : {}),
+            })
+          : engine!.startRun(engineSpec);
 
       startedHandle = handle;
       handled = true;
@@ -9369,6 +9471,334 @@ export class Orchestrator {
     });
   }
   /** Persists engine events as (redacted) run steps. */
+  // --- D74 Bot 工作流（docs/design/74-bot-workflows.md）----------------------
+
+  /**
+   * `workflows.run` RPC：以任务体系运行一个工作流（任务卡 / 可取消 / 占任务并发 /
+   * 进任务列表）。任务简报第一行带工作流标记（`buildWorkflowTaskInstruction`），
+   * `#executeRun` 据此跳过 LLM 循环、直接交给 WorkflowService 按步骤执行。
+   */
+  async startWorkflowTask(input: {
+    botId: string;
+    conversationId: string;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue> | undefined;
+  }): Promise<{ taskId: string; runId: string }> {
+    const workflows = this.#deps.workflows;
+    if (workflows == null) throw new AppError('NOT_IMPLEMENTED', '工作流模块未就绪');
+    const { workflow } = await workflows.readWorkflow(input.botId, input.workflowId);
+    const validation = await workflows.validateRunInputs(
+      input.botId,
+      input.workflowId,
+      input.inputs,
+    );
+    if (!validation.ok) throw new AppError('INVALID_INPUT', validation.error);
+    const child = await workflows.createWorkflowRun({
+      botId: input.botId,
+      conversationId: input.conversationId,
+      parentRunId: null,
+    });
+    // 预建子 run 的 id 写进任务标记：执行时按 id 复用（不靠 parent_run_id 反查，避免
+    // setParent 与任务启动的竞态导致执行体再建一条子 run）。
+    const spec: WorkflowTaskSpec = {
+      workflowId: input.workflowId,
+      inputs: input.inputs ?? {},
+      runId: child.runId,
+    };
+    try {
+      const identity: RunIdentity = {
+        runId: child.runId,
+        botId: input.botId,
+        conversationId: input.conversationId,
+        loopType: 'workflow',
+      };
+      const started = await this.#taskHost.start(identity, {
+        title: (workflow.name || input.workflowId).slice(0, 80),
+        instruction: buildWorkflowTaskInstruction(spec, workflow.name || input.workflowId),
+        sourceMessageIds: [],
+        writes: true,
+      });
+      await this.#deps.runs.setParent(child.runId, started.taskId);
+      return { taskId: started.taskId, runId: child.runId };
+    } catch (error) {
+      await this.#deps.runs
+        .update(child.runId, {
+          status: 'failed',
+          error: error instanceof Error ? error.message : String(error),
+        })
+        .catch(() => {});
+      throw error;
+    }
+  }
+
+  /** 工作流任务（或 `workflow_run` 工具）执行时对 `tool` 步骤的调用：与模型工具同一实现。 */
+  async #invokeWorkflowTool(input: {
+    tools: readonly ToolDefinition[];
+    name: string;
+    args: Record<string, unknown>;
+    parentIdentity: RunIdentity;
+    signal: AbortSignal;
+    progress: (text: string) => void;
+    toolCallId?: string | undefined;
+    spill?: ToolOutputSpill | undefined;
+  }): Promise<ToolResult> {
+    const tool = input.tools.find((entry) => entry.name === input.name);
+    if (tool === undefined) {
+      return {
+        ok: false,
+        content: `本轮工具面没有工具 \`${input.name}\`，无法作为工作流 tool 步骤调用`,
+        errorCode: 'INVALID_INPUT',
+      };
+    }
+    const ctx: ToolContext = {
+      identity: input.parentIdentity,
+      ...(input.toolCallId !== undefined ? { toolCallId: input.toolCallId } : {}),
+      signal: input.signal,
+      terminate: () => {},
+      progress: (text) => input.progress(text),
+    };
+    return await executeToolSafely(tool, input.args, ctx, this.#deps.effectRecorder, input.spill);
+  }
+
+  /** 任务路径的工作流执行：把 WorkflowService 的步骤执行包成一个 RunHandle 交给既有结算骨架。 */
+  #startWorkflowHandle(input: {
+    workflowSpec: WorkflowTaskSpec;
+    identity: RunIdentity;
+    botId: string;
+    conversationId: string;
+    network: SandboxNetworkPolicy;
+    tools: ToolDefinition[];
+    spill?: ToolOutputSpill | undefined;
+    controlSignal?: AbortSignal;
+  }): RunHandle {
+    const workflows = this.#deps.workflows!;
+    const controller = new AbortController();
+    const listeners = new Set<(event: EngineEvent) => void>();
+    const emit = (event: EngineEvent): void => {
+      for (const listener of [...listeners]) {
+        try {
+          listener(event);
+        } catch (error) {
+          this.#deps.logger.warn(
+            { error: error instanceof Error ? error.message : String(error) },
+            'workflow handle event listener failed',
+          );
+        }
+      }
+    };
+    const onControlAbort = (): void => {
+      controller.abort(input.controlSignal?.reason);
+    };
+    if (input.controlSignal !== undefined) {
+      if (input.controlSignal.aborted) controller.abort(input.controlSignal.reason);
+      else input.controlSignal.addEventListener('abort', onControlAbort, { once: true });
+    }
+    const done: Promise<RunOutcome> = (async () => {
+      try {
+        let childRunId: string | null = null;
+        try {
+          // 1) 首选任务标记里预建的子 run：按 id 复用（不依赖 parent_run_id 的写入时机，
+          //    避免 setParent 与任务启动并发时再建一条子 run）。
+          const precreated = input.workflowSpec.runId;
+          if (precreated !== undefined) {
+            const row = await this.#deps.runs.get(precreated).catch(() => null);
+            if (
+              row !== null &&
+              row.loopType === 'workflow' &&
+              (row.status === 'queued' || row.status === 'running')
+            ) {
+              childRunId = row.id;
+            }
+          }
+          // 2) 旧标记（无 runId）或预建行已终结：按父 run 找仍活动的子 run。
+          if (childRunId === null) {
+            const active = await this.#deps.runs.listActiveByParent(input.identity.runId);
+            const existing = active.find((run) => run.loopType === 'workflow');
+            childRunId = existing?.id ?? null;
+          }
+          if (childRunId === null) {
+            childRunId = (
+              await workflows.createWorkflowRun({
+                botId: input.botId,
+                conversationId: input.conversationId,
+                parentRunId: input.identity.runId,
+              })
+            ).runId;
+          } else {
+            const row = await this.#deps.runs.get(childRunId).catch(() => null);
+            if (row !== null && row.parentRunId !== input.identity.runId) {
+              await this.#deps.runs.setParent(childRunId, input.identity.runId).catch(() => {});
+            }
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return {
+            status: 'failed' as const,
+            finalText: '',
+            skipReply: false,
+            usage: [],
+            error: { code: 'WORKFLOW_FAILED', message },
+          };
+        }
+        const result = await workflows.execute({
+          botId: input.botId,
+          conversationId: input.conversationId,
+          workflowId: input.workflowSpec.workflowId,
+          inputs: input.workflowSpec.inputs,
+          runId: childRunId,
+          executorIdentity: input.identity,
+          network: input.network,
+          signal: controller.signal,
+          spill: input.spill,
+          invokeTool: async (name, args, ctx) =>
+            await this.#invokeWorkflowTool({
+              tools: input.tools,
+              name,
+              args,
+              parentIdentity: input.identity,
+              signal: ctx.signal,
+              progress: ctx.progress,
+              toolCallId: ctx.toolCallId,
+              spill: input.spill,
+            }),
+          onProgress: (text) => {
+            emit({ type: 'progress', payload: { text } });
+          },
+        });
+        if (result.status === 'completed') {
+          return {
+            status: 'completed' as const,
+            finalText: result.summary,
+            skipReply: false,
+            usage: [],
+          };
+        }
+        if (result.status === 'cancelled') {
+          return {
+            status: 'cancelled' as const,
+            finalText: '',
+            skipReply: true,
+            usage: [],
+            error: { code: 'WORKFLOW_CANCELLED', message: result.error ?? '工作流已取消' },
+          };
+        }
+        return {
+          status: 'failed' as const,
+          finalText: '',
+          skipReply: false,
+          usage: [],
+          error: { code: 'WORKFLOW_FAILED', message: result.error ?? result.summary },
+        };
+      } catch (error) {
+        return {
+          status: 'failed' as const,
+          finalText: '',
+          skipReply: false,
+          usage: [],
+          error: {
+            code: 'WORKFLOW_FAILED',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        };
+      } finally {
+        if (input.controlSignal !== undefined) {
+          input.controlSignal.removeEventListener('abort', onControlAbort);
+        }
+      }
+    })();
+    return {
+      steer: () => false,
+      abort: (reason: string) => {
+        controller.abort(reason);
+      },
+      onEvent: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      tokensSoFar: () => 0,
+      done,
+    };
+  }
+
+  /** `workflow_run` 工具（任务轮同步嵌套执行）：创建子 run 并在当前任务里等它结束。 */
+  async #runWorkflowSync(input: {
+    identity: RunIdentity;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue> | undefined;
+    signal: AbortSignal;
+    progress: (text: string) => void;
+    tools: readonly ToolDefinition[];
+    network: SandboxNetworkPolicy;
+    conversationId: string | null;
+    spill?: ToolOutputSpill | undefined;
+  }): Promise<ToolResult> {
+    const workflows = this.#deps.workflows;
+    if (workflows == null) {
+      return { ok: false, content: '工作流模块未就绪', errorCode: 'NOT_IMPLEMENTED' };
+    }
+    const botId = input.identity.botId;
+    if (botId === null) {
+      return { ok: false, content: '当前没有员工身份，不能运行工作流', errorCode: 'INVALID_INPUT' };
+    }
+    const validation = await workflows.validateRunInputs(botId, input.workflowId, input.inputs);
+    if (!validation.ok) {
+      return {
+        ok: false,
+        content: `工作流无法运行：${validation.error}`,
+        errorCode: 'INVALID_INPUT',
+      };
+    }
+    let childRunId: string;
+    try {
+      childRunId = (
+        await workflows.createWorkflowRun({
+          botId,
+          conversationId: input.conversationId,
+          parentRunId: input.identity.runId,
+        })
+      ).runId;
+    } catch (error) {
+      return {
+        ok: false,
+        content: `无法创建运行记录：${error instanceof Error ? error.message : String(error)}`,
+        errorCode: 'WORKFLOW_FAILED',
+      };
+    }
+    const result = await workflows.execute({
+      botId,
+      conversationId: input.conversationId,
+      workflowId: input.workflowId,
+      inputs: input.inputs,
+      runId: childRunId,
+      executorIdentity: input.identity,
+      network: input.network,
+      signal: input.signal,
+      spill: input.spill,
+      invokeTool: async (name, args, ctx) =>
+        await this.#invokeWorkflowTool({
+          tools: input.tools,
+          name,
+          args,
+          parentIdentity: input.identity,
+          signal: ctx.signal,
+          progress: ctx.progress,
+          toolCallId: ctx.toolCallId,
+          spill: input.spill,
+        }),
+      onProgress: input.progress,
+    });
+    return formatWorkflowRunResult({
+      ok: result.ok,
+      summary: result.summary,
+      runId: result.runId,
+      status: result.status,
+      ...(result.error !== undefined ? { error: result.error } : {}),
+      ...(result.failedStepId !== undefined ? { failedStepId: result.failedStepId } : {}),
+    });
+  }
+
   #persistSteps(
     runId: string,
     conversationId: string,
