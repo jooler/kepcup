@@ -124,6 +124,13 @@ function makeHarness(
     },
   };
   const published: Array<{ event: string; payload: unknown }> = [];
+  const appendedCards: Array<Record<string, unknown>> = [];
+  const messages = {
+    append: async (input: Record<string, unknown>) => {
+      appendedCards.push(input);
+      return { id: `msg_${appendedCards.length}`, conversationId: input['conversationId'] };
+    },
+  };
   const service = new TriggerService({
     db: createSqliteDatabase(main),
     runsDb: createSqliteDatabase(runs),
@@ -135,6 +142,7 @@ function makeHarness(
     conversations: conversations as never,
     jobs: jobs as never,
     orchestrator: orchestrator as never,
+    messages: messages as never,
     publish: (event, payload) => published.push({ event, payload }),
   });
   return {
@@ -146,6 +154,7 @@ function makeHarness(
     startedWorkflows,
     validatedWorkflows,
     published,
+    appendedCards,
     service,
   };
 }
@@ -163,6 +172,24 @@ afterEach(() => {
 });
 
 describe('D146 条件触发器：app_start 评估与幂等', () => {
+  it('创建回执卡带上发起方快照 ownerBotId（bot_direct 卡片按发起方对齐用）', async () => {
+    const h = makeHarness();
+    const created = await h.service.create({
+      botId: 'bot_1',
+      conversationId: 'conv_1',
+      kind: 'app_start',
+      note: '回执快照',
+    });
+    expect(created.botId).toBe('bot_1');
+    expect(h.appendedCards).toHaveLength(1);
+    expect(h.appendedCards[0]).toMatchObject({
+      conversationId: 'conv_1',
+      senderType: 'system',
+      kind: 'card',
+      cardType: 'trigger',
+      cardOwnerBotId: 'bot_1',
+    });
+  });
   it('每个启动评估一次：入队 trigger_fire，去重键按 (触发器, boot) 固定', async () => {
     const h = makeHarness();
     const created = await h.service.create({

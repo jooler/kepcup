@@ -34,9 +34,16 @@
    */
   let {
     message,
+    alignEnd = false,
     menuPos = $bindable(null),
   }: {
     message: Message;
+    /**
+     * 行内右对齐（bot_direct 配对会话的 fromBotId 侧卡片）：按钮组与卡片同在
+     * 镜像行（flex-row-reverse）里，外边距与顺序按右对齐镜像（mr-1，与消息行
+     * 用户侧同一口径）。
+     */
+    alignEnd?: boolean;
     menuPos?: ReportCardMenuPosition | null;
   } = $props();
 
@@ -106,7 +113,9 @@
 
 {#if actions.visible && hasAnyAction && !compact}
   <div
-    class="invisible relative ml-1 flex shrink-0 items-center gap-0.5 self-center group-focus-within:visible group-hover:visible group-has-[[data-state=open]]:visible"
+    class="invisible relative {alignEnd
+      ? 'mr-1 flex-row-reverse'
+      : 'ml-1'} flex shrink-0 items-center gap-0.5 self-center group-focus-within:visible group-hover:visible group-has-[[data-state=open]]:visible"
     data-testid="message-actions"
   >
     {#if actions.copy}
@@ -167,7 +176,9 @@
 {:else if actions.visible && hasAnyAction && compact}
   <button
     type="button"
-    class="ml-1 size-7 shrink-0 self-center rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+    class="{alignEnd
+      ? 'mr-1'
+      : 'ml-1'} size-7 shrink-0 self-center rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
     aria-label={t('messages.more')}
     aria-haspopup="menu"
     data-testid="message-more"

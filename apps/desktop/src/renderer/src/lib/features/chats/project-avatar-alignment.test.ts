@@ -46,28 +46,45 @@ describe('MessageBubble：项目组非消息行元素让出头像列', () => {
     expect(bubble).toContain('leftAvatarSpacerClass(session.view?.conversation)');
   });
 
-  it('模板里每个带包装行的分支都渲染占位：左对齐 → avatarSpacer，右对齐 → exchangeAvatarSpacer', () => {
+  it('模板里每个带包装行的分支都渲染占位：左对齐 / 按发起方对齐 → avatarSpacer，固定右对齐 → exchangeAvatarSpacer', () => {
     const template = bubble.slice(bubble.indexOf('{#if hiddenBot}'));
     const branches = template
       .split(/^(?=\{:(?:else if .+|else)\}$)/m)
       .slice(1)
       .map((block) => {
         const label = block.split('\n')[0]?.trim() ?? '';
-        const div = block.match(/<div\b[^>]*class="([^"]*)"/);
-        return { label, block, classes: div?.[1] ?? null };
+        // 静态类（class="…"）或动态类（class={exchangeCardRow} / class="{exchangeCardRow} …"）。
+        const div = block.match(/<div\b[^>]*\bclass=(?:"([^"]*)"|\{([^}]*)\})/);
+        const classes = div === null ? null : (div[1] ?? `{${div[2] ?? ''}}`);
+        return { label, block, classes };
       })
       .filter(
         (branch): branch is { label: string; block: string; classes: string } =>
           branch.classes !== null,
       );
     const rightAligned = branches.filter((branch) => branch.classes.includes('flex-row-reverse'));
-    const leftAligned = branches.filter((branch) => !branch.classes.includes('flex-row-reverse'));
-    expect(leftAligned).toHaveLength(20);
+    const dynamicAligned = branches.filter(
+      (branch) =>
+        !branch.classes.includes('flex-row-reverse') &&
+        /exchangeCardRow(Full)?/.test(branch.classes),
+    );
+    const leftAligned = branches.filter(
+      (branch) =>
+        !branch.classes.includes('flex-row-reverse') &&
+        !/exchangeCardRow(Full)?/.test(branch.classes),
+    );
+    // 固定右对齐：IM 入站卡 + 工作台派发卡；动态对齐：bot_direct 卡片按发起方左右（13 处）。
+    expect(leftAligned).toHaveLength(7);
+    expect(dynamicAligned).toHaveLength(13);
     expect(rightAligned).toHaveLength(2);
     // 新增左对齐条目若漏掉占位 / 漏掉 gap-2，这里会失败（P2 复审意见）。
     for (const branch of leftAligned) {
       expect(branch.block, branch.label).toContain('{@render avatarSpacer()}');
       expect(branch.classes, branch.label).toContain('{EXCHANGE_ROW_GAP_CLASS}');
+    }
+    // 动态对齐条目同样要渲染左侧占位（行容器类由 exchangeCardRowClass 给出，左对齐时同静态左对齐）。
+    for (const branch of dynamicAligned) {
+      expect(branch.block, branch.label).toContain('{@render avatarSpacer()}');
     }
     for (const branch of rightAligned) {
       expect(branch.block, branch.label).toContain('{@render exchangeAvatarSpacer()}');

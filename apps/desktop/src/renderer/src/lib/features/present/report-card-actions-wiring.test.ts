@@ -29,7 +29,9 @@ describe('report card actions wiring', () => {
     const branch = bubble.slice(branchStart, branchEnd);
     expect(branch).toContain('<PresentCard');
     expect(branch).toContain('{#if isReportCard}');
-    expect(branch).toContain('<ReportCardActions {message} bind:menuPos={reportMenuPos} />');
+    expect(branch).toContain(
+      '<ReportCardActions {message} alignEnd={exchangeCardRight} bind:menuPos={reportMenuPos} />',
+    );
     expect(branch).toContain('group w-full rounded-md');
     expect(branch).toContain("role={isReportCard ? 'group' : undefined}");
     expect(branch).toContain('aria-label={reportCardAriaLabel}');

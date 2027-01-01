@@ -477,6 +477,7 @@ export class WatchService {
               senderType: 'system',
               kind: 'card',
               cardType: WATCH_CARD_TYPE,
+              cardOwnerBotId: target.botId,
               cardWatch: { watchId: from.id, watchEvent: 'created' },
             },
             tx,
@@ -883,6 +884,7 @@ export class WatchService {
       senderType: 'system',
       kind: 'card',
       cardType: WATCH_CARD_TYPE,
+      cardOwnerBotId: row.botId,
       cardWatch: {
         watchId: row.id,
         watchEvent: 'alert',
@@ -966,6 +968,7 @@ export class WatchService {
         senderType: 'system',
         kind: 'card',
         cardType: WATCH_CARD_TYPE,
+        cardOwnerBotId: row.botId,
         cardWatch,
       });
       await this.#publishCard(card);

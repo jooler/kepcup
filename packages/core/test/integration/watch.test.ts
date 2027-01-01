@@ -135,9 +135,10 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         intervalSec: 300,
       });
       // The created card is user-visible at once; the baseline check runs right away.
-      expect(watchCards(await listMessages(stack.core, conv.id), watch.id, 'created')).toHaveLength(
-        1,
-      );
+      const createdCards = watchCards(await listMessages(stack.core, conv.id), watch.id, 'created');
+      expect(createdCards).toHaveLength(1);
+      // 卡片发起方快照（bot_direct 卡片按发起方对齐用）。
+      expect(createdCards[0]!.content).toMatchObject({ ownerBotId: bot.id });
       await watches.whenIdle();
       let row = (await watches.get(watch.id))!;
       expect(row.lastCheckedAt).toBe(clock.now());
@@ -167,7 +168,9 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         watchSeq?: number;
         watchKey?: string;
         watchSummary?: string;
+        ownerBotId?: string;
       };
+      expect(alertContent.ownerBotId).toBe(bot.id);
       expect(alertContent.watchSeq).toBe(1);
       expect(alertContent.watchKey).toMatch(new RegExp(`^watch:${watch.id}:1:[0-9a-f]{16}$`));
       expect(alertContent.watchSummary).toContain('当前数值 90');

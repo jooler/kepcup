@@ -145,7 +145,11 @@ describe('D75 task cards (W3)', () => {
     const visible = await listMessages(core, conv.id);
     const card = visible.find((m) => m.kind === 'card');
     expect(card).toMatchObject({ senderType: 'system', taskId });
-    expect(card?.content).toMatchObject({ cardType: 'task', runId: taskId });
+    expect(card?.content).toMatchObject({
+      cardType: 'task',
+      runId: taskId,
+      ownerBotId: bot.id,
+    });
     const ack = visible.find((m) => textOf(m).includes('ACK'))!;
     expect(card!.seq).toBeLessThan(ack.seq);
     expect(views.some((view) => view.taskId === taskId)).toBe(true);

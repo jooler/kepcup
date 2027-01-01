@@ -1124,7 +1124,12 @@ export class DelegationHost implements DelegationToolFacade {
         message: `转交给 ${target.name} 失败：${after.errorText ?? '投递失败'}`,
       };
     }
-    const card = await this.#appendCard(conversationId, DELEGATION_SENT_CARD, created.id);
+    const card = await this.#appendCard(
+      conversationId,
+      DELEGATION_SENT_CARD,
+      created.id,
+      created.fromBotId,
+    );
     this.#publish(await this.#deps.delegations.patch(created.id, { sentMessageId: card.id }));
     return { ok: true, message };
   }
@@ -1229,7 +1234,12 @@ export class DelegationHost implements DelegationToolFacade {
     if (submitted.status === 'completed') {
       await this.applyRemoteOutcome({ requestId: created.id, status: 'completed' });
       const after = await this.#deps.delegations.getOrThrow(created.id);
-      const card = await this.#appendCard(conversationId, DELEGATION_SENT_CARD, created.id);
+      const card = await this.#appendCard(
+        conversationId,
+        DELEGATION_SENT_CARD,
+        created.id,
+        created.fromBotId,
+      );
       this.#publish(await this.#deps.delegations.patch(created.id, { sentMessageId: card.id }));
       return {
         ok: true,
@@ -1247,14 +1257,24 @@ export class DelegationHost implements DelegationToolFacade {
     if (intent === 'fyi') {
       const settled = await this.#deps.delegations.transition(created.id, ['working'], 'completed');
       if (settled !== null) this.#publish(settled);
-      const card = await this.#appendCard(conversationId, DELEGATION_SENT_CARD, created.id);
+      const card = await this.#appendCard(
+        conversationId,
+        DELEGATION_SENT_CARD,
+        created.id,
+        created.fromBotId,
+      );
       this.#publish(await this.#deps.delegations.patch(created.id, { sentMessageId: card.id }));
       return {
         ok: true,
         message: `已告知 ${finalPeerName}（delegation_id: ${created.id}）。这是告知，不会有回复贴回来：简短告诉用户已转告即可（调用时已经说过就不用再说），不要等待。`,
       };
     }
-    const card = await this.#appendCard(conversationId, DELEGATION_SENT_CARD, created.id);
+    const card = await this.#appendCard(
+      conversationId,
+      DELEGATION_SENT_CARD,
+      created.id,
+      created.fromBotId,
+    );
     const after = await this.#deps.delegations.patch(created.id, { sentMessageId: card.id });
     this.#publish(after);
     const serverLabel =
@@ -2808,7 +2828,12 @@ export class DelegationHost implements DelegationToolFacade {
       // B 侧接收药丸（投递成功才落 B 的用户私聊；重投不重复贴）。先落卡、再
       // 回填 run_id：两步之间崩溃时行还是 stalled，恢复重投复用既有消息且不
       // 重复贴卡；反过来（run_id 已回填、卡没落）就永远不会再有药丸。
-      await this.#appendCard(home.conversation.id, DELEGATION_RECEIVED_CARD, delegation.id);
+      await this.#appendCard(
+        home.conversation.id,
+        DELEGATION_RECEIVED_CARD,
+        delegation.id,
+        delegation.toBotId,
+      );
     }
     await this.#deps.delegations.patch(delegation.id, { runId });
     if (delegation.intent === 'fyi') {
@@ -3964,12 +3989,16 @@ export class DelegationHost implements DelegationToolFacade {
     conversationId: string,
     cardType: string,
     delegationId: string,
+    ownerBotId: string | null | undefined,
   ): Promise<Message> {
     const card = await this.#deps.messages.append({
       conversationId,
       senderType: 'system',
       kind: 'card',
       cardType,
+      ...(ownerBotId !== null && ownerBotId !== undefined && ownerBotId.length > 0
+        ? { cardOwnerBotId: ownerBotId }
+        : {}),
       cardDelegationId: delegationId,
     });
     this.#deps.publish('message.created', { conversationId, message: card });

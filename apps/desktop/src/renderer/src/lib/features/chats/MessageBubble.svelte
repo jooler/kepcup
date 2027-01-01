@@ -35,8 +35,15 @@
   import {
     EXCHANGE_AVATAR_SPACER_CLASS,
     EXCHANGE_ROW_GAP_CLASS,
+    exchangeBotSide,
+    exchangeCardOwnerBotId,
+    exchangeCardRowClass,
     isExchangeConversation,
   } from './exchange-message';
+  import { tasks } from '$lib/stores/tasks.svelte';
+  import { delegations } from '$lib/stores/delegations.svelte';
+  import { watches } from '$lib/stores/watches.svelte';
+  import { triggers } from '$lib/stores/triggers.svelte';
   import { leftAvatarSpacerClass } from './message-avatar-column';
   import { messageVisibility, type DisplayMessage } from '$lib/stores/message-visibility.svelte';
 
@@ -63,6 +70,34 @@
   const session = getChatSession();
   /** Bot↔Bot 会话：右侧头像列只属于交换会话（右对齐的 IM 卡 / 派发卡镜像用）。 */
   const exchangeChat = $derived(isExchangeConversation(session.view?.conversation));
+  /**
+   * Bot↔Bot 配对会话的卡片对齐（「谁拉起的就靠哪边」）：解析卡片的发起方 Bot
+   * （写入时固化的 `content.ownerBotId` 快照优先；旧卡再回退任务所属 Bot / 展示卡
+   * 发卡 Bot / 审批、委派、监看、触发器、提问、设置、定时、移交的发起方），在
+   * fromBotId 侧（右）时镜像消息行右对齐；在 toBotId 侧（左）或判定不了时保持
+   * 原有左对齐。普通会话 side 恒为 null，样式不变。
+   */
+  const exchangeCardOwner = $derived(
+    exchangeChat
+      ? exchangeCardOwnerBotId(message, {
+          taskBotId: (taskId) => tasks.viewOf(taskId, session.viewSource)?.botId ?? null,
+          approvalBotId: (approvalId) => permissions.approvals[approvalId]?.botId ?? null,
+          delegationParties: (delegationId) => {
+            const row = delegations.byId[delegationId];
+            return row === undefined ? null : { fromBotId: row.fromBotId, toBotId: row.toBotId };
+          },
+          watchBotId: (watchId) => watches.get(watchId, session.viewSource)?.botId ?? null,
+          triggerBotId: (triggerId) => triggers.get(triggerId, session.viewSource)?.botId ?? null,
+        })
+      : null,
+  );
+  const exchangeCardSide = $derived(exchangeBotSide(session.view?.conversation, exchangeCardOwner));
+  /** 卡片行容器类：左对齐 / 无法判定保持原类，fromBotId 侧镜像到右。 */
+  const exchangeCardRow = $derived(exchangeCardRowClass(exchangeCardSide));
+  /** 原带 w-full 的分支（提问 / 定时 / 移交 / 设置卡）用同口径的 full 变体。 */
+  const exchangeCardRowFull = $derived(exchangeCardRowClass(exchangeCardSide, { full: true }));
+  /** 发起方在 fromBotId 侧（右）：报告卡工具栏等需要镜像边距 / 顺序。 */
+  const exchangeCardRight = $derived(exchangeCardSide === 'issuer');
   /**
    * 非消息行元素左侧要用的头像占位类（与 ChatMessageRow 同一 flex 结构 +
    * gap-2）：Bot↔Bot 40px（size-10）、项目组 28px（size-7）；单聊 / 卡片为 null。
@@ -296,21 +331,22 @@
 {:else if isChangesCard}
   <!-- Retired: change summary / diff / revert card is no longer shown. -->
 {:else if delegationCard !== null}
-  <!-- 跨 Bot 委派卡（D71 v2）：药丸左对齐；点击「查看详情」打开交换会话详情。
-       存量结果卡（v1）是宽卡，同样与其他信息卡一样左对齐。 -->
-  <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
+  <!-- 跨 Bot 委派卡（D71 v2）：点击「查看详情」打开交换会话详情。存量结果卡（v1）
+       是宽卡。对齐按发起方：bot_direct 配对会话里谁拉起的就靠哪边（exchangeCardRow），
+       普通会话保持左对齐。 -->
+  <div class={exchangeCardRow} data-testid="card-message">
     {@render avatarSpacer()}
     <DelegationCard cardType={delegationCard.cardType} delegationId={delegationCard.delegationId} />
   </div>
 {:else if appUiCard !== null}
   <!-- D73 P3 MCP Apps 界面卡片：居中信息卡，内含沙箱 iframe -->
-  <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
+  <div class={exchangeCardRow} data-testid="card-message">
     {@render avatarSpacer()}
     <McpAppCard messageId={appUiCard.messageId} card={appUiCard.card} />
   </div>
 {:else if widgetCard !== null}
   <!-- D81 Bot 自制交互组件卡：居中信息卡，审查态 + 沙箱 iframe -->
-  <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
+  <div class={exchangeCardRow} data-testid="card-message">
     {@render avatarSpacer()}
     <BotWidgetCard messageId={widgetCard.messageId} card={widgetCard.card} />
   </div>
@@ -319,7 +355,7 @@
        report 报告卡行带与消息行同款的 hover 操作工具栏（复制 / 更多 → 引用、
        全屏查看、固定整条消息）；其余展示卡仍只渲染卡片本体。 -->
   <div
-    class="flex {EXCHANGE_ROW_GAP_CLASS} py-1 {isReportCard ? 'group w-full rounded-md' : ''}"
+    class="{exchangeCardRow} {isReportCard ? 'group w-full rounded-md' : ''}"
     role={isReportCard ? 'group' : undefined}
     aria-label={reportCardAriaLabel}
     data-testid="card-message"
@@ -333,12 +369,12 @@
       conversationId={message.conversationId}
     />
     {#if isReportCard}
-      <ReportCardActions {message} bind:menuPos={reportMenuPos} />
+      <ReportCardActions {message} alignEnd={exchangeCardRight} bind:menuPos={reportMenuPos} />
     {/if}
   </div>
 {:else if watchCard !== null}
   <!-- W7 监看卡：信息卡；提醒卡带变化摘要 -->
-  <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
+  <div class={exchangeCardRow} data-testid="card-message">
     {@render avatarSpacer()}
     <WatchCard
       watchId={watchCard.watchId}
@@ -369,8 +405,9 @@
     <ImCard accountId={imCard.accountId} summary={imCard.summary} channel={imCard.channel} />
   </div>
 {:else if taskCardId !== null}
-  <!-- D75 任务卡：信息卡，居中；进行中可取消，失败可重试，取消后附改动摘要 -->
-  <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
+  <!-- D75 任务卡：信息卡，按发起方对齐（bot_direct 里谁拉起的就靠哪边）；进行中可取消，
+       失败可重试，取消后附改动摘要 -->
+  <div class={exchangeCardRow} data-testid="card-message">
     {@render avatarSpacer()}
     <TaskCard taskId={taskCardId} />
   </div>
@@ -382,7 +419,7 @@
   </div>
 {:else if isCard}
   <!-- 留在消息流里的审批卡（导入、安装、移交等）。中途权限弹窗只在 dock。 -->
-  <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
+  <div class={exchangeCardRow} data-testid="card-message">
     {@render avatarSpacer()}
     {#if cardApproval}
       <div class="chat-flow-width w-full">
@@ -407,13 +444,13 @@
     <SetupPathCard {message} />
   </div>
 {:else if isTaskQuestion}
-  <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
+  <div class={exchangeCardRowFull}>
     {@render avatarSpacer()}
     <TaskQuestionCard {message} />
   </div>
 {:else if isConversationQuestion}
   <!-- 对话提问：消息列表里的 Bot 侧条目（与初始化访谈卡同形，不是弹层） -->
-  <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
+  <div class={exchangeCardRowFull}>
     {@render avatarSpacer()}
     <ConversationQuestionCard {message} {merge} />
   </div>
@@ -424,12 +461,12 @@
   </div>
 {:else if isTriggerCard}
   <!-- D146 触发器卡（cardType `trigger`）：信息卡，按触发器行实时重绘 -->
-  <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
+  <div class={exchangeCardRow} data-testid="card-message">
     {@render avatarSpacer()}
     <TriggerCard {message} />
   </div>
 {:else if isScheduleCard}
-  <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
+  <div class={exchangeCardRowFull}>
     {@render avatarSpacer()}
     <ScheduleCard {message} />
   </div>
@@ -443,12 +480,12 @@
     <DispatchCard {message} />
   </div>
 {:else if isHandoverNote}
-  <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
+  <div class={exchangeCardRowFull}>
     {@render avatarSpacer()}
     <HandoverNoteCard {message} />
   </div>
 {:else if isSettingCard}
-  <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
+  <div class={exchangeCardRowFull}>
     {@render avatarSpacer()}
     <SettingCard {message} />
   </div>

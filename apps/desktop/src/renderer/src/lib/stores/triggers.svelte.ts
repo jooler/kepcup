@@ -22,6 +22,11 @@ class TriggersState {
   readonly #started = new Set<SourceId>();
   readonly #loading = new Set<string>();
 
+  /** Reads a cached trigger by source (team keys carry the `${source}::${id}` prefix). */
+  get(id: string, source: SourceId = 'local'): TriggerEntry | undefined {
+    return this.byId[triggerKey(source, id)];
+  }
+
   start(source: SourceId = 'local'): void {
     if (this.#started.has(source)) return;
     this.#started.add(source);

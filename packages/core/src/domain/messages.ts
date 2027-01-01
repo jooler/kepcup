@@ -224,6 +224,11 @@ export interface AppendMessageInput {
   todoSource?: { todoId: string; todoRunId: string; todoTitle: string } | undefined;
   /** Card messages only: the approval the card belongs to. */
   cardType?: string | undefined;
+  /**
+   * Card messages only: issuer snapshot written into `content.ownerBotId`
+   * (task / watch / trigger / delegation / approval cards).
+   */
+  cardOwnerBotId?: string | undefined;
   approvalId?: string | undefined;
   /**
    * Mid-turn permission cards only: keep a folded transcript record (auto-decided,
@@ -695,6 +700,7 @@ export class MessagesService {
           : input.kind === 'card'
             ? JSON.stringify({
                 cardType: input.cardType ?? '',
+                ...(input.cardOwnerBotId !== undefined ? { ownerBotId: input.cardOwnerBotId } : {}),
                 approvalId: input.approvalId ?? '',
                 ...(input.cardRecord === true ? { record: true } : {}),
                 ...(input.cardRunId !== undefined ? { runId: input.cardRunId } : {}),
@@ -797,8 +803,7 @@ export class MessagesService {
         const row = (await tx
           .prepare('select last_seq, archived_at from conversations where id = ?')
           .get(input.conversationId)) as
-          | { last_seq: number; archived_at: number | null | undefined }
-          | undefined;
+          { last_seq: number; archived_at: number | null | undefined } | undefined;
         if (!row)
           throw new AppError('NOT_FOUND', `Conversation ${input.conversationId} does not exist`);
         const seq = row.last_seq + 1;
@@ -934,6 +939,7 @@ export class MessagesService {
     const id = newId('msg');
     const content = {
       cardType: input.cardType ?? '',
+      ...(input.cardOwnerBotId !== undefined ? { ownerBotId: input.cardOwnerBotId } : {}),
       approvalId: input.approvalId ?? '',
       ...(input.cardRecord === true ? { record: true } : {}),
     } as Message['content'];

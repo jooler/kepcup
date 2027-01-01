@@ -2301,6 +2301,12 @@ export type HandoverEventContent = NonNullable<SystemEventContent['handover']>;
  */
 export const cardContentSchema = z.object({
   cardType: z.string(),
+  /**
+   * 卡片发起方 Bot 的写入时快照（bot_direct 配对会话「谁拉起的就靠哪边」用）：
+   * 任务 / 监看 / 触发器 / 委派 / 审批卡写入时固化发起方 id，渲染端优先读它，
+   * 缺省再回退各自 store 查询（旧卡没有该字段，行为不变）。
+   */
+  ownerBotId: z.string().optional(),
   approvalId: z.string().default(''),
   /**
    * Mid-turn permission cards only: an in-session folded record hint (the

@@ -3075,6 +3075,7 @@ export class TaskHost implements TaskToolFacade {
         senderType: 'system',
         kind: 'card',
         cardType: TASK_CARD,
+        ...(task.botId !== null ? { cardOwnerBotId: task.botId } : {}),
         cardRunId: task.id,
         taskId: task.id,
       });

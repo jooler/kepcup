@@ -2606,6 +2606,7 @@ export class ApprovalsService {
       runId: approval.runId,
       approvalId: approval.id,
       cardType: approval.kind,
+      ...(approval.botId !== null ? { cardOwnerBotId: approval.botId } : {}),
       ...(record ? { cardRecord: true } : {}),
     };
     const ephemeral = isEphemeralApprovalCardType(approval.kind);

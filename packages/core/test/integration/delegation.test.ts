@@ -162,7 +162,10 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     const bConv = await bConversation(stack, b);
     expect(done.toConversationId).toBe(bConv);
     const bMessages = await listMessages(core, bConv);
-    expect(cards(bMessages, 'delegation_received')).toHaveLength(1);
+    const receivedCards = cards(bMessages, 'delegation_received');
+    expect(receivedCards).toHaveLength(1);
+    // 卡片发起方快照：接收卡属于 B（toBotId）。
+    expect(receivedCards[0]!.content).toMatchObject({ ownerBotId: b.id });
     expect(bMessages.some((m) => m.senderType === 'user')).toBe(false);
     expect(bMessages.some((m) => 'origin' in m.content && m.content.origin === 'delegation')).toBe(
       false,
@@ -177,7 +180,10 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
 
     // A 侧：只有发出药丸（无结果卡），follow-up 只在内部，A 自己的消息向用户转述。
     const aVisible = await listMessages(core, aConv);
-    expect(cards(aVisible, 'delegation_sent')).toHaveLength(1);
+    const sentCards = cards(aVisible, 'delegation_sent');
+    expect(sentCards).toHaveLength(1);
+    // 卡片发起方快照：发出卡属于 A（fromBotId）。
+    expect(sentCards[0]!.content).toMatchObject({ ownerBotId: a.id });
     expect(cards(aVisible, 'delegation_result')).toHaveLength(0);
     expect(
       aVisible.some((m) => 'event' in m.content && m.content.event === DELEGATION_FOLLOWUP_EVENT),

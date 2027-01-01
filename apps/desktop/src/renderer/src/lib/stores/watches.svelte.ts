@@ -21,6 +21,11 @@ class WatchesState {
   readonly #started = new Set<SourceId>();
   readonly #loading = new Set<string>();
 
+  /** Reads a cached watch by source (team keys carry the `${source}::${id}` prefix). */
+  get(id: string, source: SourceId = 'local'): WatchEntry | undefined {
+    return this.byId[watchKey(source, id)];
+  }
+
   start(source: SourceId = 'local'): void {
     if (this.#started.has(source)) return;
     this.#started.add(source);

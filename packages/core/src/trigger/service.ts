@@ -675,6 +675,7 @@ export class TriggerService {
         senderType: 'system',
         kind: 'card',
         cardType: TRIGGER_CARD_TYPE,
+        cardOwnerBotId: row.botId,
         cardTrigger: { triggerId: row.id, triggerEvent: 'created' },
       });
       this.#deps.publish?.('message.created', {
