@@ -4,6 +4,7 @@ import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promis
 import path from 'node:path';
 import {
   AppError,
+  PLUGIN_MARKET_SEARCH_LIMIT_DEFAULT,
   PLUGIN_INDEX_FILE,
   PLUGIN_INDEX_INITIAL_DELAY_MS,
   PLUGIN_INDEX_MAX_BYTES,
@@ -15,6 +16,7 @@ import {
   PLUGIN_INDEX_SYNC_JITTER_RATIO,
   pluginIndexEntrySchema,
   pluginIndexSchema,
+  pluginIndexSearchResponseSchema,
   type PluginIndexEntry,
   type PluginIndexRevoked,
   type PluginIndex,
@@ -64,6 +66,7 @@ const CLEANUP_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const PROGRESS_EMIT_INTERVAL_MS = 150;
 const DETAIL_TIMEOUT_MS = 20_000;
 const UNLOCK_TIMEOUT_MS = 30_000;
+const SEARCH_TIMEOUT_MS = 10_000;
 
 export interface MarketplaceSyncEvents {
   emit(name: 'plugins.marketplace.updated', payload: { generatedAt: number | null }): void;
@@ -149,6 +152,13 @@ export class MarketplaceSync {
   #stopped = false;
   /** 并发下载同一 sha256 合并。 */
   readonly #downloads = new Map<string, Promise<string>>();
+  /**
+   * 服务端搜索命中而本地索引没有的条目（按 id 缓存；索引里已有同 id 时以索引为准）。
+   * 只存内存：任何一次成功的索引同步（`sync()` 无 error）后全部清空——索引是唯一
+   * 事实来源，下架 / 销毁的插件不会再出现在索引里，因此也必须靠清空而不是「索引
+   * 覆盖同 id」来移除（被下架的 id 永远命中不了后者）。
+   */
+  readonly #extraEntries = new Map<string, PluginIndexEntry>();
 
   constructor(deps: MarketplaceSyncDeps) {
     this.#deps = deps;
@@ -196,18 +206,90 @@ export class MarketplaceSync {
 
   #parseEntries(): PluginIndexEntry[] {
     const index = this.#inner.index();
-    if (index === null) return [];
     const parsed: PluginIndexEntry[] = [];
-    for (const [position, raw] of index.entries.entries()) {
-      const result = this.#parseEntry(raw, position);
-      if (result === null) continue;
-      if (this.endpoint === 'custom' && result.tier !== 'community') {
-        parsed.push({ ...result, tier: 'community' });
-        continue;
+    /** 索引里已出现的 id：搜索补入的同 id 条目以索引为准（并清掉已过时的额外条目）。 */
+    const indexedIds = new Set<string>();
+    if (index !== null) {
+      for (const [position, raw] of index.entries.entries()) {
+        const result = this.#parseEntry(raw, position);
+        if (result === null) continue;
+        indexedIds.add(result.id);
+        if (this.endpoint === 'custom' && result.tier !== 'community') {
+          parsed.push({ ...result, tier: 'community' });
+          continue;
+        }
+        parsed.push(result);
       }
-      parsed.push(result);
+    }
+    for (const id of [...this.#extraEntries.keys()]) {
+      // 索引已覆盖同 id：以索引为准（不重复收录；清空在成功同步时统一做）。
+      if (indexedIds.has(id)) continue;
+      const extra = this.#extraEntries.get(id);
+      if (extra !== undefined) parsed.push(extra);
     }
     return parsed;
+  }
+
+  /**
+   * 服务端搜索（设计 72 §3.1，仅官方 Connect 端点）：`GET {baseUrl}/search?q=…`。
+   * 命中条目逐条校验后并入本地条目视图（`entries()` 能读到，安装 / 更新也能解析），
+   * 返回本次命中的条目。网络 / 非 200 / 响应非法只 warn 并返回空数组（不阻断本地搜索）。
+   */
+  async searchRemote(query: string): Promise<PluginIndexEntry[]> {
+    if (this.endpoint !== 'official' || !this.unsigned) return [];
+    const q = query.trim();
+    if (q.length === 0) return [];
+    const url = `${this.baseUrl}/search?q=${encodeURIComponent(q)}&limit=${PLUGIN_MARKET_SEARCH_LIMIT_DEFAULT}`;
+    let response: Response;
+    try {
+      response = await this.#deps.fetch(url, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+      });
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'marketplace search failed',
+      );
+      return [];
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      this.#deps.logger.warn({ status: response.status }, 'marketplace search failed');
+      return [];
+    }
+    let json: unknown;
+    try {
+      const text = await response.text();
+      if (Buffer.byteLength(text, 'utf8') > PLUGIN_INDEX_MAX_BYTES) {
+        this.#deps.logger.warn({}, 'marketplace search response too large');
+        return [];
+      }
+      json = JSON.parse(text);
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'marketplace search response invalid',
+      );
+      return [];
+    }
+    const parsed = pluginIndexSearchResponseSchema.safeParse(json);
+    if (!parsed.success) {
+      this.#deps.logger.warn(
+        { issue: parsed.error.issues[0]?.message ?? 'invalid' },
+        'marketplace search response invalid',
+      );
+      return [];
+    }
+    const hits: PluginIndexEntry[] = [];
+    for (const [position, raw] of parsed.data.entries.entries()) {
+      const entry = this.#parseEntry(raw, position);
+      if (entry === null) continue;
+      hits.push(entry);
+      this.#extraEntries.set(entry.id, entry);
+    }
+    if (hits.length > 0) this.#parsedRevision = -1;
+    return hits;
   }
 
   /**
@@ -342,8 +424,17 @@ export class MarketplaceSync {
 
   /** 立即同步一次（手动 / 定时共用）；返回同步后的状态。 */
   async sync(): Promise<PluginMarketStatus> {
-    await this.#inner.sync();
-    this.#announceAdoption();
+    const inner = await this.#inner.sync();
+    // 一次成功的索引同步后索引即唯一事实来源：清掉上一轮搜索补入的额外条目
+    // （否则服务端下架 / 销毁的插件在本会话内永远留着）。同步失败（degraded）时
+    // 保留它们：此时索引可能还是旧的，搜索命中比索引更新。
+    let extrasDropped = false;
+    if (inner.error === null && this.#extraEntries.size > 0) {
+      this.#extraEntries.clear();
+      this.#parsedRevision = -1;
+      extrasDropped = true;
+    }
+    this.#announceAdoption(extrasDropped);
     return this.status();
   }
 
@@ -399,10 +490,14 @@ export class MarketplaceSync {
     return (await this.#deps.enabled?.()) ?? true;
   }
 
-  /** 采纳新索引（revision 前进）后广播一次；缓存装载（构造期）不算。 */
-  #announceAdoption(): void {
+  /**
+   * 采纳新索引（revision 前进）或清掉了搜索补入的额外条目后广播一次；缓存装载（构造期）不算。
+   * `entriesChanged`：索引未变但条目视图变了（成功同步清空 `#extraEntries`）。
+   */
+  #announceAdoption(entriesChanged = false): void {
     const revision = this.#inner.revision();
-    if (revision === this.#lastRevision) return;
+    const advanced = revision !== this.#lastRevision;
+    if (!advanced && !entriesChanged) return;
     this.#lastRevision = revision;
     const generatedAt = this.#inner.index()?.generatedAt ?? null;
     this.#deps.events.emit('plugins.marketplace.updated', { generatedAt });

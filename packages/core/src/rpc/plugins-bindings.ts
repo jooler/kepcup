@@ -21,6 +21,8 @@ import {
   pluginsMarketplaceRefreshOutputSchema,
   pluginsMarketplaceDetailInputSchema,
   pluginsMarketplaceDetailOutputSchema,
+  pluginsMarketplaceSearchInputSchema,
+  pluginsMarketplaceSearchOutputSchema,
   pluginsSubmissionPrecheckInputSchema,
   pluginsSubmissionPrecheckOutputSchema,
   pluginsRuntimeListOutputSchema,
@@ -239,6 +241,16 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
         const market = marketplace();
         return { detail: await market.detail(input.id) };
       },
+    ),
+    /**
+     * 设计 72 §3.1 市场搜索：市场 tab 搜索时并发请求 Connect 搜索，返回命中条目（与
+     * `plugins.marketplace.list` 同形）；服务端命中而本地索引没有的条目已由
+     * `searchMarketplace` 并入本地索引，下次 `list` / 安装都能解析到。
+     */
+    'plugins.marketplace.search': method(
+      pluginsMarketplaceSearchInputSchema,
+      pluginsMarketplaceSearchOutputSchema,
+      async (input) => ({ entries: await registry().searchMarketplace(input.query) }),
     ),
     /**
      * 设计 72 §4.3 / §7 第 5 条：投稿前本地预审——入参为已打包好的 .kepcup 插件包文件

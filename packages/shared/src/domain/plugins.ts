@@ -713,6 +713,35 @@ export const pluginsMarketplaceDetailOutputSchema = z.object({
 });
 export type PluginsMarketplaceDetailOutput = z.infer<typeof pluginsMarketplaceDetailOutputSchema>;
 
+/** 插件市场服务端搜索：关键词最大长度（与服务端 `PluginSearchQueryMaxRunes` 一致）。 */
+export const PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH = 100;
+/** 插件市场服务端搜索：返回条数默认值与上限（与服务端 `PluginSearchDefaultLimit` / `PluginSearchMaxLimit` 一致）。 */
+export const PLUGIN_MARKET_SEARCH_LIMIT_DEFAULT = 20;
+export const PLUGIN_MARKET_SEARCH_LIMIT_MAX = 50;
+
+/**
+ * `plugins.marketplace.search`（设计 72 §3.1）：市场 tab 搜索时并发请求 Connect 服务端搜索；
+ * 服务端命中而本地索引没有的条目由 core 合并进本地市场列表，返回值与 `plugins.marketplace.list`
+ * 的条目同形（`PluginMarketEntry[]`），渲染层直接并入本地列表。
+ * 长度上限按 Unicode 码点计数（`[...s].length`），与服务端按 rune 计数（`utf8.RuneCountInString`）同口径——
+ * `.max()` 按 UTF-16 码元计数，含 emoji 的查询会在客户端被误拒。
+ */
+export const pluginsMarketplaceSearchInputSchema = z.object({
+  query: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((value) => [...value].length <= PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH, {
+      message: `query must be at most ${PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH} characters`,
+    }),
+});
+export type PluginsMarketplaceSearchInput = z.infer<typeof pluginsMarketplaceSearchInputSchema>;
+
+export const pluginsMarketplaceSearchOutputSchema = z.object({
+  entries: z.array(pluginMarketEntrySchema),
+});
+export type PluginsMarketplaceSearchOutput = z.infer<typeof pluginsMarketplaceSearchOutputSchema>;
+
 /** 已打包插件包的扩展名：投稿只接受这种文件，不接受插件源码目录 / 文件夹。 */
 export const PLUGIN_PACKAGE_EXTENSION = '.kepcup';
 

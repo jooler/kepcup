@@ -1900,6 +1900,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/plugins/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 搜索已上架插件（名称 / id / 描述 / 作者 / 能力摘要）
+         * @description 在市场里按关键词搜索服务端已上架（`published`）插件，条目字段与市场索引 `PluginIndexEntry` 一致，
+         *     按 `updatedAt` 降序、`id` 升序返回，最多 `limit` 条（默认 20，上限 50）。
+         *     关键词按空白分词，所有词都必须命中（大小写不敏感子串，匹配 id / 名称 / 描述 / 作者 / 能力摘要）；
+         *     空白或超长（> 100 字符）关键词返回 400 `INVALID_REQUEST`。
+         *     `Cache-Control: public, max-age=60`；错误：503 `PLUGIN_SERVICE_UNAVAILABLE`。
+         */
+        get: operations["searchPlugins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/plugins/{pluginId}": {
         parameters: {
             query?: never;
@@ -3594,6 +3618,9 @@ export interface components {
             keyId: string;
             entries: components["schemas"]["PluginIndexEntry"][];
             revoked: components["schemas"]["PluginIndexRevoked"][];
+        };
+        PluginSearchResult: {
+            entries: components["schemas"]["PluginIndexEntry"][];
         };
         PluginDetailVersion: {
             version: string;
@@ -6942,6 +6969,34 @@ export interface operations {
                     "application/json": components["schemas"]["PluginMarketIndex"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    searchPlugins: {
+        parameters: {
+            query: {
+                /** @description 搜索关键词（1–100 字符） */
+                q: string;
+                /** @description 返回条数上限（1–50，默认 20） */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 搜索命中的插件条目 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginSearchResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };

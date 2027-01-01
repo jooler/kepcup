@@ -2937,7 +2937,6 @@ export const zhCN = {
   'plugins.market.empty': '市场里暂时没有可用的插件。',
   'plugins.market.noMatch': '没有符合条件的插件。',
   'plugins.market.verifiedSection': '认证插件',
-  'plugins.market.communitySection': '社区插件（未经 KepCup 人工审核）',
   'plugins.market.communityShow': '显示社区插件',
   'plugins.market.communityHide': '收起社区插件',
   'plugins.market.status.disabled.no_keys': '插件市场尚未启用（此版本没有内置的市场签名公钥）。',

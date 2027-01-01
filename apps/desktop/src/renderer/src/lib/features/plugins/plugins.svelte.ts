@@ -83,6 +83,11 @@ class PluginsState {
   #refreshing = false;
   /** 在途 `refreshMarket()`：启动后台刷新与手动「检查更新」并发时共享同一个请求。 */
   #marketRefresh: Promise<void> | null = null;
+  /**
+   * 市场搜索的请求序号：只采纳最新一次 `searchMarket` 的响应（旧查询的慢响应晚到时丢掉，
+   * 不把无关命中并进 `market`）；`loadMarket` 成功 / `reset()` 后也作废在途搜索。
+   */
+  #searchSeq = 0;
   /** 在途准备（key = id@目标版本，'' = 最新）→ 可复用的检视 Promise。 */
   readonly #preparations = new Map<string, Promise<PluginInspectOutput>>();
   /**
@@ -150,6 +155,8 @@ class PluginsState {
       this.marketStatus = result.status;
       this.marketError = null;
       this.#marketLoaded = true;
+      // 列表已被服务端快照替换：作废在途搜索（其旧响应不应再并入新列表）。
+      this.#searchSeq += 1;
     } catch (error) {
       console.error('[plugins] market load failed', error);
       this.marketError =
@@ -157,6 +164,48 @@ class PluginsState {
     } finally {
       this.marketLoading = false;
     }
+  }
+
+  /**
+   * 市场搜索（设计 72 §3.1）：并发请求 Connect 服务端搜索；服务端命中而本地市场列表
+   * 没有的条目并入 `market`（本地没有的加进来，已有的同 id 条目仅在版本 / 更新时间
+   * 变化时替换）。失败只记日志、不改 `marketError`（本地搜索结果仍可用）。
+   */
+  async searchMarket(query: string): Promise<void> {
+    const trimmed = query.trim();
+    if (trimmed.length === 0) return;
+    const seq = ++this.#searchSeq;
+    try {
+      const result = (await core.call('plugins.marketplace.search', {
+        query: trimmed,
+      })) as { entries: PluginMarketEntry[] };
+      // 只采纳最新一次搜索的响应：输入 "git" 后立刻改成 "doc" 时，"git" 的慢响应不得并入。
+      if (seq !== this.#searchSeq) return;
+      this.#mergeMarketEntries(result.entries);
+    } catch (error) {
+      if (seq === this.#searchSeq) console.error('[plugins] market search failed', error);
+    }
+  }
+
+  /** 把服务端搜索命中的条目并入本地市场列表（按 id 去重；本地没有的加进来）。 */
+  #mergeMarketEntries(entries: readonly PluginMarketEntry[]): void {
+    if (entries.length === 0) return;
+    const next = [...this.market];
+    let changed = false;
+    for (const entry of entries) {
+      const index = next.findIndex((item) => item.id === entry.id);
+      if (index === -1) {
+        next.push(entry);
+        changed = true;
+        continue;
+      }
+      const existing = next[index]!;
+      if (existing.version !== entry.version || existing.updatedAt !== entry.updatedAt) {
+        next[index] = entry;
+        changed = true;
+      }
+    }
+    if (changed) this.market = next;
   }
 
   /**
@@ -455,6 +504,7 @@ class PluginsState {
     this.#loaded = false;
     this.#marketLoaded = false;
     this.#marketRefresh = null;
+    this.#searchSeq += 1;
   }
 }
 

@@ -266,21 +266,31 @@ test('plugins market: verified and community groups, search and category filters
 
     await expect(card(dialog, VERIFIED_ID)).toBeVisible({ timeout: 30_000 });
     await expect(card(dialog, VERIFIED_ID)).toContainText('已认证');
-    // 社区分组默认折叠：标题与开关在，卡片不在。
+    // 默认展示全部已上架插件（含社区）；顶部开关可收起社区、只看认证插件。
     await expect(dialog.locator('[data-testid="plugins-market-community-toggle"]')).toBeVisible();
-    await expect(card(dialog, COMMUNITY_ID)).toHaveCount(0);
-    await dialog.locator('[data-testid="plugins-market-community-toggle"]').click();
     await expect(card(dialog, COMMUNITY_ID)).toBeVisible();
     await expect(card(dialog, COMMUNITY_ID)).toContainText('社区');
+    await dialog.locator('[data-testid="plugins-market-community-toggle"]').click();
+    await expect(card(dialog, COMMUNITY_ID)).toHaveCount(0);
+    await expect(card(dialog, VERIFIED_ID)).toBeVisible();
+    // 重新展开社区插件，再做搜索断言：社区条目必须在搜索前就可见，否则「搜索把它过滤掉」
+    // 的断言会被上面关掉的开关架空（开关自己已经把社区隐藏了）。
+    await dialog.locator('[data-testid="plugins-market-community-toggle"]').click();
+    await expect(card(dialog, COMMUNITY_ID)).toBeVisible();
 
-    // 搜索：命中名称，另一条被过滤掉。
+    // 搜索：命中名称，另一条被过滤掉（双向）。
     const search = dialog.locator('[data-testid="plugins-market-search"]');
     await search.fill('alpha');
     await expect(card(dialog, VERIFIED_ID)).toBeVisible();
     await expect(card(dialog, COMMUNITY_ID)).toHaveCount(0);
+    await search.fill('beta');
+    await expect(card(dialog, COMMUNITY_ID)).toBeVisible();
+    await expect(card(dialog, VERIFIED_ID)).toHaveCount(0);
 
-    // 类别筛选：MCP → 只剩社区条目；技能 → 只剩认证条目。
+    // 类别筛选（社区仍展开）：MCP → 只剩社区条目；技能 → 只剩认证条目。
     await search.fill('');
+    await expect(card(dialog, VERIFIED_ID)).toBeVisible();
+    await expect(card(dialog, COMMUNITY_ID)).toBeVisible();
     await dialog.locator('[data-testid="plugins-market-cat-mcp"]').click();
     await expect(card(dialog, COMMUNITY_ID)).toBeVisible();
     await expect(card(dialog, VERIFIED_ID)).toHaveCount(0);

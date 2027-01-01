@@ -3648,6 +3648,48 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/plugins/search:
+    get:
+      operationId: searchPlugins
+      summary: 搜索已上架插件（名称 / id / 描述 / 作者 / 能力摘要）
+      description: |
+        在市场里按关键词搜索服务端已上架（`published`）插件，条目字段与市场索引 `PluginIndexEntry` 一致，
+        按 `updatedAt` 降序、`id` 升序返回，最多 `limit` 条（默认 20，上限 50）。
+        关键词按空白分词，所有词都必须命中（大小写不敏感子串，匹配 id / 名称 / 描述 / 作者 / 能力摘要）；
+        空白或超长（> 100 字符）关键词返回 400 `INVALID_REQUEST`。
+        `Cache-Control: public, max-age=60`；错误：503 `PLUGIN_SERVICE_UNAVAILABLE`。
+      tags: [Plugins]
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: 搜索关键词（1–100 字符）
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+        - name: limit
+          in: query
+          required: false
+          description: 返回条数上限（1–50，默认 20）
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: 搜索命中的插件条目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginSearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /api/v1/plugins/{pluginId}:
     get:
       operationId: getPluginDetail
@@ -6992,6 +7034,15 @@ components:
           maxItems: 1000
           items:
             $ref: '#/components/schemas/PluginIndexRevoked'
+    PluginSearchResult:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/PluginIndexEntry'
     PluginDetailVersion:
       type: object
       required: [version, sha256, size, encrypted, publishedAt, downloadUrl]

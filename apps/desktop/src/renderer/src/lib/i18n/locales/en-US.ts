@@ -3069,7 +3069,6 @@ export const enUS = {
   'plugins.market.empty': 'No plugins are available in the marketplace yet.',
   'plugins.market.noMatch': 'No plugins match.',
   'plugins.market.verifiedSection': 'Verified plugins',
-  'plugins.market.communitySection': 'Community plugins (not reviewed by KepCup)',
   'plugins.market.communityShow': 'Show community plugins',
   'plugins.market.communityHide': 'Hide community plugins',
   'plugins.market.status.disabled.no_keys':

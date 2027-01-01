@@ -19,6 +19,11 @@ const marketStatus: Record<string, unknown> = {
   endpoint: 'official',
 };
 let marketEntries: Array<Record<string, unknown>> = [];
+let searchEntries: Array<Record<string, unknown>> = [];
+/** 按关键词定制的搜索结果 / 返回前闸门（测并发竞态：旧查询的慢响应晚到）。 */
+let searchEntriesByQuery = new Map<string, Array<Record<string, unknown>>>();
+let searchGates = new Map<string, Promise<void>>();
+let searchError: unknown = null;
 let inspections: Record<string, Record<string, unknown>> = {};
 /** `plugins.inspect` 返回前的闸门（测试在途下载 / 后台准备）。 */
 let inspectGate: Promise<void> | null = null;
@@ -51,6 +56,13 @@ vi.mock('$lib/rpc/client.svelte', () => ({
           return { ok: true };
         case 'plugins.marketplace.list':
           return { status: marketStatus, entries: marketEntries };
+        case 'plugins.marketplace.search': {
+          const query = (params as { query: string }).query;
+          const gate = searchGates.get(query);
+          if (gate !== undefined) await gate;
+          if (searchError !== null) throw searchError;
+          return { entries: searchEntriesByQuery.get(query) ?? searchEntries };
+        }
         case 'plugins.marketplace.refresh': {
           if (refreshGate !== null) await refreshGate;
           onRefresh?.();
@@ -142,6 +154,10 @@ beforeEach(() => {
   list = [summary('io.github.alice/doc-tools', 'Doc Tools')];
   callError = null;
   marketEntries = [];
+  searchEntries = [];
+  searchEntriesByQuery = new Map();
+  searchGates = new Map();
+  searchError = null;
   inspections = {};
   inspectGate = null;
   inspectGates = [];
@@ -563,5 +579,115 @@ describe('plugins store', () => {
       plugins.reset();
     }
     expect(plugins.pendingCount).toBe(0);
+  });
+});
+
+function marketEntry(
+  id: string,
+  version: string,
+  updatedAt: number,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id,
+    version,
+    tier: 'verified',
+    name: id,
+    description: '',
+    author: null,
+    categories: ['skill'],
+    capabilitySummary: '',
+    iconDataUri: null,
+    size: 1024,
+    updatedAt,
+    compatible: true,
+    incompatibleReason: null,
+    installed: null,
+    revoked: null,
+    encrypted: false,
+    ...overrides,
+  };
+}
+
+describe('plugins store · market search', () => {
+  it('searchMarket 请求服务端并把本地没有的命中并入 market；已有条目按版本更新', async () => {
+    marketEntries = [marketEntry('io.a/local', '1.0.0', 1)];
+    await plugins.loadMarket();
+    expect(plugins.market.map((entry) => entry.id)).toEqual(['io.a/local']);
+
+    searchEntries = [
+      marketEntry('io.kepcup/mcp-github', '0.1.0', 2, { tier: 'community', name: 'GitHub 连接' }),
+      marketEntry('io.a/local', '1.0.0', 1),
+    ];
+    await plugins.searchMarket('  github  ');
+    expect(calls).toContainEqual({
+      method: 'plugins.marketplace.search',
+      params: { query: 'github' },
+    });
+    expect(plugins.market.map((entry) => entry.id).sort()).toEqual([
+      'io.a/local',
+      'io.kepcup/mcp-github',
+    ]);
+
+    // 本地已有同 id 条目：版本 / 更新时间变化时替换，不变时保持原引用。
+    const before = plugins.market.find((entry) => entry.id === 'io.a/local');
+    searchEntries = [marketEntry('io.a/local', '1.0.0', 1)];
+    await plugins.searchMarket('local');
+    expect(plugins.market.find((entry) => entry.id === 'io.a/local')).toBe(before);
+    searchEntries = [marketEntry('io.a/local', '1.1.0', 5)];
+    await plugins.searchMarket('local');
+    expect(plugins.market.find((entry) => entry.id === 'io.a/local')?.version).toBe('1.1.0');
+  });
+
+  it('空白查询不发请求；服务端搜索失败只记日志、不影响本地列表', async () => {
+    marketEntries = [marketEntry('io.a/local', '1.0.0', 1)];
+    await plugins.loadMarket();
+    const before = count('plugins.marketplace.search');
+    await plugins.searchMarket('   ');
+    expect(count('plugins.marketplace.search')).toBe(before);
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    searchError = new Error('network down');
+    await expect(plugins.searchMarket('github')).resolves.toBeUndefined();
+    expect(plugins.market.map((entry) => entry.id)).toEqual(['io.a/local']);
+    expect(plugins.marketError).toBeNull();
+    expect(errorSpy).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it('只采纳最新一次搜索的响应：旧查询的慢响应晚到时不并入 market', async () => {
+    marketEntries = [marketEntry('io.a/local', '1.0.0', 1)];
+    await plugins.loadMarket();
+
+    const slow = deferred();
+    searchGates.set('git', slow.promise);
+    searchEntriesByQuery.set('git', [marketEntry('io.a/stale-github', '1.0.0', 2)]);
+    searchEntriesByQuery.set('doc', [marketEntry('io.a/fresh-doc', '1.0.0', 3)]);
+
+    const older = plugins.searchMarket('git');
+    await plugins.searchMarket('doc');
+    expect(plugins.market.map((entry) => entry.id)).toEqual(['io.a/local', 'io.a/fresh-doc']);
+
+    // 先发出的 "git" 响应后到：已过时，丢弃。
+    slow.release();
+    await older;
+    expect(plugins.market.map((entry) => entry.id)).toEqual(['io.a/local', 'io.a/fresh-doc']);
+  });
+
+  it('loadMarket 替换列表后在途搜索的旧响应被丢弃', async () => {
+    marketEntries = [marketEntry('io.a/local', '1.0.0', 1)];
+    await plugins.loadMarket();
+
+    const slow = deferred();
+    searchGates.set('git', slow.promise);
+    searchEntriesByQuery.set('git', [marketEntry('io.a/stale-github', '1.0.0', 2)]);
+
+    const inflight = plugins.searchMarket('git');
+    marketEntries = [marketEntry('io.a/local', '1.0.0', 1), marketEntry('io.a/other', '1.0.0', 4)];
+    await plugins.loadMarket(true);
+
+    slow.release();
+    await inflight;
+    expect(plugins.market.map((entry) => entry.id)).toEqual(['io.a/local', 'io.a/other']);
   });
 });

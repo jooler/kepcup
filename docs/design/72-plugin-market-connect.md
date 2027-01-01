@@ -52,6 +52,7 @@ Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再�
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/v1/plugins/index` | 市场索引：`{version, generatedAt, keyId, entries, revoked}`；`Cache-Control: public, max-age=300`。条目对齐现有 `PluginIndexEntry`，新增 `encrypted`。 |
+| GET | `/api/v1/plugins/search?q=…&limit=…` | 市场搜索（已上架 `published` 插件）：`q` 必填 1–100 字符，按空白分词全部命中（大小写不敏感子串，匹配 id / 名称 / 描述 / 作者 / 能力摘要）；`limit` 默认 20、上限 50；返回 `{entries: PluginIndexEntry[]}`（`updatedAt` 降序、`id` 升序）；`Cache-Control: public, max-age=60`；空白 / 超长 / 越界 `limit` 返回 400 `INVALID_REQUEST`。服务端侧对已上架集做短 TTL（15s）内存快照后过滤，连续 / 并发搜索不重复全量读表。 |
 | GET | `/api/v1/plugins/{pluginId}` | 详情：`summary`、作者、`latestVersion`、`versions[]`（`version/encrypted/size/sha256/publishedAt/changelog`）、`readmeMarkdown`、`media[]`（`key/kind/mime/width/height/url`，`url` 带临时令牌）。 |
 | GET | `/api/v1/plugins/{pluginId}/media/{mediaKey}?token=` | 校验媒体临时令牌（HMAC，默认 15 分钟）后 302 到 OSS 预签名 GET；令牌无效/过期 403 `PLUGIN_MEDIA_TOKEN_INVALID`。 |
 | GET | `/api/v1/plugins/{pluginId}/versions/{version}/package?unlockToken=` | 非加密包 302 到 OSS 预签名 GET；加密包无/无效 `unlockToken` → 403 `PLUGIN_UNLOCK_REQUIRED`。 |
@@ -253,6 +254,8 @@ Go 侧参考实现与断言：`apps/connect/internal/pluginmarket/crypto.go` / `
 6. 包大小上限从 512MiB 下调至 200MiB（`PLUGIN_PACKAGE_MAX_BYTES = 209715200`），与服务端一致。
 7. 取消对旧签名公钥的依赖（可保留常量但官方端点不再使用）。
 8. 官方市场基址改为 Connect 插件 API（`https://connect.yihu.team/api/v1/plugins`，索引 `/index`）；旧官方 `endpointId`（`https://dl.kepcup.com/plugins/v1`）按官方端点别名兼容已装插件，更新时自动改写为 Connect endpointId。
+9. 市场默认展示全部已上架插件（含审核通过的社区投稿；顶部开关可收起社区、只看认证插件），列表与搜索同口径。
+10. 市场 tab 搜索同时请求 `GET /api/v1/plugins/search`（输入防抖 250ms）：服务端命中而本地索引没有的条目由 core 并入本地条目视图（后续 list / 安装 / 详情可用），并由渲染层并入本地市场列表；服务端搜索失败不阻断本地搜索结果。仅官方 Connect 端点发搜索请求（自建签名端点 / 市场关闭不发请求、返回空）；搜索命中只内存合并、不落盘，下一次成功的索引同步后清空（索引是唯一事实来源，已下架 / 销毁的条目随之移除），本地索引已有同 id 时以索引为准。
 
 ## 8. 数据库表结构（迁移 `migrations/0022_plugin_market.up.sql`）
 

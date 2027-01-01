@@ -35,6 +35,7 @@ import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { BuiltinPlugins } from './builtin.js';
 import type { MarketplaceService } from './marketplace-service.js';
+import type { MarketplaceSync } from './marketplace-sync.js';
 import {
   describePermission,
   diffPermissions,
@@ -856,50 +857,86 @@ export class PluginRegistry {
     const rows = new Map((await this.#deps.store.list()).map((row) => [row.id, row]));
     const entries: PluginMarketEntry[] = [];
     for (const [id, candidates] of byId) {
-      const compatible = sync.find(id, { appVersion: this.#appVersion(), platform });
-      // No compatible version: show the highest one flagged incompatible (P1-1 step 4.6).
-      const chosen =
-        compatible ??
-        [...candidates].sort((a, b) => compareConnectorVersions(b.version, a.version) ?? -1)[0]!;
-      const row = rows.get(id) ?? null;
-      const revoked =
-        row !== null
-          ? sync.revocationOf(row.id, row.version)
-          : sync.revocationOf(id, chosen.version);
-      entries.push({
-        id,
-        version: chosen.version,
-        tier: chosen.tier,
-        name: chosen.summary.name,
-        description: chosen.summary.description,
-        author: chosen.summary.author,
-        categories: chosen.categories,
-        // D105 P4: index-carried line; entries signed before the field existed fall
-        // back to the coarser kinds-derived summary.
-        capabilitySummary:
-          chosen.capabilitySummary ?? pluginCapabilitySummaryFromCategories(chosen.categories),
-        // Signed-index input is untrusted relative to the renderer: only a well-formed
-        // image data URI reaches the card; anything else falls back to the default icon.
-        iconDataUri: isPluginIconDataUri(chosen.summary.icon) ? chosen.summary.icon : null,
-        size: chosen.size,
-        updatedAt: chosen.updatedAt,
-        compatible: compatible !== null,
-        incompatibleReason:
-          compatible !== null
-            ? null
-            : sync.incompatibleReason(chosen, this.#appVersion(), platform),
-        installed:
-          row === null
-            ? null
-            : {
-                version: row.version,
-                updateAvailable: (await this.#marketUpdateOf(row)) !== null,
-              },
-        revoked,
-        encrypted: chosen.encrypted === true,
-      });
+      entries.push(await this.#marketEntryOf(sync, id, candidates, rows, platform));
     }
     return entries;
+  }
+
+  /**
+   * Marketplace search view for `plugins.marketplace.search`（设计 72 §3.1）：并发调用
+   * Connect 搜索，命中条目由 `MarketplaceSync.searchRemote` 并入本地索引（安装 / 详情可用），
+   * 再映射成与 `marketplaceEntries()` 同形的市场条目返回。失败 / 无命中返回空数组。
+   */
+  async searchMarketplace(query: string): Promise<PluginMarketEntry[]> {
+    const service = this.#deps.marketplace;
+    const sync = (await service?.current()) ?? null;
+    if (service === undefined || sync === null) return [];
+    const hits = await sync.searchRemote(query);
+    if (hits.length === 0) return [];
+    const platform = this.#platform();
+    // 同 id 的候选包含本地条目视图里已有的条目（索引条目 + 同批搜索命中）：与
+    // `marketplaceEntries()` 同口径，本地已有更高版本（如不兼容版）时不会被搜索命中换成更低版本。
+    const known = sync.entries();
+    const byId = new Map<string, PluginIndexEntry[]>();
+    for (const entry of hits) {
+      if (byId.has(entry.id)) continue;
+      const matched = known.filter((item) => item.id === entry.id);
+      byId.set(entry.id, matched.length > 0 ? matched : [entry]);
+    }
+    const rows = new Map((await this.#deps.store.list()).map((row) => [row.id, row]));
+    const entries: PluginMarketEntry[] = [];
+    for (const [id, candidates] of byId) {
+      entries.push(await this.#marketEntryOf(sync, id, candidates, rows, platform));
+    }
+    return entries;
+  }
+
+  /** 把一个插件 id 的候选索引条目映射为市场条目（列表与搜索共用同一口径）。 */
+  async #marketEntryOf(
+    sync: MarketplaceSync,
+    id: string,
+    candidates: PluginIndexEntry[],
+    rows: Map<string, PluginRow>,
+    platform: NodeJS.Platform,
+  ): Promise<PluginMarketEntry> {
+    const compatible = sync.find(id, { appVersion: this.#appVersion(), platform });
+    // No compatible version: show the highest one flagged incompatible (P1-1 step 4.6).
+    const chosen =
+      compatible ??
+      [...candidates].sort((a, b) => compareConnectorVersions(b.version, a.version) ?? -1)[0]!;
+    const row = rows.get(id) ?? null;
+    const revoked =
+      row !== null ? sync.revocationOf(row.id, row.version) : sync.revocationOf(id, chosen.version);
+    return {
+      id,
+      version: chosen.version,
+      tier: chosen.tier,
+      name: chosen.summary.name,
+      description: chosen.summary.description,
+      author: chosen.summary.author,
+      categories: chosen.categories,
+      // D105 P4: index-carried line; entries signed before the field existed fall
+      // back to the coarser kinds-derived summary.
+      capabilitySummary:
+        chosen.capabilitySummary ?? pluginCapabilitySummaryFromCategories(chosen.categories),
+      // Signed-index input is untrusted relative to the renderer: only a well-formed
+      // image data URI reaches the card; anything else falls back to the default icon.
+      iconDataUri: isPluginIconDataUri(chosen.summary.icon) ? chosen.summary.icon : null,
+      size: chosen.size,
+      updatedAt: chosen.updatedAt,
+      compatible: compatible !== null,
+      incompatibleReason:
+        compatible !== null ? null : sync.incompatibleReason(chosen, this.#appVersion(), platform),
+      installed:
+        row === null
+          ? null
+          : {
+              version: row.version,
+              updateAvailable: (await this.#marketUpdateOf(row)) !== null,
+            },
+      revoked,
+      encrypted: chosen.encrypted === true,
+    };
   }
 
   /** Update marker for an installed marketplace plugin from the current market's index. */

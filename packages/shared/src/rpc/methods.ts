@@ -325,6 +325,8 @@ import {
   pluginsMarketplaceListOutputSchema,
   pluginsMarketplaceDetailInputSchema,
   pluginsMarketplaceDetailOutputSchema,
+  pluginsMarketplaceSearchInputSchema,
+  pluginsMarketplaceSearchOutputSchema,
   pluginsSubmissionPrecheckInputSchema,
   pluginsSubmissionPrecheckOutputSchema,
   pluginsMarketplaceRefreshOutputSchema,
@@ -4978,6 +4980,10 @@ export const rpcMethodSchemas = {
     input: pluginsMarketplaceDetailInputSchema,
     output: pluginsMarketplaceDetailOutputSchema,
   },
+  'plugins.marketplace.search': {
+    input: pluginsMarketplaceSearchInputSchema,
+    output: pluginsMarketplaceSearchOutputSchema,
+  },
   'plugins.submission.precheck': {
     input: pluginsSubmissionPrecheckInputSchema,
     output: pluginsSubmissionPrecheckOutputSchema,
@@ -5591,6 +5597,7 @@ export const APP_METHODS = [
   'plugins.marketplace.list',
   'plugins.marketplace.refresh',
   'plugins.marketplace.detail',
+  'plugins.marketplace.search',
   'plugins.submission.precheck',
   'plugins.config.get',
   'plugins.config.set',
