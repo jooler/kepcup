@@ -47,6 +47,7 @@ import {
   pluginsChangedPayloadSchema,
   pluginsMarketplaceUpdatedPayloadSchema,
   pluginsPackageProgressPayloadSchema,
+  pluginsSubmissionDraftEventPayloadSchema,
 } from '../domain/plugins.js';
 import { sshHostStatusSchema } from '../domain/ssh.js';
 import { sidebarLayoutSchema } from '../domain/sidebar.js';
@@ -597,6 +598,8 @@ export const rpcEventSchemas = {
   'plugins.marketplace.updated': pluginsMarketplaceUpdatedPayloadSchema,
   /** 插件市场包下载进度（D104 P1-1）：检视 / 安装拉取包时节流推送（received / total 字节）。 */
   'plugins.package.progress': pluginsPackageProgressPayloadSchema,
+  /** 本地待投稿条目（扩展中心 → 我的 → 待投稿）：新增 / 预审状态变化 / 删除（draft=null）。 */
+  'plugins.submission.draft': pluginsSubmissionDraftEventPayloadSchema,
   /** 插件运行时（D125 P2）：执行型插件进程状态迁移（stopped/starting/ready/busy/error）。 */
   'plugin.runtime': pluginRuntimeStatePayloadSchema,
   /** SSH 运维（D152）：主机连接状态迁移；`ssh.hosts.list` 给初始快照。 */

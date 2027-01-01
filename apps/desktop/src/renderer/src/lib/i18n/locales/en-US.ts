@@ -176,6 +176,8 @@ export const enUS = {
   'chats.errorCode.PLUGIN_REVIEW_BLOCKED': 'Plugin precheck rejected the submission',
   'chats.errorCode.PLUGIN_REVIEW_FAILED':
     'Plugin precheck could not be completed; please try again later',
+  'chats.errorCode.PLUGIN_VERSION_EXISTS':
+    'This version already exists (including rejected or withdrawn versions); bump the version in plugin.json, then choose the file again and resubmit',
   // D125 P3: plugin runtime error codes (61 §6; shared by the activity drawer and tool failures)
   'chats.errorCode.PLUGIN_CRASHED': 'The plugin crashed and is restarting automatically',
   'chats.errorCode.PLUGIN_TIMEOUT': 'The plugin timed out',
@@ -3171,7 +3173,8 @@ export const enUS = {
   'plugins.mine.precheckReviewSummary': 'Security review: {summary}',
   'plugins.mine.precheckHint':
     'Select a packed .kepcup plugin package (folders are not supported) and run the local precheck: it validates the ZIP / manifest / single file ≤5000 lines, extracts to a temporary directory, and runs an independent model security review against malicious code before submitting.',
-  'plugins.mine.packageInvalid': 'Select a packed .kepcup plugin package (folders are not supported)',
+  'plugins.mine.packageInvalid':
+    'Select a packed .kepcup plugin package (folders are not supported)',
   'plugins.mine.precheckFailed': 'Precheck failed: {reason}',
   'plugins.mine.encrypted': 'Encrypted plugin (password required before download)',
   'plugins.mine.password': 'Unlock password (8–128 bytes)',
@@ -3179,7 +3182,7 @@ export const enUS = {
   'plugins.mine.passwordMismatch': 'Passwords do not match',
   'plugins.mine.passwordInvalid': 'Password must be 8–128 bytes',
   'plugins.mine.releaseNotes': 'Release notes',
-  'plugins.mine.submitAction': 'Submit',
+  'plugins.mine.submitAction': 'Submit for review',
   'plugins.mine.submitting': 'Uploading and submitting…',
   'plugins.mine.submitted': 'Submission sent for review.',
   'plugins.mine.updated': 'Saved.',
@@ -3199,6 +3202,40 @@ export const enUS = {
   'plugins.mine.mediaReason.notImage': 'unsupported image format (PNG/JPEG/WebP/GIF)',
   'plugins.mine.mediaReason.uploadFailed': 'upload failed',
   'plugins.mine.mediaReason.downloadFailed': 'download failed',
+  'plugins.mine.tab.listed': 'Listed',
+  'plugins.mine.tab.reviewing': 'Under review',
+  'plugins.mine.tab.drafts': 'Drafts',
+  'plugins.mine.tab.failed': 'Failed',
+  'plugins.mine.emptyListed': 'No listed plugins yet.',
+  'plugins.mine.emptyReviewing': 'No submissions under review.',
+  'plugins.mine.emptyDrafts':
+    'No drafts. Click "Submit new plugin" and pick a packaged .kepcup file.',
+  'plugins.mine.emptyFailed': 'No failed submissions.',
+  'plugins.mine.draftStatus.prechecking': 'Local check running…',
+  'plugins.mine.draftStatus.passed': 'Local check passed',
+  'plugins.mine.draftStatus.failed': 'Local check failed',
+  'plugins.mine.draftPrecheckingHint':
+    'Running local precheck (package structure, manifest, file line limits and source safety review). You can close this page; the check keeps running in the background and you can check the result later.',
+  'plugins.mine.draftTargetVersion': 'New version for: {id}',
+  'plugins.mine.reselectFile': 'Choose another file',
+  'plugins.mine.deleteDraft': 'Delete draft',
+  'plugins.mine.deleteDraftConfirm':
+    'Delete this local draft? Only the local record is removed; the .kepcup file you selected is kept.',
+  'plugins.mine.draftDeleted': 'Local draft deleted.',
+  'plugins.mine.reviewingHint':
+    'Submitted and waiting for review (refreshes automatically while this page is visible).',
+  'plugins.mine.reviewApproved': '"{name}" was approved and is now listed.',
+  'plugins.mine.reviewRejected': '"{name}" was rejected; check the Failed tab for the reason.',
+  'plugins.mine.reviewVersionApproved': 'New version v{version} of "{name}" was approved.',
+  'plugins.mine.reviewVersionRejected': 'New version of "{name}" was rejected.',
+  'plugins.mine.loginToSubmit': 'Sign in to KepCup Connect before submitting for review.',
+  'plugins.mine.reviewFindings': 'Review findings:',
+  'plugins.mine.reviewFindingsMore': '…plus {count} more not listed',
+  'plugins.mine.newVersionReviewing': 'New version under review',
+  'plugins.mine.withdrawnBadge': 'Withdrawn',
+  'plugins.mine.retryPrecheck': 'Retry local check',
+  'plugins.mine.pluginIdExists':
+    'This plugin ID already exists (listed / under review / failed / withdrawn). Open that entry and submit a new version or choose another file.',
   'plugins.update.available': 'Update available: v{version}',
   'plugins.update.button': 'Update',
   'plugins.update.check': 'Check for updates',

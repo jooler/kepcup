@@ -329,6 +329,10 @@ import {
   pluginsMarketplaceSearchOutputSchema,
   pluginsSubmissionPrecheckInputSchema,
   pluginsSubmissionPrecheckOutputSchema,
+  pluginsSubmissionDraftsListOutputSchema,
+  pluginsSubmissionDraftStartInputSchema,
+  pluginsSubmissionDraftStartOutputSchema,
+  pluginsSubmissionDraftRemoveInputSchema,
   pluginsMarketplaceRefreshOutputSchema,
   pluginsUpdateInputSchema,
   pluginsUpdateOutputSchema,
@@ -4988,6 +4992,19 @@ export const rpcMethodSchemas = {
     input: pluginsSubmissionPrecheckInputSchema,
     output: pluginsSubmissionPrecheckOutputSchema,
   },
+  // 本地待投稿条目（扩展中心 → 我的 → 待投稿）：列表 / 新建或重新选择文件并后台预审 / 删除。
+  'plugins.submission.drafts.list': {
+    input: voidInput,
+    output: pluginsSubmissionDraftsListOutputSchema,
+  },
+  'plugins.submission.drafts.start': {
+    input: pluginsSubmissionDraftStartInputSchema,
+    output: pluginsSubmissionDraftStartOutputSchema,
+  },
+  'plugins.submission.drafts.remove': {
+    input: pluginsSubmissionDraftRemoveInputSchema,
+    output: okOutput,
+  },
   // D105 P1（todo/plugin-platform README §4.1）：插件配置与实例（通用 CRUD + materializer）。
   'plugins.config.get': {
     input: pluginsConfigGetInputSchema,
@@ -5599,6 +5616,9 @@ export const APP_METHODS = [
   'plugins.marketplace.detail',
   'plugins.marketplace.search',
   'plugins.submission.precheck',
+  'plugins.submission.drafts.list',
+  'plugins.submission.drafts.start',
+  'plugins.submission.drafts.remove',
   'plugins.config.get',
   'plugins.config.set',
   'plugins.instances.list',

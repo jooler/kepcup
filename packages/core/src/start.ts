@@ -322,6 +322,8 @@ import { ConnectorCatalog } from './apps/catalog.js';
 import { createGuardedMcpFetch, LocalConnectors } from './apps/local-connectors.js';
 import { createSafeFetch, loopbackHostOf } from './apps/auth/safe-fetch.js';
 import { MarketplaceService } from './plugins/marketplace-service.js';
+import { PluginSubmissionDrafts } from './plugins/submission-drafts.js';
+import { precheckPluginSubmission } from './plugins/submission-precheck.js';
 import { ConnectedApps, isExposableStatus } from './apps/exposure.js';
 import { AppConnectionsService, createBotAppGrantWriter } from './apps/connections.js';
 import { AppSkillsOffers } from './apps/skills-offer.js';
@@ -924,6 +926,11 @@ export interface CoreServices {
   pluginBotNotice: PluginBotNotice | null;
   /** D104 P1-1 插件市场端点解析与同步；close() 停定时器，RPC 绑定取用。 */
   marketplace: MarketplaceService | null;
+  /**
+   * 扩展中心 → 我的 → 待投稿：本地投稿条目（落盘）+ core 托管的本地预审（后台继续）；
+   * 未装配时为 null（相关 RPC 报 NOT_IMPLEMENTED）。
+   */
+  submissionDrafts: PluginSubmissionDrafts | null;
   /** D73 P1 tool-definition lock (all MCP servers); null with `apps`. */
   toolLock: ToolLockService | null;
   /** D73 P1 persistent per-(bot, connection, tool) grants; null with `apps`. */
@@ -1334,6 +1341,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     pluginRuntime: null,
     pluginBotNotice: null,
     marketplace: null,
+    submissionDrafts: null,
     toolLock: null,
     appToolGrants: null,
     taint: null,
@@ -1375,6 +1383,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       await services.remote?.close();
       services.jobsRunner?.stop();
       services.marketplace?.stop();
+      services.submissionDrafts?.close();
       services.pluginBotNotice?.close();
       services.appSkills?.stop();
       try {
@@ -2717,6 +2726,20 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 后台调用路由（2026-11 修订）：恒内置——外部智能体只驱动任务。
     const llmRouter = new LlmRouter({ settings, bots, builtin: engine });
     services.llmRouter = llmRouter;
+    // 扩展中心 → 我的 → 待投稿：本地投稿条目落盘 + core 托管的后台预审（离开界面不中断）。
+    const submissionDrafts = new PluginSubmissionDrafts({
+      file: paths.pluginSubmissionDraftsPath,
+      precheck: (filePath, signal) =>
+        precheckPluginSubmission(filePath, {
+          signal,
+          resolveRoute: async () => await llmRouter.resolveDefault('plugin_review'),
+        }),
+      emit: (payload) => events.emit('plugins.submission.draft', payload),
+      logger,
+      clock,
+    });
+    await submissionDrafts.init();
+    services.submissionDrafts = submissionDrafts;
     // D72: `agent:{id}` limits follow features.parallelSessions (unverified
     // agents run one session at a time, overrides clamped — design 28 §7).
     const scheduler = new Scheduler(logger, {

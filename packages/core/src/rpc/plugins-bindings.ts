@@ -25,6 +25,10 @@ import {
   pluginsMarketplaceSearchOutputSchema,
   pluginsSubmissionPrecheckInputSchema,
   pluginsSubmissionPrecheckOutputSchema,
+  pluginsSubmissionDraftsListOutputSchema,
+  pluginsSubmissionDraftStartInputSchema,
+  pluginsSubmissionDraftStartOutputSchema,
+  pluginsSubmissionDraftRemoveInputSchema,
   pluginsRuntimeListOutputSchema,
   pluginsRuntimeRestartInputSchema,
   pluginsSetBotCapabilityEntriesInputSchema,
@@ -84,6 +88,12 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
   const runtime = () => {
     if (services.pluginRuntime === null) throw new AppError('NOT_IMPLEMENTED', '插件运行时未就绪');
     return services.pluginRuntime;
+  };
+  const submissionDrafts = () => {
+    if (services.submissionDrafts === null) {
+      throw new AppError('NOT_IMPLEMENTED', '插件投稿草稿服务未就绪');
+    }
+    return services.submissionDrafts;
   };
   const assertLocalSource = (source: PluginSource): void => {
     // P0a only has file / folder; P1 adds `marketplace` additively (allowed from remote).
@@ -271,6 +281,41 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
               ? null
               : await services.llmRouter.resolveDefault('plugin_review'),
         });
+      },
+    ),
+    /**
+     * 本地待投稿条目（扩展中心 → 我的 → 待投稿）：列表 / 新建或重新选择文件并后台预审 /
+     * 删除。预审由 core 托管（离开界面不中断、结果落盘）；本地路径在远程端点一律拒绝。
+     */
+    'plugins.submission.drafts.list': method(
+      voidInput,
+      pluginsSubmissionDraftsListOutputSchema,
+      async () => {
+        if (currentRemoteSource() !== null) {
+          throw new AppError('INVALID_INPUT', '远程端点不能读取主机本地投稿条目');
+        }
+        return { drafts: submissionDrafts().list() };
+      },
+    ),
+    'plugins.submission.drafts.start': method(
+      pluginsSubmissionDraftStartInputSchema,
+      pluginsSubmissionDraftStartOutputSchema,
+      async (input) => {
+        if (currentRemoteSource() !== null) {
+          throw new AppError('INVALID_INPUT', '远程端点不能读取主机本地路径');
+        }
+        return { draft: await submissionDrafts().start(input) };
+      },
+    ),
+    'plugins.submission.drafts.remove': method(
+      pluginsSubmissionDraftRemoveInputSchema,
+      okOutputSchema,
+      async (input) => {
+        if (currentRemoteSource() !== null) {
+          throw new AppError('INVALID_INPUT', '远程端点不能修改主机本地投稿条目');
+        }
+        await submissionDrafts().remove(input.id);
+        return { ok: true as const };
       },
     ),
     // D105 P1：插件配置与实例。值里有敏感项时只进 secrets，出参 / 审计都不带值。

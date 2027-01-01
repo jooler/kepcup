@@ -1,18 +1,19 @@
+import type { PluginSubmissionDraft, PluginSubmissionDraftStatus } from '@kepcup/shared';
 import type { MyPlugin } from '../connect-account/platform-connect-plugins';
 import {
   isPluginPackagePath,
-  type PluginsSubmissionPrecheckOutput,
   type ReadmeMediaFailureReason,
   type ReadmeMediaTransferResult,
 } from '@kepcup/shared';
+import { isPendingReview, sortDrafts, type ReviewTransition } from './mine-tabs';
 
 /** 投稿只接受已打包好的 `.kepcup` 插件包文件（不允许选择文件夹）；与 core 预审共用同一判定。 */
 export { isPluginPackagePath };
 
 /**
  * 扩展中心「我的」tab 的纯视图逻辑（设计 72 §7 第 2 条）：状态标签、可用动作、
- * 排序、托管到期时间格式化与投稿表单校验。组件只负责界面状态，判断都在这里，
- * 便于单测。
+ * 排序、托管到期时间格式化、投稿表单校验与本地待投稿条目的增删合并。组件只负责界面
+ * 状态，判断都在这里，便于单测。
  */
 export const MY_PLUGIN_STATUS_ORDER: Record<MyPlugin['status'], number> = {
   pending_review: 0,
@@ -28,9 +29,12 @@ export function myPluginStatusLabelKey(
   return `plugins.mine.status.${status}`;
 }
 
-/** 仅待审核（pending_review）的投稿可撤回；其它状态服务端会返回 409。 */
-export function canWithdrawMyPlugin(plugin: Pick<MyPlugin, 'status'>): boolean {
-  return plugin.status === 'pending_review';
+/**
+ * 有可撤回的待审内容即可撤回（Connect `WithdrawSubmission` 按待审审核单判定）：
+ * 新投稿 `pending_review`，以及已上架 / 已下架插件带着 `pendingVersion` 的在审新版本。
+ */
+export function canWithdrawMyPlugin(plugin: Pick<MyPlugin, 'status' | 'pendingVersion'>): boolean {
+  return isPendingReview(plugin);
 }
 
 /** 仅已上架插件可自主下架（设计 72 §3.2 / §6.5）。 */
@@ -38,9 +42,12 @@ export function canUnpublishMyPlugin(plugin: Pick<MyPlugin, 'status'>): boolean 
   return plugin.status === 'published';
 }
 
-/** 已有插件可投稿新版本：上架中或已下架（不可为待审 / 被拒绝 / 已销毁），且已有版本。 */
-export function canSubmitVersionFor(plugin: Pick<MyPlugin, 'status' | 'latestVersion'>): boolean {
+/** 已有插件可投稿新版本：有已发布版本且当前没有待审内容（不可为被拒绝 / 已销毁 / 审核中）。 */
+export function canSubmitVersionFor(
+  plugin: Pick<MyPlugin, 'status' | 'latestVersion' | 'pendingVersion'>,
+): boolean {
   if (plugin.status !== 'published' && plugin.status !== 'unpublished') return false;
+  if (isPendingReview(plugin)) return false;
   return typeof plugin.latestVersion === 'string' && plugin.latestVersion.length > 0;
 }
 
@@ -89,73 +96,167 @@ export function validateMinePassword(
   return null;
 }
 
-/** 预审失败时展示给用户的原因：core 返回的可读 message 优先（如「不支持选择文件夹」
- *  「包内缺 plugin.json」），缺失或为空时才回落到错误码映射文案（`errorText`）。 */
-export function precheckFailureReason(
-  code: string | undefined,
-  message: string | null | undefined,
-  errorCodeText: (code: string | undefined) => string,
-): string {
-  const text = typeof message === 'string' ? message.trim() : '';
-  if (text.length > 0) return text;
-  return errorCodeText(code);
+// --- 本地待投稿条目（「待投稿」页签 / 详情页） ---------------------------------------
+
+export function draftStatusLabelKey(
+  status: PluginSubmissionDraftStatus,
+): `plugins.mine.draftStatus.${PluginSubmissionDraftStatus}` {
+  return `plugins.mine.draftStatus.${status}`;
 }
 
-export interface PrecheckState {
-  precheck: PluginsSubmissionPrecheckOutput | null;
-  precheckPath: string;
-  precheckError: string | null;
+/** 卡片 / 详情标题：预审拿到 manifest 后用插件名，否则用所选文件名。 */
+export function draftTitle(draft: Pick<PluginSubmissionDraft, 'fileName' | 'precheck'>): string {
+  return draft.precheck?.name ?? draft.fileName;
 }
 
-export function emptyPrecheckState(): PrecheckState {
-  return { precheck: null, precheckPath: '', precheckError: null };
-}
-
-/** 文件选择框调用面（`window.kepcup.platform.selectFile`，只传允许的扩展名）。 */
-export type PluginPackagePicker =
-  ((extensions: string[]) => Promise<string | null> | string | null) | undefined;
-
-export interface PrecheckFlowDeps {
-  /** 调 core 的 `plugins.submission.precheck`。 */
-  callPrecheck: (input: { path: string }) => Promise<PluginsSubmissionPrecheckOutput>;
-  /** 本地化文案：非 `.kepcup` 路径时的整句提示。 */
-  invalidPackageText: string;
-  /** 本地化文案：`预审未通过：{reason}`。 */
-  failedText: (reason: string) => string;
-  /** 错误码 → 通用文案（`errorText`）；只在 core 未给出具体 message 时兜底。 */
-  errorCodeText: (code: string | undefined) => string;
-  /** 从 RPC 异常里取错误码与可读 message。 */
-  parseError: (caught: unknown) => {
-    code: string | undefined;
-    message: string | undefined;
-  };
+/** 预审通过且信息齐全（新插件；或版本投稿有目标插件）才可提交审核。 */
+export function canSubmitDraft(draft: PluginSubmissionDraft): boolean {
+  if (draft.status !== 'passed' || draft.precheck === null) return false;
+  if (draft.kind === 'version') return draft.targetPluginId !== null;
+  return true;
 }
 
 /**
- * 本地预审一个 `.kepcup` 文件：非 `.kepcup` 路径不开请 core 直接给本地提示；
- * 失败时把 core 的具体原因（不支持文件夹 / 缺 plugin.json / 超 5000 行等）透到界面。
+ * 「投稿新插件」的插件 ID 是否已在服务端存在：`SubmitPlugin` 对已存在的插件 ID
+ * （含已上架 / 审核中 / 失败 / 已撤回的 rejected 行）一律拒绝，必须走新版本投稿 / 失败重投。
+ * 在本地预审通过后即可提示，不必等到上传后报服务端错误。
  */
-export async function runPluginPackagePrecheck(
-  inputPath: string,
-  deps: PrecheckFlowDeps,
-): Promise<PrecheckState> {
-  const filePath = inputPath.trim();
-  if (filePath.length === 0) return emptyPrecheckState();
-  if (!isPluginPackagePath(filePath)) {
-    return { precheck: null, precheckPath: '', precheckError: deps.invalidPackageText };
+export function newPluginIdTaken(
+  draft: Pick<PluginSubmissionDraft, 'kind' | 'precheck'>,
+  remote: readonly Pick<MyPlugin, 'id'>[],
+): boolean {
+  if (draft.kind !== 'new' || draft.precheck === null) return false;
+  const pluginId = draft.precheck.pluginId;
+  return remote.some((plugin) => plugin.id === pluginId);
+}
+
+/** 本地待投稿详情页的按钮可见性（纯函数，便于单测）：提交 / 重选文件 / 重试预审 / 删除。 */
+export interface DraftDetailActions {
+  submit: boolean;
+  reselect: boolean;
+  retryPrecheck: boolean;
+  remove: boolean;
+}
+
+export function draftDetailActions(
+  draft: Pick<PluginSubmissionDraft, 'status'>,
+): DraftDetailActions {
+  switch (draft.status) {
+    case 'passed':
+      return { submit: true, reselect: true, retryPrecheck: false, remove: true };
+    case 'failed':
+      return { submit: false, reselect: true, retryPrecheck: true, remove: true };
+    default:
+      return { submit: false, reselect: false, retryPrecheck: false, remove: true };
   }
-  try {
-    const result = await deps.callPrecheck({ path: filePath });
-    return { precheck: result, precheckPath: filePath, precheckError: null };
-  } catch (caught) {
-    const parsed = deps.parseError(caught);
-    const reason = precheckFailureReason(parsed.code, parsed.message, deps.errorCodeText);
+}
+
+/**
+ * 把 `plugins.submission.draft` 事件合并进本地列表：draft=null 表示条目被删除；
+ * 否则按 id 替换 / 新增并按 createdAt 倒序重排（新的在前）。
+ */
+export function applyDraftEvent(
+  drafts: readonly PluginSubmissionDraft[],
+  payload: { id: string; draft: PluginSubmissionDraft | null },
+): PluginSubmissionDraft[] {
+  if (payload.draft === null) return drafts.filter((draft) => draft.id !== payload.id);
+  const incoming = payload.draft;
+  return sortDrafts([incoming, ...drafts.filter((draft) => draft.id !== incoming.id)]);
+}
+
+export function upsertDraft(
+  drafts: readonly PluginSubmissionDraft[],
+  draft: PluginSubmissionDraft,
+): PluginSubmissionDraft[] {
+  return applyDraftEvent(drafts, { id: draft.id, draft });
+}
+
+export function removeDraftFromList(
+  drafts: readonly PluginSubmissionDraft[],
+  id: string,
+): PluginSubmissionDraft[] {
+  return drafts.filter((draft) => draft.id !== id);
+}
+
+export type ReviewTransitionToastKey =
+  | 'plugins.mine.reviewApproved'
+  | 'plugins.mine.reviewRejected'
+  | 'plugins.mine.reviewVersionApproved'
+  | 'plugins.mine.reviewVersionRejected';
+
+/** 审核结果迁移对应的提示文案 key（通过用 success toast，未通过用 error toast）。 */
+export function reviewTransitionToastKey(transition: ReviewTransition): ReviewTransitionToastKey {
+  switch (transition) {
+    case 'approved-new':
+      return 'plugins.mine.reviewApproved';
+    case 'rejected-new':
+      return 'plugins.mine.reviewRejected';
+    case 'approved-version':
+      return 'plugins.mine.reviewVersionApproved';
+    default:
+      return 'plugins.mine.reviewVersionRejected';
+  }
+}
+
+export function reviewTransitionApproved(transition: ReviewTransition): boolean {
+  return transition === 'approved-new' || transition === 'approved-version';
+}
+
+/** `plugins.submission.drafts.start` 的入参（新投稿 / 新版本 / 重新选择文件）。 */
+export interface DraftStartInput {
+  id?: string;
+  kind: 'new' | 'version';
+  path: string;
+  targetPluginId?: string;
+  minVersionExclusive?: string;
+}
+
+/** 「投稿新插件」选中文件后的入参：本地新建 `new` 条目。 */
+export function newSubmissionStartInput(path: string): DraftStartInput {
+  return { kind: 'new', path };
+}
+
+/**
+ * 「投稿新版本」/ 失败条目「重新选择文件」的入参：绑定目标插件与已有最新版本，
+ * 预审通过后本地先校验包内 pluginId 与版本号（必须大于 latestVersion）。
+ */
+export function versionSubmissionStartInput(
+  path: string,
+  plugin: Pick<MyPlugin, 'id' | 'latestVersion'>,
+): DraftStartInput {
+  return {
+    kind: 'version',
+    path,
+    targetPluginId: plugin.id,
+    ...(plugin.latestVersion !== null ? { minVersionExclusive: plugin.latestVersion } : {}),
+  };
+}
+
+/** 在已有待投稿条目上重新选择文件（保留条目 id / 类型 / 目标插件，替换路径并重跑预审）。 */
+export function reselectDraftStartInput(
+  draft: Pick<PluginSubmissionDraft, 'id' | 'kind' | 'targetPluginId' | 'minVersionExclusive'>,
+  path: string,
+): DraftStartInput {
+  if (draft.kind === 'version') {
     return {
-      precheck: null,
-      precheckPath: '',
-      precheckError: deps.failedText(reason),
+      id: draft.id,
+      kind: 'version',
+      path,
+      ...(draft.targetPluginId !== null ? { targetPluginId: draft.targetPluginId } : {}),
+      ...(draft.minVersionExclusive !== null
+        ? { minVersionExclusive: draft.minVersionExclusive }
+        : {}),
     };
   }
+  return { id: draft.id, kind: 'new', path };
+}
+
+/** 远端详情页（已上架 / 审核中 / 失败）里的动作是否要等认证就绪（本地待投稿除外）。 */
+export function canSubmitDraftNow(
+  draft: PluginSubmissionDraft,
+  auth: 'loading' | 'signed-out' | 'ready' | 'unavailable',
+): boolean {
+  return auth === 'ready' && canSubmitDraft(draft);
 }
 
 /**
@@ -163,7 +264,7 @@ export async function runPluginPackagePrecheck(
  * 用户取消或环境没有选择器时返回 null。
  */
 export async function pickPluginPackageFile(
-  selectFile: PluginPackagePicker,
+  selectFile: ((extensions: string[]) => Promise<string | null> | string | null) | undefined,
 ): Promise<string | null> {
   if (selectFile === undefined) return null;
   const picked = await selectFile(['kepcup']);
@@ -226,12 +327,15 @@ export function readmeMediaReasonKey(reason: ReadmeMediaFailureReason): ReadmeMe
 }
 
 /**
- * 「我的」投稿 / 编辑弹框的打开状态与表单内容分离：
- * 关闭时只把 open 置 false，form 保留到 bits-ui 退场动画结束（`onOpenChangeComplete(false)`）
- * 再清空。否则退场动画期间内容早已卸载，只剩 DialogContent 的 p-4 空壳淡出（看到一帧单行元素）。
+ * 「我的」详情弹框（本地待投稿条目详情 / 服务端插件详情 / 编辑插件信息）的打开状态与
+ * 内容分离：关闭时只把 open 置 false，view 保留到 bits-ui 退场动画结束
+ * （`onOpenChangeComplete(false)`）再清空。否则退场动画期间内容早已卸载，只剩
+ * DialogContent 的 p-4 空壳淡出（看到一帧单行元素）。
  */
 export type MineDialogForm =
-  { kind: 'submit' } | { kind: 'version'; plugin: MyPlugin } | { kind: 'edit'; plugin: MyPlugin };
+  | { kind: 'draft'; draftId: string }
+  | { kind: 'remote'; pluginId: string }
+  | { kind: 'edit'; plugin: MyPlugin };
 
 export interface MineDialogState {
   open: boolean;

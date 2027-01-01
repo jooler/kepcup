@@ -1,12 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { PluginSubmissionDraft } from '@kepcup/shared';
 import type { MyPlugin } from '../connect-account/platform-connect-plugins';
 import { readFileSync } from 'node:fs';
 import {
+  applyDraftEvent,
   canEditMyPlugin,
+  canSubmitDraft,
+  canSubmitDraftNow,
   canSubmitVersionFor,
   canUnpublishMyPlugin,
   canWithdrawMyPlugin,
-  emptyPrecheckState,
+  draftDetailActions,
+  draftStatusLabelKey,
+  draftTitle,
   hostingExpiresText,
   isPluginPackagePath,
   mineDialogCloseComplete,
@@ -14,15 +20,20 @@ import {
   mineDialogOpen,
   mineDialogRequestClose,
   myPluginStatusLabelKey,
+  newPluginIdTaken,
+  newSubmissionStartInput,
   pickPluginPackageFile,
-  precheckFailureReason,
   readmeMediaReasonKey,
-  runPluginPackagePrecheck,
+  removeDraftFromList,
+  reselectDraftStartInput,
+  reviewTransitionApproved,
+  reviewTransitionToastKey,
   shortReadmeMediaUrl,
   sortMyPlugins,
+  upsertDraft,
   validateMinePassword,
+  versionSubmissionStartInput,
   withTransferredReadme,
-  type PrecheckFlowDeps,
 } from './mine-view';
 
 function plugin(overrides: Partial<MyPlugin> = {}): MyPlugin {
@@ -43,9 +54,41 @@ function plugin(overrides: Partial<MyPlugin> = {}): MyPlugin {
   };
 }
 
+const PRECHECK_OK = {
+  fileName: 'demo.kepcup',
+  sizeBytes: 2048,
+  sha256: 'a'.repeat(64),
+  pluginId: 'io.a/demo',
+  version: '1.0.0',
+  name: 'Demo',
+  description: '',
+  author: null,
+};
+
+function draft(overrides: Partial<PluginSubmissionDraft> = {}): PluginSubmissionDraft {
+  return {
+    id: 'draft-1',
+    kind: 'new',
+    targetPluginId: null,
+    minVersionExclusive: null,
+    filePath: '/tmp/demo.kepcup',
+    fileName: 'demo.kepcup',
+    status: 'passed',
+    precheck: PRECHECK_OK,
+    error: null,
+    review: null,
+    createdAt: 1000,
+    updatedAt: 1000,
+    ...overrides,
+  };
+}
+
 describe('mine-view actions', () => {
   it('gates withdraw / unpublish / new version by status', () => {
     expect(canWithdrawMyPlugin(plugin({ status: 'pending_review', latestVersion: null }))).toBe(
+      true,
+    );
+    expect(canWithdrawMyPlugin(plugin({ status: 'published', pendingVersion: '1.1.0' }))).toBe(
       true,
     );
     expect(canWithdrawMyPlugin(plugin({ status: 'published' }))).toBe(false);
@@ -58,6 +101,11 @@ describe('mine-view actions', () => {
     expect(canSubmitVersionFor(plugin({ status: 'pending_review', latestVersion: null }))).toBe(
       false,
     );
+    expect(
+      canSubmitVersionFor(
+        plugin({ status: 'published', latestVersion: '1.0.0', pendingVersion: '1.1.0' }),
+      ),
+    ).toBe(false);
     expect(canEditMyPlugin(plugin({ status: 'destroyed' }))).toBe(false);
   });
 
@@ -106,93 +154,144 @@ describe('mine-view actions', () => {
     expect(isPluginPackagePath('.kepcup')).toBe(false);
     expect(isPluginPackagePath('/tmp/foo.kepcup.bak')).toBe(false);
   });
-});
 
-describe('submission precheck flow', () => {
-  const PRECHECK_OK = {
-    fileName: 'demo.kepcup',
-    sizeBytes: 2048,
-    sha256: 'a'.repeat(64),
-    pluginId: 'io.a/demo',
-    version: '1.0.0',
-    name: 'Demo',
-    description: '',
-    author: null,
-  };
-
-  function deps(overrides: Partial<PrecheckFlowDeps> = {}): PrecheckFlowDeps {
-    return {
-      callPrecheck: async () => PRECHECK_OK,
-      invalidPackageText: '预审未通过：请选择已打包好的 .kepcup 插件包文件（不支持选择文件夹）',
-      failedText: (reason) => `预审未通过：${reason}`,
-      errorCodeText: (code) => (code === 'PLUGIN_INVALID' ? '插件包无效' : '未知错误'),
-      parseError: () => ({ code: undefined, message: undefined }),
-      ...overrides,
-    };
-  }
-
-  it('keeps the concrete core failure message instead of the generic code text', async () => {
-    const state = await runPluginPackagePrecheck(
-      '/tmp/demo.kepcup',
-      deps({
-        callPrecheck: async () => {
-          throw new Error('PLUGIN_INVALID');
-        },
-        parseError: () => ({
-          code: 'PLUGIN_INVALID',
-          message: '请选择已打包好的 .kepcup 插件包文件，不支持选择文件夹',
-        }),
-      }),
-    );
-    expect(state.precheck).toBeNull();
-    expect(state.precheckPath).toBe('');
-    expect(state.precheckError).toBe(
-      '预审未通过：请选择已打包好的 .kepcup 插件包文件，不支持选择文件夹',
-    );
-  });
-
-  it('falls back to the error-code text when core gives no message', () => {
-    expect(
-      precheckFailureReason('PLUGIN_INVALID', '包内缺少 plugin.json', () => '插件包无效'),
-    ).toBe('包内缺少 plugin.json');
-    expect(precheckFailureReason('PLUGIN_INVALID', '   ', () => '插件包无效')).toBe('插件包无效');
-    expect(precheckFailureReason('PLUGIN_INVALID', null, () => '插件包无效')).toBe('插件包无效');
-  });
-
-  it('rejects non-.kepcup paths locally without calling core', async () => {
-    let called = 0;
-    const state = await runPluginPackagePrecheck(
-      '/tmp/plugin-source-dir',
-      deps({
-        callPrecheck: async () => {
-          called += 1;
-          return PRECHECK_OK;
-        },
-      }),
-    );
-    expect(called).toBe(0);
-    expect(state.precheck).toBeNull();
-    expect(state.precheckError).toContain('不支持选择文件夹');
-  });
-
-  it('picks a .kepcup file, prechecks it and keeps that path for upload', async () => {
+  it('picks a .kepcup file and returns null when unavailable or cancelled', async () => {
     const selectFile = vi.fn(async (_extensions: string[]) => '/tmp/demo.kepcup');
-    const callPrecheck = vi.fn(async (_input: { path: string }) => PRECHECK_OK);
-    const picked = await pickPluginPackageFile(selectFile);
+    expect(await pickPluginPackageFile(selectFile)).toBe('/tmp/demo.kepcup');
     expect(selectFile).toHaveBeenCalledWith(['kepcup']);
-    expect(picked).toBe('/tmp/demo.kepcup');
-    const state = await runPluginPackagePrecheck(picked ?? '', deps({ callPrecheck }));
-    expect(callPrecheck).toHaveBeenCalledWith({ path: '/tmp/demo.kepcup' });
-    expect(state.precheck).toEqual(PRECHECK_OK);
-    expect(state.precheckError).toBeNull();
-    // 上传用的就是预审记录的那一个路径（改输入框会清空预审状态）。
-    expect(state.precheckPath).toBe('/tmp/demo.kepcup');
-    expect(emptyPrecheckState()).toEqual({ precheck: null, precheckPath: '', precheckError: null });
-  });
-
-  it('returns null when the picker is unavailable or cancelled', async () => {
     expect(await pickPluginPackageFile(undefined)).toBeNull();
     expect(await pickPluginPackageFile(async () => null)).toBeNull();
+  });
+});
+
+describe('local submission drafts', () => {
+  it('maps draft status labels and titles', () => {
+    expect(draftStatusLabelKey('prechecking')).toBe('plugins.mine.draftStatus.prechecking');
+    expect(draftStatusLabelKey('passed')).toBe('plugins.mine.draftStatus.passed');
+    expect(draftStatusLabelKey('failed')).toBe('plugins.mine.draftStatus.failed');
+    expect(draftTitle(draft())).toBe('Demo');
+    expect(draftTitle(draft({ status: 'prechecking', precheck: null }))).toBe('demo.kepcup');
+  });
+
+  it('only allows submitting a passed draft with a complete target', () => {
+    expect(canSubmitDraft(draft())).toBe(true);
+    expect(canSubmitDraft(draft({ status: 'prechecking', precheck: null }))).toBe(false);
+    expect(canSubmitDraft(draft({ status: 'failed', precheck: null }))).toBe(false);
+    expect(
+      canSubmitDraft(
+        draft({ kind: 'version', targetPluginId: 'io.a/b', minVersionExclusive: '1.0.0' }),
+      ),
+    ).toBe(true);
+    expect(canSubmitDraft(draft({ kind: 'version', targetPluginId: null }))).toBe(false);
+    expect(canSubmitDraftNow(draft(), 'ready')).toBe(true);
+    expect(canSubmitDraftNow(draft(), 'signed-out')).toBe(false);
+    expect(canSubmitDraftNow(draft(), 'loading')).toBe(false);
+    expect(canSubmitDraftNow(draft(), 'unavailable')).toBe(false);
+  });
+
+  it('exposes draft detail actions per status', () => {
+    expect(draftDetailActions(draft({ status: 'prechecking', precheck: null }))).toEqual({
+      submit: false,
+      reselect: false,
+      retryPrecheck: false,
+      remove: true,
+    });
+    expect(draftDetailActions(draft({ status: 'passed' }))).toEqual({
+      submit: true,
+      reselect: true,
+      retryPrecheck: false,
+      remove: true,
+    });
+    expect(draftDetailActions(draft({ status: 'failed', precheck: null }))).toEqual({
+      submit: false,
+      reselect: true,
+      retryPrecheck: true,
+      remove: true,
+    });
+  });
+
+  it('flags a new-plugin draft whose plugin id already exists remotely', () => {
+    const remote = [plugin({ id: 'io.a/demo' })];
+    expect(newPluginIdTaken(draft(), remote)).toBe(true);
+    expect(newPluginIdTaken(draft(), [plugin({ id: 'io.a/other' })])).toBe(false);
+    // 版本投稿不走这个检查（目标插件本来就已存在），未预审完也不判断。
+    expect(newPluginIdTaken(draft({ kind: 'version', targetPluginId: 'io.a/demo' }), remote)).toBe(
+      false,
+    );
+    expect(newPluginIdTaken(draft({ status: 'prechecking', precheck: null }), remote)).toBe(false);
+  });
+
+  it('builds draft start inputs for new / version / reselect', () => {
+    expect(newSubmissionStartInput('/tmp/a.kepcup')).toEqual({
+      kind: 'new',
+      path: '/tmp/a.kepcup',
+    });
+    expect(
+      versionSubmissionStartInput(
+        '/tmp/a.kepcup',
+        plugin({ id: 'io.a/b', latestVersion: '1.2.0' }),
+      ),
+    ).toEqual({
+      kind: 'version',
+      path: '/tmp/a.kepcup',
+      targetPluginId: 'io.a/b',
+      minVersionExclusive: '1.2.0',
+    });
+    expect(versionSubmissionStartInput('/tmp/a.kepcup', plugin({ latestVersion: null }))).toEqual({
+      kind: 'version',
+      path: '/tmp/a.kepcup',
+      targetPluginId: 'io.a/b',
+    });
+    // 重新选择文件保留条目 id / 类型 / 目标，仅替换路径。
+    expect(
+      reselectDraftStartInput(
+        draft({
+          id: 'd2',
+          kind: 'version',
+          targetPluginId: 'io.a/b',
+          minVersionExclusive: '1.2.0',
+        }),
+        '/tmp/b.kepcup',
+      ),
+    ).toEqual({
+      id: 'd2',
+      kind: 'version',
+      path: '/tmp/b.kepcup',
+      targetPluginId: 'io.a/b',
+      minVersionExclusive: '1.2.0',
+    });
+    expect(reselectDraftStartInput(draft({ id: 'd3' }), '/tmp/c.kepcup')).toEqual({
+      id: 'd3',
+      kind: 'new',
+      path: '/tmp/c.kepcup',
+    });
+  });
+
+  it('applies draft events: upsert keeps newest first and null removes', () => {
+    const older = draft({ id: 'old', createdAt: 1000, updatedAt: 1000 });
+    const newer = draft({ id: 'new', createdAt: 2000, updatedAt: 2000 });
+    let list = applyDraftEvent([], { id: newer.id, draft: newer });
+    expect(list.map((item) => item.id)).toEqual(['new']);
+    list = applyDraftEvent(list, { id: older.id, draft: older });
+    expect(list.map((item) => item.id)).toEqual(['new', 'old']);
+    const updated = draft({ id: 'old', createdAt: 3000, updatedAt: 3000, status: 'failed' });
+    list = upsertDraft(list, updated);
+    expect(list.map((item) => item.id)).toEqual(['old', 'new']);
+    expect(list[0]?.status).toBe('failed');
+    list = applyDraftEvent(list, { id: 'old', draft: null });
+    expect(list.map((item) => item.id)).toEqual(['new']);
+    expect(removeDraftFromList(list, 'new')).toEqual([]);
+  });
+
+  it('maps review transitions to toast text keys', () => {
+    expect(reviewTransitionToastKey('approved-new')).toBe('plugins.mine.reviewApproved');
+    expect(reviewTransitionToastKey('rejected-new')).toBe('plugins.mine.reviewRejected');
+    expect(reviewTransitionToastKey('approved-version')).toBe('plugins.mine.reviewVersionApproved');
+    expect(reviewTransitionToastKey('rejected-version')).toBe('plugins.mine.reviewVersionRejected');
+    expect(reviewTransitionApproved('approved-new')).toBe(true);
+    expect(reviewTransitionApproved('approved-version')).toBe(true);
+    expect(reviewTransitionApproved('rejected-new')).toBe(false);
+    expect(reviewTransitionApproved('rejected-version')).toBe(false);
   });
 });
 
@@ -308,13 +407,13 @@ describe('README media transfer in submission flow', () => {
 describe('mine dialog close lifecycle', () => {
   // 退场动画（175ms）期间 form 必须保留，否则 DialogContent 只剩 p-4 空壳淡出。
   it('keeps form after close request and clears only on onOpenChangeComplete(false)', () => {
-    const opened = mineDialogOpen({ kind: 'submit' });
+    const opened = mineDialogOpen({ kind: 'draft', draftId: 'd1' });
     expect(opened.open).toBe(true);
-    expect(opened.form?.kind).toBe('submit');
+    expect(opened.form?.kind).toBe('draft');
 
     const closing = mineDialogRequestClose(opened);
     expect(closing.open).toBe(false);
-    expect(closing.form?.kind).toBe('submit');
+    expect(closing.form?.kind).toBe('draft');
 
     // 动画结束、且仍处于关闭态，才清空表单。
     const cleared = mineDialogCloseComplete(closing, false);
@@ -327,7 +426,7 @@ describe('mine dialog close lifecycle', () => {
   });
 
   it('does not let a stale close completion wipe a reopened dialog', () => {
-    const closing = mineDialogRequestClose(mineDialogOpen({ kind: 'submit' }));
+    const closing = mineDialogRequestClose(mineDialogOpen({ kind: 'draft', draftId: 'd1' }));
     const reopened = mineDialogOpen({ kind: 'edit', plugin: plugin() });
     expect(closing.open).toBe(false);
     expect(mineDialogCloseComplete(reopened, false)).toBe(reopened);

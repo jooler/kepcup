@@ -69,6 +69,8 @@ export interface PluginSubmissionReviewInput {
   route: LlmRoute;
   maxTurns?: number;
   timeoutMs?: number;
+  /** 取消信号（条目被删除 / 重新选择文件 / 应用关闭）：中止在途预审，释放模型调用。 */
+  signal?: AbortSignal;
 }
 
 /** 审查工具集：只读文件工具 + 终止型 submit_review；路径严格限制在 rootDir 内。 */
@@ -424,7 +426,10 @@ function buildReviewUserMessage(rootDir: string, manifest: PluginManifest, nonce
 export async function runPluginSubmissionReview(
   input: PluginSubmissionReviewInput,
 ): Promise<PluginSubmissionReviewResult> {
-  const { rootDir, manifest, route } = input;
+  const { rootDir, manifest, route, signal } = input;
+  if (signal?.aborted) {
+    throw new AppError('PLUGIN_REVIEW_FAILED', '本地预审已取消');
+  }
   const maxTurns = input.maxTurns ?? PLUGIN_REVIEW_MAX_TURNS;
   const timeoutMs = input.timeoutMs ?? PLUGIN_REVIEW_TIMEOUT_MS;
   const nonce = randomBytes(8).toString('hex');
@@ -432,6 +437,7 @@ export async function runPluginSubmissionReview(
   let fatalMessage: string | null = null;
   let abortForFatal: ((message: string) => void) | null = null;
   let timedOut = false;
+  let aborted = false;
 
   let handle;
   try {
@@ -477,19 +483,33 @@ export async function runPluginSubmissionReview(
     handle.abort('plugin review timeout');
   }, timeoutMs);
   timer.unref?.();
+  // 外部取消（条目被删除 / 重新选择文件 / 关闭）：中止模型调用；结论一律丢弃。
+  const onAbort = () => {
+    aborted = true;
+    handle.abort('plugin review cancelled');
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
 
   let outcome;
   try {
     outcome = await handle.done;
   } catch (error) {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+    if (aborted || signal?.aborted) {
+      throw new AppError('PLUGIN_REVIEW_FAILED', '本地预审已取消');
+    }
     throw new AppError(
       'PLUGIN_REVIEW_FAILED',
       `预审模型调用失败：${error instanceof Error ? error.message : String(error)}`,
     );
   }
   clearTimeout(timer);
+  signal?.removeEventListener('abort', onAbort);
 
+  if (aborted || signal?.aborted) {
+    throw new AppError('PLUGIN_REVIEW_FAILED', '本地预审已取消');
+  }
   if (fatalMessage !== null) {
     throw new AppError('PLUGIN_REVIEW_FAILED', fatalMessage);
   }

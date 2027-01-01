@@ -46,6 +46,11 @@ import {
  */
 const zipError: ZipErrorFactory = (message) => new AppError('PLUGIN_INVALID', message);
 
+/** 预审被取消时统一报此错（上层按尝试序号丢弃结果，不会写入条目状态）。 */
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new AppError('PLUGIN_REVIEW_FAILED', '本地预审已取消');
+}
+
 /** 临时解包目录前缀（`os.tmpdir()` 下的专属目录，precheck 结束 / 过期清理按此前缀识别）。 */
 const TEMP_DIR_PREFIX = 'kepcup-plugin-submission-';
 /** 被强杀 / 断电遗留的临时解包目录的保留时长：超过即由下一次预审顺手清理。 */
@@ -76,12 +81,15 @@ async function cleanupStaleTempDirs(tempParent: string): Promise<void> {
 export interface SubmissionPrecheckDeps {
   /** 可选：覆盖临时解包目录的父目录（缺省系统临时目录 `os.tmpdir()`；测试可注入）。 */
   tempParentDir?: string;
+  /** 可选：取消信号（条目被删除 / 重新选择文件 / 应用关闭）：中途作废并释放模型调用。 */
+  signal?: AbortSignal;
   /** 解析独立预审 agent 的模型路由；null 或缺失 = 没有可用模型（fail-closed）。 */
   resolveRoute?: () => Promise<LlmRoute | null>;
   /** 测试注入：替换独立预审 agent 的运行器（缺省走真实 pi loop）。 */
   review?: (input: {
     rootDir: string;
     manifest: PluginManifest;
+    signal?: AbortSignal;
   }) => Promise<PluginSubmissionReviewResult>;
   maxTurns?: number;
   timeoutMs?: number;
@@ -207,6 +215,8 @@ async function reviewExtractedPackage(
   manifest: PluginManifest,
 ): Promise<PluginSubmissionReviewResult> {
   const tempParent = deps.tempParentDir ?? tmpdir();
+  const signal = deps.signal;
+  throwIfAborted(signal);
   await mkdir(tempParent, { recursive: true });
   await cleanupStaleTempDirs(tempParent);
   const rootDir = await mkdtemp(path.join(tempParent, TEMP_DIR_PREFIX));
@@ -217,9 +227,10 @@ async function reviewExtractedPackage(
     } finally {
       await zip.close();
     }
+    throwIfAborted(signal);
     const review =
       deps.review ??
-      (async (input: { rootDir: string; manifest: PluginManifest }) => {
+      (async (input: { rootDir: string; manifest: PluginManifest; signal?: AbortSignal }) => {
         const route = deps.resolveRoute ? await deps.resolveRoute() : null;
         if (route === null) {
           throw new AppError('PLUGIN_REVIEW_FAILED', '未配置可用的模型，无法完成本地预审');
@@ -229,9 +240,11 @@ async function reviewExtractedPackage(
           route,
           ...(deps.maxTurns !== undefined ? { maxTurns: deps.maxTurns } : {}),
           ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
+          ...(signal !== undefined ? { signal } : {}),
         });
       });
-    const result = await review({ rootDir, manifest });
+    const result = await review({ rootDir, manifest, ...(signal !== undefined ? { signal } : {}) });
+    throwIfAborted(signal);
     const parsed = pluginSubmissionReviewResultSchema.safeParse(result);
     if (!parsed.success) {
       throw new AppError('PLUGIN_REVIEW_FAILED', '预审结论格式无效');
@@ -270,7 +283,9 @@ export async function precheckPluginSubmission(
   }
 
   const inspected = await inspectPluginPackage(inputPath);
+  throwIfAborted(deps.signal);
   const reviewResult = await reviewExtractedPackage(inputPath, deps, inspected.manifest);
+  throwIfAborted(deps.signal);
   if (reviewResult.verdict === 'block') {
     throw new AppError('PLUGIN_REVIEW_BLOCKED', formatPluginReviewBlockedMessage(reviewResult), {
       review: reviewResult,

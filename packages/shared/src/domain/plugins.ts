@@ -803,6 +803,85 @@ export const pluginsSubmissionPrecheckOutputSchema = z.object({
 export type PluginsSubmissionPrecheckOutput = z.infer<typeof pluginsSubmissionPrecheckOutputSchema>;
 
 /**
+ * 本地待投稿条目（扩展中心 → 我的 → 待投稿）的类型定义。「投稿新插件 / 投稿新版本 /
+ * 失败后重新选择文件」都会在原主进程（core）建一条本地条目并立刻在后台跑预审：
+ * 用户离开详情页、切 tab 或关闭页面都不中断预审；条目状态落盘（重启仍在），预审被
+ * 应用重启打断的条目在下次启动按 `failed` 处理（可重新选择文件）。删除条目只丢掉
+ * 本地记录，不会删除用户选择的 `.kepcup` 文件本身。
+ */
+export const pluginSubmissionDraftKindSchema = z.enum(['new', 'version']);
+export type PluginSubmissionDraftKind = z.infer<typeof pluginSubmissionDraftKindSchema>;
+
+export const pluginSubmissionDraftStatusSchema = z.enum(['prechecking', 'passed', 'failed']);
+export type PluginSubmissionDraftStatus = z.infer<typeof pluginSubmissionDraftStatusSchema>;
+
+export const pluginSubmissionDraftSchema = z.object({
+  id: z.string().min(1).max(64),
+  kind: pluginSubmissionDraftKindSchema,
+  /** version 投稿的目标插件 id（已上架插件的新版本 / 被拒绝插件的重新投稿）；new 为 null。 */
+  targetPluginId: pluginIdSchema.nullable(),
+  /** version 投稿要求包内版本号必须大于该值（发起时取服务器当前的 latestVersion）；无则 null。 */
+  minVersionExclusive: z.string().min(1).max(64).nullable(),
+  /** 用户选择的 `.kepcup` 绝对路径（不落文件内容；提交时主进程重新校验 sha256 / 大小）。 */
+  filePath: z.string().min(1).max(4096),
+  fileName: z.string().min(1).max(255),
+  status: pluginSubmissionDraftStatusSchema,
+  /** 预审通过时的完整结论（含 warn 级发现）；进行中 / 失败为 null。 */
+  precheck: pluginsSubmissionPrecheckOutputSchema.nullable(),
+  /** 预审失败原因（面向用户的可读文本，界面再包一层本地化前缀）；非失败为 null。 */
+  error: z.string().max(4000).nullable(),
+  /** 预审被拦截（block）时的审查结论（findings 供详情展示）；其它失败为 null。 */
+  review: pluginSubmissionReviewResultSchema.nullable(),
+  /** 最近一次发起（或重新选择文件）预审的时间（毫秒）；「待投稿」按它倒序，新的在前。 */
+  createdAt: z.number().int().min(0),
+  /** 最近一次状态变化时间（毫秒）。 */
+  updatedAt: z.number().int().min(0),
+});
+export type PluginSubmissionDraft = z.infer<typeof pluginSubmissionDraftSchema>;
+
+export const pluginsSubmissionDraftsListOutputSchema = z.object({
+  drafts: z.array(pluginSubmissionDraftSchema).max(100),
+});
+export type PluginsSubmissionDraftsListOutput = z.infer<
+  typeof pluginsSubmissionDraftsListOutputSchema
+>;
+
+export const pluginsSubmissionDraftStartInputSchema = z.object({
+  /** 传入已有待投稿条目 id = 重新选择文件：替换路径并在同一条目上重跑预审。 */
+  id: z.string().min(1).max(64).optional(),
+  kind: pluginSubmissionDraftKindSchema,
+  path: z.string().min(1).max(4096),
+  targetPluginId: pluginIdSchema.optional(),
+  minVersionExclusive: z.string().min(1).max(64).optional(),
+});
+export type PluginsSubmissionDraftStartInput = z.infer<
+  typeof pluginsSubmissionDraftStartInputSchema
+>;
+
+export const pluginsSubmissionDraftStartOutputSchema = z.object({
+  draft: pluginSubmissionDraftSchema,
+});
+export type PluginsSubmissionDraftStartOutput = z.infer<
+  typeof pluginsSubmissionDraftStartOutputSchema
+>;
+
+export const pluginsSubmissionDraftRemoveInputSchema = z.object({
+  id: z.string().min(1).max(64),
+});
+export type PluginsSubmissionDraftRemoveInput = z.infer<
+  typeof pluginsSubmissionDraftRemoveInputSchema
+>;
+
+/** `plugins.submission.draft` 事件：本地待投稿条目新增 / 状态变化 / 被删除（draft=null）。 */
+export const pluginsSubmissionDraftEventPayloadSchema = z.object({
+  id: z.string().min(1).max(64),
+  draft: pluginSubmissionDraftSchema.nullable(),
+});
+export type PluginsSubmissionDraftEventPayload = z.infer<
+  typeof pluginsSubmissionDraftEventPayloadSchema
+>;
+
+/**
  * `plugins.package.progress`（P1-1）：市场包流式下载进度（内容寻址缓存未命中才发生，节流
  * 推送）。`total` 是索引声明并逐字节强制的包体积，因此进度恒可算百分比。
  */
