@@ -2240,8 +2240,9 @@ export interface paths {
         /**
          * 管理端：通过审核并上架
          * @description 审核单 `pending → approved`，发布插件 / 新版本，推进索引 `generatedAt`，写审计 `admin.plugin_review_approved`。
-         *     同时按 `official` 设置插件 `tier`（`true` → `verified` 官方插件，`false` → `community` 社区插件）；
-         *     `official` 省略或 `null` 时默认等于提交者当前是否为官方作者。`new_plugin` 与 `new_version` 均按此规则更新。
+         *     `official` 显式 `true` / `false` 时设为 `verified` 官方插件 / `community` 社区插件（`new_plugin` 与 `new_version` 一致）；
+         *     `official` 省略或 `null` 时按审核类型区分：`new_plugin` 按提交者当前是否为官方作者决定；
+         *     `new_version` 保留既有 `plugins.tier` 不变（不静默升降级）。
          */
         post: operations["adminApprovePluginReview"];
         delete?: never;
@@ -2361,14 +2362,14 @@ export interface paths {
         };
         /**
          * 管理端：官方作者列表
-         * @description 返回全部官方作者（按添加时间倒序），含昵称、脱敏手机号与添加时间。
+         * @description 返回全部官方作者（按添加时间倒序），含昵称、脱敏手机号与添加时间；已软删账号（`users.deleted_at` 非空）不返回。
          */
         get: operations["adminListPluginOfficialAuthors"];
         put?: never;
         /**
          * 管理端：添加官方作者
-         * @description 从已注册用户中选择用户加入官方作者名单；已存在时幂等成功并返回已有条目。
-         *     用户不存在（或已删除）返回 404 `NOT_FOUND`。写审计 `admin.plugin_official_author_added`。
+         * @description 从已注册用户中选择用户加入官方作者名单；已存在时幂等成功并返回已有条目（不写审计）。
+         *     用户不存在（或已删除）返回 404 `NOT_FOUND`。实际新增时写审计 `admin.plugin_official_author_added`。
          */
         post: operations["adminAddPluginOfficialAuthor"];
         delete?: never;
@@ -2389,7 +2390,7 @@ export interface paths {
         post?: never;
         /**
          * 管理端：移除官方作者
-         * @description 从官方作者名单移除（不存在时幂等成功）。写审计 `admin.plugin_official_author_removed`。
+         * @description 从官方作者名单移除（不存在时幂等成功，不写审计）；实际移除时写审计 `admin.plugin_official_author_removed`。不影响已上架插件的 `tier`（不回溯）。
          */
         delete: operations["adminRemovePluginOfficialAuthor"];
         options?: never;
@@ -3819,7 +3820,7 @@ export interface components {
             submitterUserId?: string;
             submitterDisplayName?: string | null;
             submitterPhoneMasked?: string | null;
-            /** @description 提交者当前是否为官方作者（审核通过未显式指定 official 时按其决定插件 tier） */
+            /** @description 提交者当前是否为官方作者（`new_plugin` 审核通过且未显式指定 official 时据此决定插件 tier） */
             submitterOfficialAuthor?: boolean;
             note?: string | null;
             rejectReason?: string | null;
@@ -3903,7 +3904,7 @@ export interface components {
         };
         AdminApprovePluginReviewRequest: {
             note?: string;
-            /** @description 是否设为官方插件（true → tier=verified，false → tier=community）；省略或 null 时按提交者是否为官方作者决定 */
+            /** @description 是否设为官方插件（true → tier=verified，false → tier=community）；省略或 null 时按审核类型区分：new_plugin 按提交者是否为官方作者决定，new_version 保留既有 tier 不变 */
             official?: boolean | null;
         };
         AdminRejectPluginReviewRequest: {
