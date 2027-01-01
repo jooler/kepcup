@@ -156,8 +156,12 @@ import {
 import {
   workflowsDeleteInputSchema,
   workflowsDeleteOutputSchema,
+  workflowsExportInputSchema,
+  workflowsExportOutputSchema,
   workflowsGetInputSchema,
   workflowsGetOutputSchema,
+  workflowsImportInputSchema,
+  workflowsImportOutputSchema,
   workflowsListInputSchema,
   workflowsListOutputSchema,
   workflowsRestoreVersionInputSchema,
@@ -4016,6 +4020,9 @@ export const rpcMethodSchemas = {
     input: workflowsRestoreVersionInputSchema,
     output: workflowsRestoreVersionOutputSchema,
   },
+  // D74 P2：导出 / 导入 `.kepworkflow` 包（ZIP：manifest.json + workflow.md + scripts/**）。
+  'workflows.export': { input: workflowsExportInputSchema, output: workflowsExportOutputSchema },
+  'workflows.import': { input: workflowsImportInputSchema, output: workflowsImportOutputSchema },
   // 右栏「产物 → 报告」（2027-01-01）：按 Bot 列出对话里发出的 report 展示卡（时间倒序）。
   'present.listReports': {
     input: presentListReportsInputSchema,
@@ -5350,6 +5357,8 @@ export const APP_METHODS = [
   'workflows.versions',
   'workflows.versionGet',
   'workflows.restoreVersion',
+  'workflows.export',
+  'workflows.import',
   'present.listReports',
   'microApps.preflight',
   'microApps.ai.chat',

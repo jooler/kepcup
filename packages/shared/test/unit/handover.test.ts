@@ -12,6 +12,7 @@ import {
   butlerProposedBotSchema,
   chatModelOptions,
   defaultHandoverKeys,
+  handoverViewSchema,
   jobTypeSchema,
   memoryEvidenceSchema,
   messageContentSchema,
@@ -216,6 +217,53 @@ describe('decision / RPC / events', () => {
         handover: { ...event.handover, status: 'maybe' },
       }).success,
     ).toBe(false);
+  });
+
+  it('retire.remaining 缺 workflows 时默认 0，带 workflows 时保留（D74 P2）', () => {
+    const base = {
+      id: 'hnd_1',
+      approvalId: 'apr_1',
+      conversationId: 'conv_1',
+      status: 'completed',
+      fromBotId: 'bot_a',
+      toBotId: 'bot_b',
+      items: [],
+      updatedAt: 1,
+    };
+    // 旧数据（只带前四项）按缺省 0 补全。
+    const legacy = handoverViewSchema.parse({
+      ...base,
+      retire: {
+        botId: 'bot_a',
+        botName: 'A',
+        remaining: { memory: 1, wikiPages: 2, skills: 0, widgets: 0 },
+      },
+    });
+    expect(legacy.retire?.remaining).toEqual({
+      memory: 1,
+      wikiPages: 2,
+      skills: 0,
+      widgets: 0,
+      workflows: 0,
+    });
+    // 什么都不给的 remaining / retire 也补齐全 0。
+    expect(
+      handoverViewSchema.parse({
+        ...base,
+        retire: { botId: 'bot_a', botName: 'A', remaining: {} },
+      }).retire?.remaining,
+    ).toEqual({ memory: 0, wikiPages: 0, skills: 0, widgets: 0, workflows: 0 });
+    // 带 workflows：保留，不再被 Zod 输出解析剥掉。
+    expect(
+      handoverViewSchema.parse({
+        ...base,
+        retire: {
+          botId: 'bot_a',
+          botName: 'A',
+          remaining: { memory: 0, wikiPages: 0, skills: 0, widgets: 0, workflows: 2 },
+        },
+      }).retire?.remaining?.workflows,
+    ).toBe(2);
   });
 
   it('handover system events and the schedule card marker survive the message content union', () => {

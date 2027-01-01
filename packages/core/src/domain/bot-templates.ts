@@ -23,6 +23,7 @@ import {
   type BotProfile,
   type BotTemplate,
   type BotTemplateAuthoredSkill,
+  type BotTemplateWorkflow,
   type BotsTemplateImportOutput,
   type BotsTemplateInspectOutput,
   type BotsTemplatePreviewOutput,
@@ -57,6 +58,18 @@ export interface BotTemplateDeps {
    * 引擎。未装配（单测）时视为可用，保留模板原值。
    */
   agentSelectable?: ((agentId: string) => boolean) | undefined;
+  /**
+   * D74 P2：工作流随模板导出 / 导入（未装配时模板不含 workflows 段，导入忽略）。
+   */
+  workflows?:
+    | {
+        exportForTemplate(botId: string): Promise<BotTemplateWorkflow[]>;
+        importFromTemplate(
+          botId: string,
+          workflow: BotTemplateWorkflow,
+        ): Promise<{ workflowId: string; name: string }>;
+      }
+    | undefined;
 }
 
 const AVATAR_MAX_BYTES = 3_000_000;
@@ -194,6 +207,15 @@ export class BotTemplateService {
         `自写技能超过 ${BOT_TEMPLATE_LIMITS.authoredSkills} 个，无法导出为模板`,
       );
     }
+    // D74 P2：工作流（workflow.md + scripts，不含 .git / .runs）；旧模板无这一段。
+    const workflows: BotTemplateWorkflow[] =
+      this.deps.workflows !== undefined ? await this.deps.workflows.exportForTemplate(botId) : [];
+    if (workflows.length > BOT_TEMPLATE_LIMITS.workflows) {
+      throw new AppError(
+        'INVALID_INPUT',
+        `工作流超过 ${BOT_TEMPLATE_LIMITS.workflows} 个，无法导出为模板`,
+      );
+    }
 
     // 遮罩形状只在需要非默认值且确实内嵌了上传头像时写入；旧模板无该项 → circle。
     const avatarMask = avatar !== undefined && bot.avatarMask === 'rounded' ? 'rounded' : undefined;
@@ -221,6 +243,7 @@ export class BotTemplateService {
       ...(avatarPadding !== undefined ? { avatarPadding } : {}),
       ...(accentColor !== undefined ? { accentColor } : {}),
       skills: { authored, imported },
+      workflows,
     });
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
@@ -309,6 +332,11 @@ export class BotTemplateService {
         fileCount: skill.files.length,
       })),
       importedSkills: template.skills.imported,
+      workflows: template.workflows.map((workflow) => ({
+        workflowId: workflow.workflowId,
+        name: workflow.name,
+        files: workflow.files.length,
+      })),
       // 以清洗后的产物为准：头像读取失败 / 脏值被丢弃时这里如实报 none，
       // 不虚报「将包含头像」。
       avatar: template.avatar !== undefined ? 'upload' : avatarKind(template.profile),
@@ -415,6 +443,11 @@ export class BotTemplateService {
         fileCount: skill.files.length,
       })),
       importedSkills: skills.imported,
+      workflows: template.workflows.map((workflow) => ({
+        workflowId: workflow.workflowId,
+        name: workflow.name,
+        files: workflow.files.length,
+      })),
       hasAvatar: avatar !== undefined || avatarKind(profile) === 'preset',
     };
   }
@@ -532,8 +565,42 @@ export class BotTemplateService {
       }
     }
 
+    // D74 P2：工作流随模板安装（与技能同口径：失败不阻塞，逐条记入 failedWorkflows）。
+    const installedWorkflows: { workflowId: string; name: string }[] = [];
+    const failedWorkflows: { workflowId: string; reason: string }[] = [];
+    const seenWorkflows = new Set<string>();
+    for (const workflow of template.workflows) {
+      if (seenWorkflows.has(workflow.workflowId)) continue;
+      seenWorkflows.add(workflow.workflowId);
+      if (this.deps.workflows === undefined) {
+        failedWorkflows.push({
+          workflowId: workflow.workflowId,
+          reason: '当前环境不支持工作流',
+        });
+        continue;
+      }
+      try {
+        const installed = await this.deps.workflows.importFromTemplate(bot.id, workflow);
+        installedWorkflows.push(installed);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.deps.logger.warn(
+          { botId: bot.id, workflowId: workflow.workflowId, error },
+          'template workflow import failed',
+        );
+        failedWorkflows.push({ workflowId: workflow.workflowId, reason });
+      }
+    }
+
     this.deps.logger.info(
-      { botId: bot.id, file, installed: installedSkills.length, failed: failedSkills.length },
+      {
+        botId: bot.id,
+        file,
+        installed: installedSkills.length,
+        failed: failedSkills.length,
+        workflows: installedWorkflows.length,
+        failedWorkflows: failedWorkflows.length,
+      },
       'bot template imported',
     );
     return {
@@ -541,6 +608,8 @@ export class BotTemplateService {
       installedSkills,
       failedSkills,
       skippedImportedSkills: template.skills.imported,
+      installedWorkflows,
+      failedWorkflows,
     };
   }
 }

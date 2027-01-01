@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   APP_METHODS,
   WORKFLOWS_PER_BOT_MAX,
+  WORKFLOW_IMPORT_CONFLICT_REASON,
   WORKFLOW_STEPS_MAX,
   WORKFLOW_STEP_TOOL_WHITELIST,
   WORKFLOW_TIMEOUT_DEFAULT_MS,
@@ -14,7 +15,9 @@ import {
   parseWorkflowActionNote,
   workflowActionNoteText,
   workflowsDeleteInputSchema,
+  workflowsExportInputSchema,
   workflowsGetInputSchema,
+  workflowsImportInputSchema,
   workflowsListInputSchema,
   workflowsRestoreVersionInputSchema,
   workflowsRunInputSchema,
@@ -192,5 +195,40 @@ describe('D74 P1 工作流契约', () => {
       parseWorkflowActionNote('说明\n<!--kepcup-run-workflow:{"workflowId":"w"}-->'),
     ).toBeNull();
     expect(workflowActionNoteText('普通说明')).toBe('普通说明');
+  });
+});
+
+describe('D74 P2 工作流契约（导出 / 导入）', () => {
+  it('workflows.export / workflows.import 进入 APP_METHODS 并注册 schema', () => {
+    for (const name of ['workflows.export', 'workflows.import']) {
+      expect(APP_METHODS).toContain(name);
+      expect(rpcMethodSchemas[name]).toBeDefined();
+    }
+    expect(
+      workflowsExportInputSchema.safeParse({
+        botId: 'b',
+        workflowId: 'w',
+        path: '/tmp/a.kepworkflow',
+      }).success,
+    ).toBe(true);
+    expect(
+      workflowsExportInputSchema.safeParse({ botId: 'b', workflowId: 'w', path: '' }).success,
+    ).toBe(false);
+    expect(
+      workflowsImportInputSchema.safeParse({ botId: 'b', path: '/tmp/a.kepworkflow' }).success,
+    ).toBe(true);
+    expect(
+      workflowsImportInputSchema.safeParse({
+        botId: 'b',
+        path: '/tmp/a.kepworkflow',
+        workflowId: 'other',
+        overwrite: true,
+      }).success,
+    ).toBe(true);
+    expect(workflowsImportInputSchema.safeParse({ botId: 'b' }).success).toBe(false);
+  });
+
+  it('导入冲突的结构化标记常量为 workflow_exists', () => {
+    expect(WORKFLOW_IMPORT_CONFLICT_REASON).toBe('workflow_exists');
   });
 });

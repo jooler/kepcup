@@ -7,6 +7,10 @@ import {
   workflowsGetOutputSchema,
   workflowsListInputSchema,
   workflowsListOutputSchema,
+  workflowsExportInputSchema,
+  workflowsExportOutputSchema,
+  workflowsImportInputSchema,
+  workflowsImportOutputSchema,
   workflowsRestoreVersionInputSchema,
   workflowsRestoreVersionOutputSchema,
   workflowsRunInputSchema,
@@ -103,6 +107,17 @@ export function bindWorkflowsMethods(services: CoreServices): {
         workflowsRestoreVersionInputSchema,
         workflowsRestoreVersionOutputSchema,
         async (input) => await wf().restoreVersion(input.botId, input.workflowId, input.commit),
+      ),
+      // P2：导出 / 导入 `.kepworkflow` 包（ZIP：manifest.json + workflow.md + scripts/**）。
+      'workflows.export': method(
+        workflowsExportInputSchema,
+        workflowsExportOutputSchema,
+        async (input) => await wf().exportPackage(input.botId, input.workflowId, input.path),
+      ),
+      'workflows.import': method(
+        workflowsImportInputSchema,
+        workflowsImportOutputSchema,
+        async (input) => await wf().importPackage(input.botId, input),
       ),
     },
   };

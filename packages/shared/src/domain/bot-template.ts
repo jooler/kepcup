@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { botKindSchema } from './bot-kind.js';
 import {
+  WORKFLOW_SCRIPTS_MAX_FILES,
+  WORKFLOW_SCRIPT_MAX_BYTES,
+  WORKFLOWS_PER_BOT_MAX,
+  workflowIdSchema,
+} from './workflows.js';
+import {
   botAccentColorSchema,
   botAvatarMaskSchema,
   botAvatarPaddingSchema,
@@ -31,6 +37,14 @@ export const BOT_TEMPLATE_LIMITS = {
   jsonBytes: 4 * 1024 * 1024,
   /** inspect/import 读取文件的上限（字节）。 */
   readBytes: 8 * 1024 * 1024,
+  /** P2：最多打包的工作流数（与每 Bot 工作流上限一致）。 */
+  workflows: WORKFLOWS_PER_BOT_MAX,
+  /** 每个工作流内最多文件数（workflow.md + scripts 上限）。 */
+  filesPerWorkflow: WORKFLOW_SCRIPTS_MAX_FILES + 1,
+  /** 工作流内单个文件上限（字节，与脚本上限对齐）。 */
+  workflowFileBytes: WORKFLOW_SCRIPT_MAX_BYTES,
+  /** 单个工作流目录合计上限（字节）。 */
+  workflowBytes: 4 * 1024 * 1024,
 } as const;
 
 /** Agent Skills 名字规则（与 core `sanitizeSkillName` 一致）。 */
@@ -70,6 +84,56 @@ export const botTemplateSkillFileSchema = z.object({
   path: botTemplateSkillFilePathSchema,
   base64: z.string().base64(),
 });
+
+/** Windows 保留设备名（与 package-guard zip `safeEntryPath` 同规则）。 */
+const WINDOWS_DEVICE_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+/**
+ * 工作流文件路径（相对工作流目录）：只能是 `workflow.md` 或在 `scripts/` 下。
+ * 拒绝绝对路径 / 反斜杠 / 冒号 / 控制字符 / `.`、`..`、`.git`、`.runs` 段，
+ * 并与 package-guard zip 的 `safeEntryPath` 对齐（段尾不能是点或空格、不能是 Windows
+ * 保留设备名）——导出 / 导入包与模板走同一套可移植性口径（工作流脚本文件名允许非
+ * ASCII，与 export 侧的真实文件保持一致）。
+ */
+export function isPortableWorkflowFilePath(value: string): boolean {
+  if (value.length < 1 || value.length > 300) return false;
+  if (value.includes('\\')) return false;
+  if (value.includes(':')) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  if (value.startsWith('/')) return false;
+  const segments = value.split('/');
+  if (segments.some((segment) => segment.length === 0 || segment === '.' || segment === '..')) {
+    return false;
+  }
+  if (segments.some((segment) => segment === '.git' || segment === '.runs')) return false;
+  if (segments.some((segment) => /[. ]$/.test(segment) || WINDOWS_DEVICE_NAME_RE.test(segment))) {
+    return false;
+  }
+  if (value === 'workflow.md') return true;
+  return segments.length >= 2 && segments[0] === 'scripts';
+}
+
+export const botTemplateWorkflowFilePathSchema = z
+  .string()
+  .max(300)
+  .refine(isPortableWorkflowFilePath, 'invalid workflow file path');
+
+export const botTemplateWorkflowFileSchema = z.object({
+  path: botTemplateWorkflowFilePathSchema,
+  base64: z.string().base64(),
+});
+export type BotTemplateWorkflowFile = z.infer<typeof botTemplateWorkflowFileSchema>;
+
+/** P2：模板里的一个工作流（定义 + scripts 全部文件）。 */
+export const botTemplateWorkflowSchema = z.object({
+  workflowId: workflowIdSchema,
+  name: z.string().default(''),
+  files: z.array(botTemplateWorkflowFileSchema).min(1).max(BOT_TEMPLATE_LIMITS.filesPerWorkflow),
+});
+export type BotTemplateWorkflow = z.infer<typeof botTemplateWorkflowSchema>;
 export type BotTemplateSkillFile = z.infer<typeof botTemplateSkillFileSchema>;
 
 export const botTemplateAuthoredSkillSchema = z.object({
@@ -135,6 +199,11 @@ export const botTemplateSchema = z
         imported: z.array(botTemplateImportedSkillSchema).max(100),
       })
       .default({ authored: [], imported: [] }),
+    /**
+     * P2：Bot 的工作流（workflow.md + scripts，不含 .git / .runs）。旧模板没有这一项
+     * 照样能读（默认空数组），不升模板版本号。
+     */
+    workflows: z.array(botTemplateWorkflowSchema).max(BOT_TEMPLATE_LIMITS.workflows).default([]),
   })
   .refine((template) => template.profile.identity.name.trim().length > 0, {
     path: ['profile', 'identity', 'name'],
@@ -180,6 +249,10 @@ export const botsTemplatePreviewOutputSchema = z.object({
     }),
   ),
   importedSkills: z.array(z.object({ name: z.string(), sourceUrl: z.string().nullable() })),
+  /** P2：模板将包含的工作流（旧消费方可忽略）。 */
+  workflows: z
+    .array(z.object({ workflowId: z.string(), name: z.string(), files: z.number().int() }))
+    .optional(),
   avatar: z.enum(['none', 'preset', 'upload']),
   /** 将被剥离（不进模板）的本机引用计数。 */
   stripped: z.object({
@@ -228,6 +301,10 @@ export const botsTemplateInspectOutputSchema = z.object({
     }),
   ),
   importedSkills: z.array(z.object({ name: z.string(), sourceUrl: z.string().nullable() })),
+  /** P2：模板包含的工作流（旧模板为空数组）。 */
+  workflows: z
+    .array(z.object({ workflowId: z.string(), name: z.string(), files: z.number().int() }))
+    .optional(),
   hasAvatar: z.boolean(),
 });
 export type BotsTemplateInspectOutput = z.infer<typeof botsTemplateInspectOutputSchema>;
@@ -245,5 +322,9 @@ export const botsTemplateImportOutputSchema = z.object({
   failedSkills: z.array(z.object({ name: z.string(), reason: z.string() })),
   /** 已导入技能清单：未安装，提示用户自行重新导入。 */
   skippedImportedSkills: z.array(z.object({ name: z.string(), sourceUrl: z.string().nullable() })),
+  /** P2：已安装的工作流。 */
+  installedWorkflows: z.array(z.object({ workflowId: z.string(), name: z.string() })).optional(),
+  /** P2：安装失败被跳过的工作流（Bot 本身已创建，不回滚）。 */
+  failedWorkflows: z.array(z.object({ workflowId: z.string(), reason: z.string() })).optional(),
 });
 export type BotsTemplateImportOutput = z.infer<typeof botsTemplateImportOutputSchema>;

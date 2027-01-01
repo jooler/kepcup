@@ -233,6 +233,7 @@ import { SkillAdapter } from './handover/adapters/skill.js';
 import { MemoryAdapter, type HandoverMemoryPort } from './handover/adapters/memory.js';
 import { WikiAdapter } from './handover/adapters/wiki.js';
 import { WidgetAdapter } from './handover/adapters/widget.js';
+import { WorkflowAdapter, workflowHandoverPort } from './handover/adapters/workflow.js';
 import type { HandoverBotWriter } from './handover/adapters/common.js';
 import type { HandoverToolFacade } from './tools/handover-tools.js';
 import type {
@@ -4575,6 +4576,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
               widgetService.copyForHandover(widgetId, toBotId, toName),
           },
         }),
+        // D74 P2：工作流目录随移交迁到接手方（阶段 3 复制、阶段 5 清理来源）。
+        new WorkflowAdapter({ workflows: workflowHandoverPort(workflowService) }),
         // D152 §9.6：SSH 主机绑定作为移交项（grant 不随行；两边会话断开）。
         // `sshOps: false`（team / 精简装配）不注册，盘点里不出现。
         ...(services.sshHosts !== null
@@ -4611,6 +4614,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         wikiPages: wiki.pageStats(botId).length,
         skills: await skills.skillCount(botId),
         widgets: (await widgetService.listForBot(botId)).length,
+        workflows: await workflowService.handoverCount(botId),
       }),
       publish: (event, payload) => events.emit(event as never, payload as never),
       deliverEvent: async (botId, conversationId, event, text, opts) => {
@@ -5180,6 +5184,11 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       bots,
       avatars,
       skills,
+      workflows: {
+        exportForTemplate: (botId) => workflowService.collectForTemplate(botId),
+        importFromTemplate: (botId, workflow) =>
+          workflowService.installFromTemplate(botId, workflow),
+      },
       agentSelectable: (agentId) => {
         try {
           assertAgentSelectable(agentCatalog, agentId);

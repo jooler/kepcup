@@ -8,6 +8,7 @@ import {
   parseWorkflow,
   renderWorkflowArgs,
   renderWorkflowTemplate,
+  rewriteWorkflowFrontmatterId,
   shellQuote,
   summarizeStep,
   validateScriptRun,
@@ -760,6 +761,35 @@ steps:
 ---
 `).steps[0]!.retries,
     ).toBe(3);
+  });
+
+  it('rewriteWorkflowFrontmatterId：普通 / 引号键 / 块标量续行 / 重复 id / 无 id', () => {
+    const steps = 'steps:\n  - id: s\n    type: llm\n    prompt: hi\n---\n';
+    const plain = `---\nid: report\nname: 周报\n${steps}`;
+    const rewritten = rewriteWorkflowFrontmatterId(plain, 'weekly');
+    expect(rewritten).toContain('id: weekly');
+    expect(rewritten).not.toContain('id: report');
+    expect(parseWorkflow(rewritten, 'weekly').ok).toBe(true);
+
+    const quotedKey = `---\n"id": report\nname: 周报\n${steps}`;
+    expect(rewriteWorkflowFrontmatterId(quotedKey, 'weekly')).toContain('id: weekly');
+
+    // 块标量：续行随 id 一起被替换掉，不留孤立缩进行
+    const block = `---\nid: |\n  report\nname: 周报\n${steps}`;
+    const blockOut = rewriteWorkflowFrontmatterId(block, 'weekly');
+    expect(blockOut).toContain('id: weekly');
+    expect(blockOut).not.toContain('  report');
+    expect(parseWorkflow(blockOut, 'weekly').ok).toBe(true);
+
+    // 重复 id：只保留改写后的一条
+    const dup = `---\nid: report\nid: report\nname: 周报\n${steps}`;
+    const dupOut = rewriteWorkflowFrontmatterId(dup, 'weekly');
+    expect(dupOut.match(/^id\s*:/gm)).toHaveLength(1);
+    expect(parseWorkflow(dupOut, 'weekly').ok).toBe(true);
+
+    // 没有显式 id：原样返回（解析时默认取目录名）
+    const noId = `---\nname: 周报\n${steps}`;
+    expect(rewriteWorkflowFrontmatterId(noId, 'weekly')).toBe(noId);
   });
 
   it('isWorkflowWhenTruthy：空 / false / 0 为假，其它非空为真', () => {

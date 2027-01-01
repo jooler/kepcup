@@ -49,10 +49,50 @@ export const WORKFLOW_HOME_DIR_NAME = 'workflows';
 /** 运行临时目录名（位于 `bots/{botId}/home/workflows/.runs/{runId}/`）。 */
 export const WORKFLOW_RUNS_DIR = '.runs';
 
+/** P2：frontmatter `tags` 的上限（去重后的标签个数 / 单个标签字数）。 */
+export const WORKFLOW_TAGS_MAX = 10;
+export const WORKFLOW_TAG_MAX_CHARS = 32;
+
+/** P2：工作流导出包（`.kepworkflow`，ZIP）。 */
+export const WORKFLOW_PACKAGE_FORMAT = 'kepcup-workflow';
+export const WORKFLOW_PACKAGE_VERSION = 1;
+export const WORKFLOW_PACKAGE_SUFFIX = '.kepworkflow';
+export const WORKFLOW_PACKAGE_MANIFEST_FILE = 'manifest.json';
+export const WORKFLOW_PACKAGE_DEFINITION_FILE = 'workflow.md';
+
 /** 工作流 id（slug）合法判定。 */
 export function isValidWorkflowId(value: string): boolean {
   return WORKFLOW_ID_REGEX.test(value);
 }
+
+export const workflowIdSchema = z
+  .string()
+  .min(1)
+  .max(WORKFLOW_ID_MAX_LENGTH)
+  .regex(WORKFLOW_ID_REGEX, 'invalid workflow id');
+
+export type WorkflowId = z.infer<typeof workflowIdSchema>;
+
+/**
+ * `.kepworkflow` 导入冲突的结构化标记（放在 `AppError.details`）：目标 Bot 已有同 id
+ * 工作流且请求没带 `overwrite: true` 而被拒。前端据此判定「是否覆盖」确认，不靠匹配
+ * 中文报错文案；错误码仍是 INVALID_INPUT，文案不变。
+ */
+export const WORKFLOW_IMPORT_CONFLICT_REASON = 'workflow_exists';
+export interface WorkflowImportConflictDetails {
+  reason: typeof WORKFLOW_IMPORT_CONFLICT_REASON;
+  workflowId: string;
+}
+
+/** `.kepworkflow` 包内的 manifest.json（导出包格式 / 版本 / 来源 id）。 */
+export const workflowPackageManifestSchema = z.object({
+  format: z.literal(WORKFLOW_PACKAGE_FORMAT),
+  version: z.literal(WORKFLOW_PACKAGE_VERSION),
+  workflowId: workflowIdSchema,
+  name: z.string().default(''),
+  exportedAt: z.number().int().positive(),
+});
+export type WorkflowPackageManifest = z.infer<typeof workflowPackageManifestSchema>;
 
 export const workflowInputTypeSchema = z.enum(['string', 'number', 'boolean']);
 export type WorkflowInputType = z.infer<typeof workflowInputTypeSchema>;
@@ -116,6 +156,8 @@ export const workflowsListItemSchema = z.object({
   error: z.string().optional(),
   inputs: z.array(workflowInputSummarySchema),
   stepCount: z.number().int(),
+  /** P2：frontmatter `tags`（规范化后；旧工作流缺省 = 空数组）。 */
+  tags: z.array(z.string()).optional(),
   updatedAt: z.number(),
   lastRun: workflowLastRunSchema.optional(),
 });
@@ -156,6 +198,8 @@ export const workflowsGetOutputSchema = z.object({
   steps: z.array(workflowStepSummarySchema),
   timeoutMs: z.number().int(),
   scripts: z.array(z.string()),
+  /** P2：frontmatter `tags`（规范化后；旧工作流缺省 = 空数组）。 */
+  tags: z.array(z.string()).optional(),
   updatedAt: z.number(),
 });
 export type WorkflowsGetOutput = z.infer<typeof workflowsGetOutputSchema>;
@@ -178,6 +222,48 @@ export const workflowsDeleteInputSchema = z.object({
   workflowId: z.string().min(1),
 });
 export const workflowsDeleteOutputSchema = z.object({ ok: z.boolean() });
+
+/**
+ * P2：导出单个工作流为 `.kepworkflow` 包（ZIP：manifest.json + workflow.md +
+ * scripts/**；不含 `.git` / `.runs`）。`path` 是保存对话框选出的目标路径。
+ */
+export const workflowsExportInputSchema = z.object({
+  botId: z.string().min(1),
+  workflowId: z.string().min(1),
+  path: z.string().min(1).max(4096),
+});
+export type WorkflowsExportInput = z.infer<typeof workflowsExportInputSchema>;
+
+export const workflowsExportOutputSchema = z.object({
+  path: z.string(),
+  bytes: z.number().int(),
+  workflowId: z.string(),
+  /** 包内的脚本相对路径（`scripts/` 下，POSIX 分隔）。 */
+  scripts: z.array(z.string()),
+});
+export type WorkflowsExportOutput = z.infer<typeof workflowsExportOutputSchema>;
+
+/**
+ * P2：从 `.kepworkflow` 包导入工作流。目标 id 缺省用包内 id；显式指定不同 id 时
+ * 视为另存为新工作流（frontmatter 顶层 `id` 会同步改写为目标 id）。目标已存在时默认
+ * 拒绝，只有 `overwrite: true` 才覆盖（覆盖前先备份，失败还原）。
+ */
+export const workflowsImportInputSchema = z.object({
+  botId: z.string().min(1),
+  path: z.string().min(1).max(4096),
+  workflowId: z.string().min(1).optional(),
+  overwrite: z.boolean().optional(),
+});
+export type WorkflowsImportInput = z.infer<typeof workflowsImportInputSchema>;
+
+export const workflowsImportOutputSchema = z.object({
+  workflowId: z.string(),
+  name: z.string(),
+  scripts: z.array(z.string()),
+  /** 是否覆盖了已存在的同名工作流。 */
+  overwritten: z.boolean(),
+});
+export type WorkflowsImportOutput = z.infer<typeof workflowsImportOutputSchema>;
 
 /**
  * `workflows.save`（P1 桌面端编辑 / 另存）：保存 workflow.md 完整文本，与 Bot 工具

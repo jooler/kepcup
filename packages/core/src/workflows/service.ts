@@ -1,8 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -11,12 +12,25 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
+  EntryPathTracker,
+  ZipArchive,
+  buildZipBuffer,
+  extractZip,
+  safeEntryPath,
+} from '@kepcup/package-guard';
+import {
   AppError,
+  BOT_TEMPLATE_LIMITS,
   TOOL_OUTPUT_MAX_CHARS,
   WORKFLOW_HOME_DIR_NAME,
   WORKFLOW_MD_MAX_BYTES,
+  WORKFLOW_PACKAGE_DEFINITION_FILE,
+  WORKFLOW_PACKAGE_FORMAT,
+  WORKFLOW_PACKAGE_MANIFEST_FILE,
+  WORKFLOW_PACKAGE_VERSION,
   WORKFLOW_RUNS_DIR,
   WORKFLOW_RUNS_TMP_RETENTION_MS,
   WORKFLOW_RUN_SUMMARY_MAX_CHARS,
@@ -24,8 +38,11 @@ import {
   WORKFLOW_SCRIPT_MAX_BYTES,
   WORKFLOW_FAILURE_OUTPUT_MAX_CHARS,
   WORKFLOWS_PER_BOT_MAX,
+  WORKFLOW_IMPORT_CONFLICT_REASON,
   WORKFLOW_TIMEOUT_DEFAULT_MS,
+  isPortableWorkflowFilePath,
   isValidWorkflowId,
+  workflowPackageManifestSchema,
   newId,
   type Bot,
   type LoopType,
@@ -37,6 +54,9 @@ import {
   type WorkflowsRunsOutput,
   type WorkflowStepSummary,
   type WorkflowsVersionGetOutput,
+  type WorkflowsExportOutput,
+  type WorkflowsImportInput,
+  type WorkflowsImportOutput,
   type WorkflowVersion,
   type WorkflowLastRun,
 } from '@kepcup/shared';
@@ -56,6 +76,7 @@ import {
   parseWorkflow,
   renderWorkflowArgs,
   renderWorkflowTemplate,
+  rewriteWorkflowFrontmatterId,
   shellQuote,
   summarizeStep,
   validateScriptRun,
@@ -184,6 +205,57 @@ export function workflowDirFor(paths: AppPaths, botId: string, workflowId: strin
 
 const WORKFLOW_DIR_MODE = 0o700;
 
+/** `.kepworkflow` 包（ZIP）的硬上限：与单工作流限额对齐。 */
+const WORKFLOW_PACKAGE_LIMITS = {
+  maxEntries: WORKFLOW_SCRIPTS_MAX_FILES + 4,
+  maxEntryBytes: Math.max(WORKFLOW_SCRIPT_MAX_BYTES, WORKFLOW_MD_MAX_BYTES),
+  maxUnpackedBytes: WORKFLOW_MD_MAX_BYTES + WORKFLOW_SCRIPTS_MAX_FILES * WORKFLOW_SCRIPT_MAX_BYTES,
+  maxFileBytes:
+    WORKFLOW_MD_MAX_BYTES + WORKFLOW_SCRIPTS_MAX_FILES * WORKFLOW_SCRIPT_MAX_BYTES + 65536,
+} as const;
+
+/** 包 / 导入校验的错误工厂（统一 INVALID_INPUT + 可读消息）。 */
+function packageError(message: string): Error {
+  return new AppError('INVALID_INPUT', message);
+}
+
+/** 一个工作流脚本文件（相对 `scripts/` 目录的路径 + 字节 + 可执行位）。 */
+export interface WorkflowScriptPayload {
+  path: string;
+  data: Buffer;
+  executable: boolean;
+}
+
+/** Bot 模板里的一个工作流条目（workflow.md + scripts 全部 base64）。 */
+export interface WorkflowTemplateEntry {
+  workflowId: string;
+  name: string;
+  files: Array<{ path: string; base64: string }>;
+}
+
+/** 移交盘点用的工作流摘要。 */
+export interface WorkflowHandoverCandidate {
+  workflowId: string;
+  name: string;
+  description: string;
+  valid: boolean;
+  error?: string;
+  steps: number;
+  scripts: number;
+  inputs: number;
+  updatedAt: number;
+}
+
+/** 读取工作流目录摘要的结果：missing = 不存在；invalid = 存在但不可安全读取。 */
+export type WorkflowDigestState =
+  { status: 'missing' } | { status: 'invalid' } | { status: 'ok'; digests: Map<string, string> };
+
+/** 移交时来源 / 目标的内容比较结果（invalid = 来源存在但不可安全读取）。 */
+export interface WorkflowHandoverCompare {
+  source: 'missing' | 'present' | 'invalid';
+  target: 'missing' | 'same' | 'different';
+}
+
 interface ScriptsInspection {
   files: string[];
   error: string | null;
@@ -247,6 +319,118 @@ function inspectScripts(workflowDir: string): ScriptsInspection {
   }
   files.sort();
   return { files, error: null };
+}
+
+/**
+ * 读取一个工作流目录里的全部脚本字节（不跟随符号链接，按路径字节序排序）。只应在
+ * `inspectScripts` 确认过计数 / 字节上限后调用；违规直接抛 INVALID_INPUT。
+ */
+function readScriptPayloads(workflowDir: string): WorkflowScriptPayload[] {
+  const scriptsDir = path.join(workflowDir, 'scripts');
+  if (!existsSync(scriptsDir)) return [];
+  let stats;
+  try {
+    stats = lstatSync(scriptsDir);
+  } catch {
+    return [];
+  }
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new AppError('INVALID_INPUT', 'scripts 必须是工作流目录内的真实目录（不能是符号链接）');
+  }
+  const out: WorkflowScriptPayload[] = [];
+  const walk = (dir: string, prefix: string): void => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      let entryStats;
+      try {
+        entryStats = lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (entryStats.isSymbolicLink()) {
+        throw new AppError('INVALID_INPUT', 'scripts 里不能有符号链接');
+      }
+      const rel = `${prefix}${entry.name}`;
+      if (entryStats.isDirectory()) {
+        walk(full, `${rel}/`);
+        continue;
+      }
+      if (!entryStats.isFile()) continue;
+      if (entryStats.size > WORKFLOW_SCRIPT_MAX_BYTES) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `scripts 里的文件 ${rel} 超过 ${WORKFLOW_SCRIPT_MAX_BYTES} 字节上限`,
+        );
+      }
+      out.push({
+        path: rel,
+        data: readFileSync(full),
+        executable: (entryStats.mode & 0o111) !== 0,
+      });
+    }
+  };
+  walk(scriptsDir, '');
+  return out;
+}
+
+/** 校验相对 `scripts/` 的路径（模板 / 导入用；拒绝穿越、符号链接名、控制字符）。 */
+function hasControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function assertScriptRelPath(relPath: string): void {
+  const segments = relPath.split('/');
+  const bad =
+    relPath.length === 0 ||
+    relPath.length > 300 ||
+    relPath.includes('\\') ||
+    hasControlChar(relPath) ||
+    segments.some(
+      (segment) =>
+        segment.length === 0 ||
+        segment === '.' ||
+        segment === '..' ||
+        segment === '.git' ||
+        segment === '.runs',
+    );
+  if (bad) throw new AppError('INVALID_INPUT', `非法的脚本路径：${relPath}`);
+}
+
+/**
+ * 同一批 scripts 里不能既有一条路径当文件、又有另一条路径把它当目录
+ * （如 `sub` 与 `sub/x.sh`）：否则写盘时会在半路 ENOTDIR，留下写了一半的目录。
+ */
+function assertNoScriptPathConflict(scripts: readonly { path: string }[]): void {
+  const files = new Set(scripts.map((script) => script.path.toLowerCase()));
+  for (const script of scripts) {
+    const segments = script.path.toLowerCase().split('/');
+    for (let index = 1; index < segments.length; index += 1) {
+      const prefix = segments.slice(0, index).join('/');
+      if (files.has(prefix)) {
+        throw new AppError('INVALID_INPUT', `scripts 路径冲突：${prefix} 既是文件又是目录`);
+      }
+    }
+  }
+}
+
+/** 两个工作流文件集（相对路径 → sha256，含 workflow.md）是否一致。 */
+function fileDigestsEqual(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, value] of a) {
+    if (b.get(key) !== value) return false;
+  }
+  return true;
+}
+
+function sha256OfBytes(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
 /** 工作流目录必须是 workflows 根下的真实目录（防符号链接逃逸）。 */
@@ -505,6 +689,7 @@ export class WorkflowService {
         error: loaded.error,
         inputs: [],
         stepCount: 0,
+        tags: [],
         updatedAt,
       };
     }
@@ -514,6 +699,7 @@ export class WorkflowService {
       name: workflow.name,
       description: workflow.description,
       valid: true,
+      tags: workflow.tags,
       inputs: workflow.inputs.map((input) => ({
         name: input.name,
         type: input.type,
@@ -601,6 +787,7 @@ export class WorkflowService {
         steps: [],
         timeoutMs: WORKFLOW_TIMEOUT_DEFAULT_MS,
         scripts: [],
+        tags: [],
         updatedAt,
       };
     }
@@ -611,6 +798,7 @@ export class WorkflowService {
       description: workflow.description,
       valid: true,
       content: loaded.content,
+      tags: workflow.tags,
       inputs: workflow.inputs.map((input) => ({
         name: input.name,
         type: input.type,
@@ -812,6 +1000,630 @@ export class WorkflowService {
       await this.#commitSnapshotLocked(botId, root, `delete ${workflowId}`);
       return true;
     });
+  }
+
+  // --- P2：导出 / 导入、模板与移交 ---------------------------------------------
+
+  /**
+   * 写入一份工作流内容 + scripts（导入 / 模板 / 移交共用）：与 `save` 同样的校验、
+   * 上限、路径守卫与版本快照；覆盖时先备份旧目录，失败还原。
+   */
+  async installWorkflowFiles(
+    botId: string,
+    workflowId: string,
+    content: string,
+    scripts: readonly WorkflowScriptPayload[],
+    opts: { overwrite: boolean; commitMessage?: string },
+  ): Promise<{ workflowId: string; name: string; scripts: string[]; overwritten: boolean }> {
+    if (!isValidWorkflowId(workflowId)) {
+      throw new AppError(
+        'INVALID_INPUT',
+        '工作流 id 只能用小写字母、数字与连字符，且以字母或数字开头（≤64 字符）',
+      );
+    }
+    if (Buffer.byteLength(content, 'utf8') > WORKFLOW_MD_MAX_BYTES) {
+      throw new AppError('INVALID_INPUT', `workflow.md 超过 ${WORKFLOW_MD_MAX_BYTES} 字节上限`);
+    }
+    const parsed = parseWorkflow(content, workflowId);
+    if (!parsed.ok) throw new AppError('INVALID_INPUT', parsed.error);
+    if (scripts.length > WORKFLOW_SCRIPTS_MAX_FILES) {
+      throw new AppError(
+        'INVALID_INPUT',
+        `scripts 目录最多 ${WORKFLOW_SCRIPTS_MAX_FILES} 个文件（当前 ${scripts.length} 个）`,
+      );
+    }
+    const seen = new Set<string>();
+    for (const script of scripts) {
+      assertScriptRelPath(script.path);
+      const key = script.path.toLowerCase();
+      if (seen.has(key))
+        throw new AppError('INVALID_INPUT', `scripts 里有重复路径：${script.path}`);
+      seen.add(key);
+      if (script.data.byteLength > WORKFLOW_SCRIPT_MAX_BYTES) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `scripts 里的文件 ${script.path} 超过 ${WORKFLOW_SCRIPT_MAX_BYTES} 字节上限`,
+        );
+      }
+    }
+    assertNoScriptPathConflict(scripts);
+    for (const step of parsed.workflow.steps) {
+      if (step.type !== 'script') continue;
+      validateScriptRun(step.run, { cwd: step.cwd, source: content });
+    }
+    const root = assertWorkflowsRoot(this.#deps.paths, botId);
+    assertWorkflowRepoBoundary(root);
+    const scriptPaths = scripts.map((script) => `scripts/${script.path}`).sort();
+    return await this.#gitMutex.run(botId, async () => {
+      const dir = workflowDirFor(this.#deps.paths, botId, workflowId);
+      const existed = existsSync(dir);
+      if (existed) {
+        if (!opts.overwrite) {
+          // 结构化标记：前端据此判定覆盖确认，不靠匹配中文报错文案（错误码与文案不变）。
+          throw new AppError(
+            'INVALID_INPUT',
+            `目标 Bot 已有工作流 \`${workflowId}\`（如需覆盖请显式带上 overwrite: true）`,
+            { reason: WORKFLOW_IMPORT_CONFLICT_REASON, workflowId },
+          );
+        }
+        assertWorkflowDirInside(root, dir);
+      } else {
+        mkdirSync(root, { recursive: true, mode: WORKFLOW_DIR_MODE });
+        const existing = await this.list(botId);
+        if (existing.length >= WORKFLOWS_PER_BOT_MAX) {
+          throw new AppError(
+            'INVALID_INPUT',
+            `每个 Bot 最多 ${WORKFLOWS_PER_BOT_MAX} 个工作流，已达上限`,
+          );
+        }
+      }
+      const runsDir = path.join(root, WORKFLOW_RUNS_DIR);
+      const backupDir = path.join(runsDir, `import-backup-${randomBytes(6).toString('hex')}`);
+      let backedUp = false;
+      let createdDir = false;
+      try {
+        if (existed) {
+          mkdirSync(runsDir, { recursive: true, mode: WORKFLOW_DIR_MODE });
+          renameSync(dir, backupDir);
+          backedUp = true;
+        }
+        mkdirSync(dir, { recursive: true, mode: WORKFLOW_DIR_MODE });
+        createdDir = true;
+        writeFileSync(path.join(dir, 'workflow.md'), content, { encoding: 'utf8', mode: 0o600 });
+        if (scripts.length > 0) {
+          const scriptsDir = path.join(dir, 'scripts');
+          mkdirSync(scriptsDir, { recursive: true, mode: WORKFLOW_DIR_MODE });
+          for (const script of scripts) {
+            const target = path.join(scriptsDir, ...script.path.split('/'));
+            mkdirSync(path.dirname(target), { recursive: true, mode: WORKFLOW_DIR_MODE });
+            writeFileSync(target, script.data, {
+              mode: script.executable ? 0o755 : 0o644,
+            });
+          }
+        }
+        const loaded = this.#loadParsed(dir, workflowId);
+        if (!loaded.ok) {
+          throw new AppError('INVALID_INPUT', `工作流校验失败：${loaded.error}`);
+        }
+        await this.#commitSnapshotLocked(botId, root, opts.commitMessage ?? `import ${workflowId}`);
+      } catch (error) {
+        try {
+          if (createdDir && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+          if (backedUp) renameSync(backupDir, dir);
+        } catch (restoreError) {
+          this.#deps.logger?.warn(
+            {
+              botId,
+              workflowId,
+              error: restoreError instanceof Error ? restoreError.message : String(restoreError),
+            },
+            'workflow install rollback failed',
+          );
+        }
+        if (error instanceof AppError) throw error;
+        // 原始错误（如 ENOTDIR / EACCES）带绝对路径，只进内部日志，不透给调用方。
+        this.#deps.logger?.warn(
+          {
+            botId,
+            workflowId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'workflow install write failed',
+        );
+        const code = (error as { code?: unknown } | null | undefined)?.code;
+        throw new AppError(
+          'INTERNAL',
+          `写入工作流文件失败${typeof code === 'string' ? `（${code}）` : ''}`,
+        );
+      }
+      if (backedUp) {
+        try {
+          rmSync(backupDir, { recursive: true, force: true });
+        } catch {
+          // 备份在 .runs/ 下（已 gitignore），清不掉也不影响工作树
+        }
+      }
+      return {
+        workflowId,
+        name: parsed.workflow.name,
+        scripts: scriptPaths,
+        overwritten: existed,
+      };
+    });
+  }
+
+  /** `workflows.export`：打包为 `.kepworkflow`（ZIP：manifest + workflow.md + scripts）。 */
+  async exportPackage(
+    botId: string,
+    workflowId: string,
+    targetPath: string,
+  ): Promise<WorkflowsExportOutput> {
+    if (!isValidWorkflowId(workflowId)) {
+      throw new AppError('INVALID_INPUT', `工作流 id \`${workflowId}\` 不合法`);
+    }
+    // 与 save / delete / restore 同一把锁：导出期间不会被回滚或覆盖（工作树内容一致）。
+    return await this.#gitMutex.run(botId, async () => {
+      const root = assertWorkflowsRoot(this.#deps.paths, botId);
+      const dir = workflowDirFor(this.#deps.paths, botId, workflowId);
+      if (!existsSync(dir) || !existsSync(path.join(dir, 'workflow.md'))) {
+        throw new AppError('NOT_FOUND', `找不到工作流 \`${workflowId}\``);
+      }
+      assertWorkflowDirInside(root, dir);
+      const loaded = this.#loadParsed(dir, workflowId);
+      if (!loaded.ok) {
+        throw new AppError('INVALID_INPUT', `工作流 \`${workflowId}\` 不可用：${loaded.error}`);
+      }
+      const scripts = readScriptPayloads(dir);
+      const manifest = workflowPackageManifestSchema.parse({
+        format: WORKFLOW_PACKAGE_FORMAT,
+        version: WORKFLOW_PACKAGE_VERSION,
+        workflowId,
+        name: loaded.workflow.name,
+        exportedAt: this.#deps.clock.now(),
+      });
+      const zip = buildZipBuffer(
+        [
+          {
+            name: WORKFLOW_PACKAGE_MANIFEST_FILE,
+            data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'),
+          },
+          {
+            name: WORKFLOW_PACKAGE_DEFINITION_FILE,
+            data: Buffer.from(loaded.content, 'utf8'),
+          },
+          ...scripts.map((script) => ({
+            name: `scripts/${script.path}`,
+            data: script.data,
+            mode: script.executable ? 0o755 : 0o644,
+          })),
+        ],
+        { error: packageError, label: '.kepworkflow', limits: WORKFLOW_PACKAGE_LIMITS },
+      );
+      const targetDir = path.dirname(targetPath);
+      const tmp = path.join(
+        targetDir,
+        `.${path.basename(targetPath)}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`,
+      );
+      try {
+        mkdirSync(targetDir, { recursive: true });
+        writeFileSync(tmp, zip);
+        renameSync(tmp, targetPath);
+      } catch (error) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `写入工作流包失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      } finally {
+        rmSync(tmp, { force: true });
+      }
+      return {
+        path: targetPath,
+        bytes: zip.byteLength,
+        workflowId,
+        scripts: scripts.map((script) => `scripts/${script.path}`),
+      };
+    });
+  }
+
+  /** `workflows.import`：安全解包 `.kepworkflow` 并写入目标 Bot。 */
+  async importPackage(botId: string, input: WorkflowsImportInput): Promise<WorkflowsImportOutput> {
+    let stats;
+    try {
+      stats = statSync(input.path);
+    } catch {
+      throw new AppError('NOT_FOUND', `找不到工作流包：${input.path}`);
+    }
+    if (!stats.isFile()) throw new AppError('INVALID_INPUT', '工作流包路径不是文件');
+    const zip = await ZipArchive.open(input.path, {
+      error: packageError,
+      label: '.kepworkflow',
+      limits: WORKFLOW_PACKAGE_LIMITS,
+    });
+    try {
+      const tracker = new EntryPathTracker(packageError);
+      let manifestEntry: (typeof zip.entries)[number] | undefined;
+      let definitionEntry: (typeof zip.entries)[number] | undefined;
+      for (const entry of zip.entries) {
+        const safe = safeEntryPath(entry.name, packageError);
+        tracker.add(safe, entry.isDirectory, entry.name);
+        if (entry.isSymlink) {
+          throw new AppError('INVALID_INPUT', `包内不能包含符号链接：${entry.name}`);
+        }
+        if (entry.isDirectory) {
+          if (safe !== 'scripts' && !safe.startsWith('scripts/')) {
+            throw new AppError('INVALID_INPUT', `包内有不允许的目录：${entry.name}`);
+          }
+          continue;
+        }
+        if (safe === WORKFLOW_PACKAGE_MANIFEST_FILE) {
+          manifestEntry = entry;
+          continue;
+        }
+        if (safe === WORKFLOW_PACKAGE_DEFINITION_FILE) {
+          definitionEntry = entry;
+          continue;
+        }
+        if (safe.startsWith('scripts/')) {
+          assertScriptRelPath(safe.slice('scripts/'.length));
+          continue;
+        }
+        throw new AppError('INVALID_INPUT', `包内有不允许的条目：${entry.name}`);
+      }
+      if (manifestEntry === undefined) {
+        throw new AppError('INVALID_INPUT', '工作流包缺少 manifest.json');
+      }
+      if (definitionEntry === undefined) {
+        throw new AppError('INVALID_INPUT', '工作流包缺少 workflow.md');
+      }
+      let rawManifest: unknown;
+      try {
+        rawManifest = JSON.parse((await zip.read(manifestEntry)).toString('utf8'));
+      } catch {
+        throw new AppError('INVALID_INPUT', 'manifest.json 不是合法 JSON');
+      }
+      const manifestParsed = workflowPackageManifestSchema.safeParse(rawManifest);
+      if (!manifestParsed.success) {
+        const issue = manifestParsed.error.issues[0];
+        throw new AppError(
+          'INVALID_INPUT',
+          `manifest.json 校验失败：${issue?.path.join('.') ?? ''} ${issue?.message ?? ''}`.trim(),
+        );
+      }
+      const manifest = manifestParsed.data;
+      const staging = mkdtempSync(path.join(tmpdir(), 'kepcup-workflow-import-'));
+      try {
+        await extractZip(zip, staging, {
+          error: packageError,
+          label: '.kepworkflow',
+          limits: WORKFLOW_PACKAGE_LIMITS,
+        });
+        const mdPath = path.join(staging, WORKFLOW_PACKAGE_DEFINITION_FILE);
+        let mdStats;
+        try {
+          mdStats = lstatSync(mdPath);
+        } catch {
+          throw new AppError('INVALID_INPUT', '工作流包缺少 workflow.md');
+        }
+        if (mdStats.isSymbolicLink() || !mdStats.isFile()) {
+          throw new AppError('INVALID_INPUT', 'workflow.md 必须是普通文件');
+        }
+        if (mdStats.size > WORKFLOW_MD_MAX_BYTES) {
+          throw new AppError('INVALID_INPUT', `workflow.md 超过 ${WORKFLOW_MD_MAX_BYTES} 字节上限`);
+        }
+        const rawContent = readFileSync(mdPath, 'utf8');
+        const targetId = input.workflowId ?? manifest.workflowId;
+        if (!isValidWorkflowId(targetId)) {
+          throw new AppError(
+            'INVALID_INPUT',
+            `工作流 id \`${targetId}\` 不合法（小写字母、数字与连字符，且以字母或数字开头，≤64 字符）`,
+          );
+        }
+        const content =
+          targetId === manifest.workflowId
+            ? rawContent
+            : rewriteWorkflowFrontmatterId(rawContent, targetId);
+        const parsedWorkflow = parseWorkflow(content, targetId);
+        if (!parsedWorkflow.ok) {
+          throw new AppError('INVALID_INPUT', `包内 workflow.md 校验失败：${parsedWorkflow.error}`);
+        }
+        const scriptsInspection = inspectScripts(staging);
+        if (scriptsInspection.error !== null) {
+          throw new AppError('INVALID_INPUT', scriptsInspection.error);
+        }
+        const scripts = readScriptPayloads(staging);
+        const installed = await this.installWorkflowFiles(botId, targetId, content, scripts, {
+          overwrite: input.overwrite === true,
+          commitMessage: `import ${targetId}`,
+        });
+        return {
+          workflowId: installed.workflowId,
+          name: installed.name,
+          scripts: installed.scripts,
+          overwritten: installed.overwritten,
+        };
+      } finally {
+        rmSync(staging, { recursive: true, force: true });
+      }
+    } finally {
+      await zip.close();
+    }
+  }
+
+  /**
+   * D48 模板导出：收集该 Bot 全部有效工作流（workflow.md + scripts，base64）。
+   * 单个工作流不合法 / 不可安全读取 / 超出模板限额时只跳过并记日志，不让整套模板导出失败
+   * （与设计 §3.5.6「无效 / 不安全跳过」同口径）。整个收集在版本库锁内，避免与回滚交错。
+   */
+  async collectForTemplate(botId: string): Promise<WorkflowTemplateEntry[]> {
+    return await this.#gitMutex.run(botId, async () => {
+      const root = assertWorkflowsRoot(this.#deps.paths, botId);
+      if (!existsSync(root)) return [];
+      let entries;
+      try {
+        entries = readdirSync(root, { withFileTypes: true });
+      } catch {
+        return [];
+      }
+      const out: WorkflowTemplateEntry[] = [];
+      for (const entry of entries) {
+        if (entry.name === WORKFLOW_RUNS_DIR) continue;
+        if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+        if (!isValidWorkflowId(entry.name)) continue;
+        const dir = workflowDirFor(this.#deps.paths, botId, entry.name);
+        const skip = (reason: string, error?: unknown): void => {
+          this.#deps.logger?.warn(
+            {
+              botId,
+              workflowId: entry.name,
+              reason,
+              ...(error !== undefined
+                ? { error: error instanceof Error ? error.message : String(error) }
+                : {}),
+            },
+            'workflow skipped in template export',
+          );
+        };
+        let loaded;
+        try {
+          assertWorkflowDirInside(root, dir);
+          loaded = this.#loadParsed(dir, entry.name);
+        } catch (error) {
+          skip('unsafe-dir', error);
+          continue;
+        }
+        if (!loaded.ok) {
+          skip('invalid-definition', loaded.error);
+          continue;
+        }
+        let scripts;
+        try {
+          // 解析与读脚本之间仍可能被换成符号链接 / 超限（TOCTOU）：同样只跳过这一条。
+          scripts = readScriptPayloads(dir);
+        } catch (error) {
+          skip('scripts-unreadable', error);
+          continue;
+        }
+        const files: Array<{ path: string; base64: string }> = [];
+        let total = 0;
+        const mdBytes = Buffer.from(loaded.content, 'utf8');
+        total += mdBytes.byteLength;
+        files.push({ path: 'workflow.md', base64: mdBytes.toString('base64') });
+        for (const script of scripts) {
+          total += script.data.byteLength;
+          files.push({ path: `scripts/${script.path}`, base64: script.data.toString('base64') });
+        }
+        if (files.length > BOT_TEMPLATE_LIMITS.filesPerWorkflow) {
+          skip(`too-many-files(${BOT_TEMPLATE_LIMITS.filesPerWorkflow})`);
+          continue;
+        }
+        if (total > BOT_TEMPLATE_LIMITS.workflowBytes) {
+          skip(`too-large(${BOT_TEMPLATE_LIMITS.workflowBytes})`);
+          continue;
+        }
+        files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+        out.push({ workflowId: entry.name, name: loaded.workflow.name, files });
+      }
+      out.sort((a, b) => (a.workflowId < b.workflowId ? -1 : a.workflowId > b.workflowId ? 1 : 0));
+      return out;
+    });
+  }
+
+  /** D48 模板导入：安装模板里的一个工作流（安全校验 / 上限 / 版本快照同导入）。 */
+  async installFromTemplate(
+    botId: string,
+    entry: WorkflowTemplateEntry,
+  ): Promise<{ workflowId: string; name: string }> {
+    if (!isValidWorkflowId(entry.workflowId)) {
+      throw new AppError('INVALID_INPUT', `模板里的工作流 id \`${entry.workflowId}\` 不合法`);
+    }
+    if (entry.files.length === 0 || entry.files.length > BOT_TEMPLATE_LIMITS.filesPerWorkflow) {
+      throw new AppError(
+        'INVALID_INPUT',
+        `工作流 ${entry.workflowId} 的文件数超过 ${BOT_TEMPLATE_LIMITS.filesPerWorkflow}`,
+      );
+    }
+    let content: string | null = null;
+    const scripts: WorkflowScriptPayload[] = [];
+    let total = 0;
+    const seen = new Set<string>();
+    for (const file of entry.files) {
+      if (!isPortableWorkflowFilePath(file.path)) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `工作流 ${entry.workflowId} 里的 ${file.path} 文件名不可移植（只允许 workflow.md 或 scripts/ 下的相对路径）`,
+        );
+      }
+      const key = file.path.toLowerCase();
+      if (seen.has(key)) {
+        throw new AppError('INVALID_INPUT', `工作流 ${entry.workflowId} 有重复文件：${file.path}`);
+      }
+      seen.add(key);
+      const bytes = Buffer.from(file.base64, 'base64');
+      if (bytes.byteLength > BOT_TEMPLATE_LIMITS.workflowFileBytes) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `工作流 ${entry.workflowId} 里的 ${file.path} 超过 ${BOT_TEMPLATE_LIMITS.workflowFileBytes} 字节上限`,
+        );
+      }
+      total += bytes.byteLength;
+      if (total > BOT_TEMPLATE_LIMITS.workflowBytes) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `工作流 ${entry.workflowId} 的文件总量超过 ${BOT_TEMPLATE_LIMITS.workflowBytes} 字节上限`,
+        );
+      }
+      if (file.path === 'workflow.md') {
+        content = bytes.toString('utf8');
+        continue;
+      }
+      const rel = file.path.slice('scripts/'.length);
+      assertScriptRelPath(rel);
+      scripts.push({ path: rel, data: bytes, executable: false });
+    }
+    if (content === null) {
+      throw new AppError('INVALID_INPUT', `工作流 ${entry.workflowId} 的模板条目缺少 workflow.md`);
+    }
+    const installed = await this.installWorkflowFiles(botId, entry.workflowId, content, scripts, {
+      overwrite: false,
+      commitMessage: `template ${entry.workflowId}`,
+    });
+    return { workflowId: installed.workflowId, name: installed.name };
+  }
+
+  /** D88 移交盘点：该 Bot 名下全部工作流（含无效条目标记）。 */
+  async handoverCandidates(botId: string): Promise<WorkflowHandoverCandidate[]> {
+    const items = await this.list(botId);
+    const out: WorkflowHandoverCandidate[] = [];
+    for (const item of items) {
+      const dir = workflowDirFor(this.#deps.paths, botId, item.workflowId);
+      const scripts = item.valid ? inspectScripts(dir).files.length : 0;
+      out.push({
+        workflowId: item.workflowId,
+        name: item.name,
+        description: item.description,
+        valid: item.valid,
+        ...(item.error !== undefined ? { error: item.error } : {}),
+        steps: item.stepCount,
+        scripts,
+        inputs: item.inputs.length,
+        updatedAt: item.updatedAt,
+      });
+    }
+    return out;
+  }
+
+  async handoverCandidate(
+    botId: string,
+    workflowId: string,
+  ): Promise<WorkflowHandoverCandidate | null> {
+    const candidates = await this.handoverCandidates(botId);
+    return candidates.find((candidate) => candidate.workflowId === workflowId) ?? null;
+  }
+
+  /**
+   * 工作流目录里所有文件（含 workflow.md 与 scripts）的 sha256 摘要表。
+   * 明确区分「不存在（missing）」与「存在但不可安全读取（invalid：符号链接 / 超限 / 根目录
+   * 被替换等）」——后者不能被当作 missing 吞掉，否则移交幂等判定会把不安全来源当成已完成。
+   */
+  #fileDigests(botId: string, workflowId: string): WorkflowDigestState {
+    let root: string;
+    try {
+      root = assertWorkflowsRoot(this.#deps.paths, botId);
+    } catch {
+      return { status: 'invalid' };
+    }
+    const dir = workflowDirFor(this.#deps.paths, botId, workflowId);
+    if (!existsSync(dir)) return { status: 'missing' };
+    try {
+      assertWorkflowDirInside(root, dir);
+      const mdPath = path.join(dir, 'workflow.md');
+      let mdStats;
+      try {
+        mdStats = lstatSync(mdPath);
+      } catch {
+        return { status: 'missing' };
+      }
+      if (mdStats.isSymbolicLink() || !mdStats.isFile()) return { status: 'invalid' };
+      const digests = new Map<string, string>();
+      digests.set('workflow.md', sha256OfBytes(readFileSync(mdPath)));
+      for (const script of readScriptPayloads(dir)) {
+        digests.set(`scripts/${script.path}`, sha256OfBytes(script.data));
+      }
+      return { status: 'ok', digests };
+    } catch {
+      return { status: 'invalid' };
+    }
+  }
+
+  /** 比较来源与目标的工作流内容（移交幂等 / 冲突判定用）。 */
+  async handoverCompare(
+    fromBotId: string,
+    toBotId: string,
+    workflowId: string,
+  ): Promise<WorkflowHandoverCompare> {
+    const source = this.#fileDigests(fromBotId, workflowId);
+    const targetState = this.#fileDigests(toBotId, workflowId);
+    let target: 'missing' | 'same' | 'different' = 'missing';
+    if (targetState.status !== 'missing') {
+      target =
+        source.status === 'ok' &&
+        targetState.status === 'ok' &&
+        fileDigestsEqual(source.digests, targetState.digests)
+          ? 'same'
+          : 'different';
+    }
+    return {
+      source: source.status === 'ok' ? 'present' : source.status,
+      target,
+    };
+  }
+
+  async handoverCount(botId: string): Promise<number> {
+    return (await this.list(botId)).length;
+  }
+
+  /** D88 移交：把来源工作流复制到目标（幂等；目标已有不同内容则报错）。 */
+  async copyForHandover(input: {
+    fromBotId: string;
+    toBotId: string;
+    workflowId: string;
+  }): Promise<void> {
+    const { fromBotId, toBotId, workflowId } = input;
+    if (!isValidWorkflowId(workflowId)) {
+      throw new AppError('INVALID_INPUT', `工作流 id \`${workflowId}\` 不合法`);
+    }
+    const compare = await this.handoverCompare(fromBotId, toBotId, workflowId);
+    if (compare.source === 'missing') {
+      throw new AppError('NOT_FOUND', `来源 Bot 已没有工作流 \`${workflowId}\``);
+    }
+    if (compare.source === 'invalid') {
+      throw new AppError(
+        'INVALID_INPUT',
+        `来源 Bot 的工作流 \`${workflowId}\` 无法安全读取（可能是符号链接或超出大小上限）`,
+      );
+    }
+    if (compare.target === 'same') return;
+    if (compare.target === 'different') {
+      throw new AppError('INVALID_INPUT', `目标 Bot 已有同名工作流 \`${workflowId}\``);
+    }
+    const root = assertWorkflowsRoot(this.#deps.paths, fromBotId);
+    const dir = workflowDirFor(this.#deps.paths, fromBotId, workflowId);
+    assertWorkflowDirInside(root, dir);
+    const loaded = this.#loadParsed(dir, workflowId);
+    if (!loaded.ok) {
+      throw new AppError('INVALID_INPUT', `来源工作流 \`${workflowId}\` 不可用：${loaded.error}`);
+    }
+    const scripts = readScriptPayloads(dir);
+    await this.installWorkflowFiles(toBotId, workflowId, loaded.content, scripts, {
+      overwrite: false,
+      commitMessage: `handover ${workflowId}`,
+    });
+  }
+
+  /** D88 移交阶段 5：从来源删除已移交的工作流（目录已不在则视为已完成）。 */
+  async deleteForHandover(botId: string, workflowId: string): Promise<void> {
+    if (!isValidWorkflowId(workflowId)) return;
+    await this.delete(botId, workflowId);
   }
 
   // --- P1：运行历史 / 版本快照 -------------------------------------------------

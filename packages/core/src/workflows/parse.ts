@@ -10,6 +10,8 @@ import {
   WORKFLOW_STEP_RETRIES_MAX,
   WORKFLOW_STEP_TOOL_WHITELIST,
   WORKFLOW_STEP_TIMEOUT_MAX_MS,
+  WORKFLOW_TAG_MAX_CHARS,
+  WORKFLOW_TAGS_MAX,
   WORKFLOW_TIMEOUT_DEFAULT_MS,
   WORKFLOW_TIMEOUT_MAX_MS,
   isValidWorkflowId,
@@ -74,6 +76,8 @@ export interface ParsedWorkflow {
   id: string;
   name: string;
   description: string;
+  /** P2：frontmatter `tags`（已 trim / 去重 / 忽略空值）。 */
+  tags: string[];
   inputs: WorkflowInputDecl[];
   timeoutMs: number;
   steps: WorkflowStep[];
@@ -89,6 +93,7 @@ const TOP_LEVEL_KEYS = new Set([
   'name',
   'description',
   'version',
+  'tags',
   'inputs',
   'timeout_ms',
   'steps',
@@ -382,6 +387,24 @@ function parseWorkflowOrThrow(source: string, slug: string): ParsedWorkflow {
     }
   }
 
+  // --- tags（P2，可选）：去重 / 忽略空值 / 单个长度与个数上限 ---
+  const tags: string[] = [];
+  if (data['tags'] !== undefined) {
+    if (!Array.isArray(data['tags'])) fail('tags 必须是字符串数组');
+    for (const [index, entry] of (data['tags'] as unknown[]).entries()) {
+      if (typeof entry !== 'string') fail(`tags[${index}] 必须是字符串`);
+      const tag = entry.trim();
+      if (tag.length === 0) continue;
+      if ([...tag].length > WORKFLOW_TAG_MAX_CHARS) {
+        fail(`tags[${index}] 过长（每个标签最多 ${WORKFLOW_TAG_MAX_CHARS} 字）`);
+      }
+      if (!tags.includes(tag)) tags.push(tag);
+    }
+    if (tags.length > WORKFLOW_TAGS_MAX) {
+      fail(`tags 最多 ${WORKFLOW_TAGS_MAX} 个（当前去重后 ${tags.length} 个）`);
+    }
+  }
+
   let timeoutMs = WORKFLOW_TIMEOUT_DEFAULT_MS;
   if (data['timeout_ms'] !== undefined) {
     const value = data['timeout_ms'];
@@ -619,11 +642,76 @@ function parseWorkflowOrThrow(source: string, slug: string): ParsedWorkflow {
     id,
     name,
     description,
+    tags,
     inputs,
     timeoutMs,
     steps,
     body: split.body,
   };
+}
+
+/** frontmatter 顶层 `id` 键（含 YAML 允许的引号键形式）。 */
+const FRONTMATTER_ID_KEY_RE = /^(?:id|"id"|'id')[ \t]*:/;
+
+/**
+ * 把 frontmatter 顶层 `id:` 改写为目标 id（导入 `/` 另存为新 id 时用）。只有原定义
+ * 显式写了顶层 `id` 才改写；没有 `id` 字段时原样返回（解析时默认取目录名）。
+ *
+ * 边角处理：`id` 写成块标量 / 折行标量（`id: |`、`id:` 换行缩进接值）时，连它的缩进
+ * 续行一起替换/去掉，避免留下孤立缩进行变成非法 YAML；重复的 `id` 键只保留一条。
+ * 其余行（注释、其它键、正文）原样保留；文件换行统一为 LF（与原实现一致）。
+ */
+export function rewriteWorkflowFrontmatterId(source: string, targetId: string): string {
+  if (splitWorkflowFrontmatter(source) === null) return source;
+  const lines = source
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .split('\n');
+  if (lines[0]?.trim() !== '---') return source;
+  let end = -1;
+  for (let i = 1; i < lines.length; i += 1) {
+    if (lines[i]!.trim() === '---') {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) return source;
+  const out: string[] = [lines[0]!];
+  let replaced = false;
+  let i = 1;
+  while (i < end) {
+    const line = lines[i]!;
+    if (FRONTMATTER_ID_KEY_RE.test(line)) {
+      if (!replaced) {
+        out.push(`id: ${targetId}`);
+        replaced = true;
+      }
+      i += 1;
+      // 跳过该标量的续行（缩进行；以及后面仍跟缩进续行的空行）。
+      while (i < end) {
+        const next = lines[i]!;
+        if (/^[ \t]/.test(next)) {
+          i += 1;
+          continue;
+        }
+        if (next.trim().length === 0) {
+          let lookahead = i + 1;
+          while (lookahead < end && lines[lookahead]!.trim().length === 0) lookahead += 1;
+          if (lookahead < end && /^[ \t]/.test(lines[lookahead]!)) {
+            i = lookahead;
+            continue;
+          }
+        }
+        break;
+      }
+      continue;
+    }
+    out.push(line);
+    i += 1;
+  }
+  if (!replaced) return source;
+  out.push(...lines.slice(end));
+  return out.join('\n');
 }
 
 /**
