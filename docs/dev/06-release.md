@@ -34,8 +34,8 @@ KepCup 怎么打包、发布到哪些渠道、用户怎么收到更新，以及�
 
 ## 发版前自检（2027-01-01 约定）
 
-- 发版任务（Bot 任务）**不跑本地自检 / 全量测试**（`pnpm ci:local` 之类），最多跑 `pnpm lint`；直接提交、push 开 PR，由 PR CI 的 5 个 job（`quality` + Ubuntu / Windows 的 `test` / `e2e`）判定。
-- CI 修红按改动性质分流独立审查：测试夹具 / 测试数据 / lint 类改动免审，直接修；触及产品逻辑的改动走一次轻量独立审查（KepCup审查专员）后再提交。
+- 发版任务（Bot 任务）**不跑本地自检 / 全量测试**（`pnpm ci:local` 之类），最多跑 `node scripts/ci-local.mjs --only lint`（直接 `pnpm lint` 会被本机 gitignored 产物污染，见 docs/dev/05-testing.md）；直接提交、push 开 PR，由 PR CI 的 5 个 job（`quality` + Ubuntu / Windows 的 `test` / `e2e`）判定。
+- CI 修红按改动性质分流：测试夹具 / 测试数据 / lint 类改动免审，直接修；触及源码、公共契约、并发或权限等产品逻辑的改动走一次轻量独立审查后再提交。
 
 ## 发一个版本
 
