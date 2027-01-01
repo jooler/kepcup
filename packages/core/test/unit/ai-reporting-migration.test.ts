@@ -183,6 +183,8 @@ describe('0084 ai reporting migration', () => {
       // 0099（分组负责人）挂在左栏分组的负责人列与唯一索引同位置摘除，否则回拨重放 0099 会因列已存在失败。
       db.exec('drop index if exists sidebar_sections_leader;');
       db.exec('alter table sidebar_sections drop column leader_bot_id;');
+      // 0104（分组按条折叠）挂在 sidebar_sections 的隐藏集合列同位置摘除，否则回拨重放 0104 会因列已存在失败。
+      db.exec('alter table sidebar_sections drop column hidden_entries;');
       // 0100（Connect 真人会话左栏映射）新表同位置摘除，否则回拨重放 0100 会因表已存在失败。
       db.exec('drop table if exists connect_conversation_sidebar;');
       // 0101（委派 follow-up outbox）新表同位置摘除，否则回拨重放 0101 会因表已存在失败。
