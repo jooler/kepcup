@@ -482,23 +482,41 @@
           {/if}
           {#if foldHeader.unread !== null}
             {#if foldHeader.unread.mentions > 0}
+              <!-- 裸 span 上的 aria-label 在 Chromium 不暴露：无障碍名称由 sr-only 文案承载，
+                   数字 span 对读屏隐藏（避免重复朗读），title 保留鼠标悬停提示。 -->
+              <span class="sr-only"
+                >{t('team.foldedMentions', { count: foldHeader.unread.mentions })}</span
+              >
               <span
                 class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
-                title={t('team.mentionBadge')}
+                title={t('team.foldedMentions', { count: foldHeader.unread.mentions })}
+                aria-hidden="true"
                 data-testid={`team-server-mention-${group.serverHash}`}
-              >@{foldHeader.unread.mentions}</span>
+                >@{foldHeader.unread.mentions}</span
+              >
             {:else if foldHeader.unread.unread > 0}
+              <span class="sr-only"
+                >{t('team.foldedUnread', { count: foldHeader.unread.unread })}</span
+              >
               <span
                 class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
+                title={t('team.foldedUnread', { count: foldHeader.unread.unread })}
+                aria-hidden="true"
                 data-testid={`team-server-unread-${group.serverHash}`}
-              >{foldHeader.unread.unread}</span>
+                >{foldHeader.unread.unread}</span
+              >
             {/if}
           {/if}
           {#if foldHeader.entryCount !== null}
+            <span class="sr-only"
+              >{t('team.foldedEntryCount', { count: foldHeader.entryCount })}</span
+            >
             <span
               class="shrink-0 tabular-nums"
-              data-testid={`team-server-count-${group.serverHash}`}
-            >{foldHeader.entryCount}</span>
+              title={t('team.foldedEntryCount', { count: foldHeader.entryCount })}
+              aria-hidden="true"
+              data-testid={`team-server-count-${group.serverHash}`}>{foldHeader.entryCount}</span
+            >
           {/if}
         </button>
       {/if}

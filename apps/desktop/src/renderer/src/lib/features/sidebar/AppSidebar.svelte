@@ -2615,8 +2615,19 @@
                           >
                             <span class="min-w-0 flex-1 truncate">{sectionLabel(group.id)}</span>
                             {#if foldSummary.folded}
+                              <!-- 裸 span 上的 aria-label 在 Chromium 不暴露：无障碍名称由 sr-only 文案承载，
+                                   数字 span 对读屏隐藏（避免重复朗读），title 保留鼠标悬停提示。 -->
+                              <span class="sr-only"
+                                >{t('sidebar.sectionFoldedCount', {
+                                  count: foldSummary.hiddenCount,
+                                })}</span
+                              >
                               <span
                                 class="shrink-0 tabular-nums"
+                                title={t('sidebar.sectionFoldedCount', {
+                                  count: foldSummary.hiddenCount,
+                                })}
+                                aria-hidden="true"
                                 data-testid={`section-count-${group.id}`}
                               >
                                 {foldSummary.hiddenCount}

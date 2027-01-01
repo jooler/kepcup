@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import {
   connectFoldSignal,
@@ -127,6 +128,30 @@ describe('filterFoldedRows（隐藏条目出现信号立刻显示）', () => {
     const all = filterFoldedRows(rows, [], (row) => byId[row.id]!);
     expect(all.map((r) => r.id)).toEqual(['a', 'b', 'c']);
     expect(all).not.toBe(rows);
+  });
+});
+
+describe('分组折叠标题数字的无障碍标签', () => {
+  test('AppSidebar 分组标题隐藏数用 sr-only 文案承载无障碍名称，数字 span aria-hidden 并保留 title', () => {
+    const source = readFileSync(new URL('./AppSidebar.svelte', import.meta.url), 'utf8');
+    const marker = 'data-testid={`section-count-${group.id}`}';
+    const markerAt = source.indexOf(marker);
+    expect(markerAt).toBeGreaterThan(-1);
+    const blockStart = source.lastIndexOf('{#if foldSummary.folded}', markerAt);
+    const block = source.slice(blockStart, markerAt + marker.length + 200);
+    // sr-only 文案承载带数字的完整说明（与 numbers span 的 title 同一句）。
+    expect(block).toMatch(
+      /<span\s+class="sr-only"\s*>\s*\{t\('sidebar\.sectionFoldedCount',\s*\{\s*count:\s*foldSummary\.hiddenCount,?\s*\}\)\}\s*<\/span\s*>/,
+    );
+    // 数字 span 对读屏隐藏（避免重复朗读），title 保留；不再在裸 span 上挂 aria-label。
+    const tagStart = source.lastIndexOf('<span', markerAt);
+    const badgeTag = source.slice(tagStart, source.indexOf('>', markerAt) + 1);
+    expect(badgeTag).toContain('aria-hidden="true"');
+    expect(badgeTag).toMatch(
+      /title=\{t\('sidebar\.sectionFoldedCount',\s*\{\s*count:\s*foldSummary\.hiddenCount,?\s*\}\)\}/,
+    );
+    expect(badgeTag).not.toContain('aria-label');
+    expect(source).not.toMatch(/aria-label=\{t\('sidebar\.sectionFoldedCount'/);
   });
 });
 

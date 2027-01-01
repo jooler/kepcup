@@ -196,6 +196,32 @@ describe('TeamConversationsGroup 折叠接线', () => {
     expect(source).toContain('data-testid={`team-server-unread-${group.serverHash}`}');
   });
 
+  it('折叠标题数字用 sr-only 文案承载无障碍名称，数字 span aria-hidden 并保留 title', () => {
+    for (const [key, expression, testid] of [
+      ['team.foldedEntryCount', 'foldHeader.entryCount', 'team-server-count-'],
+      ['team.foldedUnread', 'foldHeader.unread.unread', 'team-server-unread-'],
+      ['team.foldedMentions', 'foldHeader.unread.mentions', 'team-server-mention-'],
+    ] as const) {
+      const tCall = `t('${key}', { count: ${expression} })`;
+      // sr-only 文案带数字（与数字 span 的 title 同一句），作为按钮可访问名的一部分。
+      expect(source).toMatch(
+        new RegExp(
+          `<span\\s+class="sr-only"\\s*>\\s*\\{${tCall.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\}\\s*<\\/span\\s*>`,
+        ),
+      );
+      // 数字 span 对读屏隐藏（避免重复朗读），title 保留；不再在裸 span 上挂 aria-label。
+      const marker = `data-testid={\`${testid}\${group.serverHash}\`}`;
+      const markerAt = source.indexOf(marker);
+      expect(markerAt).toBeGreaterThan(-1);
+      const tagStart = source.lastIndexOf('<span', markerAt);
+      const badgeTag = source.slice(tagStart, source.indexOf('>', markerAt) + 1);
+      expect(badgeTag).toContain('aria-hidden="true"');
+      expect(badgeTag).toContain(`title={${tCall}}`);
+      expect(badgeTag).not.toContain('aria-label');
+    }
+    expect(source).not.toMatch(/aria-label=\{t\('team\.folded/);
+  });
+
   it('按钮 class 与 Bot 对话分组对齐（无 hover 变色），并清理已移除服务端的折叠记录', () => {
     expect(source).not.toContain('select-none hover:text-foreground');
     expect(source).toContain('const pruned = pruneTeamServerFold(foldedServers, present)');

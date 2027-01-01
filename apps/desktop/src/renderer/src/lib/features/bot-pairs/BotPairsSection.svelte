@@ -136,7 +136,13 @@
         {/if}
         <span class="min-w-0 flex-1 truncate">{t('sidebar.botPairs')}</span>
         {#if !sectionOpen}
-          <span class="shrink-0 tabular-nums" data-testid="bot-pairs-count">{pairs.length}</span>
+          <span class="sr-only">{t('sidebar.botPairsFoldedCount', { count: pairs.length })}</span>
+          <span
+            class="shrink-0 tabular-nums"
+            title={t('sidebar.botPairsFoldedCount', { count: pairs.length })}
+            aria-hidden="true"
+            data-testid="bot-pairs-count">{pairs.length}</span
+          >
         {/if}
       </button>
       {#if sectionOpen}

@@ -66,4 +66,22 @@ describe('左栏 Bot 间对话分组由「显示数字员工之间的对话」�
     expect(section).toContain('sidebar.botPairs');
     expect(section).toContain('botPairs.open(');
   });
+
+  test('Bot 对话折叠标题数字用 sr-only 文案承载无障碍名称，数字 span aria-hidden 并保留 title', () => {
+    const section = readFileSync(
+      new URL('../bot-pairs/BotPairsSection.svelte', import.meta.url),
+      'utf8',
+    );
+    expect(section).toMatch(
+      /<span\s+class="sr-only"\s*>\s*\{t\('sidebar\.botPairsFoldedCount',\s*\{\s*count:\s*pairs\.length,?\s*\}\)\}\s*<\/span\s*>/,
+    );
+    const markerAt = section.indexOf('data-testid="bot-pairs-count"');
+    expect(markerAt).toBeGreaterThan(-1);
+    const tagStart = section.lastIndexOf('<span', markerAt);
+    const badgeTag = section.slice(tagStart, section.indexOf('>', markerAt) + 1);
+    expect(badgeTag).toContain('aria-hidden="true"');
+    expect(badgeTag).toContain("title={t('sidebar.botPairsFoldedCount', { count: pairs.length })}");
+    expect(badgeTag).not.toContain('aria-label');
+    expect(section).not.toContain("aria-label={t('sidebar.botPairsFoldedCount'");
+  });
 });
