@@ -12,7 +12,7 @@ import { buildPluginFixture } from '@kepcup/testkit';
  * 与白名单一致性（包内域名 vs runtime.network.allow）。
  *
  * 违规样例都在测试夹具里现场构造（真实 `.kepcup` 归档），不依赖仓库里的可疑文件；
- * reference-media 与 dashscope-t2i 两个真实执行型插件必须放行（任务书验收项）。
+ * reference-media、dashscope-t2i 与 dashscope-z-image 三个真实执行型插件必须放行（任务书验收项）。
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -389,8 +389,8 @@ describe('runtime 静态扫描（D125 P4 步骤 2）', () => {
     expect(JSON.parse(errors[0] ?? '{}').status).toBe('fail');
   });
 
-  it('真实官方插件放行：reference-media 与 dashscope-t2i 目录扫描 pass', async () => {
-    for (const name of ['reference-media', 'dashscope-t2i']) {
+  it('真实官方插件放行：reference-media、dashscope-t2i 与 dashscope-z-image 目录扫描 pass', async () => {
+    for (const name of ['reference-media', 'dashscope-t2i', 'dashscope-z-image']) {
       const dir = path.join(repoRoot, 'plugins', name);
       const manifestPath = path.join(dir, 'plugin.json');
       expect(existsSync(manifestPath), `${name}: 缺少 plugin.json`).toBe(true);
@@ -406,7 +406,7 @@ describe('runtime 静态扫描（D125 P4 步骤 2）', () => {
 
 describe('执行型插件 dist 构建（扫描/试点前置）', () => {
   beforeAll(() => {
-    for (const name of ['reference-media', 'dashscope-t2i']) {
+    for (const name of ['reference-media', 'dashscope-t2i', 'dashscope-z-image']) {
       const build = path.join(repoRoot, 'plugins', name, 'build.mjs');
       if (!existsSync(build)) continue;
       execFileSync(process.execPath, [build], {
@@ -418,7 +418,7 @@ describe('执行型插件 dist 构建（扫描/试点前置）', () => {
   }, 120_000);
 
   it('dist/main.js 已产出（构建钩子真实可用）', () => {
-    for (const name of ['reference-media', 'dashscope-t2i']) {
+    for (const name of ['reference-media', 'dashscope-t2i', 'dashscope-z-image']) {
       expect(existsSync(path.join(repoRoot, 'plugins', name, 'dist', 'main.js')), name).toBe(true);
     }
   });
