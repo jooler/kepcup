@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { PluginInspectOutput, SetupRequirement } from '@kepcup/shared';
-  import { errorText, t } from '$lib/i18n';
+  import { errorReasonText, t } from '$lib/i18n';
   import { core } from '$lib/rpc/client.svelte';
   import { getChatSession } from './chat-session-context';
   import { plugins } from '$lib/features/plugins/plugins.svelte';
@@ -43,7 +43,7 @@
 
   function reasonOf(caught: unknown): string {
     const message = (caught as Error | undefined)?.message;
-    return errorText(
+    return errorReasonText(
       codeOf(caught),
       message !== undefined && message !== '' ? message : String(caught),
     );

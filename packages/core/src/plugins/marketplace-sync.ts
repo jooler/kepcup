@@ -118,6 +118,44 @@ export interface MarketplaceSyncDeps {
 /** 兼容性结论：null = 兼容；字符串 = 不兼容的原因。 */
 type IncompatibleReason = string | null;
 
+/**
+ * 下载 / 解锁通道被网络守卫拒绝（`createSafeFetch` 抛的 OAUTH_INSECURE_ENDPOINT /
+ * OAUTH_FLOW_FAILED）时翻成带地址与原因的插件错误：插件下载失败不能显示成「授权地址
+ * 不安全，已拒绝」，用户需要看出是哪个地址、什么原因。非守卫拒绝返回 null（原样抛出）。
+ */
+function guardedFetchError(error: unknown, label: string, requestedUrl: string): AppError | null {
+  if (!(error instanceof AppError)) return null;
+  if (error.code !== 'OAUTH_INSECURE_ENDPOINT' && error.code !== 'OAUTH_FLOW_FAILED') return null;
+  const endpoint = redactEndpoint(endpointOf(error) ?? requestedUrl);
+  const message =
+    error.code === 'OAUTH_INSECURE_ENDPOINT'
+      ? `${label} ${endpoint} 被拒绝：${error.message}`
+      : `${label} ${endpoint} 下载失败：${error.message}`;
+  return new AppError('PLUGIN_INVALID', message, { endpoint });
+}
+
+function endpointOf(error: AppError): string | null {
+  const details = error.details;
+  if (typeof details !== 'object' || details === null) return null;
+  const endpoint = (details as { endpoint?: unknown }).endpoint;
+  return typeof endpoint === 'string' && endpoint.length > 0 ? endpoint : null;
+}
+
+/** 错误里只保留 origin + path，不带 query（预签名地址的 query 可能带令牌）。 */
+function redactEndpoint(raw: string): string {
+  try {
+    const url = new URL(raw);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return '(invalid url)';
+  }
+}
+
+/** 把文本里出现的 http(s) URL 统一剥成 origin + path（第三方 / 底层错误信息也可能带令牌）。 */
+function redactUrlsInText(text: string): string {
+  return text.replace(/https?:\/\/[^\s"'`<>]+/g, (raw) => redactEndpoint(raw));
+}
+
 function incompatibleOf(
   entry: PluginIndexEntry,
   appVersion: string,
@@ -535,7 +573,7 @@ export class MarketplaceSync {
     }
     if (!this.#downloadUrlAllowed(entry.downloadUrl)) {
       return Promise.reject(
-        new AppError('PLUGIN_INVALID', `包下载地址不安全：${entry.downloadUrl}`),
+        new AppError('PLUGIN_INVALID', `包下载地址不安全：${redactEndpoint(entry.downloadUrl)}`),
       );
     }
     const inflight = this.#downloads.get(entry.sha256);
@@ -573,7 +611,10 @@ export class MarketplaceSync {
       throw new AppError('PLUGIN_INVALID', '加密插件需要先输入密码解锁下载');
     }
     if (!this.#downloadUrlAllowed(entry.downloadUrl)) {
-      throw new AppError('PLUGIN_INVALID', `包下载地址不安全：${entry.downloadUrl}`);
+      throw new AppError(
+        'PLUGIN_INVALID',
+        `包下载地址不安全：${redactEndpoint(entry.downloadUrl)}`,
+      );
     }
     const unlockedUrl = await this.#unlock(entry, password);
     await mkdir(this.#deps.packagesDir, { recursive: true, mode: 0o700 });
@@ -621,7 +662,10 @@ export class MarketplaceSync {
       throw new AppError('PLUGIN_INVALID', '加密插件包的下载地址不支持解锁');
     }
     if (!this.#downloadUrlAllowed(unlockUrl.toString())) {
-      throw new AppError('PLUGIN_INVALID', `解锁地址不安全：${unlockUrl.toString()}`);
+      throw new AppError(
+        'PLUGIN_INVALID',
+        `解锁地址不安全：${redactEndpoint(unlockUrl.toString())}`,
+      );
     }
     let response: Response;
     try {
@@ -636,9 +680,11 @@ export class MarketplaceSync {
         signal: AbortSignal.timeout(UNLOCK_TIMEOUT_MS),
       });
     } catch (error) {
+      const guarded = guardedFetchError(error, '解锁端点', unlockUrl.toString());
+      if (guarded !== null) throw guarded;
       throw new AppError(
         'PLUGIN_INVALID',
-        `解锁请求失败：${error instanceof Error ? error.message : String(error)}`,
+        `解锁请求失败：${redactUrlsInText(error instanceof Error ? error.message : String(error))}`,
       );
     }
     if (!response.ok) {
@@ -669,17 +715,23 @@ export class MarketplaceSync {
       throw new AppError('PLUGIN_INVALID', '解锁响应下载地址不合法');
     }
     if (!this.#downloadUrlAllowed(resolved)) {
-      throw new AppError('PLUGIN_INVALID', `解锁下载地址不安全：${resolved}`);
+      throw new AppError('PLUGIN_INVALID', `解锁下载地址不安全：${redactEndpoint(resolved)}`);
     }
     return resolved;
   }
 
   /** 下载密文容器到临时文件（大小上限 = 索引声明大小 + 容器最大额外字节）。 */
   async #downloadContainerTo(tmp: string, entry: PluginIndexEntry, url: string): Promise<void> {
-    const response = await this.#downloadFetch(url, {
-      headers: { accept: 'application/octet-stream, */*' },
-      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-    });
+    let response: Response;
+    try {
+      response = await this.#downloadFetch(url, {
+        headers: { accept: 'application/octet-stream, */*' },
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      });
+    } catch (error) {
+      const guarded = guardedFetchError(error, '插件包下载地址', url);
+      throw guarded ?? error;
+    }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
       throw new AppError('PLUGIN_INVALID', `密文包下载失败：HTTP ${response.status}`);
@@ -807,10 +859,16 @@ export class MarketplaceSync {
   }
 
   async #downloadTo(tmp: string, entry: PluginIndexEntry): Promise<void> {
-    const response = await this.#downloadFetch(entry.downloadUrl, {
-      headers: { accept: 'application/octet-stream, */*' },
-      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-    });
+    let response: Response;
+    try {
+      response = await this.#downloadFetch(entry.downloadUrl, {
+        headers: { accept: 'application/octet-stream, */*' },
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      });
+    } catch (error) {
+      const guarded = guardedFetchError(error, '插件包下载地址', entry.downloadUrl);
+      throw guarded ?? error;
+    }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
       throw new AppError('PLUGIN_INVALID', `包下载失败：HTTP ${response.status}`);

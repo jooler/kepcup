@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PluginInspectOutput } from '@kepcup/shared';
   import { Loader2 } from '@lucide/svelte';
-  import { t, errorText } from '$lib/i18n';
+  import { t, errorReasonText } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { core } from '$lib/rpc/client.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -106,7 +106,7 @@
 
   function reasonOf(caught: unknown): string {
     const message = (caught as Error | undefined)?.message;
-    return errorText(
+    return errorReasonText(
       codeOf(caught),
       message !== undefined && message !== '' ? message : String(caught),
     );

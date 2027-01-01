@@ -36,7 +36,7 @@ Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再�
 2. 索引 envelope 保持 `{version:1, generatedAt, entries, revoked}`，Connect 额外返回 `keyId: "connect-direct"` 仅用于兼容旧 Zod 解析（`keyId` 客户端改为可选并忽略；不再读 `PLUGIN_INDEX_PUBLIC_KEYS` 验签）。
 3. 条目新增 `encrypted: boolean`（默认 `false`）；旧客户端不识别该字段时按未加密处理（需要客户端发版支持加密包，见 §7）。
 4. 索引 HTTP 响应头：`Cache-Control: public, max-age=300`；客户端拉取失败按现有 1 小时重试、3 天算过期。索引体积 / 条目上限沿用 `PLUGIN_INDEX_MAX_BYTES=8MiB` / `PLUGIN_INDEX_MAX_ENTRIES=5000`。
-5. 官方端点 `downloadUrl` 统一指向 Connect：`/api/v1/plugins/{id}/versions/{version}/package`（绝对 URL 使用 `KEPCUP_CONNECT_PUBLIC_BASE_URL`，未配置时同源相对路径）。非加密包该端点 302 到 OSS 预签名；加密包需先 unlock。
+5. 官方端点 `downloadUrl` 统一指向 Connect：`/api/v1/plugins/{id}/versions/{version}/package`（绝对 URL 使用 `KEPCUP_CONNECT_PUBLIC_BASE_URL`，未配置时同源相对路径）。非加密包该端点 302 到 OSS 预签名；加密包需先 unlock。客户端下载通道必须跟随这条跨源 302（`createSafeFetch({ allowCrossOriginRedirects: true })`，只对下载通道开启：每一跳仍校验 https / 公网地址，只限 GET / HEAD，跨源那一跳剥离 `authorization` / `cookie` / `proxy-authorization`），否则会被 SSRF 守卫拒为 `OAUTH_INSECURE_ENDPOINT`。错误文案里的地址一律只留 origin + path（预签名 / 解锁令牌的 query 不进提示与会话）。
 
 ### 2.3 数据导入
 

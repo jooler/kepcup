@@ -4,6 +4,7 @@ export {
   localeOptions,
   t,
   errorText,
+  errorReasonText,
   settingItemText,
   settingFieldText,
   settingFieldHint,

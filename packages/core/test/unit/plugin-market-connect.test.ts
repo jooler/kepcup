@@ -206,6 +206,45 @@ describe('encrypted package download (design 72 §5)', () => {
     );
     await expect(sync.downloadPackage(entry)).rejects.toThrow('加密插件需要先输入密码解锁下载');
   });
+
+  it('unlock 错误里的 URL 脱敏：解锁令牌 / 预签名 query 不进错误文案', async () => {
+    const { entry } = await encryptedFixture();
+    const unlockUrl = `${BASE}/io.a%2Fenc/versions/1.0.0/unlock`;
+    // 1) 解锁返回不安全下载地址：只保留 origin + path。
+    const unsafeFetch: MarketplaceMarketFetch = async (input) => {
+      if (input === unlockUrl) {
+        return new Response(
+          JSON.stringify({ url: 'http://insecure.example/plugins/x.kepcup?unlockToken=SECRET' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    };
+    const sync = makeSync({ fetch: unsafeFetch, packagesDir: await fixtureDir('pkg-') });
+    const unsafe = await sync
+      .downloadPackage(entry, { password: PASSWORD })
+      .catch((e: unknown) => e);
+    expect((unsafe as Error).message).toBe(
+      '解锁下载地址不安全：http://insecure.example/plugins/x.kepcup',
+    );
+    expect((unsafe as Error).message).not.toContain('SECRET');
+
+    // 2) 解锁请求抛错且错误文本里带 URL：文本里的 URL 同样剥掉 query。
+    const throwingFetch: MarketplaceMarketFetch = async (input) => {
+      if (input === unlockUrl) {
+        throw new Error('redirect to https://oss.example.com/x.kepcup?unlockToken=SECRET refused');
+      }
+      return new Response('not found', { status: 404 });
+    };
+    const sync2 = makeSync({ fetch: throwingFetch, packagesDir: await fixtureDir('pkg-') });
+    const failed = await sync2
+      .downloadPackage(entry, { password: PASSWORD })
+      .catch((e: unknown) => e);
+    expect((failed as Error).message).toBe(
+      '解锁请求失败：redirect to https://oss.example.com/x.kepcup refused',
+    );
+    expect((failed as Error).message).not.toContain('SECRET');
+  });
 });
 
 describe('normalizePluginDetail', () => {

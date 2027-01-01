@@ -3299,8 +3299,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           ? (resolvedMarketOptions.downloadFetch ?? resolvedMarketOptions.fetch)
           : resolvedMarketOptions.fetch;
       }
+      // 官方市场包下载是「Connect 端点 302 到 OSS 预签名地址」（设计 72 §2.2 第 5 条）：
+      // 只有下载通道（`maxBytes > PLUGIN_INDEX_MAX_BYTES`，与上面测试注入口径一致）跟随
+      // 跨源重定向（逐跳仍过 https / 私网校验，只限 GET / HEAD，且剥离凭证头）；
+      // 索引通道保持默认的同源限制。
+      const isDownloadChannel = fetchOptions.maxBytes > PLUGIN_INDEX_MAX_BYTES;
       return createSafeFetch({
         ...fetchOptions,
+        ...(isDownloadChannel ? { allowCrossOriginRedirects: true } : {}),
         ...(testMarketLoopbackHosts.length > 0 ? { loopbackHosts: testMarketLoopbackHosts } : {}),
       });
     };

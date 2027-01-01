@@ -11,6 +11,10 @@ const DIALOG = readFileSync(
   'utf8',
 );
 const PENDING = readFileSync(new URL('../plugins/pending-installs.ts', import.meta.url), 'utf8');
+const CONFIRM = readFileSync(
+  new URL('../chats/ConfirmPluginInstallBody.svelte', import.meta.url),
+  'utf8',
+);
 
 function snippet(name: string): string {
   const marker = `{#snippet ${name}(`;
@@ -44,6 +48,13 @@ describe('market card / detail connect changes', () => {
     expect(DIALOG).toContain('encrypted && password.length > 0 ? { password }');
     // 解锁密码不落待安装记录（仅内存穿过 RPC）。
     expect(PENDING).not.toContain('password');
+  });
+
+  test('检视 / 安装失败的错误文案带 core 的具体原因（下载地址与原因），不只显示错误码通用文案', () => {
+    expect(DIALOG).toContain('errorReasonText(');
+    expect(DIALOG).not.toContain('errorText(');
+    expect(CONFIRM).toContain('errorReasonText(');
+    expect(CONFIRM).not.toContain('errorText(');
   });
 });
 
