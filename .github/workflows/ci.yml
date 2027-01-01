@@ -2,7 +2,7 @@ name: CI
 
 # 触发：PR 跑 5 job 快速门（quality + 双 OS test/e2e）；合并到 main 后
 # push 只跑 quality 兜底，不再重复跑 test/e2e（避免 PR + main 两轮全矩阵）。
-# macOS 单测 / E2E 移入 release.yml 的 verify-macos 与构建并行，失败不发布。
+# macOS 单测 / E2E 移入 release.yml 的 verify-macos-unit / verify-macos-e2e 与构建并行，失败不发布。
 on:
   push:
     branches: [main]
@@ -54,7 +54,7 @@ jobs:
     name: Tests (${{ matrix.os }})
     # 只在 PR 上跑快速门（Ubuntu + Windows）；合并到 main 后不再重复跑
     # （push main 只留 quality 兜底）。macOS 单测 / E2E 在 release.yml 的
-    # verify-macos，与发版构建并行、失败不发布。
+    # verify-macos-unit / verify-macos-e2e，与发版构建并行、失败不发布。
     if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
