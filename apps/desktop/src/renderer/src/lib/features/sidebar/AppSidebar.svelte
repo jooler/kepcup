@@ -2825,13 +2825,16 @@
       ondblclick={() => sidebarLayout.resetWidth()}
       data-testid="sidebar-resize-handle"
     >
-      <!-- 高亮分隔线条：1px 宽、整条侧栏高，right-0 恰好压在容器 border-r
-          那 1px 上（位置由结构保证，不按像素挪）。默认透明；hover 片刻以
+      <!-- 高亮分隔线条：1px 宽、与容器 border-r 的直线段等高，right-0 恰好压在
+          容器 border-r 那 1px 上（位置由结构保证，不按像素挪）。上下各内缩
+          --sidebar-window-corner-radius：窗口圆角启用时只画在弧线之间的直线段
+          （无圆角时为 0 = 整条高度），不会伸进圆角楔形区——楔形层（z-30）现在
+          低于手柄，线若不内缩会在 hover 时横穿圆角。默认透明；hover 片刻以
           不透明 --divider-hover 淡入——实色把底下的边线完全盖住，整条线
           与胶囊（它的 flex 子元素）同色同层，看起来是一个整体。拖拽中经
           内联样式常亮（pointer capture 下 :hover 是否保留因平台而异）。 -->
       <div
-        class="pointer-events-none absolute inset-y-0 right-0 flex w-px items-center justify-center
+        class="pointer-events-none absolute top-[var(--sidebar-window-corner-radius,0px)] right-0 bottom-[var(--sidebar-window-corner-radius,0px)] flex w-px items-center justify-center
           overflow-visible bg-(--divider-hover) opacity-0 transition-opacity duration-200
           group-hover/resize:opacity-100 group-hover/resize:delay-150"
         style:opacity={sidebarLayout.dragging ? '1' : undefined}
