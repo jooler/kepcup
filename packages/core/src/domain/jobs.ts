@@ -215,16 +215,21 @@ export class JobsService {
       .run(payloadJson, Math.min(pending.run_after, runningRunAfter), this.clock.now(), pending.id);
   }
 
-  async fail(id: string, error: string): Promise<void> {
+  async fail(
+    id: string,
+    error: string,
+    options?: { permanent?: boolean; retryDelayMs?: number },
+  ): Promise<void> {
     const row = (await this.db.prepare('select * from jobs where id = ?').get(id)) as
       JobRow | undefined;
     if (!row) return;
-    if (row.attempts >= JOB_MAX_ATTEMPTS) {
+    if (options?.permanent === true || row.attempts >= JOB_MAX_ATTEMPTS) {
       await this.db
         .prepare("update jobs set status = 'failed', last_error = ?, updated_at = ? where id = ?")
         .run(error.slice(0, 2000), this.clock.now(), id);
       return;
     }
+    const retryDelayMs = Math.max(0, options?.retryDelayMs ?? 0);
     await this.db.transaction(
       async (tx) => {
         // Resetting to pending can collide with a newer pending row under the
@@ -237,6 +242,13 @@ export class JobsService {
           row.dedupe_key !== null ? await this.#pendingRowFor(row.dedupe_key, tx) : undefined;
         if (pending !== undefined) {
           await this.#foldRunningIntoPending(pending, row, row.run_after, tx);
+          if (retryDelayMs > 0) {
+            // 折叠进已有 pending 行时同样遵守退避：不能让继承的 run_after 早于
+            // 本次失败应等待的时刻（否则高频率入队的 job 退避会失效）。
+            await tx
+              .prepare('update jobs set run_after = ? where id = ?')
+              .run(Math.max(pending.run_after, this.clock.now() + retryDelayMs), pending.id);
+          }
           await tx
             .prepare(
               "update jobs set status = 'cancelled', last_error = ?, updated_at = ? where id = ?",
@@ -245,9 +257,9 @@ export class JobsService {
         } else {
           await tx
             .prepare(
-              "update jobs set status = 'pending', last_error = ?, updated_at = ? where id = ?",
+              "update jobs set status = 'pending', run_after = ?, last_error = ?, updated_at = ? where id = ?",
             )
-            .run(error.slice(0, 2000), this.clock.now(), id);
+            .run(this.clock.now() + retryDelayMs, error.slice(0, 2000), this.clock.now(), id);
         }
       },
       { mode: 'immediate' },

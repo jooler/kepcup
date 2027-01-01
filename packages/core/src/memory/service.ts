@@ -59,6 +59,12 @@ import { containsCredential } from './credential-patterns.js';
 import { localDayStart } from './local-date.js';
 import { mentionsSensitiveTopic } from './sensitive-topics.js';
 import { localDateKey, localHourOf } from './local-date.js';
+import {
+  CONSOLIDATION_FAILURE_META,
+  parseConsolidationFailure,
+  shouldSkipConsolidationForFailure,
+} from './consolidation-failure.js';
+import { builtinModelRef } from '../agent/llm-router.js';
 import type { NewMemoryItem } from './store.js';
 
 /**
@@ -1917,11 +1923,18 @@ export class MemoryService {
   async enqueueDueConsolidations(): Promise<number> {
     const now = this.#deps.clock.now();
     const today = localDateKey(new Date(now), this.#deps.timeZone);
+    const settings = await this.#deps.settings.get();
     let scheduled = 0;
     for (const bot of await this.#deps.bots.listActive()) {
       if (!(await this.#manager.exists(bot.id))) continue;
       const store = await this.storeFor(bot.id);
       if ((await store.getMeta('last_consolidation_date')) === today) continue;
+      // 后台任务模型当天已因不可恢复的 Provider 错误（如 403 区域限制）失败：
+      // 模型设置没变就不再重复入队（改设置或次日会自动重试），避免每 30 分钟
+      // 给所有 Bot 再起一轮必定失败的 job/run。
+      const failure = parseConsolidationFailure(await store.getMeta(CONSOLIDATION_FAILURE_META));
+      const modelRef = builtinModelRef('consolidation', settings, bot);
+      if (shouldSkipConsolidationForFailure(failure, { today, modelRef })) continue;
       const localHour = localHourOf(new Date(now), this.#deps.timeZone);
       if (localHour < CONSOLIDATION_LOCAL_HOUR) continue; // 本地时间 03:00 之后
       const enqueued = await this.#deps.jobs.enqueue({
