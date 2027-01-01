@@ -1658,7 +1658,22 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const conversations = new ConversationsService(mainDb, clock, {
       onUpdated: (conversation) => events.emit('conversation.updated', { conversation }),
     });
-    const messages = new MessagesService(mainDb, clock, provider.indexes);
+    const messages = new MessagesService(mainDb, clock, provider.indexes, {
+      // 归档会话被新消息自动恢复后补发 conversation.updated，左栏即时出现该条目。
+      onConversationRestored: (conversationId) => {
+        void conversations
+          .get(conversationId)
+          .then((conversation) => {
+            if (conversation !== null) events.emit('conversation.updated', { conversation });
+          })
+          .catch((error: unknown) => {
+            logger.warn(
+              { conversationId, error: error instanceof Error ? error.message : String(error) },
+              'restored conversation publish failed',
+            );
+          });
+      },
+    });
     // 项目组域服务先于 orchestrator 构造；removeMemberCascade 闭包引用其后的
     // lifecycle（仅运行期触发，无 TDZ 问题）。显式类型标注打断 projects →
     // lifecycle → orchestrator → projects 的推断环。

@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '$lib/i18n';
 import { groupPermissions } from './connect-im-users';
 import { buildConnectSidebarViews, connectUnreadCountFor } from '../sidebar/sidebar-connect';
+import { sidebarHidden } from '../sidebar/sidebar-hidden.svelte';
+import { connectEntryKey } from '../sidebar/sidebar-hidden';
 
 /**
  * ConnectImState 生命周期并发边界（阶段 D 复审 P3）：
@@ -3885,6 +3887,142 @@ describe('ConnectImState 发送乐观更新与增量合并', () => {
         expect(mocks.chat.usage).toHaveBeenCalled();
       });
     } finally {
+      await cleanupState(state);
+    }
+  });
+});
+
+describe('Connect 隐藏会话收到新消息自动恢复', () => {
+  it('收到别人新消息清除隐藏键；本人/系统/旧消息与普通刷新不恢复', async () => {
+    const conversation = groupConversation({
+      conversationId: 'conv-hidden',
+      lastSeq: 3,
+      lastReadSeq: 3,
+      unreadCount: 0,
+      syncedSeq: 3,
+    });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members: [] });
+    const key = connectEntryKey('conv-hidden');
+    const state = await readyState();
+    try {
+      sidebarHidden.hide(key);
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+      // 普通刷新 / 无新消息的重连不恢复隐藏条目。
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+
+      // 本人消息、系统消息不触发恢复。
+      const own = { ...textPreview('own-1', 'user', 4), conversationId: 'conv-hidden', senderUserId: 'u1' };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 20,
+        messages: [own],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+
+      const system = {
+        ...textPreview('sys-1', 'system', 5),
+        conversationId: 'conv-hidden',
+        senderUserId: null,
+        messageType: 'system',
+      };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 21,
+        messages: [system],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+
+      // 收到别人的新消息（seq 大于当前 lastSeq）→ 自动回左栏。
+      const incoming = {
+        ...textPreview('in-1', 'user', 6),
+        conversationId: 'conv-hidden',
+        senderUserId: 'u-peer',
+      };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 22,
+        messages: [incoming],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(false);
+
+      // 再次移除后，重放旧 seq（不大于当前 lastSeq）不恢复。
+      sidebarHidden.hide(key);
+      const old = {
+        ...textPreview('in-old', 'user', 5),
+        conversationId: 'conv-hidden',
+        senderUserId: 'u-peer',
+      };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 23,
+        messages: [old],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+
+      // 撤回的消息不恢复。
+      const recalled = {
+        ...textPreview('in-recalled', 'user', 7),
+        conversationId: 'conv-hidden',
+        senderUserId: 'u-peer',
+        recalledAt: 123,
+      };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 24,
+        messages: [recalled],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+    } finally {
+      mocks.chat.sync.mockResolvedValue(undefined);
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      sidebarHidden.show(key);
+      await cleanupState(state);
+    }
+  });
+
+  it('列表里还没有该会话（previousLastSeq 未知）时保守不恢复', async () => {
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+    const key = connectEntryKey('conv-unknown');
+    const state = await readyState();
+    try {
+      sidebarHidden.hide(key);
+      const incoming = {
+        ...textPreview('in-unknown', 'user', 9),
+        conversationId: 'conv-unknown',
+        senderUserId: 'u-peer',
+      };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 30,
+        messages: [incoming],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+    } finally {
+      mocks.chat.sync.mockResolvedValue(undefined);
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      sidebarHidden.show(key);
       await cleanupState(state);
     }
   });

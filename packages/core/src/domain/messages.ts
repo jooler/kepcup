@@ -539,6 +539,39 @@ export function isVisibleToUser(message: Message): boolean {
   return !INTERNAL_SYSTEM_EVENTS.has(content.event ?? '');
 }
 
+export interface MessagesServiceHooks {
+  /**
+   * 一条新的可见消息把已归档（从对话列表移除）的会话自动恢复进列表后调用。
+   * 调用方据此补发 `conversation.updated`，让左栏无需刷新即重新出现该条目。
+   */
+  onConversationRestored?: (conversationId: string) => void;
+}
+
+/**
+ * 这条新消息是否应当把已归档会话自动恢复进左栏：只认联系人（Bot）发来的
+ * 用户可见消息（非私有 / 非中途权限卡 / 非任务中间进度 / 非空文本），并且
+ * 不是已退役的改动摘要卡。系统来源（邮件 / watch / 触发器 / 任务回执等后台
+ * 卡片）、用户自己的消息，以及系统事件 / 私有 task_event 都不触发恢复——
+ * 归档的降噪保证仍然成立。
+ */
+function restoresArchivedConversation(
+  input: AppendMessageInput,
+  ownerBotId: string | null,
+): boolean {
+  if (ownerBotId !== null) return false;
+  if (input.senderType === 'system' || input.senderType === 'user') return false;
+  if (input.kind === 'text') {
+    if (input.taskOrigin?.interim === true) return false;
+    const text = (input.text ?? '').trim();
+    return text.length > 0 || (input.attachmentIds?.length ?? 0) > 0;
+  }
+  if (input.kind === 'card') {
+    const cardType = input.cardType ?? '';
+    return cardType !== 'run_changes' && !isEphemeralApprovalCardType(cardType);
+  }
+  return false;
+}
+
 /**
  * Message storage. `seq` is monotonic per conversation (assigned inside the
  * insert transaction); every text write keeps the search index in sync
@@ -547,13 +580,16 @@ export function isVisibleToUser(message: Message): boolean {
  */
 export class MessagesService {
   readonly #search: SearchIndex;
+  readonly #hooks: MessagesServiceHooks | undefined;
 
   constructor(
     private readonly db: Database,
     private readonly clock: Clock,
     indexes?: DatabaseIndexFactory,
+    hooks?: MessagesServiceHooks,
   ) {
     this.#search = resolveSearchIndex(db, indexes);
+    this.#hooks = hooks;
   }
 
   /**
@@ -749,11 +785,15 @@ export class MessagesService {
                   : {}),
               });
     const mentions = input.mentions ?? [];
+    const restoresConversation = restoresArchivedConversation(input, ownerBotId);
+    let restoredArchived = false;
     const message = await db.transaction(
       async (tx): Promise<Message> => {
         const row = (await tx
-          .prepare('select last_seq from conversations where id = ?')
-          .get(input.conversationId)) as { last_seq: number } | undefined;
+          .prepare('select last_seq, archived_at from conversations where id = ?')
+          .get(input.conversationId)) as
+          | { last_seq: number; archived_at: number | null | undefined }
+          | undefined;
         if (!row)
           throw new AppError('NOT_FOUND', `Conversation ${input.conversationId} does not exist`);
         const seq = row.last_seq + 1;
@@ -791,9 +831,13 @@ export class MessagesService {
           ownerBotId === null &&
           !(input.kind === 'card' && isEphemeralApprovalCardType(input.cardType ?? ''));
         if (bumpsPreview) {
+          // 归档（从对话列表移除）的会话收到一条新的可见消息：自动恢复进列表。
+          const restoreArchived =
+            restoresConversation && row.archived_at !== null && row.archived_at !== undefined;
+          if (restoreArchived) restoredArchived = true;
           await tx
             .prepare(
-              `update conversations set last_seq = ?, last_message_at = ${sqlMax(tx.dialect, 'coalesce(last_message_at, 0)', '?')} where id = ?`,
+              `update conversations set last_seq = ?, last_message_at = ${sqlMax(tx.dialect, 'coalesce(last_message_at, 0)', '?')}${restoreArchived ? ', archived_at = null' : ''} where id = ?`,
             )
             .run(seq, now, input.conversationId);
         } else {
@@ -856,6 +900,13 @@ export class MessagesService {
       },
       { mode: 'immediate' },
     );
+    if (restoredArchived) {
+      try {
+        this.#hooks?.onConversationRestored?.(input.conversationId);
+      } catch {
+        // 通知失败不影响消息已落库（会话已恢复，下一次列表刷新即出现）。
+      }
+    }
     if ((input.attachmentIds?.length ?? 0) > 0) {
       message.attachments = await this.attachmentsFor(id, db);
     }

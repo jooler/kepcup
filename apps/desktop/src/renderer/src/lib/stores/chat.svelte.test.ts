@@ -172,6 +172,15 @@ describe('侧栏事件路径（v2.3）', () => {
     emit('conversation.updated', { conversation: conversationRow('direct', 'conv_a') });
     expect(chat.conversations.map((c) => c.id)).toContain('conv_a');
   });
+
+  it('归档对话收到新消息恢复（archivedAt 变回 null）后重新进入左栏', () => {
+    const archived = conversationRow('direct', 'conv_restore');
+    emit('conversation.updated', { conversation: { ...archived, archivedAt: 123 } });
+    expect(chat.conversations.map((c) => c.id)).not.toContain('conv_restore');
+
+    emit('conversation.updated', { conversation: { ...archived, archivedAt: null } });
+    expect(chat.conversations.map((c) => c.id)).toContain('conv_restore');
+  });
 });
 
 describe('多团队服务器新建 Bot 的选择态', () => {

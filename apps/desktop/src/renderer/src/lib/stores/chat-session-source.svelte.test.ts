@@ -190,6 +190,10 @@ const { permissions } = await import('./permissions.svelte');
 const { messageVisibility } = await import('./message-visibility.svelte');
 const { voiceMode } = await import('../features/chats/voice-mode.svelte');
 const { speechAudio } = await import('../features/chats/speech-audio.svelte');
+const { sidebarHidden } = await import('../features/sidebar/sidebar-hidden.svelte');
+const { teamConversationEntryKey, teamRosterEntryKey } = await import(
+  '../features/sidebar/sidebar-hidden'
+);
 
 beforeEach(() => {
   h.localCalls = [];
@@ -821,5 +825,153 @@ describe('审批按来源路由', () => {
     await permissions.decide('apv_1', true);
     expect(h.teamCalls).toContain('approvals.decide');
     expect(h.localCalls).toEqual([]);
+  });
+});
+
+describe('从对话列表移除的团队条目收到新消息自动恢复', () => {
+  it('别人的新可见消息清掉会话/名册隐藏键；自己的回声与普通元数据更新不恢复', async () => {
+    attachTeam();
+    await vi.waitFor(() =>
+      expect(chat.team.slices.h1?.conversations.some((row) => row.id === 'c1')).toBe(true),
+    );
+    const conversationKey = teamConversationEntryKey('h1', 'c1');
+    const rosterKey = teamRosterEntryKey('h1', 'bot', 'team_bot_1');
+    try {
+      sidebarHidden.hide(conversationKey);
+      sidebarHidden.hide(rosterKey);
+      expect(sidebarHidden.isHidden(conversationKey)).toBe(true);
+      expect(sidebarHidden.isHidden(rosterKey)).toBe(true);
+
+      // 自己的回声不恢复。
+      pushTeamEvent('message.created', {
+        conversationId: 'c1',
+        message: teamMessage({
+          id: 'team-own-echo',
+          seq: 2,
+          senderType: 'user',
+          senderBotId: null,
+          senderPrincipalId: 'mbr_self',
+        }),
+      });
+      await tick();
+      expect(sidebarHidden.isHidden(conversationKey)).toBe(true);
+
+      // 会话元数据更新（非新消息）不恢复。
+      pushTeamEvent('conversation.updated', { conversation: teamConversation('c1', 'direct') });
+      await tick();
+      expect(sidebarHidden.isHidden(conversationKey)).toBe(true);
+
+      // 对方的新消息 → 会话与对应 Bot 名册隐藏键一并清掉。
+      pushTeamEvent('message.created', {
+        conversationId: 'c1',
+        message: teamMessage({ id: 'team-peer-msg', seq: 3, content: { text: '新消息' } }),
+      });
+      await vi.waitFor(() => expect(sidebarHidden.isHidden(conversationKey)).toBe(false));
+      expect(sidebarHidden.isHidden(rosterKey)).toBe(false);
+    } finally {
+      sidebarHidden.show(conversationKey);
+      sidebarHidden.show(rosterKey);
+    }
+  });
+
+  it('系统事件 / 撤回 / 隐藏消息 / 中途进度 / 临时审批卡 / 空消息不恢复', async () => {
+    attachTeam();
+    await vi.waitFor(() =>
+      expect(chat.team.slices.h1?.conversations.some((row) => row.id === 'c1')).toBe(true),
+    );
+    const conversationKey = teamConversationEntryKey('h1', 'c1');
+    try {
+      sidebarHidden.hide(conversationKey);
+      const excluded: Record<string, unknown>[] = [
+        {
+          id: 'team-sys-event',
+          seq: 2,
+          senderType: 'system',
+          senderBotId: null,
+          kind: 'system_event',
+          content: { event: 'mail_status', text: '新邮件' },
+        },
+        { id: 'team-recalled', seq: 3, status: 'recalled' },
+        { id: 'team-interim', seq: 4, content: { text: '中途进度', interim: true } },
+        {
+          id: 'team-approval',
+          seq: 5,
+          kind: 'card',
+          content: { cardType: 'command', approvalId: 'apv_1' },
+        },
+        { id: 'team-empty', seq: 6, content: { text: '' } },
+        { id: 'team-private', seq: 8, ownerBotId: 'team_bot_1' },
+      ];
+      for (const overrides of excluded) {
+        pushTeamEvent('message.created', {
+          conversationId: 'c1',
+          message: teamMessage(overrides),
+        });
+      }
+      messageVisibility.setHidden('team:h1', 'c1', 'team-hidden', true);
+      pushTeamEvent('message.created', {
+        conversationId: 'c1',
+        message: teamMessage({ id: 'team-hidden', seq: 7 }),
+      });
+      await tick();
+      expect(sidebarHidden.isHidden(conversationKey)).toBe(true);
+    } finally {
+      messageVisibility.forget('team:h1', 'c1');
+      sidebarHidden.show(conversationKey);
+    }
+  });
+
+  it('会话行尚未到达时按发送方清掉对应名册隐藏键', async () => {
+    attachTeam();
+    await vi.waitFor(() =>
+      expect(chat.team.slices.h1?.conversations.some((row) => row.id === 'c1')).toBe(true),
+    );
+    const conversationKey = teamConversationEntryKey('h1', 'c2');
+    const rosterKey = teamRosterEntryKey('h1', 'bot', 'team_bot_2');
+    try {
+      sidebarHidden.hide(conversationKey);
+      sidebarHidden.hide(rosterKey);
+      pushTeamEvent('message.created', {
+        conversationId: 'c2',
+        message: teamMessage({
+          id: 'team-new-conv',
+          conversationId: 'c2',
+          seq: 1,
+          senderType: 'bot',
+          senderBotId: 'team_bot_2',
+        }),
+      });
+      await vi.waitFor(() => expect(sidebarHidden.isHidden(conversationKey)).toBe(false));
+      expect(sidebarHidden.isHidden(rosterKey)).toBe(false);
+    } finally {
+      sidebarHidden.show(conversationKey);
+      sidebarHidden.show(rosterKey);
+    }
+  });
+
+  it('身份未就绪（selfMemberId 为 null）时保守不恢复', async () => {
+    h.activeMemberId = null;
+    attachTeam();
+    await vi.waitFor(() =>
+      expect(chat.team.slices.h1?.conversations.some((row) => row.id === 'c1')).toBe(true),
+    );
+    const conversationKey = teamConversationEntryKey('h1', 'c1');
+    try {
+      sidebarHidden.hide(conversationKey);
+      pushTeamEvent('message.created', {
+        conversationId: 'c1',
+        message: teamMessage({
+          id: 'team-identity-pending',
+          seq: 2,
+          senderType: 'user',
+          senderBotId: null,
+          senderPrincipalId: 'mbr_self',
+        }),
+      });
+      await tick();
+      expect(sidebarHidden.isHidden(conversationKey)).toBe(true);
+    } finally {
+      sidebarHidden.show(conversationKey);
+    }
   });
 });

@@ -37,6 +37,7 @@ import { sidebarHidden } from '$lib/features/sidebar/sidebar-hidden.svelte';
 import { connectEntryKey } from '$lib/features/sidebar/sidebar-hidden';
 import {
   increasedSelfJoinedSeq,
+  isOwnMessage,
   memberSetChanged,
   selfJoinedSeq,
   visibleMessagesForMember,
@@ -1437,6 +1438,9 @@ export class ConnectImState {
       const list: ConversationRecord[] =
         nextConversations === null ? this.conversations : nextConversations;
       const index = list.findIndex((item) => item.conversationId === message.conversationId);
+      const previousLastSeq = index < 0 ? null : list[index]!.lastSeq;
+      // 收到新消息 = 该会话从「从对话列表移除」的本地隐藏中自动恢复，回到左栏。
+      this.#maybeRestoreHiddenOnIncoming(message, previousLastSeq);
       if (index < 0) continue;
       const updated = applyMessageToConversation(list[index]!, message, this.selfUserId);
       if (updated === list[index]) continue;
@@ -1450,6 +1454,25 @@ export class ConnectImState {
     );
     const nextPreviews = applyMessagesToPreviews(this.previews, previewMessages);
     if (nextPreviews !== this.previews) this.previews = nextPreviews;
+  }
+
+  /**
+   * 收到别人的新消息时清掉该会话的本地隐藏键（「从对话列表移除」后自动回左栏）。
+   * 只认真正的新入站消息：本人的消息 / 系统消息 / 撤回 / 已见过的旧 seq 均不触发，
+   * 避免普通刷新或重连恢复全部隐藏条目；身份未就绪（selfUserId 为 null）或会话
+   * 基线未知（列表里还没有该会话的 lastSeq）时分不清回声与旧消息，保守不恢复。
+   */
+  #maybeRestoreHiddenOnIncoming(
+    message: MessageRecord,
+    previousLastSeq: number | null,
+  ): void {
+    if (message.seq === null) return;
+    if (message.recalledAt !== null) return;
+    if (this.selfUserId === null) return;
+    if (isOwnMessage(message, this.selfUserId)) return;
+    if (isSystemMessage(message)) return;
+    if (previousLastSeq === null || message.seq <= previousLastSeq) return;
+    sidebarHidden.show(connectEntryKey(message.conversationId));
   }
 
   /** 原地替换单条消息（重试状态切换等），同步左栏预览，其余消息引用保持不变。 */

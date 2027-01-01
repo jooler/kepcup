@@ -11,6 +11,7 @@ import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
 import { BotsService } from '../../src/domain/bots.js';
 import { ConversationsService } from '../../src/domain/conversations.js';
+import { MessagesService } from '../../src/domain/messages.js';
 import { ProjectsService } from '../../src/domain/projects.js';
 
 /**
@@ -30,7 +31,9 @@ interface Rig {
   db: SqliteDatabase;
   bots: BotsService;
   conversations: ConversationsService;
+  messages: MessagesService;
   projects: ProjectsService;
+  restoredIds: string[];
 }
 
 let rig: Rig;
@@ -44,6 +47,10 @@ beforeEach(() => {
   const data = createSqliteDatabase(db);
   const bots = new BotsService(data, clock);
   const conversations = new ConversationsService(data, clock);
+  const restoredIds: string[] = [];
+  const messages = new MessagesService(data, clock, undefined, {
+    onConversationRestored: (conversationId) => restoredIds.push(conversationId),
+  });
   const projects = new ProjectsService({
     db: data,
     clock,
@@ -55,7 +62,7 @@ beforeEach(() => {
     workdirLabelOf: async () => null,
     emitPluginsChanged: async () => undefined,
   });
-  rig = { db, bots, conversations, projects };
+  rig = { db, bots, conversations, messages, projects, restoredIds };
 });
 
 async function makeBot(name: string) {
@@ -126,6 +133,167 @@ describe('会话归档', () => {
     expect(reopened.conversation.id).toBe(conversation.id);
     expect(reopened.conversation.archivedAt ?? null).toBeNull();
     expect((await rig.conversations.listVisible()).map((c) => c.id)).toContain(conversation.id);
+  });
+
+  it('归档的直聊收到新的可见消息时自动恢复并回调', async () => {
+    const bot = await makeBot('甲');
+    const { conversation } = await rig.conversations.openDirect(bot.id);
+    await rig.conversations.setArchived(conversation.id, true);
+
+    await rig.messages.append({
+      conversationId: conversation.id,
+      senderType: 'bot',
+      senderBotId: bot.id,
+      kind: 'text',
+      text: '新消息',
+    });
+
+    expect((await rig.conversations.get(conversation.id))?.archivedAt ?? null).toBeNull();
+    expect((await rig.conversations.listVisible()).map((c) => c.id)).toContain(conversation.id);
+    expect(rig.restoredIds).toEqual([conversation.id]);
+  });
+
+  it('归档的项目组收到新消息时自动恢复', async () => {
+    const a = await makeBot('甲');
+    const b = await makeBot('乙');
+    const project = await rig.projects.create({
+      title: '项目组',
+      leadBotId: a.id,
+      memberBotIds: [a.id, b.id],
+    });
+    await rig.conversations.setArchived(project.id, true);
+
+    await rig.messages.append({
+      conversationId: project.id,
+      senderType: 'bot',
+      senderBotId: a.id,
+      kind: 'text',
+      text: '项目进展',
+    });
+
+    expect((await rig.conversations.get(project.id))?.archivedAt ?? null).toBeNull();
+    expect((await rig.conversations.listVisible()).map((c) => c.id)).toContain(project.id);
+  });
+
+  it('私有行 / 中途进度 / 空消息不恢复归档会话', async () => {
+    const bot = await makeBot('甲');
+    const { conversation } = await rig.conversations.openDirect(bot.id);
+    await rig.conversations.setArchived(conversation.id, true);
+
+    await rig.messages.append({
+      conversationId: conversation.id,
+      senderType: 'bot',
+      senderBotId: bot.id,
+      kind: 'text',
+      text: '私有进度',
+      ownerBotId: bot.id,
+    });
+    await rig.messages.append({
+      conversationId: conversation.id,
+      senderType: 'bot',
+      senderBotId: bot.id,
+      kind: 'text',
+      text: '中间进度',
+      taskOrigin: { taskId: 'task-1', interim: true },
+    });
+    await rig.messages.append({
+      conversationId: conversation.id,
+      senderType: 'bot',
+      senderBotId: bot.id,
+      kind: 'text',
+      text: '   ',
+    });
+
+    expect((await rig.conversations.get(conversation.id))?.archivedAt ?? null).not.toBeNull();
+    expect(rig.restoredIds).toEqual([]);
+  });
+
+  it('系统来源的后台卡片与用户自己的消息不恢复归档会话', async () => {
+    const bot = await makeBot('甲');
+    const { conversation } = await rig.conversations.openDirect(bot.id);
+    await rig.conversations.setArchived(conversation.id, true);
+
+    for (const cardType of ['mail', 'watch', 'trigger', 'task', 'bot_handover', 'present']) {
+      await rig.messages.append({
+        conversationId: conversation.id,
+        senderType: 'system',
+        kind: 'card',
+        cardType,
+      });
+    }
+    await rig.messages.append({
+      conversationId: conversation.id,
+      senderType: 'user',
+      kind: 'text',
+      text: '我自己发的',
+    });
+
+    expect((await rig.conversations.get(conversation.id))?.archivedAt ?? null).not.toBeNull();
+    expect(rig.restoredIds).toEqual([]);
+  });
+
+  it('卡片分支：普通卡片恢复；改动摘要卡 / 临时审批卡 / 系统事件不恢复', async () => {
+    const bot = await makeBot('甲');
+    const { conversation } = await rig.conversations.openDirect(bot.id);
+    await rig.conversations.setArchived(conversation.id, true);
+
+    await rig.messages.append({
+      conversationId: conversation.id,
+      senderType: 'bot',
+      senderBotId: bot.id,
+      kind: 'card',
+      cardType: 'run_changes',
+    });
+    await rig.messages.append({
+      conversationId: conversation.id,
+      senderType: 'bot',
+      senderBotId: bot.id,
+      kind: 'card',
+      cardType: 'command',
+    });
+    await rig.messages.append({
+      conversationId: conversation.id,
+      senderType: 'bot',
+      senderBotId: bot.id,
+      kind: 'system_event',
+      event: 'mail_status',
+      text: '邮件状态',
+    });
+    expect((await rig.conversations.get(conversation.id))?.archivedAt ?? null).not.toBeNull();
+    expect(rig.restoredIds).toEqual([]);
+
+    await rig.messages.append({
+      conversationId: conversation.id,
+      senderType: 'bot',
+      senderBotId: bot.id,
+      kind: 'card',
+      cardType: 'present',
+    });
+    expect((await rig.conversations.get(conversation.id))?.archivedAt ?? null).toBeNull();
+    expect(rig.restoredIds).toEqual([conversation.id]);
+  });
+
+  it('仅附件无文本的新消息也恢复归档会话', async () => {
+    const bot = await makeBot('甲');
+    const { conversation } = await rig.conversations.openDirect(bot.id);
+    await rig.db
+      .prepare(
+        'insert into attachments (id, conversation_id, message_id, file_name, mime, size, sha256, rel_path, created_at) values (?, ?, null, ?, ?, ?, ?, ?, ?)',
+      )
+      .run('att_restore', conversation.id, 'a.png', 'image/png', 3, 'sha', 'att/a.png', 1_000);
+    await rig.conversations.setArchived(conversation.id, true);
+
+    await rig.messages.append({
+      conversationId: conversation.id,
+      senderType: 'bot',
+      senderBotId: bot.id,
+      kind: 'text',
+      text: '',
+      attachmentIds: ['att_restore'],
+    });
+
+    expect((await rig.conversations.get(conversation.id))?.archivedAt ?? null).toBeNull();
+    expect(rig.restoredIds).toEqual([conversation.id]);
   });
 
   it('已删除 Bot 的只读直聊不会被恢复', async () => {
