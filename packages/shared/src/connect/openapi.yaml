@@ -2340,8 +2340,9 @@ paths:
       summary: 管理端：创建广播（发送给全部活跃用户）
       description: |
         创建系统广播：同步落库并快照发起时 `users.status=active` 且未软删的用户（之后新注册的用户不补发），立即返回
-        （`status=pending`，201）；后台单 worker 按发布时间 FIFO 顺序通过「KepCup 官方」IM 官方账号给每个用户的 official 会话
+        （`status=pending`，201）；后台单 worker 按创建顺序（seq FIFO）逐广播通过「KepCup 官方」IM 官方账号给每个用户的 official 会话
         发一条 `messageType=text` 消息：`body` 为完整可读正文（旧版客户端不认识 payload 时直接显示正文，必须自包含），
+        仅当某条广播因广播级错误进入退避时，其后广播可能先于它投递（同用户跨广播顺序可能倒置，属有意取舍）；
         `payload` 为 `{"v":1,"event":"broadcast","broadcastId":"<uuid>","severity":"info|warning|critical","title?","actionUrl?","actionLabel?","publishedAt"}`。
         客户端识别条件：`senderType=official && messageType=text && payload.event=broadcast && broadcastId 非空`。
         幂等：每个用户的 `clientMessageId` 由 `broadcastId` + `userId` 确定性派生，重复投递只保留一条。
@@ -2425,10 +2426,12 @@ paths:
       summary: 管理端：重试广播的失败接收者
       description: |
         把该广播终态 `failed` 的接收者重置为 `pending`（attempt_count 归零）并让广播重新入队，后台 worker 立即续投；
+        广播因广播级错误达到最大尝试次数转 `failed`（接收者仍为 pending）时同样重新入队，并重置广播级 attempt_count 与 errorCode；
+        仍在 pending 的接收者退避也一并清空，重新入队后立即续投。
         沿用同一 `clientMessageId`（由 broadcastId + userId 确定性派生），已成功投递 / 幂等跳过的用户不会重复收到。
         广播仍处于 `pending` / `sending`（投递中或退避等待）时返回 409 `BROADCAST_IN_PROGRESS`；
-        没有 `failed` 接收者时不做改动原样返回 200。
-        写审计 `admin.broadcast_retried`（metadata 只含 broadcastId 与重置数量）。
+        已 `completed` 且没有 `failed` 接收者时不做改动原样返回 200。
+        写审计 `admin.broadcast_retried`（metadata 只含 broadcastId、重置数量与前一状态）。
       tags: [Admin]
       security:
         - AdminBearerAuth: []
@@ -7814,6 +7817,7 @@ components:
           deduplicatedCount,
           blockedCount,
           failedCount,
+          errorCode,
           createdByAdminId,
           publishedAt,
           startedAt,
@@ -7853,6 +7857,9 @@ components:
         failedCount:
           type: integer
           description: 终态投递失败数（不可重试错误或超过最大尝试次数）；可用重试接口重新入队
+        errorCode:
+          type: [string, 'null']
+          description: 广播级错误最后一次错误码（退避时记录，转 failed 后保留，重新入队 / 完成清空；仅错误码，不含正文）
         createdByAdminId:
           type: [string, 'null']
           format: uuid
