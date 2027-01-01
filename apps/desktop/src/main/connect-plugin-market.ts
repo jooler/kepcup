@@ -413,7 +413,10 @@ export class ConnectPluginMarket {
   async #authorized<T>(call: (client: ConnectClient) => Promise<T>): Promise<T> {
     const token = await this.#deps.accessToken();
     if (token === null || token === '') {
-      throw connectRpcError('UNAUTHORIZED', '请先在设置 → 个人资料中登录 KepCup Connect');
+      throw connectRpcError(
+        'UNAUTHORIZED',
+        '请先在设置 → KepCup Connect → 账户中登录 KepCup Connect',
+      );
     }
     const client = new ConnectClient({
       baseUrl: this.#deps.apiBaseUrl(),
