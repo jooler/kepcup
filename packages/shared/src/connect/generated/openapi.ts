@@ -2243,6 +2243,11 @@ export interface paths {
          *     `official` 显式 `true` / `false` 时设为 `verified` 官方插件 / `community` 社区插件（`new_plugin` 与 `new_version` 一致）；
          *     `official` 省略或 `null` 时按审核类型区分：`new_plugin` 按提交者当前是否为官方作者决定；
          *     `new_version` 保留既有 `plugins.tier` 不变（不静默升降级）。
+         *
+         *     事务提交且插件在公开索引可查后，由「KepCup 官方」IM 官方账号给投稿人发一条 1:1 官方通知：
+         *     `messageType=text`，正文为可读文案，`payload` 为
+         *     `{"event":"plugin_review_approved","pluginId","pluginName","version","reviewId","approvedAt"}`；
+         *     同一 reviewId 幂等只发一条；通知发送失败不影响审核结果（只记日志）。
          */
         post: operations["adminApprovePluginReview"];
         delete?: never;
@@ -2988,7 +2993,13 @@ export interface components {
             messageType: components["schemas"]["ImMessageType"];
             /** @description 文本正文；image / video / voice / file 为 caption（语音可选转写文本）；system 为空串；撤回后清空 */
             text: string;
-            /** @description 仅 system 消息的结构化系统事件字段，或 voice 消息的 `{durationMs}` */
+            /**
+             * @description 结构化 payload：system 消息的系统事件字段；voice 消息的 `{durationMs}`；
+             *     官方账号（senderType=`official`）的 text 消息可携带通知 payload，例如插件审核通过通知
+             *     `{"event":"plugin_review_approved","pluginId":"...","pluginName":"...","version":"...","reviewId":"...","approvedAt":"..."}`
+             *     （`event`+`pluginId` 必有，客户端据此刷新扩展中心 → 市场并立即拉一次「我的插件」）。
+             *     其它用户发送的消息不返回 payload。
+             */
             payload?: {
                 [key: string]: unknown;
             };
