@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! 实研派投稿 CLI 1.0.0
+/*! 实研派投稿 CLI 1.1.0
  * bundled: marked v18.0.11 (MIT License, Copyright (c) 2018+ MarkedJS, 2011-2018 Christopher Jeffrey)
  * bundled: sanitize-html v2.17.0 (MIT License, Copyright (c) 2013, 2014, 2015 P'unk Avenue LLC)
  */
@@ -598,7 +598,7 @@ var require_Tokenizer = __commonJS({
       /** @class */
       (function() {
         function Tokenizer2(_a, cbs) {
-          var _b = _a.xmlMode, xmlMode = _b === void 0 ? false : _b, _c = _a.decodeEntities, decodeEntities = _c === void 0 ? true : _c;
+          var _b = _a.xmlMode, xmlMode = _b === void 0 ? false : _b, _c = _a.decodeEntities, decodeEntities2 = _c === void 0 ? true : _c;
           this.cbs = cbs;
           this.state = State.Text;
           this.buffer = "";
@@ -615,7 +615,7 @@ var require_Tokenizer = __commonJS({
           this.entityResult = 0;
           this.entityExcess = 0;
           this.xmlMode = xmlMode;
-          this.decodeEntities = decodeEntities;
+          this.decodeEntities = decodeEntities2;
           this.entityTrie = xmlMode ? decode_js_1.xmlDecodeTree : decode_js_1.htmlDecodeTree;
         }
         Tokenizer2.prototype.reset = function() {
@@ -2923,7 +2923,7 @@ var require_stringify = __commonJS({
     exports.getOuterHTML = getOuterHTML;
     exports.getInnerHTML = getInnerHTML;
     exports.getText = getText;
-    exports.textContent = textContent;
+    exports.textContent = textContent2;
     exports.innerText = innerText;
     var domhandler_1 = require_lib2();
     var dom_serializer_1 = __importDefault(require_lib4());
@@ -2947,11 +2947,11 @@ var require_stringify = __commonJS({
         return node.data;
       return "";
     }
-    function textContent(node) {
+    function textContent2(node) {
       if (Array.isArray(node))
-        return node.map(textContent).join("");
+        return node.map(textContent2).join("");
       if ((0, domhandler_1.hasChildren)(node) && !(0, domhandler_1.isComment)(node)) {
-        return textContent(node.children);
+        return textContent2(node.children);
       }
       if ((0, domhandler_1.isText)(node))
         return node.data;
@@ -3471,11 +3471,11 @@ var require_feeds = __commonJS({
           if (href2) {
             entry.link = href2;
           }
-          var description = fetch("summary", children) || fetch("content", children);
+          var description = fetch2("summary", children) || fetch2("content", children);
           if (description) {
             entry.description = description;
           }
-          var pubDate = fetch("updated", children);
+          var pubDate = fetch2("updated", children);
           if (pubDate) {
             entry.pubDate = new Date(pubDate);
           }
@@ -3489,7 +3489,7 @@ var require_feeds = __commonJS({
         feed.link = href;
       }
       addConditionally(feed, "description", "subtitle", childs);
-      var updated = fetch("updated", childs);
+      var updated = fetch2("updated", childs);
       if (updated) {
         feed.updated = new Date(updated);
       }
@@ -3509,7 +3509,7 @@ var require_feeds = __commonJS({
           addConditionally(entry, "title", "title", children);
           addConditionally(entry, "link", "link", children);
           addConditionally(entry, "description", "description", children);
-          var pubDate = fetch("pubDate", children) || fetch("dc:date", children);
+          var pubDate = fetch2("pubDate", children) || fetch2("dc:date", children);
           if (pubDate)
             entry.pubDate = new Date(pubDate);
           return entry;
@@ -3518,7 +3518,7 @@ var require_feeds = __commonJS({
       addConditionally(feed, "title", "title", childs);
       addConditionally(feed, "link", "link", childs);
       addConditionally(feed, "description", "description", childs);
-      var updated = fetch("lastBuildDate", childs);
+      var updated = fetch2("lastBuildDate", childs);
       if (updated) {
         feed.updated = new Date(updated);
       }
@@ -3564,7 +3564,7 @@ var require_feeds = __commonJS({
     function getOneElement(tagName, node) {
       return (0, legacy_js_1.getElementsByTagName)(tagName, node, true, 1)[0];
     }
-    function fetch(tagName, where, recurse) {
+    function fetch2(tagName, where, recurse) {
       if (recurse === void 0) {
         recurse = false;
       }
@@ -3574,7 +3574,7 @@ var require_feeds = __commonJS({
       if (recurse === void 0) {
         recurse = false;
       }
-      var val = fetch(tagName, where, recurse);
+      var val = fetch2(tagName, where, recurse);
       if (val)
         obj[prop] = val;
     }
@@ -6069,27 +6069,27 @@ var require_util = __commonJS({
       };
     }
     var normalize = lruMemoize(function normalize2(aPath) {
-      var path4 = aPath;
+      var path5 = aPath;
       var url = urlParse(aPath);
       if (url) {
         if (!url.path) {
           return aPath;
         }
-        path4 = url.path;
+        path5 = url.path;
       }
-      var isAbsolute = exports.isAbsolute(path4);
+      var isAbsolute = exports.isAbsolute(path5);
       var parts = [];
       var start = 0;
       var i = 0;
       while (true) {
         start = i;
-        i = path4.indexOf("/", start);
+        i = path5.indexOf("/", start);
         if (i === -1) {
-          parts.push(path4.slice(start));
+          parts.push(path5.slice(start));
           break;
         } else {
-          parts.push(path4.slice(start, i));
-          while (i < path4.length && path4[i] === "/") {
+          parts.push(path5.slice(start, i));
+          while (i < path5.length && path5[i] === "/") {
             i++;
           }
         }
@@ -6110,15 +6110,15 @@ var require_util = __commonJS({
           }
         }
       }
-      path4 = parts.join("/");
-      if (path4 === "") {
-        path4 = isAbsolute ? "/" : ".";
+      path5 = parts.join("/");
+      if (path5 === "") {
+        path5 = isAbsolute ? "/" : ".";
       }
       if (url) {
-        url.path = path4;
+        url.path = path5;
         return urlGenerate(url);
       }
-      return path4;
+      return path5;
     });
     exports.normalize = normalize;
     function join(aRoot, aPath) {
@@ -8099,11 +8099,11 @@ var require_previous_map = __commonJS({
     var { existsSync, readFileSync, realpathSync: realpathSync2 } = __require("fs");
     var { dirname, isAbsolute, join, relative, sep } = __require("path");
     var { SourceMapConsumer, SourceMapGenerator } = require_source_map();
-    function realPath(path4) {
+    function realPath(path5) {
       try {
-        return realpathSync2(path4);
+        return realpathSync2(path5);
       } catch {
-        return path4;
+        return path5;
       }
     }
     function fromBase64(str) {
@@ -8166,19 +8166,19 @@ var require_previous_map = __commonJS({
           this.annotation = this.getAnnotationURL(css.substring(start, end));
         }
       }
-      loadFile(path4, cssFile, trusted) {
+      loadFile(path5, cssFile, trusted) {
         if (!trusted && !this.unsafeMap) {
-          if (!/\.map$/i.test(path4)) return void 0;
+          if (!/\.map$/i.test(path5)) return void 0;
           if (!cssFile) return void 0;
-          let rel = relative(realPath(dirname(cssFile)), realPath(path4));
+          let rel = relative(realPath(dirname(cssFile)), realPath(path5));
           if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) {
             return void 0;
           }
         }
-        this.root = dirname(path4);
-        if (existsSync(path4)) {
-          this.mapFile = path4;
-          return readFileSync(path4, "utf-8").toString().trim();
+        this.root = dirname(path5);
+        if (existsSync(path5)) {
+          this.mapFile = path5;
+          return readFileSync(path5, "utf-8").toString().trim();
         }
       }
       loadMap(file, prev) {
@@ -8976,9 +8976,9 @@ var require_map_generator = __commonJS({
         if (typeof this.mapOpts.annotation === "string") {
           from = dirname(resolve(from, this.mapOpts.annotation));
         }
-        let path4 = relative(from, file);
-        this.memoizedPaths.set(file, path4);
-        return path4;
+        let path5 = relative(from, file);
+        this.memoizedPaths.set(file, path5);
+        return path5;
       }
       previous() {
         if (!this.previousMaps) {
@@ -9033,12 +9033,12 @@ var require_map_generator = __commonJS({
           return window.btoa(unescape(encodeURIComponent(str)));
         }
       }
-      toFileUrl(path4) {
-        let cached = this.memoizedFileURLs.get(path4);
+      toFileUrl(path5) {
+        let cached = this.memoizedFileURLs.get(path5);
         if (cached) return cached;
         if (pathToFileURL) {
-          let fileURL = pathToFileURL(path4).toString();
-          this.memoizedFileURLs.set(path4, fileURL);
+          let fileURL = pathToFileURL(path5).toString();
+          this.memoizedFileURLs.set(path5, fileURL);
           return fileURL;
         } else {
           throw new Error(
@@ -9046,14 +9046,14 @@ var require_map_generator = __commonJS({
           );
         }
       }
-      toUrl(path4) {
-        let cached = this.memoizedURLs.get(path4);
+      toUrl(path5) {
+        let cached = this.memoizedURLs.get(path5);
         if (cached) return cached;
         if (sep === "\\") {
-          path4 = path4.replace(/\\/g, "/");
+          path5 = path5.replace(/\\/g, "/");
         }
-        let url = encodeURI(path4).replace(/[#?]/g, encodeURIComponent);
-        this.memoizedURLs.set(path4, url);
+        let url = encodeURI(path5).replace(/[#?]/g, encodeURIComponent);
+        this.memoizedURLs.set(path5, url);
         return url;
       }
     };
@@ -10753,7 +10753,7 @@ and ensure you are accounting for this risk.
           if (skip) {
             if (options.disallowedTagsMode === "discard" || options.disallowedTagsMode === "completelyDiscard") {
               if (frame.innerText && !hasText) {
-                const escaped = escapeHtml(frame.innerText);
+                const escaped = escapeHtml2(frame.innerText);
                 if (options.textFilter) {
                   result += options.textFilter(escaped, name);
                 } else {
@@ -10776,7 +10776,7 @@ and ensure you are accounting for this risk.
           const shouldPreserveEscapedAttributes = isBeingEscaped && options.preserveEscapedAttributes;
           if (shouldPreserveEscapedAttributes) {
             each(attribs, function(value, a) {
-              result += " " + a + '="' + escapeHtml(value || "", true) + '"';
+              result += " " + a + '="' + escapeHtml2(value || "", true) + '"';
             });
           } else if (!allowedAttributesMap || has(allowedAttributesMap, name) || allowedAttributesMap["*"]) {
             each(attribs, function(value, a) {
@@ -10936,7 +10936,7 @@ and ensure you are accounting for this risk.
                 }
                 result += " " + a;
                 if (value && value.length) {
-                  result += '="' + escapeHtml(value, true) + '"';
+                  result += '="' + escapeHtml2(value, true) + '"';
                 } else if (options.allowedEmptyAttributes.includes(a)) {
                   result += '=""';
                 }
@@ -10950,12 +10950,12 @@ and ensure you are accounting for this risk.
           } else {
             result += ">";
             if (frame.innerText && !hasText && !options.textFilter) {
-              result += escapeHtml(frame.innerText);
+              result += escapeHtml2(frame.innerText);
               addedText = true;
             }
           }
           if (skip) {
-            result = tempResult + escapeHtml(result);
+            result = tempResult + escapeHtml2(result);
             tempResult = "";
           }
           frame.openingTagLength = result.length - frame.tagPosition;
@@ -10975,7 +10975,7 @@ and ensure you are accounting for this risk.
           } else if ((options.disallowedTagsMode === "discard" || options.disallowedTagsMode === "completelyDiscard") && (tag === "script" || tag === "style")) {
             result += text2;
           } else if (!addedText) {
-            const escaped = escapeHtml(text2, false);
+            const escaped = escapeHtml2(text2, false);
             if (options.textFilter) {
               result += options.textFilter(escaped, tag);
             } else {
@@ -11052,7 +11052,7 @@ and ensure you are accounting for this risk.
           }
           result += "</" + name + ">";
           if (skip) {
-            result = tempResult + escapeHtml(result);
+            result = tempResult + escapeHtml2(result);
             tempResult = "";
           }
           addedText = false;
@@ -11070,7 +11070,7 @@ and ensure you are accounting for this risk.
         skipText = false;
         skipTextDepth = 0;
       }
-      function escapeHtml(s, quote) {
+      function escapeHtml2(s, quote) {
         if (typeof s !== "string") {
           s = s + "";
         }
@@ -11501,15 +11501,18 @@ and ensure you are accounting for this risk.
 
 // <skill>/src/cli.mjs
 import { realpathSync } from "node:fs";
-import { readFile as readFile3 } from "node:fs/promises";
-import path3 from "node:path";
+import { readFile as readFile4 } from "node:fs/promises";
+import path4 from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 // <skill>/src/api.mjs
 import { randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
-import path from "node:path";
+import { mkdtemp, readFile as readFile2, rm, stat, writeFile } from "node:fs/promises";
+import os2 from "node:os";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import path2 from "node:path";
 
 // <skill>/src/lib.mjs
 var SITE_HOME = "\u9996\u9875";
@@ -11517,8 +11520,12 @@ var SITE_MARKET = "\u5E02\u96C6";
 var POST_IMAGE = "\u56FE\u6587";
 var POST_VIDEO = "\u89C6\u9891";
 var TITLE_MAX = 255;
-var SUMMARY_MAX = 100;
+var SUMMARY_MAX = 500;
 var CONTENT_MAX = 2e6;
+var GALLERY_CONTENT_MAX = 1e3;
+var IMAGES_MAX = 54;
+var IMAGE_URL_MAX = 1024;
+var PUBLISH_EXT_MAX = 2e4;
 var DEMAND_MAX_COUNT = 20;
 var DEMAND_DESCRIPTION_MAX = 50;
 var DEMAND_AMOUNT_MIN = 0;
@@ -11612,49 +11619,6 @@ function normalizePostType(value) {
 function siteToPublishSite(site) {
   return normalizeSite(site) === SITE_MARKET ? 2 : 1;
 }
-function siteToTagType(site) {
-  return normalizeSite(site) === SITE_MARKET ? 3 : 2;
-}
-function parseTagTokens(value) {
-  const raw = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
-  const tokens = [];
-  for (const item of raw) {
-    const pieces = String(item ?? "").split(/[,，、\n]+/);
-    for (const piece of pieces) {
-      const token = piece.trim();
-      if (token !== "" && !tokens.includes(token)) tokens.push(token);
-    }
-  }
-  return tokens;
-}
-function mapTags(tags, tokens) {
-  const byId = new Map(tags.map((tag) => [String(tag.id), tag]));
-  const byName = new Map(tags.map((tag) => [text(tag.tagName), tag]));
-  const picked = [];
-  const unknown = [];
-  for (const token of tokens) {
-    const hit = byName.get(token) ?? (/^\d+$/.test(token) ? byId.get(token) : void 0);
-    if (hit === void 0) {
-      unknown.push(token);
-    } else if (!picked.some((tag) => String(tag.id) === String(hit.id))) {
-      picked.push(hit);
-    }
-  }
-  if (unknown.length > 0) {
-    const available = tags.map((tag) => text(tag.tagName)).filter(Boolean).join("\u3001");
-    throw new ToolError(
-      "UNKNOWN_TAG",
-      `\u672A\u77E5\u6807\u7B7E\uFF1A${unknown.join("\u3001")}\u3002\u5F53\u524D\u7AD9\u70B9\u53EF\u7528\u6807\u7B7E\uFF1A${available || "\uFF08\u65E0\uFF09"}\u3002\u8BF7\u5148\u8FD0\u884C tags \u547D\u4EE4\u62C9\u53D6\u6807\u7B7E\u5217\u8868\u3002`
-    );
-  }
-  return {
-    ids: picked.map((tag) => String(tag.id)).join(","),
-    names: picked.map((tag) => text(tag.tagName))
-  };
-}
-function tagSnapshot(raw) {
-  return (Array.isArray(raw) ? raw : []).filter((tag) => tag !== null && typeof tag === "object" && !Array.isArray(tag)).map((tag) => ({ id: Number(tag.id), name: text(tag.tagName) })).filter((tag) => Number.isSafeInteger(tag.id) && tag.id > 0 && tag.name !== "");
-}
 function normalizeDemands(value) {
   if (value === void 0 || value === null || value === "") return [];
   if (!Array.isArray(value)) {
@@ -11713,6 +11677,85 @@ function hasMeaningfulHtml(html, { remoteImagesOnly = true } = {}) {
 function isPositiveInteger(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
+var MODE_VIDEO = "video";
+var MODE_GALLERY = "gallery";
+var MODE_LONGFORM = "longform";
+function resolvePostMode(postType, images) {
+  if (normalizePostType(postType) === POST_VIDEO) return MODE_VIDEO;
+  return Array.isArray(images) && images.length > 0 ? MODE_GALLERY : MODE_LONGFORM;
+}
+function normalizeImagesInput(value) {
+  if (value === void 0 || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new ToolError(
+      "IMAGES_INVALID",
+      "--images \u9700\u8981\u56FE\u7247\u5730\u5740\uFF08\u6BCF\u9879\u4E00\u4E2A URL / \u672C\u673A\u8DEF\u5F84 / data URI\uFF09\uFF0C\u53EF\u91CD\u590D\u4F20 --images\u3002"
+    );
+  }
+  const images = [];
+  for (const [index, item] of value.entries()) {
+    if (typeof item !== "string") {
+      throw new ToolError("IMAGES_INVALID", `--images \u7B2C ${index + 1} \u9879\u4E0D\u662F\u5B57\u7B26\u4E32\u3002`);
+    }
+    const src = item.trim();
+    if (src === "") continue;
+    if (/^https?:\/\//i.test(src) && src.length > IMAGE_URL_MAX) {
+      throw new ToolError(
+        "IMAGES_INVALID",
+        `--images \u7B2C ${index + 1} \u9879 URL \u8D85\u8FC7 ${IMAGE_URL_MAX} \u4E2A\u5B57\u7B26\uFF08\u5E73\u53F0\u4E0A\u9650\uFF09\u3002`
+      );
+    }
+    images.push(src);
+  }
+  if (images.length > IMAGES_MAX) {
+    throw new ToolError(
+      "IMAGES_TOO_MANY",
+      `\u4E00\u6B21\u6700\u591A ${IMAGES_MAX} \u5F20\u56FE\u7247\uFF0C\u5F53\u524D ${images.length} \u5F20\uFF08--images\uFF09\u3002`
+    );
+  }
+  return images;
+}
+function normalizeGalleryContentText(value) {
+  const content = String(value ?? "").trim();
+  if (content === "") return "";
+  const length = Array.from(content).length;
+  if (length > GALLERY_CONTENT_MAX) {
+    throw new ToolError(
+      "CONTENT_TOO_LONG",
+      `\u7EC4\u56FE\u5E16\u7684\u6B63\u6587\u63CF\u8FF0\u6700\u591A ${GALLERY_CONTENT_MAX} \u5B57\uFF0C\u5F53\u524D ${length} \u5B57\uFF08\u5E73\u53F0\u56FE\u6587\u591A\u56FE\u4E0A\u9650\uFF09\u3002\u5185\u5BB9\u66F4\u957F\u8BF7\u6539\u7528\u5199\u957F\u6587\uFF1A\u4E0D\u8981\u4F20 images\uFF0C\u63D2\u4EF6\u4F1A\u628A\u6B63\u6587\u6392\u7248\u6210\u9875\u9762\u56FE\u6295\u7A3F\u3002`
+    );
+  }
+  return content;
+}
+function normalizeCategoryId(value) {
+  if (value === void 0 || value === null || value === "") return null;
+  if (typeof value === "string" && value.trim() === "") return null;
+  const raw = typeof value === "number" ? value : /^\d+$/.test(String(value).trim()) ? Number(String(value).trim()) : NaN;
+  if (!Number.isSafeInteger(raw) || raw <= 0) {
+    throw new ToolError(
+      "CATEGORY_INVALID",
+      `--category-id \u5FC5\u987B\u662F\u6B63\u6574\u6570\uFF08\u6765\u81EA categories \u547D\u4EE4\uFF09\uFF0C\u6536\u5230\uFF1A${String(value)}`
+    );
+  }
+  return raw;
+}
+function normalizeAllowCopy(value) {
+  if (value === void 0 || value === null || value === "") return true;
+  if (typeof value === "boolean") return value;
+  if (value === "true" || value === 1 || value === "1") return true;
+  if (value === "false" || value === 0 || value === "0") return false;
+  throw new ToolError("INVALID_ARGS", `--allow-copy \u5FC5\u987B\u662F true / false\uFF0C\u6536\u5230\uFF1A${String(value)}`);
+}
+function normalizeDeclareOriginal(value) {
+  if (value === void 0 || value === null || value === "") return false;
+  if (typeof value === "boolean") return value;
+  if (value === "true" || value === 1 || value === "1") return true;
+  if (value === "false" || value === 0 || value === "0") return false;
+  throw new ToolError(
+    "INVALID_ARGS",
+    `declare_original \u5FC5\u987B\u662F\u5E03\u5C14\u503C\uFF08true / false\uFF09\uFF0C\u6536\u5230\uFF1A${String(value)}`
+  );
+}
 function validatePostInput(input) {
   const postType = normalizePostType(input.postType);
   const title = text(input.title);
@@ -11727,18 +11770,23 @@ function validatePostInput(input) {
   if (summary.length > SUMMARY_MAX) {
     throw new ToolError(
       "SUMMARY_TOO_LONG",
-      `\u5E16\u5B50\u7B80\u4ECB\u6700\u591A ${SUMMARY_MAX} \u4E2A\u5B57\u7B26\uFF0C\u5F53\u524D ${summary.length}\uFF08--summary\uFF09\u3002`
+      `\u5E16\u5B50\u7B80\u4ECB / \u6458\u8981\u6700\u591A ${SUMMARY_MAX} \u4E2A\u5B57\u7B26\uFF0C\u5F53\u524D ${summary.length}\uFF08--summary\uFF09\u3002`
     );
   }
   const contentHtml = typeof input.contentHtml === "string" ? input.contentHtml.trim() : "";
+  const contentText = typeof input.contentText === "string" ? input.contentText.trim() : "";
   const coverImg = text(input.coverImg);
   const videoUrl = text(input.videoUrl);
+  const hasImages = input.hasImages === true;
   if (postType === POST_VIDEO) {
-    if (contentHtml !== "") {
+    if (contentHtml !== "" || contentText !== "") {
       throw new ToolError(
         "CONTENT_NOT_ALLOWED",
         "\u89C6\u9891\u5E16\u4E0D\u9700\u8981\u6B63\u6587\uFF1A\u8BF7\u628A\u8BF4\u660E\u5199\u8FDB --summary\uFF0C\u4E0D\u8981\u4F20 --content / --content-html\u3002"
       );
+    }
+    if (hasImages) {
+      throw new ToolError("IMAGES_NOT_ALLOWED", "\u89C6\u9891\u5E16\u4E0D\u8981\u4F20 --images\uFF08\u7EC4\u56FE\u53EA\u7528\u4E8E\u56FE\u6587\u5E16\uFF09\u3002");
     }
     if (videoUrl === "") {
       throw new ToolError(
@@ -11755,63 +11803,104 @@ function validatePostInput(input) {
     if (coverImg === "") {
       throw new ToolError("MISSING_COVER", "\u89C6\u9891\u5E16\u5FC5\u987B\u63D0\u4F9B\u5C01\u9762\u56FE\uFF08--cover\uFF09\uFF1A\u89C6\u9891\u4E0D\u4F1A\u81EA\u52A8\u622A\u5E27\u3002");
     }
-  } else {
-    if (contentHtml === "") {
-      throw new ToolError(
-        "MISSING_CONTENT",
-        "\u7F3A\u5C11\u6B63\u6587\uFF1A\u8BF7\u63D0\u4F9B --content / --content-file\uFF08Markdown\uFF0C\u63A8\u8350\uFF09\u6216 --content-html / --content-html-file\u3002"
-      );
-    }
-    if (!hasMeaningfulHtml(contentHtml, { remoteImagesOnly: false })) {
-      throw new ToolError(
-        "MISSING_CONTENT",
-        "\u6B63\u6587\u6CA1\u6709\u53EF\u53D1\u5E03\u7684\u5185\u5BB9\uFF08\u53EA\u6709\u7A7A\u6807\u7B7E\uFF09\uFF1A\u8BF7\u8865\u5145\u6587\u5B57\u6216\u56FE\u7247\u3002"
-      );
-    }
-    if (contentHtml.length > CONTENT_MAX) {
-      throw new ToolError("CONTENT_TOO_LONG", `\u6B63\u6587\u8FC7\u957F\uFF08\u4E0A\u9650 ${CONTENT_MAX} \u4E2A\u5B57\u7B26\uFF09\u3002`);
-    }
-    if (videoUrl !== "") {
-      throw new ToolError(
-        "VIDEO_NOT_ALLOWED",
-        "\u56FE\u6587\u5E16\u4E0D\u80FD\u5E26 --video\uFF1B\u8981\u53D1\u89C6\u9891\u8BF7\u628A --post-type \u8BBE\u4E3A\u300C\u89C6\u9891\u300D\u3002"
-      );
-    }
+    return {
+      postType,
+      mode: MODE_VIDEO,
+      title,
+      summary,
+      contentHtml: "",
+      contentText: "",
+      coverImg,
+      videoUrl,
+      videoWidth: Number(input.videoWidth),
+      videoHeight: Number(input.videoHeight)
+    };
   }
-  if (coverImg === "") {
+  if (videoUrl !== "") {
     throw new ToolError(
-      "MISSING_COVER",
-      "\u7F3A\u5C11\u5C01\u9762\u56FE\uFF1A\u8BF7\u4F20 --cover\uFF08http(s) \u56FE\u7247 URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF09\u3002"
+      "VIDEO_NOT_ALLOWED",
+      "\u56FE\u6587\u5E16\u4E0D\u80FD\u5E26 --video\uFF1B\u8981\u53D1\u89C6\u9891\u8BF7\u628A --post-type \u8BBE\u4E3A\u300C\u89C6\u9891\u300D\u3002"
+    );
+  }
+  if (hasImages) {
+    if (contentText !== "" && contentHtml !== "") {
+      throw new ToolError(
+        "CONTENT_CONFLICT",
+        "--content / --content-file \u4E0E --content-html \u53EA\u80FD\u4E8C\u9009\u4E00\u3002"
+      );
+    }
+    if (contentHtml !== "") {
+      throw new ToolError(
+        "CONTENT_HTML_NOT_ALLOWED",
+        "\u7EC4\u56FE\u5E16\u6B63\u6587\u53EA\u652F\u6301\u7EAF\u6587\u672C\uFF1A\u8BF7\u6539\u7528 --content / --content-file\uFF08\u22641000 \u5B57\uFF0C\u53EF\u542B #\u8BDD\u9898\uFF09\uFF1B--content-html \u53EA\u7528\u4E8E\u5199\u957F\u6587\u7684\u6392\u7248\u6E90\u3002"
+      );
+    }
+    return {
+      postType,
+      mode: MODE_GALLERY,
+      title,
+      summary,
+      contentHtml: "",
+      contentText: normalizeGalleryContentText(contentText),
+      coverImg,
+      videoUrl: ""
+    };
+  }
+  if (contentHtml === "" && contentText === "") {
+    throw new ToolError(
+      "MISSING_CONTENT",
+      "\u7F3A\u5C11\u6B63\u6587\uFF1A\u8BF7\u63D0\u4F9B --content / --content-file\uFF08Markdown\uFF0C\u63A8\u8350\uFF09\u6216 --content-html / --content-html-file\uFF1B\u53EA\u60F3\u53D1\u56FE\u8BF7\u4F20 --images\u3002"
+    );
+  }
+  if (contentHtml !== "" && !hasMeaningfulHtml(contentHtml, { remoteImagesOnly: false })) {
+    throw new ToolError("MISSING_CONTENT", "\u6B63\u6587\u6CA1\u6709\u53EF\u53D1\u5E03\u7684\u5185\u5BB9\uFF08\u53EA\u6709\u7A7A\u6807\u7B7E\uFF09\uFF1A\u8BF7\u8865\u5145\u6587\u5B57\u3002");
+  }
+  if (contentHtml.length > CONTENT_MAX) {
+    throw new ToolError("CONTENT_TOO_LONG", `\u6B63\u6587\u8FC7\u957F\uFF08\u4E0A\u9650 ${CONTENT_MAX} \u4E2A\u5B57\u7B26\uFF09\u3002`);
+  }
+  if (/<img\b/i.test(contentHtml)) {
+    throw new ToolError(
+      "LONG_FORM_IMAGE",
+      "\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\u3001\u6CA1\u6709 --images\uFF09\u65F6\u6B63\u6587\u4E0D\u652F\u6301\u63D2\u56FE\uFF1A\u8BF7\u628A\u56FE\u7247\u653E\u8FDB --images \u53D1\u7EC4\u56FE\u5E16\uFF0C\u6216\u4ECE\u6B63\u6587\u79FB\u9664\u56FE\u7247\u3002"
     );
   }
   return {
     postType,
+    mode: MODE_LONGFORM,
     title,
     summary,
     contentHtml,
+    contentText,
     coverImg,
-    videoUrl,
-    ...postType === POST_VIDEO ? { videoWidth: Number(input.videoWidth), videoHeight: Number(input.videoHeight) } : {}
+    videoUrl: ""
   };
 }
 function buildSubmitPayload(input) {
   const postType = normalizePostType(input.postType);
+  const images = Array.isArray(input.images) ? input.images : [];
   const payload = {
     postType: postType === POST_VIDEO ? 2 : 1,
     publishSite: siteToPublishSite(input.site),
     title: input.title,
     summary: input.summary,
-    coverImg: input.coverImg,
     content: input.content,
-    tagIds: input.tagIds,
     demands: (input.demands ?? []).map((demand) => ({
       img: demand.img,
       ...demand.amount === null ? {} : { amount: demand.amount },
       name: demand.name,
       description: demand.description,
       sort: demand.sort
-    }))
+    })),
+    declareOriginal: input.declareOriginal === true,
+    allowCopy: input.allowCopy !== false
   };
+  const coverImg = text(input.coverImg);
+  if (coverImg !== "") payload.coverImg = coverImg;
+  if (images.length > 0) payload.images = images.map((url) => String(url));
+  if (typeof input.categoryId === "number") payload.categoryId = input.categoryId;
+  if (typeof input.publishExt === "string" && input.publishExt !== "") {
+    payload.publishExt = input.publishExt;
+  }
   if (postType === POST_VIDEO) {
     Object.assign(payload, {
       videoUrl: input.videoUrl ?? "",
@@ -11829,6 +11918,165 @@ function normalizeDraftId(value) {
     throw new ToolError("DRAFT_ID_INVALID", `--draft-id \u5FC5\u987B\u662F\u6B63\u6574\u6570\uFF0C\u6536\u5230\uFF1A${value}`);
   }
   return id;
+}
+var STATUS_ALL = "all";
+var STATUS_REVIEWING = "reviewing";
+var STATUS_PUBLISHED = "published";
+var STATUS_FAILED = "failed";
+var STATUS_UNKNOWN = "unknown";
+var AUDIT_PENDING = 1;
+var AUDIT_APPROVED = 2;
+var AUDIT_REJECTED = 3;
+var SUBMISSION_PAGE_SIZE_DEFAULT = 10;
+var SUBMISSION_PAGE_SIZE_MAX = 50;
+function invalidArgs(message) {
+  return new ToolError("INVALID_ARGS", message);
+}
+function isBlank(value) {
+  return value === void 0 || value === null || typeof value === "string" && value.trim() === "";
+}
+function parsePositiveInt(value, name, options = {}) {
+  let raw = NaN;
+  if (typeof value === "number") raw = value;
+  else if (typeof value === "string" && /^\d+$/.test(value.trim())) raw = Number(value.trim());
+  if (!Number.isSafeInteger(raw) || raw <= 0) {
+    throw invalidArgs(`${name} \u5FC5\u987B\u662F\u6B63\u6574\u6570\uFF0C\u6536\u5230\uFF1A${String(value)}`);
+  }
+  if (options.max !== void 0 && raw > options.max) {
+    throw invalidArgs(`${name} \u6700\u5927 ${options.max}\uFF0C\u6536\u5230\uFF1A${raw}`);
+  }
+  return raw;
+}
+function normalizeSubmissionStatus(value) {
+  const raw = text(value).toLowerCase();
+  if (raw === "" || raw === STATUS_ALL) return STATUS_ALL;
+  if (raw === STATUS_REVIEWING || raw === STATUS_PUBLISHED || raw === STATUS_FAILED) return raw;
+  throw invalidArgs(`status \u53EA\u80FD\u662F all / reviewing / published / failed\uFF0C\u6536\u5230\uFF1A${String(value)}`);
+}
+function submissionStatusToAuditResult(status) {
+  if (status === STATUS_REVIEWING) return AUDIT_PENDING;
+  if (status === STATUS_PUBLISHED) return AUDIT_APPROVED;
+  if (status === STATUS_FAILED) return AUDIT_REJECTED;
+  return void 0;
+}
+function normalizeSubmissionQuery(args) {
+  const input = args !== null && typeof args === "object" && !Array.isArray(args) ? args : {};
+  const status = normalizeSubmissionStatus(input.status);
+  let postType;
+  if (!isBlank(input.post_type)) {
+    const raw = String(input.post_type).trim().toLowerCase();
+    if (raw === POST_IMAGE || raw === "1") postType = 1;
+    else if (raw === POST_VIDEO || raw === "2") postType = 2;
+    else {
+      throw invalidArgs(
+        `post_type \u53EA\u80FD\u662F\u300C${POST_IMAGE}\u300D\u6216\u300C${POST_VIDEO}\u300D\uFF0C\u6536\u5230\uFF1A${String(input.post_type)}`
+      );
+    }
+  }
+  let publishSite;
+  if (!isBlank(input.site)) {
+    const raw = String(input.site).trim().toLowerCase();
+    if (raw === SITE_HOME || raw === "1") publishSite = 1;
+    else if (raw === SITE_MARKET || raw === "2") publishSite = 2;
+    else {
+      throw invalidArgs(
+        `site \u53EA\u80FD\u662F\u300C${SITE_HOME}\u300D\u6216\u300C${SITE_MARKET}\u300D\uFF0C\u6536\u5230\uFF1A${String(input.site)}`
+      );
+    }
+  }
+  const postId = isBlank(input.post_id) ? null : parsePositiveInt(input.post_id, "post_id");
+  const parsePageArg = (value, name, options) => {
+    if (isBlank(value)) return void 0;
+    if (postId === null) return parsePositiveInt(value, name, options);
+    try {
+      return parsePositiveInt(value, name, options);
+    } catch {
+      return void 0;
+    }
+  };
+  const pageNum = parsePageArg(input.page, "page") ?? 1;
+  const pageSize = parsePageArg(input.page_size, "page_size", { max: SUBMISSION_PAGE_SIZE_MAX }) ?? SUBMISSION_PAGE_SIZE_DEFAULT;
+  return {
+    status,
+    postType,
+    publishSite,
+    auditResult: submissionStatusToAuditResult(status),
+    postId,
+    pageNum,
+    pageSize
+  };
+}
+function deriveSubmissionStatus(row) {
+  const source = row !== null && typeof row === "object" ? row : {};
+  const statusText = text(
+    /** @type {Record<string, unknown>} */
+    source.statusText
+  );
+  if (statusText.includes("\u5DF2\u53D1\u5E03") || statusText.includes("\u901A\u8FC7")) return STATUS_PUBLISHED;
+  if (statusText.includes("\u5931\u8D25") || statusText.includes("\u62D2\u7EDD")) return STATUS_FAILED;
+  if (statusText.includes("\u5BA1\u6838")) return STATUS_REVIEWING;
+  const audit = Number(
+    /** @type {Record<string, unknown>} */
+    source.auditResult
+  );
+  if (audit === AUDIT_APPROVED) return STATUS_PUBLISHED;
+  if (audit === AUDIT_PENDING) return STATUS_REVIEWING;
+  if (audit === AUDIT_REJECTED) return STATUS_FAILED;
+  return STATUS_UNKNOWN;
+}
+function normalizeTagNames(value) {
+  if (Array.isArray(value)) return value.map((item) => text(item)).filter(Boolean);
+  return text(value).split(/[,，、]+/).map((item) => item.trim()).filter(Boolean);
+}
+function toCount(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : 0;
+}
+function mapSubmissionRow(row) {
+  if (row === null || typeof row !== "object" || Array.isArray(row)) return null;
+  const source = (
+    /** @type {Record<string, unknown>} */
+    row
+  );
+  const id = Number(source.id);
+  const postType = Number(source.postType);
+  const publishSite = Number(source.publishSite);
+  const auditResult = Number(source.auditResult);
+  return {
+    id: Number.isSafeInteger(id) && id > 0 ? id : null,
+    title: text(source.title),
+    summary: text(source.summary),
+    postType: postType === 2 ? POST_VIDEO : postType === 1 ? POST_IMAGE : null,
+    site: publishSite === 2 ? SITE_MARKET : publishSite === 1 ? SITE_HOME : null,
+    status: deriveSubmissionStatus(source),
+    statusText: text(source.statusText),
+    auditResult: auditResult === AUDIT_PENDING || auditResult === AUDIT_APPROVED || auditResult === AUDIT_REJECTED ? auditResult : null,
+    rejectReason: text(source.rejectReason) || null,
+    rePublishable: source.rePublishable === true || source.rePublishable === 1 || source.rePublishable === "1" || source.rePublishable === "true",
+    tagNames: normalizeTagNames(source.tagNames),
+    coverImg: text(source.coverImg),
+    // 组图 URL 列表（旧单封面帖为空数组）；列表输出里会用 compactSubmissionRow 折叠成 imageCount。
+    images: Array.isArray(source.images) ? source.images.map((item) => text(item)).filter((item) => item !== "") : [],
+    original: source.original === true || source.original === 1 || source.original === "1",
+    originalFlag: Number.isFinite(Number(source.originalFlag)) ? Number(source.originalFlag) : null,
+    categoryId: Number.isSafeInteger(Number(source.categoryId)) && Number(source.categoryId) > 0 ? Number(source.categoryId) : null,
+    categoryName: text(source.categoryName),
+    topics: Array.isArray(source.topics) ? source.topics.filter((topic) => topic !== null && typeof topic === "object" && !Array.isArray(topic)).map((topic) => ({ id: Number(topic.id) || null, name: text(topic.name) })).filter((topic) => topic.name !== "") : [],
+    videoUrl: text(source.videoUrl),
+    gmtCreated: text(source.gmtCreated) || null,
+    publishTime: text(source.publishTime) || null,
+    readCount: toCount(source.readCount),
+    likeCount: toCount(source.likeCount),
+    commentCount: toCount(source.commentCount),
+    collectCount: toCount(source.collectCount)
+  };
+}
+function compactSubmissionRow(row) {
+  const { images, ...rest } = row;
+  return { ...rest, imageCount: Array.isArray(images) ? images.length : 0 };
+}
+function mapSubmissionList(list) {
+  return Array.isArray(list) ? list.map(mapSubmissionRow).filter((row) => row !== null) : [];
 }
 function isRemoteUrl(value) {
   return /^https?:\/\//i.test(text(value));
@@ -11889,203 +12137,849 @@ function sniffVideoExtension(bytes) {
 function joinUrl(base, child) {
   return `${text(base).replace(/\/+$/, "")}/${text(child).replace(/^\/+/, "")}`;
 }
-var IMAGE_PLACEHOLDER_PREFIX = "https://shiypanai.invalid/image/";
-function extractImageSources(html) {
-  const sources = [];
-  const re = /(<img\b[^>]*?\bsrc\s*=\s*)(["'])(.*?)\2/gi;
-  const prepared = String(html ?? "").replace(re, (match, prefix, quote, src) => {
-    const index = sources.length;
-    sources.push(String(src));
-    return `${prefix}${quote}${IMAGE_PLACEHOLDER_PREFIX}${index}${quote}`;
-  });
-  return { html: prepared, sources };
-}
-async function resolveImagePlaceholders(html, sources, resolve) {
-  const escaped = IMAGE_PLACEHOLDER_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`(<img\\b[^>]*?\\bsrc\\s*=\\s*)(["'])(${escaped}(\\d+))\\2`, "gi");
-  const resolved = /* @__PURE__ */ new Map();
-  let out = "";
-  let last = 0;
-  let match;
-  while ((match = re.exec(html)) !== null) {
-    const index = Number(match[4]);
-    const original = sources[index];
-    let next = original;
-    if (!isRemoteUrl(original)) {
-      if (!resolved.has(original)) resolved.set(original, await resolve(original));
-      next = resolved.get(original);
+var SUBMISSIONS_DEFAULT_PAGE_SIZE = SUBMISSION_PAGE_SIZE_DEFAULT;
+var SUBMISSIONS_MAX_PAGE_SIZE = SUBMISSION_PAGE_SIZE_MAX;
+
+// <skill>/src/longform.mjs
+var LONGFORM_PAGE_WIDTH = 375;
+var LONGFORM_PAGE_HEIGHT = 500;
+var LONGFORM_CONTENT_WIDTH = LONGFORM_PAGE_WIDTH - 24 * 2;
+var LONGFORM_CONTENT_HEIGHT = LONGFORM_PAGE_HEIGHT - 28 - 46;
+var LONGFORM_SAFE_CONTENT_HEIGHT = LONGFORM_CONTENT_HEIGHT - 4;
+var LONGFORM_MAX_IMAGES = 54;
+var LONGFORM_MAX_CONTENT_PAGES = LONGFORM_MAX_IMAGES - 1;
+var LONGFORM_SUMMARY_MAX = 500;
+var LONGFORM_PUBLISH_EXT_SOURCE = "desktop-longform";
+var LONGFORM_TEMPLATE_ID = "clear";
+var LONGFORM_PALETTE_ID = "white";
+var LONGFORM_FONT_ID = "sans";
+var LONGFORM_RENDER_SCALE = 3;
+var MIN_OVERFLOW_SCALE = 0.5;
+var KEEP_WITH_NEXT_RESERVE = 48;
+var PALETTE = {
+  bg: "#ffffff",
+  surface: "#f6f7f8",
+  title: "#111111",
+  body: "#2b2b2b",
+  muted: "#8a8f98",
+  accent: "#2f6fd0",
+  border: "#e8eaed"
+};
+var FONT_STACK = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
+var MONO_STACK = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", monospace';
+var BODY_FONT_SIZE = 15;
+var BODY_LINE_HEIGHT = 1.75;
+var BODY_LINE_PX = BODY_FONT_SIZE * BODY_LINE_HEIGHT;
+var PARAGRAPH_MARGIN = Number((0.7 * BODY_FONT_SIZE).toFixed(2));
+var WIDTH_SAFETY = 1.06;
+var CSS = `
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:${PALETTE.bg}}
+.page{position:relative;width:${LONGFORM_PAGE_WIDTH}px;height:${LONGFORM_PAGE_HEIGHT}px;overflow:hidden;background:var(--lf-bg);color:var(--lf-body);font-family:var(--lf-font-body)}
+.pageInner{position:absolute;top:28px;right:24px;bottom:46px;left:24px;display:flex;flex-direction:column;overflow:hidden}
+.pageFooter{position:absolute;right:24px;bottom:14px;left:24px;display:flex;align-items:center;justify-content:space-between;height:22px;color:var(--lf-muted);font-family:var(--lf-font-body);font-size:11px;line-height:1}
+.footerLabel{overflow:hidden;max-width:70%;text-overflow:ellipsis;white-space:nowrap}
+.footerNumber{flex:0 0 auto;font-variant-numeric:tabular-nums}
+.block{flex:0 0 auto;min-width:0}
+.prose{color:var(--lf-body);font-family:var(--lf-font-body);font-size:${BODY_FONT_SIZE}px;line-height:${BODY_LINE_HEIGHT};word-break:break-word;overflow-wrap:anywhere}
+.prose h1,.prose h2,.prose h3,.prose h4,.prose h5,.prose h6{margin:0;color:var(--lf-title);font-family:var(--lf-font-title);font-weight:700;line-height:1.32}
+.prose p{margin:0}
+.prose strong,.prose b{color:var(--lf-title);font-weight:700}
+.prose em,.prose i{font-style:italic}
+.prose u{text-decoration:underline}
+.prose s,.prose strike,.prose del{text-decoration:line-through}
+.prose a{color:var(--lf-accent);text-decoration:underline}
+.prose ul,.prose ol{margin:0;padding-left:1.4em}
+.prose li{margin:0.18em 0}
+.prose li p{margin:0}
+.prose blockquote{margin:0;padding:0.2em 0 0.2em 0.9em;border-left:3px solid var(--lf-accent);color:var(--lf-muted)}
+.prose blockquote p{margin:0}
+.prose code{padding:1px 4px;border-radius:3px;background:var(--lf-surface);font-family:${MONO_STACK};font-size:0.88em}
+.prose pre{margin:0;padding:10px 12px;overflow:hidden;border:1px solid var(--lf-border);border-radius:6px;background:var(--lf-surface);font-family:${MONO_STACK};font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all}
+.prose pre code{padding:0;background:transparent;font-size:inherit}
+.prose table{width:100%;margin:0;border-collapse:collapse;font-size:12px;line-height:1.5;table-layout:fixed}
+.prose th,.prose td{padding:4px 6px;border:1px solid var(--lf-border);text-align:left;vertical-align:top;word-break:break-word;overflow-wrap:anywhere}
+.prose th{background:var(--lf-surface);color:var(--lf-title);font-weight:600}
+.prose hr{margin:0;border:none;border-top:1px solid var(--lf-border)}
+.cover{display:flex;flex-direction:column;padding:36px 30px 28px}
+.cover h1{margin:0;color:var(--lf-title);font-family:var(--lf-font-title);font-weight:700}
+.cover p{margin:0}
+.clear{padding-top:44px}
+.clearAccent{width:56px;height:8px;margin-bottom:22px;border-radius:4px;background:var(--lf-accent)}
+.clearKicker{margin-bottom:14px;color:var(--lf-muted);font-size:12px;font-weight:600;letter-spacing:0.14em}
+.clearTitle{display:-webkit-box;overflow:hidden;font-size:38px;line-height:1.22;letter-spacing:-0.01em;-webkit-line-clamp:4;-webkit-box-orient:vertical}
+.clearSummary{display:-webkit-box;margin-top:18px;overflow:hidden;color:var(--lf-muted);font-size:15px;line-height:1.7;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.coverFooter{display:flex;justify-content:space-between;margin-top:auto;padding-top:16px;color:var(--lf-muted);font-size:12px}
+.customCover{display:flex;align-items:center;justify-content:center;background:#000}
+.customCoverImage{display:block;width:100%;height:100%;object-fit:cover}
+`.trim();
+var PAGE_VARS = `--lf-bg:${PALETTE.bg};--lf-surface:${PALETTE.surface};--lf-title:${PALETTE.title};--lf-body:${PALETTE.body};--lf-muted:${PALETTE.muted};--lf-accent:${PALETTE.accent};--lf-border:${PALETTE.border};--lf-font-title:${FONT_STACK};--lf-font-body:${FONT_STACK}`;
+var NAMED_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\xA0",
+  hellip: "\u2026",
+  mdash: "\u2014",
+  ndash: "\u2013",
+  middot: "\xB7",
+  ldquo: "\u201C",
+  rdquo: "\u201D",
+  lsquo: "\u2018",
+  rsquo: "\u2019"
+};
+function decodeEntities(value) {
+  return String(value ?? "").replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, body) => {
+    if (body.startsWith("#x") || body.startsWith("#X")) {
+      const code = Number.parseInt(body.slice(2), 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
     }
-    out += html.slice(last, match.index) + match[1] + match[2] + next + match[2];
-    last = match.index + match[0].length;
-  }
-  return out + html.slice(last);
-}
-var SUBMISSIONS_DEFAULT_PAGE_SIZE = 10;
-var SUBMISSIONS_MAX_PAGE_SIZE = 50;
-function parseSubmissionPositiveInt(value, label, options) {
-  if (value === void 0 || value === null || value === "") return options.defaultValue;
-  const raw = typeof value === "number" ? String(value) : text(String(value));
-  if (!/^\d+$/.test(raw)) {
-    throw new ToolError("INVALID_ARGS", `${label} \u5FC5\u987B\u662F\u6B63\u6574\u6570\uFF0C\u6536\u5230\uFF1A${value}`);
-  }
-  const parsed = Number(raw);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new ToolError("INVALID_ARGS", `${label} \u5FC5\u987B\u662F\u6B63\u6574\u6570\uFF0C\u6536\u5230\uFF1A${value}`);
-  }
-  if (options.max !== void 0 && parsed > options.max) {
-    throw new ToolError("INVALID_ARGS", `${label} \u4E0D\u80FD\u8D85\u8FC7 ${options.max}\uFF0C\u6536\u5230\uFF1A${value}`);
-  }
-  return parsed;
-}
-function normalizeSubmissionStatus(value) {
-  if (value === void 0 || value === null) return void 0;
-  const raw = text(String(value)).toLowerCase();
-  if (raw === "" || raw === "all") return void 0;
-  if (raw === "reviewing" || raw === "\u5BA1\u6838\u4E2D" || raw === "\u5F85\u5BA1\u6838") return 1;
-  if (raw === "published" || raw === "\u5DF2\u53D1\u5E03" || raw === "\u901A\u8FC7") return 2;
-  if (raw === "failed" || raw === "\u53D1\u5E03\u5931\u8D25" || raw === "\u62D2\u7EDD") return 3;
-  throw new ToolError(
-    "INVALID_ARGS",
-    `--status \u53EA\u80FD\u662F reviewing / published / failed\uFF08\u6216 all\uFF09\uFF0C\u6536\u5230\uFF1A${value}`
-  );
-}
-function normalizeSubmissionAuditResult(value) {
-  if (value === void 0 || value === null) return void 0;
-  const raw = text(String(value));
-  if (raw === "") return void 0;
-  if (raw === "1") return 1;
-  if (raw === "2") return 2;
-  if (raw === "3") return 3;
-  throw new ToolError(
-    "INVALID_ARGS",
-    `audit_result \u53EA\u80FD\u662F 1\uFF08\u5F85\u5BA1\u6838\uFF09/ 2\uFF08\u901A\u8FC7\uFF09/ 3\uFF08\u62D2\u7EDD\uFF09\uFF0C\u6536\u5230\uFF1A${value}`
-  );
-}
-function normalizeSubmissionPostType(value) {
-  if (value === void 0 || value === null) return void 0;
-  const raw = text(String(value)).toLowerCase();
-  if (raw === "") return void 0;
-  if (raw === "\u56FE\u6587" || raw === "1" || raw === "image") return 1;
-  if (raw === "\u89C6\u9891" || raw === "2" || raw === "video") return 2;
-  throw new ToolError(
-    "INVALID_ARGS",
-    `--type \u53EA\u80FD\u662F\u300C${POST_IMAGE}\u300D\u6216\u300C${POST_VIDEO}\u300D\uFF0C\u6536\u5230\uFF1A${value}`
-  );
-}
-function normalizeSubmissionSite(value) {
-  if (value === void 0 || value === null) return void 0;
-  const raw = text(String(value)).toLowerCase();
-  if (raw === "") return void 0;
-  if (raw === SITE_HOME || raw === "1" || raw === "home") return 1;
-  if (raw === SITE_MARKET || raw === "2" || raw === "market") return 2;
-  throw new ToolError(
-    "INVALID_ARGS",
-    `--site \u53EA\u80FD\u662F\u300C${SITE_HOME}\u300D\u6216\u300C${SITE_MARKET}\u300D\uFF0C\u6536\u5230\uFF1A${value}`
-  );
-}
-function normalizeSubmissionQuery(input = {}) {
-  const pageNum = parseSubmissionPositiveInt(input.page, "--page", { defaultValue: 1 });
-  const pageSize = parseSubmissionPositiveInt(input.page_size ?? input.pageSize, "--page-size", {
-    defaultValue: SUBMISSIONS_DEFAULT_PAGE_SIZE,
-    max: SUBMISSIONS_MAX_PAGE_SIZE
+    if (body.startsWith("#")) {
+      const code = Number.parseInt(body.slice(1), 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+    }
+    const key = body.toLowerCase();
+    return key in NAMED_ENTITIES ? NAMED_ENTITIES[key] : match;
   });
-  const fromStatus = normalizeSubmissionStatus(input.status);
-  const fromAudit = normalizeSubmissionAuditResult(input.audit_result ?? input.auditResult);
-  if (fromStatus !== void 0 && fromAudit !== void 0 && fromStatus !== fromAudit) {
-    throw new ToolError(
-      "INVALID_ARGS",
-      `--status\uFF08auditResult=${fromStatus}\uFF09\u4E0E audit_result\uFF08${fromAudit}\uFF09\u51B2\u7A81\uFF0C\u53EA\u80FD\u4F20\u5176\u4E2D\u4E00\u4E2A\u503C\u3002`
-    );
+}
+function escapeHtml(value) {
+  return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+var VOID_TAGS = /* @__PURE__ */ new Set(["br", "hr", "img"]);
+function parseAttrs(raw) {
+  const attrs = {};
+  const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let match;
+  while ((match = re.exec(raw)) !== null) {
+    attrs[match[1].toLowerCase()] = decodeEntities(match[2] ?? match[3] ?? match[4] ?? "");
   }
-  const postType = normalizeSubmissionPostType(input.post_type ?? input.postType);
-  const publishSite = normalizeSubmissionSite(input.site ?? input.publishSite);
-  return {
-    pageNum,
-    pageSize,
-    postType,
-    publishSite,
-    auditResult: fromStatus ?? fromAudit
+  return attrs;
+}
+function findTagEnd(source, from) {
+  let quote = "";
+  for (let i = from; i < source.length; i += 1) {
+    const ch = source[i];
+    if (quote !== "") {
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i;
+    }
+  }
+  return -1;
+}
+function parseHtml(html) {
+  const source = String(html ?? "");
+  const root = { tag: "#root", attrs: {}, children: [] };
+  const stack = [root];
+  const pushText = (text2) => {
+    if (text2 === "") return;
+    const top = stack[stack.length - 1];
+    const last = top.children[top.children.length - 1];
+    if (last !== void 0 && "text" in last) last.text += decodeEntities(text2);
+    else top.children.push({ text: decodeEntities(text2) });
   };
-}
-function submissionPostTypeLabel(value) {
-  const raw = text(String(value ?? ""));
-  if (raw === "1" || raw === POST_IMAGE) return POST_IMAGE;
-  if (raw === "2" || raw === POST_VIDEO) return POST_VIDEO;
-  return null;
-}
-function submissionSiteLabel(value) {
-  const raw = text(String(value ?? ""));
-  if (raw === "1" || raw === SITE_HOME) return SITE_HOME;
-  if (raw === "2" || raw === SITE_MARKET) return SITE_MARKET;
-  return null;
-}
-function deriveSubmissionStatus(statusText, auditResult) {
-  const label = text(statusText);
-  if (label !== "") {
-    if (label.includes("\u5DF2\u53D1\u5E03") || label.includes("\u901A\u8FC7")) return "published";
-    if (label.includes("\u5931\u8D25") || label.includes("\u62D2\u7EDD")) return "failed";
-    if (label.includes("\u5BA1\u6838")) return "reviewing";
-  }
-  if (auditResult === 2) return "published";
-  if (auditResult === 1) return "reviewing";
-  if (auditResult === 3) return "failed";
-  return "unknown";
-}
-function normalizeSubmissionTagNames(value) {
-  if (Array.isArray(value)) {
-    return value.map((entry) => {
-      if (typeof entry === "string") return entry.trim();
-      if (entry !== null && typeof entry === "object") {
-        return text(entry.tagName ?? entry.name);
+  let i = 0;
+  while (i < source.length) {
+    const lt2 = source.indexOf("<", i);
+    if (lt2 === -1) {
+      pushText(source.slice(i));
+      break;
+    }
+    if (lt2 > i) pushText(source.slice(i, lt2));
+    if (source.startsWith("<!--", lt2)) {
+      const end = source.indexOf("-->", lt2 + 4);
+      i = end === -1 ? source.length : end + 3;
+      continue;
+    }
+    const gt = findTagEnd(source, lt2 + 1);
+    if (gt === -1) {
+      pushText(source.slice(lt2));
+      break;
+    }
+    const inner = source.slice(lt2 + 1, gt).trim();
+    i = gt + 1;
+    if (inner === "") continue;
+    if (inner.startsWith("/")) {
+      const name = inner.slice(1).trim().toLowerCase();
+      for (let depth = stack.length - 1; depth > 0; depth -= 1) {
+        if (stack[depth].tag === name) {
+          stack.length = depth;
+          break;
+        }
       }
-      return text(String(entry ?? ""));
-    }).filter(Boolean);
+      continue;
+    }
+    const selfClosing = inner.endsWith("/");
+    const body = selfClosing ? inner.slice(0, -1).trim() : inner;
+    const match = /^([A-Za-z][A-Za-z0-9]*)([\s\S]*)$/.exec(body);
+    if (match === null) continue;
+    const tag = match[1].toLowerCase();
+    const node = { tag, attrs: parseAttrs(match[2] ?? ""), children: [] };
+    stack[stack.length - 1].children.push(node);
+    if (!selfClosing && !VOID_TAGS.has(tag)) stack.push(node);
   }
-  const raw = text(value);
-  if (raw === "") return [];
-  return raw.split(/[,，、]/).map((part) => part.trim()).filter(Boolean);
+  return root;
 }
-function submissionCount(value) {
-  const num = Number(value);
-  return Number.isFinite(num) ? num : 0;
+function serializeNode(node) {
+  const attrs = Object.entries(node.attrs).map(([key, value]) => ` ${key}="${escapeHtml(value)}"`).join("");
+  if (VOID_TAGS.has(node.tag)) return `<${node.tag}${attrs}>`;
+  return `<${node.tag}${attrs}>${node.children.map(serializeChild).join("")}</${node.tag}>`;
 }
-function mapSubmissionRow(raw) {
-  const row = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  const idNum = Number(row.id);
-  const auditNum = Number(row.auditResult);
-  const auditResult = auditNum === 1 || auditNum === 2 || auditNum === 3 ? auditNum : null;
-  const statusText = text(row.statusText);
-  const rejectReason = text(row.rejectReason);
+function serializeChild(node) {
+  return "text" in node ? escapeHtml(node.text) : serializeNode(node);
+}
+function textContent(node) {
+  let out = "";
+  for (const child of node.children) {
+    out += "text" in child ? child.text : child.tag === "br" ? "\n" : textContent(child);
+  }
+  return out;
+}
+var INLINE_TAGS = /* @__PURE__ */ new Set([
+  "strong",
+  "b",
+  "em",
+  "i",
+  "u",
+  "s",
+  "strike",
+  "del",
+  "ins",
+  "code",
+  "a",
+  "span",
+  "sup",
+  "sub"
+]);
+var BLOCK_TAGS = /* @__PURE__ */ new Set([
+  "p",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "ul",
+  "ol",
+  "blockquote",
+  "pre",
+  "table",
+  "hr",
+  "div",
+  "figure",
+  "figcaption",
+  "section"
+]);
+function inlineTokens(nodes, chain = []) {
+  const tokens = [];
+  for (const node of nodes) {
+    if ("text" in node) {
+      if (node.text !== "") tokens.push({ text: node.text, chain });
+      continue;
+    }
+    if (node.tag === "br") {
+      tokens.push({ br: true, chain });
+      continue;
+    }
+    if (node.tag === "img") continue;
+    const nextChain = INLINE_TAGS.has(node.tag) ? [...chain, { tag: node.tag, attrs: node.attrs }] : chain;
+    tokens.push(...inlineTokens(node.children, nextChain));
+  }
+  return tokens;
+}
+function wrapChain(chain, inner) {
+  let out = inner;
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const { tag, attrs } = chain[index];
+    let attrText = "";
+    if (tag === "a" && typeof attrs.href === "string" && attrs.href !== "") {
+      attrText += ` href="${escapeHtml(attrs.href)}"`;
+    }
+    if (typeof attrs.style === "string" && attrs.style !== "") {
+      attrText += ` style="${escapeHtml(attrs.style)}"`;
+    }
+    out = `<${tag}${attrText}>${out}</${tag}>`;
+  }
+  return out;
+}
+function tokensToHtml(tokens) {
+  let out = "";
+  for (const token of tokens) {
+    if (token.br === true) out += "<br>";
+    else out += wrapChain(token.chain ?? [], escapeHtml(token.text ?? ""));
+  }
+  return out;
+}
+function isWideCodePoint(cp) {
+  return cp >= 4352 && cp <= 4447 || cp >= 11904 && cp <= 42191 || cp >= 44032 && cp <= 55203 || cp >= 63744 && cp <= 64255 || cp >= 65072 && cp <= 65135 || cp >= 65280 && cp <= 65376 || cp >= 65504 && cp <= 65510 || cp >= 127744 && cp <= 129791 || cp >= 131072 && cp <= 262141;
+}
+function asciiEm(ch) {
+  if (ch === " ") return 0.3;
+  if ("il.,:;!|'\"`()[]{}-".includes(ch)) return 0.34;
+  if (ch >= "0" && ch <= "9") return 0.58;
+  if (ch === "m" || ch === "w") return 0.84;
+  if (ch === "M" || ch === "W") return 0.9;
+  if (ch >= "A" && ch <= "Z") return 0.7;
+  if (ch >= "a" && ch <= "z") return 0.56;
+  return 0.6;
+}
+function measureText(value, style) {
+  let em = 0;
+  for (const ch of value) {
+    if (style.mono === true) em += isWideCodePoint(ch.codePointAt(0)) ? 1 : 0.6;
+    else em += isWideCodePoint(ch.codePointAt(0)) ? 1 : asciiEm(ch);
+  }
+  const factor = (style.mono === true ? 1.02 : WIDTH_SAFETY) * (style.bold === true ? 1.06 : 1);
+  return em * style.fontSize * factor;
+}
+function tokenStyle(chain, baseFontSize) {
+  let bold = false;
+  let mono = false;
+  for (const item of chain ?? []) {
+    if (item.tag === "strong" || item.tag === "b") bold = true;
+    if (item.tag === "code") mono = true;
+    if (item.tag === "span" && /font-weight\s*:\s*(?:bold|[6-9]00)/i.test(item.attrs.style ?? "")) {
+      bold = true;
+    }
+  }
+  return { fontSize: mono ? baseFontSize * 0.88 : baseFontSize, bold, mono };
+}
+function splitUnits(value) {
+  const units = [];
+  let word = "";
+  const flush = () => {
+    if (word !== "") {
+      units.push(word);
+      word = "";
+    }
+  };
+  for (const ch of value) {
+    const cp = ch.codePointAt(0);
+    if (isWideCodePoint(cp)) {
+      flush();
+      units.push(ch);
+    } else if (ch === " ") {
+      flush();
+      units.push(" ");
+    } else {
+      word += ch;
+    }
+  }
+  flush();
+  return units;
+}
+function wrapTokens(tokens, maxWidth, base) {
+  const lines = [[]];
+  let line = lines[0];
+  let lineWidth = 0;
+  const newLine = () => {
+    lines.push([]);
+    line = lines[lines.length - 1];
+    lineWidth = 0;
+  };
+  const hasContent = () => line.some((token) => token.br !== true ? String(token.text ?? "").trim() !== "" : true);
+  for (const token of tokens) {
+    if (token.br === true) {
+      line.push({ br: true, chain: [] });
+      newLine();
+      continue;
+    }
+    const style = tokenStyle(token.chain, base.fontSize);
+    for (const unit of splitUnits(token.text ?? "")) {
+      const width = measureText(unit, style);
+      if (lineWidth + width > maxWidth && hasContent()) {
+        newLine();
+        if (unit === " ") continue;
+      }
+      if (width > maxWidth) {
+        let chunk = "";
+        let chunkWidth = 0;
+        for (const ch of unit) {
+          const chWidth = measureText(ch, style);
+          if (chunkWidth + chWidth > maxWidth && chunk !== "") {
+            line.push({ text: chunk, chain: token.chain, style });
+            newLine();
+            chunk = "";
+            chunkWidth = 0;
+          }
+          chunk += ch;
+          chunkWidth += chWidth;
+        }
+        if (chunk !== "") {
+          line.push({ text: chunk, chain: token.chain, style });
+          lineWidth += chunkWidth;
+        }
+        continue;
+      }
+      line.push({ text: unit, chain: token.chain, style });
+      lineWidth += width;
+    }
+  }
+  return lines;
+}
+var HEADING_SIZES = { h1: 22, h2: 19, h3: 17, h4: 15, h5: 15, h6: 15 };
+function hasBlockChild(node) {
+  return node.children.some((child) => !("text" in child) && BLOCK_TAGS.has(child.tag));
+}
+function collectBlocks(nodes) {
+  const blocks = [];
+  for (const node of nodes) {
+    if ("text" in node) {
+      const value = node.text.trim();
+      if (value !== "") blocks.push({ kind: "paragraph", tokens: [{ text: value, chain: [] }] });
+      continue;
+    }
+    const tag = node.tag;
+    if (tag in HEADING_SIZES) {
+      blocks.push({ kind: "heading", level: Number(tag[1]), tokens: inlineTokens(node.children) });
+    } else if (tag === "p") {
+      blocks.push({ kind: "paragraph", tokens: inlineTokens(node.children) });
+    } else if (tag === "ul" || tag === "ol") {
+      blocks.push({ kind: "list", node });
+    } else if (tag === "blockquote") {
+      const inner = collectBlocks(node.children);
+      blocks.push({ kind: "quote", node, inner });
+    } else if (tag === "pre") {
+      blocks.push({ kind: "code", node });
+    } else if (tag === "table") {
+      blocks.push({ kind: "table", node });
+    } else if (tag === "hr") {
+      blocks.push({ kind: "hr" });
+    } else if (tag === "div" || tag === "figure" || tag === "figcaption" || tag === "section") {
+      if (hasBlockChild(node)) blocks.push(...collectBlocks(node.children));
+      else blocks.push({ kind: "paragraph", tokens: inlineTokens(node.children) });
+    } else if (INLINE_TAGS.has(tag)) {
+      blocks.push({ kind: "paragraph", tokens: inlineTokens([node]) });
+    } else {
+      blocks.push(...collectBlocks(node.children));
+    }
+  }
+  return blocks;
+}
+function measureList(node, depth = 0) {
+  let height = 0;
+  const width = Math.max(60, LONGFORM_CONTENT_WIDTH - 21 * (depth + 1));
+  for (const child of node.children) {
+    if ("text" in child) continue;
+    if (child.tag !== "li") continue;
+    const inline = [];
+    const nested = [];
+    for (const part of child.children) {
+      if (!("text" in part) && (part.tag === "ul" || part.tag === "ol")) nested.push(part);
+      else inline.push(part);
+    }
+    const lines = wrapTokens(inlineTokens(inline), width, { fontSize: BODY_FONT_SIZE });
+    const lineCount = Math.max(1, lines.filter((line) => line.length > 0).length);
+    height += lineCount * BODY_LINE_PX + 0.36 * BODY_FONT_SIZE;
+    for (const sub of nested) height += measureList(sub, depth + 1);
+  }
+  return height;
+}
+function measureCode(node) {
+  const source = textContent(node).replace(/\n+$/, "");
+  const rawLines = source.split("\n");
+  const maxChars = Math.max(8, Math.floor(301 / (12 * 0.6 * 1.02)));
+  let lineCount = 0;
+  for (const line of rawLines) {
+    const units = Array.from(line);
+    let width = 0;
+    let rows = 1;
+    for (const ch of units) {
+      const w = measureText(ch, { fontSize: 12, mono: true });
+      if (width + w > 301 && width > 0) {
+        rows += 1;
+        width = 0;
+      }
+      width += w;
+    }
+    void maxChars;
+    lineCount += rows;
+  }
+  return 10 + 10 + 2 + Math.max(1, lineCount) * (12 * 1.6);
+}
+function measureTable(node) {
+  const rows = [];
+  for (const child of node.children) {
+    if ("text" in child) continue;
+    if (child.tag === "tr") rows.push(child);
+    else if (child.tag === "thead" || child.tag === "tbody" || child.tag === "tfoot") {
+      for (const tr of child.children) {
+        if (!("text" in tr) && tr.tag === "tr") rows.push(tr);
+      }
+    }
+  }
+  const columnCount = rows.reduce((max, row) => {
+    const count = row.children.filter((cell) => !("text" in cell)).length;
+    return Math.max(max, count);
+  }, 0);
+  const cols = Math.max(1, columnCount);
+  const cellContentWidth = LONGFORM_CONTENT_WIDTH / cols - 12 - 1.5;
+  let height = 0;
+  for (const row of rows) {
+    const cells = row.children.filter((cell) => !("text" in cell));
+    let maxLines = 1;
+    for (const cell of cells) {
+      const tokens = inlineTokens(cell.children);
+      const lines = wrapTokens(tokens, Math.max(12, cellContentWidth), { fontSize: 12 });
+      maxLines = Math.max(maxLines, lines.length);
+    }
+    height += maxLines * 12 * 1.5 + 8 + 1;
+  }
+  return Math.max(height, 30) + 1;
+}
+function measureQuote(node) {
+  const inline = [];
+  for (const child of node.children) {
+    if ("text" in child) inline.push(child);
+    else if (child.tag === "p") inline.push(...child.children);
+    else inline.push(child);
+  }
+  const width = LONGFORM_CONTENT_WIDTH - 3 - 0.9 * BODY_FONT_SIZE;
+  const lines = wrapTokens(inlineTokens(inline), width, { fontSize: BODY_FONT_SIZE });
+  const lineCount = Math.max(1, lines.length);
+  return 2 * (0.2 * BODY_FONT_SIZE) + lineCount * BODY_LINE_PX;
+}
+function blocksToPieces(blocks) {
+  const pieces = [];
+  for (const block of blocks) {
+    if (block.kind === "heading") {
+      const fontSize = HEADING_SIZES[`h${block.level}`] ?? 15;
+      const marginTop = 0.72 * fontSize;
+      const marginBottom = 0.36 * fontSize;
+      const lines = wrapTokens(block.tokens, LONGFORM_CONTENT_WIDTH, { fontSize });
+      const lineCount = Math.max(1, lines.length);
+      const lineHeight = fontSize * 1.32;
+      pieces.push({
+        html: `<h${block.level} style="margin:${marginTop.toFixed(2)}px 0 ${marginBottom.toFixed(2)}px">${tokensToHtml(block.tokens)}</h${block.level}>`,
+        height: marginTop + lineCount * lineHeight + marginBottom,
+        keepWithNext: true,
+        label: "heading"
+      });
+      continue;
+    }
+    if (block.kind === "paragraph") {
+      const lines = wrapTokens(block.tokens, LONGFORM_CONTENT_WIDTH, { fontSize: BODY_FONT_SIZE });
+      const kept = lines.filter((line) => line.length > 0);
+      if (kept.length === 0) continue;
+      kept.forEach((line, index) => {
+        const last = index === kept.length - 1;
+        const marginBottom = last ? PARAGRAPH_MARGIN : 0;
+        pieces.push({
+          html: `<p style="margin:0 0 ${marginBottom}px">${tokensToHtml(line)}</p>`,
+          height: BODY_LINE_PX + marginBottom,
+          breakable: true,
+          label: "paragraph"
+        });
+      });
+      continue;
+    }
+    if (block.kind === "list") {
+      const height = measureList(block.node) + PARAGRAPH_MARGIN;
+      pieces.push({
+        html: `<div style="margin:0 0 ${PARAGRAPH_MARGIN}px">${serializeNode(block.node)}</div>`,
+        height,
+        label: "list"
+      });
+      continue;
+    }
+    if (block.kind === "quote") {
+      const height = measureQuote(block.node) + PARAGRAPH_MARGIN;
+      pieces.push({
+        html: `<div style="margin:0 0 ${PARAGRAPH_MARGIN}px">${serializeNode(block.node)}</div>`,
+        height,
+        label: "quote"
+      });
+      continue;
+    }
+    if (block.kind === "code") {
+      const height = measureCode(block.node) + PARAGRAPH_MARGIN;
+      pieces.push({
+        html: `<div style="margin:0 0 ${PARAGRAPH_MARGIN}px">${serializeNode(block.node)}</div>`,
+        height,
+        label: "code"
+      });
+      continue;
+    }
+    if (block.kind === "table") {
+      const height = measureTable(block.node) + PARAGRAPH_MARGIN;
+      pieces.push({
+        html: `<div style="margin:0 0 ${PARAGRAPH_MARGIN}px">${serializeNode(block.node)}</div>`,
+        height,
+        label: "table"
+      });
+      continue;
+    }
+    if (block.kind === "hr") {
+      const margin = 0.9 * BODY_FONT_SIZE;
+      pieces.push({
+        html: `<hr style="margin:${margin}px 0">`,
+        height: margin * 2 + 1,
+        label: "hr"
+      });
+    }
+  }
+  return pieces;
+}
+function paginateLongformPieces(pieces, options = {}) {
+  const contentHeight = options.contentHeight ?? LONGFORM_SAFE_CONTENT_HEIGHT;
+  const pages = [];
+  let current = null;
+  let overflowBlocks = 0;
+  const startPage = () => {
+    current = { fragments: [], height: 0 };
+    pages.push(current);
+    return current;
+  };
+  const append = (fragment, height) => {
+    const page = current ?? startPage();
+    page.fragments.push(fragment);
+    page.height += height;
+  };
+  for (let index = 0; index < pieces.length; index += 1) {
+    const piece = pieces[index];
+    const height = Number.isFinite(piece.height) && piece.height > 0 ? piece.height : 0;
+    if (piece.breakable !== true) {
+      let scale = 1;
+      let effective = height;
+      if (height > contentHeight) {
+        scale = Math.max(MIN_OVERFLOW_SCALE, contentHeight / height);
+        effective = height * scale;
+        if (effective > contentHeight + 0.5) overflowBlocks += 1;
+      }
+      const next = pieces[index + 1];
+      const keep = piece.keepWithNext === true && next !== void 0 ? Math.min(KEEP_WITH_NEXT_RESERVE, next.height) : 0;
+      if (current === null) startPage();
+      if (current.fragments.length > 0 && current.height + effective + keep > contentHeight + 0.5) {
+        startPage();
+      }
+      append({ html: piece.html, scale }, effective);
+      continue;
+    }
+    if (height > contentHeight) {
+      const scale = Math.max(MIN_OVERFLOW_SCALE, contentHeight / height);
+      const effective = height * scale;
+      if (effective > contentHeight + 0.5) overflowBlocks += 1;
+      if (current === null) startPage();
+      if (current.fragments.length > 0) startPage();
+      append({ html: piece.html, scale }, effective);
+      continue;
+    }
+    if (current === null) startPage();
+    if (current.fragments.length > 0 && current.height + height > contentHeight + 0.5) {
+      startPage();
+    }
+    append({ html: piece.html, scale: 1 }, height);
+  }
+  return { pages, overflowBlocks, totalPages: pages.length };
+}
+function htmlToPlainText(html) {
+  const blocks = collectBlocks(parseHtml(html).children);
+  const lines = [];
+  const inlineText = (tokens) => {
+    let out = "";
+    for (const token of tokens ?? []) {
+      if (token.br === true) out += "\n";
+      else out += token.text ?? "";
+    }
+    return out;
+  };
+  const listText = (node, depth = 0) => {
+    for (const child of node.children) {
+      if ("text" in child || child.tag !== "li") continue;
+      const inline = [];
+      const nested = [];
+      for (const part of child.children) {
+        if (!("text" in part) && (part.tag === "ul" || part.tag === "ol")) nested.push(part);
+        else inline.push(part);
+      }
+      lines.push(`${"  ".repeat(depth)}- ${inlineText(inlineTokens(inline)).trim()}`);
+      for (const sub of nested) listText(sub, depth + 1);
+    }
+  };
+  const tableText = (node) => {
+    for (const child of node.children) {
+      if ("text" in child) continue;
+      const row = child.tag === "tr" ? child : null;
+      if (row !== null) {
+        const cells = row.children.filter((cell) => !("text" in cell)).map((cell) => textContent(cell).trim());
+        lines.push(cells.join("	"));
+      } else if (child.tag === "thead" || child.tag === "tbody" || child.tag === "tfoot") {
+        tableText(child);
+      }
+    }
+  };
+  for (const block of blocks) {
+    if (block.kind === "heading" || block.kind === "paragraph") {
+      const value = inlineText(block.tokens).trim();
+      if (value !== "") lines.push(value);
+    } else if (block.kind === "list") {
+      listText(block.node);
+    } else if (block.kind === "quote") {
+      const value = textContent(block.node).trim();
+      if (value !== "") lines.push(value);
+    } else if (block.kind === "code") {
+      lines.push(textContent(block.node).replace(/\n+$/, ""));
+    } else if (block.kind === "table") {
+      tableText(block.node);
+    }
+  }
+  return lines.join("\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function deriveLongformSummary(plainText) {
+  const collapsed = String(plainText ?? "").replace(/\s+/g, " ").trim();
+  if (collapsed === "") return "";
+  const chars = Array.from(collapsed);
+  if (chars.length <= 120) return collapsed;
+  return `${chars.slice(0, 120).join("")}\u2026`;
+}
+function documentHtml(body) {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>longform page</title><style>${CSS}</style></head><body>${body}</body></html>`;
+}
+function coverPageHtml(input) {
+  const title = escapeHtml((input.title ?? "").trim() || "\u672A\u547D\u540D\u6587\u7AE0");
+  const summary = String(input.summary ?? "").trim();
+  const author = String(input.author ?? "").trim();
+  const dateText = String(input.dateText ?? "").trim();
+  return documentHtml(
+    `<div class="page cover clear" style="${PAGE_VARS}"><div class="clearAccent"></div><div class="clearKicker">LONGFORM \xB7 \u957F\u6587</div><h1 class="clearTitle">${title}</h1>` + (summary === "" ? "" : `<p class="clearSummary">${escapeHtml(summary)}</p>`) + `<div class="coverFooter">${author === "" ? "<span></span>" : `<span>${escapeHtml(author)}</span>`}${dateText === "" ? "" : `<span>${escapeHtml(dateText)}</span>`}</div></div>`
+  );
+}
+function customCoverPageHtml(dataUri) {
+  return documentHtml(
+    `<div class="page customCover" style="${PAGE_VARS}"><img class="customCoverImage" src="${escapeHtml(dataUri)}" alt=""></div>`
+  );
+}
+function contentPageHtml(input) {
+  const blocks = input.fragments.map((fragment) => {
+    const style = fragment.scale !== 1 ? ` style="width:${(100 / fragment.scale).toFixed(4)}%;transform:scale(${fragment.scale});transform-origin:top left"` : "";
+    return `<div class="block"${style}>${fragment.html}</div>`;
+  }).join("");
+  return documentHtml(
+    `<div class="page" style="${PAGE_VARS}"><div class="pageInner prose">${blocks}</div><div class="pageFooter"><span class="footerLabel">${escapeHtml(input.footerLabel)}</span><span class="footerNumber">${input.pageNumber}/${input.totalPages}</span></div></div>`
+  );
+}
+function layoutLongformDocument(input) {
+  const blocks = collectBlocks(parseHtml(input.contentHtml).children);
+  const pieces = blocksToPieces(blocks);
+  const paginated = paginateLongformPieces(pieces);
+  const totalPages = paginated.totalPages + 1;
+  const footerLabel = [String(input.author ?? "").trim(), String(input.title ?? "").trim()].filter((part) => part !== "").join(" \xB7 ");
+  const pages = [
+    {
+      role: "cover",
+      pageNumber: 1,
+      html: coverPageHtml({
+        title: input.title,
+        summary: input.summary,
+        author: input.author,
+        dateText: input.dateText
+      })
+    }
+  ];
+  paginated.pages.forEach((page, index) => {
+    pages.push({
+      role: "content",
+      pageNumber: index + 2,
+      html: contentPageHtml({
+        fragments: page.fragments,
+        pageNumber: index + 2,
+        totalPages,
+        footerLabel
+      })
+    });
+  });
   return {
-    id: Number.isSafeInteger(idNum) && idNum > 0 ? idNum : null,
-    title: text(row.title),
-    summary: text(row.summary),
-    postType: submissionPostTypeLabel(row.postType),
-    site: submissionSiteLabel(row.publishSite),
-    status: deriveSubmissionStatus(statusText, auditResult),
-    statusText,
-    auditResult,
-    rejectReason: rejectReason === "" ? null : rejectReason,
-    rePublishable: row.rePublishable === true || row.rePublishable === 1 || row.rePublishable === "1" || row.rePublishable === "true",
-    tagNames: normalizeSubmissionTagNames(row.tagNames),
-    coverImg: text(row.coverImg),
-    videoUrl: text(row.videoUrl),
-    gmtCreated: text(row.gmtCreated),
-    publishTime: text(row.publishTime),
-    readCount: submissionCount(row.readCount),
-    likeCount: submissionCount(row.likeCount),
-    commentCount: submissionCount(row.commentCount),
-    collectCount: submissionCount(row.collectCount)
+    pages,
+    contentPages: paginated.totalPages,
+    totalPages,
+    overflowBlocks: paginated.overflowBlocks
   };
 }
-function mapSubmissionList(data) {
-  const source = data !== null && typeof data === "object" ? data : {};
-  const rawList = Array.isArray(source.list) ? source.list : [];
-  const totalNum = Number(source.total);
-  return {
-    total: Number.isFinite(totalNum) && totalNum >= 0 ? totalNum : rawList.length,
-    items: rawList.map(mapSubmissionRow)
+function serializeLongformPublishExt(state) {
+  const customCover = state.coverMode === "custom" && state.customCover ? state.customCover : null;
+  const longform = {
+    templateId: LONGFORM_TEMPLATE_ID,
+    paletteId: LONGFORM_PALETTE_ID,
+    fontId: LONGFORM_FONT_ID,
+    titleColor: "",
+    coverMode: customCover === null ? "template" : "custom",
+    rawText: typeof state.rawText === "string" ? state.rawText : ""
   };
+  if (customCover !== null) {
+    longform.customCover = {
+      url: customCover.url,
+      crop: customCover.crop ?? { ratio: "3:4", zoom: 1, offsetX: 0, offsetY: 0 }
+    };
+  }
+  const hashes = (state.pageHashes ?? []).filter(
+    (hash) => typeof hash === "string" && hash.trim() !== ""
+  );
+  if (hashes.length > 0) longform.pageHashes = hashes.slice(0, LONGFORM_MAX_IMAGES);
+  const full = {
+    v: 1,
+    source: LONGFORM_PUBLISH_EXT_SOURCE,
+    categoryId: state.categoryId ?? null,
+    declareOriginal: state.declareOriginal === true,
+    allowCopy: state.allowCopy !== false,
+    summary: (state.summary ?? "").trim(),
+    longform
+  };
+  let text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete longform.pageHashes;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  longform.rawText = "";
+  longform.rawTextOmitted = true;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  full.summary = "";
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  if (longform.customCover !== void 0) {
+    delete longform.customCover;
+    longform.coverMode = "template";
+    text2 = JSON.stringify(full);
+    if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  }
+  return JSON.stringify({ v: 1, source: LONGFORM_PUBLISH_EXT_SOURCE });
+}
+var GALLERY_PUBLISH_EXT_SOURCE = "desktop-gallery";
+function serializeGalleryPublishExt(state) {
+  const full = {
+    v: 1,
+    source: GALLERY_PUBLISH_EXT_SOURCE,
+    activeIndex: 0,
+    categoryId: state.categoryId ?? null,
+    declareOriginal: state.declareOriginal === true,
+    content: state.content
+  };
+  const summary = (state.summary ?? "").trim();
+  if (summary !== "") full.summary = summary;
+  if (state.allowCopy === false) full.allowCopy = false;
+  if (state.images.length > 0) full.images = state.images;
+  let text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.images;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.content;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.summary;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  return JSON.stringify({ v: 1, source: GALLERY_PUBLISH_EXT_SOURCE });
+}
+function longformTooLongError(totalPages, maxPages = LONGFORM_MAX_IMAGES) {
+  return new ToolError(
+    "LONG_FORM_TOO_LONG",
+    `\u6B63\u6587\u592A\u957F\uFF1A\u6392\u7248\u540E\u5171 ${totalPages} \u9875\uFF08\u542B\u5C01\u9762\uFF09\uFF0C\u8D85\u8FC7\u5E73\u53F0\u5355\u5E16 ${maxPages} \u5F20\u56FE\u7247\u7684\u4E0A\u9650\u3002\u8BF7\u7CBE\u7B80\u6B63\u6587\u3001\u62C6\u6210\u591A\u7BC7\uFF0C\u6216\u6539\u7528\u7EC4\u56FE\u5E16\uFF08\u4F20 images\uFF09\u5206\u6B21\u53D1\u5E03\u3002`
+  );
 }
 
 // <build>/node_modules/marked/lib/marked.esm.js
@@ -13377,6 +14271,205 @@ function markdownToHtml(markdown) {
   return typeof html === "string" ? html : String(html);
 }
 
+// <skill>/src/render.mjs
+import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
+function defaultRenderBridgeFile(env = process.env) {
+  const override = String(env.SHIYANPAI_RENDER_BRIDGE_FILE ?? "").trim();
+  if (override !== "") return override;
+  return path.join(os.homedir(), ".kepcup", "runtime", "poster-render-bridge.json");
+}
+var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function abortError(signal) {
+  if (signal?.reason instanceof ToolError) return signal.reason;
+  return new ToolError("CANCELLED", "\u64CD\u4F5C\u5DF2\u53D6\u6D88\u3002");
+}
+function isLoopbackBridgeUrl(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:") return false;
+    if (url.username !== "" || url.password !== "") return false;
+    const host = url.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+function pngSize(buffer) {
+  if (buffer.length < 24 || buffer[0] !== 137 || buffer.subarray(1, 4).toString("ascii") !== "PNG" || buffer.subarray(12, 16).toString("ascii") !== "IHDR") {
+    return null;
+  }
+  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+}
+async function discoverRenderBridge(options = {}) {
+  const bridgeFile = options.bridgeFile ?? defaultRenderBridgeFile();
+  const timeoutMs = options.timeoutMs ?? 3e3;
+  const started = Date.now();
+  let last;
+  for (; ; ) {
+    let raw;
+    try {
+      raw = await readFile(bridgeFile, "utf8");
+    } catch (error) {
+      last = error?.code === "ENOENT" ? "\u6E32\u67D3\u6865\u5C1A\u672A\u5C31\u7EEA" : `\u8BFB\u53D6\u6E32\u67D3\u6865\u5931\u8D25\uFF1A${error.message}`;
+      if (Date.now() - started >= timeoutMs) break;
+      await sleep(200);
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed.version !== 1)
+        return { ok: false, error: "\u6E32\u67D3\u6865\u7248\u672C\u4E0D\u517C\u5BB9\uFF0C\u8BF7\u5347\u7EA7/\u91CD\u542F KepCup \u684C\u9762\u7AEF" };
+      const url = typeof parsed.url === "string" ? parsed.url : "";
+      const token = typeof parsed.token === "string" ? parsed.token : "";
+      if (!isLoopbackBridgeUrl(url)) return { ok: false, error: "\u6E32\u67D3\u6865\u5730\u5740\u4E0D\u662F\u672C\u673A\u56DE\u73AF\u5730\u5740" };
+      if (token.length < 32) return { ok: false, error: "\u6E32\u67D3\u6865\u51ED\u636E\u65E0\u6548" };
+      return { ok: true, url, token };
+    } catch {
+      last = "\u6E32\u67D3\u6865\u63CF\u8FF0\u6587\u4EF6\u4E0D\u662F\u5408\u6CD5 JSON";
+      if (Date.now() - started >= timeoutMs) break;
+      await sleep(200);
+    }
+  }
+  return {
+    ok: false,
+    error: `${last || "\u6E32\u67D3\u6865\u4E0D\u53EF\u7528"}\uFF08${bridgeFile}\uFF09\u3002\u8BF7\u786E\u8BA4 KepCup \u684C\u9762\u7AEF\u6B63\u5728\u8FD0\u884C\u4E14\u7248\u672C\u5305\u542B\u300C\u5E94\u7528\u5185\u7F6E\u6D4F\u89C8\u5668\u6E32\u67D3\u300D\u3002`
+  };
+}
+function startStaticServer(html, token) {
+  return new Promise((resolve, reject) => {
+    let port = 0;
+    const prefix = `/${token}`;
+    const server = createServer((request, response) => {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        response.writeHead(405).end();
+        return;
+      }
+      if (request.headers.host !== `127.0.0.1:${port}`) {
+        response.writeHead(403).end();
+        return;
+      }
+      let pathname;
+      try {
+        pathname = decodeURIComponent(new URL(request.url ?? "/", "http://127.0.0.1").pathname);
+      } catch {
+        response.writeHead(400).end();
+        return;
+      }
+      if (pathname !== `${prefix}/` && pathname !== `${prefix}/index.html`) {
+        response.writeHead(404).end();
+        return;
+      }
+      response.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store"
+      });
+      if (request.method === "HEAD") response.end();
+      else response.end(html);
+    });
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address === null || typeof address === "string") {
+        server.close();
+        reject(new Error("\u65E0\u6CD5\u5206\u914D\u672C\u673A\u7AEF\u53E3"));
+        return;
+      }
+      port = address.port;
+      resolve({
+        url: `http://127.0.0.1:${port}${prefix}/`,
+        close: () => new Promise((done) => server.close(() => done()))
+      });
+    });
+  });
+}
+async function renderHtmlToPng(input) {
+  if (input.signal?.aborted) throw abortError(input.signal);
+  const scale = Math.min(3, Math.max(1, Math.round(Number(input.scale) || 1)));
+  const minTimeoutMs = Math.max(
+    0,
+    Math.min(1e4, Math.round(Number(input.minTimeoutMs ?? 1e4) || 0))
+  );
+  const timeoutMs = Math.min(
+    12e4,
+    Math.max(minTimeoutMs, Math.round(Number(input.timeoutMs) || 3e4))
+  );
+  const graceMs = Math.min(15e3, timeoutMs);
+  const bridge = await discoverRenderBridge({ bridgeFile: input.bridgeFile });
+  if (!bridge.ok) {
+    throw new ToolError(
+      "RENDER_UNAVAILABLE",
+      `\u957F\u6587\u9875\u9762\u56FE\u9700\u8981 KepCup \u684C\u9762\u7AEF\u7684\u5E94\u7528\u6E32\u67D3\u6865\u6765\u6E32\u67D3\uFF0C\u4F46${bridge.error}\u3002\u8BF7\u786E\u8BA4 KepCup \u684C\u9762\u7AEF\u6B63\u5728\u8FD0\u884C\u540E\u91CD\u8BD5\uFF1B\u4E5F\u53EF\u4EE5\u6539\u7528 --images\uFF08\u672C\u673A\u56FE\u7247\u6216\u56FE\u7247 URL\uFF09\u53D1\u7EC4\u56FE\u5E16\u3002`
+    );
+  }
+  const token = randomBytes(16).toString("hex");
+  const server = await startStaticServer(input.html, token);
+  try {
+    let response;
+    try {
+      response = await fetch(bridge.url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${bridge.token}`,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({
+          url: server.url,
+          width: input.width,
+          height: input.height,
+          scale,
+          timeoutMs
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs + graceMs)
+      });
+    } catch (error) {
+      if (input.signal?.aborted) throw abortError(input.signal);
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        throw new ToolError(
+          "RENDER_FAILED",
+          `\u5E94\u7528\u6E32\u67D3\u6865\u5728 ${timeoutMs} ms \u5185\u6CA1\u6709\u8FD4\u56DE\uFF08\u6E32\u67D3\u8D85\u65F6\uFF09\u3002\u8BF7\u786E\u8BA4\u684C\u9762\u7AEF\u6B63\u5728\u8FD0\u884C\u4E14\u672A\u88AB\u5176\u5B83\u6E32\u67D3\u4EFB\u52A1\u5360\u7528\u3002`
+        );
+      }
+      throw new ToolError(
+        "RENDER_FAILED",
+        `\u8FDE\u63A5\u5E94\u7528\u6E32\u67D3\u6865\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    let body;
+    try {
+      body = await response.json();
+    } catch {
+      throw new ToolError("RENDER_FAILED", `\u6E32\u67D3\u6865\u8FD4\u56DE\u4E86\u975E JSON \u54CD\u5E94\uFF08HTTP ${response.status}\uFF09`);
+    }
+    if (!response.ok || body?.ok !== true) {
+      throw new ToolError(
+        "RENDER_FAILED",
+        `\u5E94\u7528\u6E32\u67D3\u6865\u5931\u8D25\uFF1A${body?.error ?? `HTTP ${response.status}`}`
+      );
+    }
+    if (typeof body.data !== "string" || body.data === "") {
+      throw new ToolError("RENDER_FAILED", "\u6E32\u67D3\u6865\u8FD4\u56DE\u7A7A\u56FE\u7247");
+    }
+    const png = Buffer.from(body.data, "base64");
+    const size = pngSize(png);
+    if (size === null) throw new ToolError("RENDER_FAILED", "\u6E32\u67D3\u6865\u8FD4\u56DE\u7684\u4E0D\u662F\u6709\u6548 PNG");
+    if (input.signal?.aborted) throw abortError(input.signal);
+    const warnings = Array.isArray(body.warnings) ? body.warnings.map(String) : [];
+    if (size.width !== input.width * scale || size.height !== input.height * scale) {
+      warnings.push(
+        `\u622A\u56FE\u5C3A\u5BF8 ${size.width}\xD7${size.height} \u4E0E\u9884\u671F ${input.width * scale}\xD7${input.height * scale} \u4E0D\u4E00\u81F4\uFF0C\u56FE\u7247\u4ECD\u53EF\u7528\u3002`
+      );
+    }
+    return { png, width: size.width, height: size.height, warnings };
+  } finally {
+    await server.close();
+  }
+}
+
 // <skill>/src/sanitize.mjs
 var import_sanitize_html = __toESM(require_sanitize_html(), 1);
 var ALLOWED_TAGS = [
@@ -13462,6 +14555,8 @@ var DEFAULT_BASE_URL = "https://app.shiypai.com/wechat";
 var API_TIMEOUT_MS = 3e4;
 var UPLOAD_TIMEOUT_MS = 6e4;
 var OSS_INFO_TTL_MS = 10 * 6e4;
+var UPLOAD_CONCURRENCY = 3;
+var LONGFORM_BUDGET_MS = 3e5;
 var AUTH_CODES = /* @__PURE__ */ new Set([401, 403, 40003, 40005]);
 function parseJson(raw) {
   if (raw === "") return null;
@@ -13476,6 +14571,56 @@ function mimeForExt(ext) {
   if (ext === "tif" || ext === "tiff") return "image/tiff";
   if (ext === "mp4") return "video/mp4";
   return `image/${ext}`;
+}
+function isDisallowedAddress(address) {
+  const normalized = address.trim().toLowerCase();
+  if (isIP(normalized) === 4) {
+    const [a, b2] = normalized.split(".").map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b2 === 254) return true;
+    if (a === 172 && b2 >= 16 && b2 <= 31) return true;
+    if (a === 192 && b2 === 168) return true;
+    if (a === 100 && b2 >= 64 && b2 <= 127) return true;
+    return false;
+  }
+  if (isIP(normalized) === 6) {
+    if (normalized === "::" || normalized === "::1") return true;
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(normalized);
+    if (mapped !== null) return isDisallowedAddress(mapped[1]);
+    if (/^f[cd]/.test(normalized) || /^fe[89ab]/.test(normalized)) return true;
+    return false;
+  }
+  return true;
+}
+async function assertPublicRemoteUrl(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${raw}`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${raw}`);
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host) !== 0) {
+    if (isDisallowedAddress(host)) {
+      throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u4E0D\u80FD\u662F\u672C\u673A\u6216\u5185\u7F51\u5730\u5740\uFF1A${raw}`);
+    }
+    return;
+  }
+  let records;
+  try {
+    records = await lookup(host, { all: true });
+  } catch (error) {
+    throw new ToolError(
+      "COVER_URL",
+      `\u5C01\u9762\u57DF\u540D\u89E3\u6790\u5931\u8D25\uFF1A${host}\uFF08${error instanceof Error ? error.message : String(error)}\uFF09`
+    );
+  }
+  if (records.length === 0 || records.some((record) => isDisallowedAddress(record.address))) {
+    throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u4E0D\u80FD\u662F\u672C\u673A\u6216\u5185\u7F51\u5730\u5740\uFF1A${raw}`);
+  }
 }
 function authError(detail) {
   return new ToolError(
@@ -13508,6 +14653,36 @@ function throwIfAborted(signal) {
   if (signal.reason instanceof ToolError) throw signal.reason;
   throw new ToolError("CANCELLED", "\u64CD\u4F5C\u5DF2\u53D6\u6D88\u3002");
 }
+async function mapWithConcurrency(items, limit, run2) {
+  const results = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      try {
+        results[index] = await run2(items[index], index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, () => worker())
+  );
+  return results;
+}
+function todayInShanghai(now = /* @__PURE__ */ new Date()) {
+  const shifted = new Date(now.getTime() + 8 * 36e5);
+  return shifted.toISOString().slice(0, 10);
+}
+function formatCategoryChoices(categories) {
+  if (!Array.isArray(categories) || categories.length === 0) return "\uFF08\u5F53\u524D\u7AD9\u70B9\u6682\u65E0\u53EF\u9009\u7C7B\u522B\uFF09";
+  return categories.map((item) => `${item.name}\uFF08id=${item.id}\uFF09`).join("\u3001");
+}
 var ShiyanpaiApi = class {
   /** @type {string} */
   #token;
@@ -13517,12 +14692,14 @@ var ShiyanpaiApi = class {
   #fetch;
   /** @type {(line: string) => void} */
   #log;
+  /** @type {string} */
+  #bridgeFile;
   /** @type {{ accessid: string, policy: string, signature: string, dir: string, host: string, cdnDomain: string } | null} */
   #oss = null;
   /** @type {number} */
   #ossUntil = 0;
   /**
-   * @param {{ token?: string, baseUrl?: string, fetchImpl?: typeof fetch, log?: (line: string) => void }} input
+   * @param {{ token?: string, baseUrl?: string, fetchImpl?: typeof fetch, log?: (line: string) => void, bridgeFile?: string }} input
    */
   constructor(input) {
     this.#token = text(input.token);
@@ -13530,6 +14707,7 @@ var ShiyanpaiApi = class {
     this.#fetch = input.fetchImpl ?? globalThis.fetch;
     this.#log = input.log ?? (() => {
     });
+    this.#bridgeFile = text(input.bridgeFile) || void 0;
   }
   get hasToken() {
     return this.#token !== "";
@@ -13661,45 +14839,43 @@ var ShiyanpaiApi = class {
     this.setToken(token);
     return token;
   }
-  // --- 账号 / 标签 ------------------------------------------------------------
+  // --- 账号 / 配置 / 类别 ------------------------------------------------------
   /** 当前登录用户：`GET /web/member/mine`（同时用于校验 token 是否仍有效）。 */
   async me(signal) {
     return this.#call("/web/member/mine", { signal });
   }
   /**
-   * 标签列表：`GET /tag/list?tagType=2`（首页）/ `3`（市集）。
-   * @param {number} tagType
+   * 内容发布配置（游客可读，不缓存）：`GET /post/content-config`
+   * → `{ categoryMode: 'tag' | 'category', categoryRequired: boolean }`。
    * @param {AbortSignal} [signal]
-   * @returns {Promise<unknown[]>}
    */
-  async tags(tagType, signal) {
-    const data = await this.#call("/tag/list", { query: { tagType }, signal });
-    return Array.isArray(data) ? data : [];
+  async contentConfig(signal) {
+    const data = await this.#call("/post/content-config", { auth: false, signal });
+    return {
+      categoryMode: text(data?.categoryMode) === "category" ? "category" : "tag",
+      categoryRequired: data?.categoryRequired === true || data?.categoryRequired === "true"
+    };
   }
   /**
-   * 我的投稿列表（含审核状态与驳回原因）：`GET /post/mine`。
-   * 接口没有按 id 过滤的参数，只按提交时间倒序分页；字段见 `mapSubmissionRow`。
-   * @param {{ pageNum?: number, pageSize?: number, postType?: number, publishSite?: number, auditResult?: number }} [query]
+   * 当前站点启用的类别（游客可读）：`GET /post/category/list?site=1|2`（后端已按 sort 倒序）。
+   * @param {string} site
    * @param {AbortSignal} [signal]
-   * @returns {Promise<{ total: number, list: unknown[] }>}
+   * @returns {Promise<Array<{ id: number, name: string, site: number, sort: number }>>}
    */
-  async myPosts(query = {}, signal) {
-    const data = await this.#call("/post/mine", {
-      query: {
-        pageNum: query.pageNum,
-        pageSize: query.pageSize,
-        postType: query.postType,
-        publishSite: query.publishSite,
-        auditResult: query.auditResult
-      },
+  async categories(site, signal) {
+    const publishSite = siteToPublishSite(site);
+    const data = await this.#call("/post/category/list", {
+      query: { site: publishSite },
+      auth: false,
       signal
     });
-    const list = Array.isArray(data?.list) ? data.list : [];
-    const total = Number(data?.total);
-    return {
-      total: Number.isFinite(total) && total >= 0 ? total : list.length,
-      list
-    };
+    if (!Array.isArray(data)) return [];
+    return data.map((item, index) => ({
+      id: Number(item?.id),
+      name: text(item?.name),
+      site: Number(item?.site ?? publishSite),
+      sort: Number.isFinite(Number(item?.sort)) ? Number(item?.sort) : index + 1
+    })).filter((item) => Number.isSafeInteger(item.id) && item.id > 0 && item.name !== "");
   }
   // --- OSS 上传 ----------------------------------------------------------------
   /** 取 OSS 直传签名；缓存 10 分钟，避免每张图都请求一次。 */
@@ -13732,7 +14908,6 @@ var ShiyanpaiApi = class {
    */
   async #uploadBytes(bytes, filename, kind, signal) {
     throwIfAborted(signal);
-    const info = await this.ossInfo(signal);
     const ext = kind === "video" ? sniffVideoExtension(bytes) : sniffImageExtension(bytes);
     if (ext === null) {
       throw new ToolError(
@@ -13747,6 +14922,7 @@ var ShiyanpaiApi = class {
         `${kind === "video" ? "\u89C6\u9891" : "\u56FE\u7247"}\u8D85\u8FC7 ${Math.round(maxBytes / 1024 / 1024)}MB \u4E0A\u9650\u3002`
       );
     }
+    const info = await this.ossInfo(signal);
     const dir = info.dir === "" ? "" : info.dir.endsWith("/") ? info.dir : `${info.dir}/`;
     const key = `${dir}${randomUUID()}.${ext}`;
     const mime = mimeForExt(ext);
@@ -13771,7 +14947,10 @@ var ShiyanpaiApi = class {
       }
       throw new ToolError(
         "UPLOAD",
-        `\u6587\u4EF6\u4E0A\u4F20\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`
+        `\u6587\u4EF6\u4E0A\u4F20\u5931\u8D25\uFF1A${redactSecrets(
+          error instanceof Error ? error.message : String(error),
+          this.#token === "" ? [] : [this.#token]
+        )}`
       );
     } finally {
       guard.dispose();
@@ -13785,7 +14964,7 @@ var ShiyanpaiApi = class {
     return joinUrl(info.cdnDomain || info.host, key);
   }
   /**
-   * 封面 / 正文图片 / 需求图片：http(s) URL 原样提交（不下载，避免把本机内网地址变成
+   * 封面 / 组图 / 页面图 / 需求图片：http(s) URL 原样提交（不下载，避免把本机内网地址变成
    * SSRF 通道）；data:image 与本机绝对路径才读取并上传到平台图床。
    * @param {string} source
    * @param {AbortSignal} [signal]
@@ -13801,7 +14980,7 @@ var ShiyanpaiApi = class {
       const bytes = match[2] !== void 0 ? Buffer.from(match[3] ?? "", "base64") : Buffer.from(decodeURIComponent(match[3] ?? ""), "utf8");
       return this.#uploadBytes(bytes, "", "image", signal);
     }
-    const absolute = localPathFromSrc(src) ?? (path.isAbsolute(src) ? src : null);
+    const absolute = localPathFromSrc(src) ?? (path2.isAbsolute(src) ? src : null);
     if (absolute === null) {
       throw new ToolError(
         "IMAGE_PATH",
@@ -13827,7 +15006,7 @@ var ShiyanpaiApi = class {
         "\u89C6\u9891\u4E0D\u652F\u6301 data URI\uFF1A\u8BF7\u4F20 http(s) \u5730\u5740\u6216\u672C\u673A MP4 \u7EDD\u5BF9\u8DEF\u5F84\u3002"
       );
     }
-    const absolute = localPathFromSrc(src) ?? (path.isAbsolute(src) ? src : null);
+    const absolute = localPathFromSrc(src) ?? (path2.isAbsolute(src) ? src : null);
     if (absolute === null) {
       throw new ToolError(
         "VIDEO_PATH",
@@ -13857,36 +15036,168 @@ var ShiyanpaiApi = class {
       );
     }
     throwIfAborted(signal);
-    const bytes = await readFile(absolute);
-    return this.#uploadBytes(bytes, path.basename(absolute), kind, signal);
+    const bytes = await readFile2(absolute);
+    return this.#uploadBytes(bytes, path2.basename(absolute), kind, signal);
+  }
+  /**
+   * 自定义封面：把封面来源读成 data URI（只用于渲染自定义封面页，不外传）。
+   * data: 原样；本机路径读文件；http(s) 下载（≤20MB，超时 20s）。
+   * @param {string} source
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<string>}
+   */
+  async #coverDataUri(source, signal) {
+    const src = text(source);
+    if (/^data:/i.test(src)) return src;
+    let bytes;
+    const absolute = isRemoteUrl(src) ? null : localPathFromSrc(src) ?? (path2.isAbsolute(src) ? src : null);
+    if (absolute !== null) {
+      const info = await stat(absolute).catch(() => null);
+      if (info === null || !info.isFile()) {
+        throw new ToolError("IMAGE_PATH", `\u672C\u673A\u5C01\u9762\u56FE\u4E0D\u5B58\u5728\u6216\u4E0D\u662F\u6587\u4EF6\uFF1A${absolute}`);
+      }
+      if (info.size > IMAGE_MAX_BYTES) {
+        throw new ToolError("IMAGE_TOO_LARGE", "\u5C01\u9762\u56FE\u8D85\u8FC7 20MB \u4E0A\u9650\u3002");
+      }
+      bytes = await readFile2(absolute);
+    } else if (isRemoteUrl(src)) {
+      await assertPublicRemoteUrl(src);
+      const guard = withTimeout(signal, 2e4, "\u4E0B\u8F7D\u5C01\u9762\u56FE\u8D85\u65F6\u3002");
+      try {
+        const response = await this.#fetch(src, { signal: guard.signal, redirect: "error" });
+        if (!response.ok)
+          throw new ToolError("COVER_URL", `\u4E0B\u8F7D\u5C01\u9762\u56FE\u5931\u8D25\uFF08HTTP ${response.status}\uFF09\u3002`);
+        bytes = Buffer.from(await response.arrayBuffer());
+      } catch (error) {
+        if (error instanceof ToolError) throw error;
+        if (guard.signal.aborted) {
+          if (guard.signal.reason instanceof ToolError) throw guard.signal.reason;
+          throw new ToolError("CANCELLED", "\u64CD\u4F5C\u5DF2\u53D6\u6D88\u3002");
+        }
+        throw new ToolError(
+          "COVER_URL",
+          `\u4E0B\u8F7D\u5C01\u9762\u56FE\u5931\u8D25\uFF1A${redactSecrets(
+            error instanceof Error ? error.message : String(error),
+            this.#token === "" ? [] : [this.#token]
+          )}`
+        );
+      } finally {
+        guard.dispose();
+      }
+    } else {
+      throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${src}`);
+    }
+    if (bytes.length > IMAGE_MAX_BYTES) {
+      throw new ToolError("IMAGE_TOO_LARGE", "\u5C01\u9762\u56FE\u8D85\u8FC7 20MB \u4E0A\u9650\u3002");
+    }
+    const ext = sniffImageExtension(bytes);
+    if (ext === null) {
+      throw new ToolError(
+        "IMAGE_TYPE",
+        `\u5C01\u9762\u56FE\u4E0D\u662F\u652F\u6301\u7684\u56FE\u7247\u683C\u5F0F\uFF08png / jpg / webp / gif / bmp / tiff\uFF09\u3002`
+      );
+    }
+    return `data:${mimeForExt(ext)};base64,${bytes.toString("base64")}`;
+  }
+  // --- 我的发布（审核状态） ----------------------------------------------------
+  /**
+   * 我的发布（带审核状态）：`GET /post/mine?pageNum=&pageSize=&postType=&publishSite=&auditResult=`。
+   * 返回 `{ total, list }`；接口没有 id 过滤，结果按 `p.id DESC`（最新的在前）排序。
+   * @param {{ pageNum: number, pageSize: number, postType?: number, publishSite?: number, auditResult?: number }} query
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ total: number, list: unknown[] }>}
+   */
+  async myPosts(query, signal) {
+    const data = await this.#call("/post/mine", {
+      query: {
+        pageNum: query.pageNum,
+        pageSize: query.pageSize,
+        postType: query.postType,
+        publishSite: query.publishSite,
+        auditResult: query.auditResult
+      },
+      signal
+    });
+    const list = Array.isArray(data?.list) ? data.list : [];
+    const total = Number(data?.total);
+    return {
+      total: Number.isFinite(total) && total >= 0 ? total : list.length,
+      list
+    };
   }
   // --- 投稿 --------------------------------------------------------------------
   /**
-   * 完整投稿：Markdown/HTML 正文 → 清洗 → 上传图片/视频 → 解析标签 → `POST /post/submit`。
+   * 解析并校验类别：按 content-config 判断是否必填，按站点类别列表校验 id。
+   * @param {string} site
+   * @param {number | null} categoryId
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ id: number, name: string } | null>}
+   */
+  async #resolveCategory(site, categoryId, signal) {
+    const config = await this.contentConfig(signal).catch(() => ({
+      categoryMode: "tag",
+      categoryRequired: false
+    }));
+    if (categoryId === null) {
+      if (config.categoryRequired) {
+        const list2 = await this.categories(site, signal).catch(() => []);
+        throw new ToolError(
+          "CATEGORY_REQUIRED",
+          `\u5E73\u53F0\u8981\u6C42\u6295\u7A3F\u5FC5\u987B\u9009\u62E9\u7C7B\u522B\uFF1A\u8BF7\u5728 category_id \u4F20\u5165\u6240\u5C5E\u7C7B\u522B id\uFF08${site}\u53EF\u7528\u7C7B\u522B\uFF1A${formatCategoryChoices(list2)}\uFF09\u3002\u53EF\u5148\u8C03\u7528 list_categories \u67E5\u770B\u3002`
+        );
+      }
+      return null;
+    }
+    let list = [];
+    try {
+      list = await this.categories(site, signal);
+    } catch (error) {
+      if (error instanceof ToolError && (error.code === "AUTH" || error.code === "CANCELLED" || error.code === "TIMEOUT")) {
+        throw error;
+      }
+      this.#log(`category list failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (list.length > 0) {
+      const hit = list.find((item) => item.id === categoryId);
+      if (hit === void 0) {
+        throw new ToolError(
+          "CATEGORY_INVALID",
+          `category_id ${categoryId} \u4E0D\u662F${site}\u7684\u53EF\u7528\u7C7B\u522B\u3002${site}\u53EF\u7528\u7C7B\u522B\uFF1A${formatCategoryChoices(list)}\u3002`
+        );
+      }
+      return { id: hit.id, name: hit.name };
+    }
+    return { id: categoryId, name: "" };
+  }
+  /**
+   * 完整投稿：视频 / 组图 / 写长文三种形态，见文件头。
    * 发布者恒为当前登录用户，payload 里没有 `userId`。
    * @param {{
-   *   postType: unknown,
-   *   site: unknown,
-   *   title: string,
-   *   summary: string,
-   *   contentMarkdown?: string,
-   *   contentHtml?: string,
-   *   cover?: string,
-   *   tags?: unknown,
-   *   video?: string,
+   *   postType?: unknown,
+   *   site?: unknown,
+   *   title?: unknown,
+   *   summary?: unknown,
+   *   contentMarkdown?: unknown,
+   *   contentHtml?: unknown,
+   *   images?: unknown,
+   *   cover?: unknown,
+   *   categoryId?: unknown,
+   *   allowCopy?: unknown,
+   *   declareOriginal?: unknown,
+   *   video?: unknown,
    *   videoWidth?: unknown,
    *   videoHeight?: unknown,
    *   demands?: unknown,
    *   draftId?: unknown,
+   *   author?: string,
    * }} input
    * @param {AbortSignal} [signal]
    */
   async submit(input, signal) {
     throwIfAborted(signal);
-    const postType = normalizePostType(input.postType);
     const site = normalizeSite(input.site);
     const demands = normalizeDemands(input.demands);
-    if (demands.length > 0 && site !== "\u5E02\u96C6") {
+    if (demands.length > 0 && site !== SITE_MARKET) {
       throw new ToolError(
         "DEMANDS_NOT_ALLOWED",
         "\u53EA\u6709\u5E02\u96C6\u5E16\u53EF\u4EE5\u63D0\u4EA4\u300C\u9700\u6C42\u300D\uFF08demands\uFF09\uFF1B\u9996\u9875\u5E16\u8BF7\u7559\u7A7A\u3002"
@@ -13897,105 +15208,360 @@ var ShiyanpaiApi = class {
     if (contentMarkdown !== "" && contentHtmlInput !== "") {
       throw new ToolError("CONTENT_CONFLICT", "content_markdown \u4E0E content_html \u53EA\u80FD\u4F20\u4E00\u4E2A\u3002");
     }
-    const sourceHtml = contentMarkdown !== "" ? markdownToHtml(contentMarkdown) : contentHtmlInput;
+    const rawImages = normalizeImagesInput(input.images);
+    const postType = normalizePostType(input.postType);
+    const mode = resolvePostMode(postType, rawImages);
+    const categoryId = normalizeCategoryId(input.categoryId);
+    const allowCopy = normalizeAllowCopy(input.allowCopy);
+    const declareOriginal = normalizeDeclareOriginal(input.declareOriginal);
+    const draftId = normalizeDraftId(input.draftId) ?? void 0;
+    if (mode === MODE_LONGFORM && site !== SITE_HOME) {
+      throw new ToolError(
+        "LONG_FORM_SITE",
+        "\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\u3001\u6CA1\u6709 images\uFF09\u53EA\u652F\u6301\u53D1\u5E03\u5230\u9996\u9875\uFF1B\u8981\u53D1\u5E02\u96C6\u8BF7\u4F20 images \u7EC4\u56FE\u3002"
+      );
+    }
+    const htmlForCheck = mode === MODE_LONGFORM && contentHtmlInput === "" ? markdownToHtml(contentMarkdown) : contentHtmlInput;
     const fields = validatePostInput({
       postType,
       title: input.title,
       summary: input.summary,
-      contentHtml: sourceHtml,
+      contentHtml: htmlForCheck,
+      contentText: contentMarkdown,
+      hasImages: rawImages.length > 0,
       coverImg: text(input.cover),
       videoUrl: text(input.video),
       videoWidth: input.videoWidth,
       videoHeight: input.videoHeight
     });
-    const tagList = await this.tags(siteToTagType(site), signal);
-    const tagResult = mapTags(tagList, parseTagTokens(input.tags));
-    let cleanHtml = "";
-    if (postType !== POST_VIDEO) {
-      const prepared = extractImageSources(fields.contentHtml);
-      const sanitized = sanitizeHtml(prepared.html);
-      cleanHtml = await resolveImagePlaceholders(sanitized, prepared.sources, (src) => {
-        throwIfAborted(signal);
-        return this.uploadImage(src, signal);
-      });
-      if (!hasMeaningfulHtml(cleanHtml)) {
-        throw new ToolError("MISSING_CONTENT", "\u6B63\u6587\u6E05\u6D17\u540E\u6CA1\u6709\u53EF\u53D1\u5E03\u7684\u5185\u5BB9\uFF1A\u8BF7\u8865\u5145\u6587\u5B57\u6216\u56FE\u7247\u3002");
+    const category = await this.#resolveCategory(site, categoryId, signal);
+    if (fields.mode === MODE_VIDEO) {
+      const coverUrl = await this.uploadImage(fields.coverImg, signal);
+      if (!isRemoteUrl(coverUrl)) {
+        throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${fields.coverImg}`);
       }
-      if (cleanHtml.length > CONTENT_MAX) {
-        throw new ToolError("CONTENT_TOO_LONG", `\u6B63\u6587\u8FC7\u957F\uFF08\u4E0A\u9650 ${CONTENT_MAX} \u4E2A\u5B57\u7B26\uFF09\u3002`);
-      }
-    }
-    const coverUrl = await this.uploadImage(fields.coverImg, signal);
-    if (!isRemoteUrl(coverUrl)) {
-      throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${fields.coverImg}`);
-    }
-    let videoUrl = "";
-    if (postType === POST_VIDEO) {
-      videoUrl = await this.uploadVideo(fields.videoUrl, signal);
+      const videoUrl = await this.uploadVideo(fields.videoUrl, signal);
       if (!isRemoteUrl(videoUrl)) {
         throw new ToolError("VIDEO_URL", `\u89C6\u9891\u5730\u5740\u65E0\u6548\uFF1A${fields.videoUrl}`);
       }
-    }
-    const uploadedDemands = [];
-    for (const demand of demands) {
+      const uploadedDemands = [];
+      for (const demand of demands) {
+        throwIfAborted(signal);
+        uploadedDemands.push({
+          ...demand,
+          img: demand.img === "" ? "" : await this.uploadImage(demand.img, signal)
+        });
+      }
       throwIfAborted(signal);
-      uploadedDemands.push({
-        ...demand,
-        img: demand.img === "" ? "" : await this.uploadImage(demand.img, signal)
+      const payload = buildSubmitPayload({
+        postType,
+        site,
+        title: fields.title,
+        summary: fields.summary,
+        coverImg: coverUrl,
+        content: "",
+        categoryId: category?.id ?? null,
+        declareOriginal,
+        allowCopy,
+        videoUrl,
+        videoWidth: fields.videoWidth,
+        videoHeight: fields.videoHeight,
+        demands: uploadedDemands,
+        draftId
+      });
+      const postId = await this.#submitPayload(payload, signal);
+      return {
+        postId,
+        postType,
+        mode: MODE_VIDEO,
+        site,
+        publishSite: siteToPublishSite(site),
+        title: fields.title,
+        summary: fields.summary,
+        images: [],
+        coverUrl,
+        videoUrl,
+        content: "",
+        category,
+        allowCopy,
+        declareOriginal,
+        demands: uploadedDemands.length
+      };
+    }
+    if (fields.mode === MODE_GALLERY) {
+      const content = fields.contentText;
+      const uploadedImages = await mapWithConcurrency(
+        rawImages,
+        UPLOAD_CONCURRENCY,
+        async (src) => {
+          throwIfAborted(signal);
+          const url = await this.uploadImage(src, signal);
+          if (!isRemoteUrl(url)) throw new ToolError("IMAGE_PATH", `\u56FE\u7247\u5730\u5740\u65E0\u6548\uFF1A${src}`);
+          if (url.length > IMAGE_URL_MAX) {
+            throw new ToolError(
+              "IMAGES_INVALID",
+              `\u4E0A\u4F20\u540E\u7684\u56FE\u7247\u5730\u5740\u8D85\u8FC7 ${IMAGE_URL_MAX} \u4E2A\u5B57\u7B26\uFF08\u5E73\u53F0\u4E0A\u9650\uFF09\u3002`
+            );
+          }
+          return url;
+        }
+      );
+      let coverUrl = "";
+      if (fields.coverImg !== "") {
+        coverUrl = await this.uploadImage(fields.coverImg, signal);
+        if (!isRemoteUrl(coverUrl))
+          throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${fields.coverImg}`);
+      }
+      const uploadedDemands = [];
+      for (const demand of demands) {
+        throwIfAborted(signal);
+        uploadedDemands.push({
+          ...demand,
+          img: demand.img === "" ? "" : await this.uploadImage(demand.img, signal)
+        });
+      }
+      const publishExt = serializeGalleryPublishExt({
+        categoryId: category?.id ?? null,
+        declareOriginal,
+        allowCopy,
+        content,
+        summary: fields.summary,
+        images: uploadedImages
+      });
+      throwIfAborted(signal);
+      const payload = buildSubmitPayload({
+        postType: POST_IMAGE,
+        site,
+        title: fields.title,
+        summary: fields.summary,
+        // 封面：coverImg 非空优先，为空回退 images[0]（官方客户端直接传 images[0]）。
+        coverImg: coverUrl === "" ? uploadedImages[0] : coverUrl,
+        content,
+        images: uploadedImages,
+        categoryId: category?.id ?? null,
+        declareOriginal,
+        allowCopy,
+        publishExt,
+        demands: uploadedDemands,
+        draftId
+      });
+      const postId = await this.#submitPayload(payload, signal);
+      return {
+        postId,
+        postType: POST_IMAGE,
+        mode: MODE_GALLERY,
+        site,
+        publishSite: siteToPublishSite(site),
+        title: fields.title,
+        summary: fields.summary,
+        images: uploadedImages,
+        coverUrl: coverUrl === "" ? uploadedImages[0] : coverUrl,
+        videoUrl: "",
+        content,
+        category,
+        allowCopy,
+        declareOriginal,
+        demands: uploadedDemands.length
+      };
+    }
+    const sanitized = sanitizeHtml(fields.contentHtml);
+    if (!hasMeaningfulHtml(sanitized)) {
+      throw new ToolError("MISSING_CONTENT", "\u6B63\u6587\u6E05\u6D17\u540E\u6CA1\u6709\u53EF\u53D1\u5E03\u7684\u5185\u5BB9\uFF1A\u8BF7\u8865\u5145\u6587\u5B57\u3002");
+    }
+    if (/<img\b/i.test(sanitized)) {
+      throw new ToolError(
+        "LONG_FORM_IMAGE",
+        "\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\u3001\u6CA1\u6709 images\uFF09\u65F6\u6B63\u6587\u4E0D\u652F\u6301\u63D2\u56FE\uFF1A\u8BF7\u628A\u56FE\u7247\u653E\u8FDB images \u53C2\u6570\u53D1\u7EC4\u56FE\u5E16\uFF0C\u6216\u4ECE\u6B63\u6587\u79FB\u9664\u56FE\u7247\u3002"
+      );
+    }
+    const plainText = htmlToPlainText(sanitized);
+    if (plainText === "") {
+      throw new ToolError("MISSING_CONTENT", "\u6B63\u6587\u6CA1\u6709\u53EF\u6392\u7248\u7684\u6587\u5B57\u5185\u5BB9\u3002");
+    }
+    let summary = fields.summary;
+    if (summary === "") summary = deriveLongformSummary(plainText);
+    if (Array.from(summary).length > LONGFORM_SUMMARY_MAX) {
+      throw new ToolError(
+        "SUMMARY_TOO_LONG",
+        `\u957F\u6587\u6458\u8981\u6700\u591A ${LONGFORM_SUMMARY_MAX} \u4E2A\u5B57\u7B26\uFF0C\u5F53\u524D ${Array.from(summary).length}\u3002`
+      );
+    }
+    const layout = layoutLongformDocument({
+      title: fields.title,
+      contentHtml: sanitized,
+      summary,
+      author: text(input.author),
+      dateText: todayInShanghai()
+    });
+    if (layout.totalPages > LONGFORM_MAX_IMAGES) {
+      throw longformTooLongError(layout.totalPages, LONGFORM_MAX_IMAGES);
+    }
+    if (layout.overflowBlocks > 0) {
+      throw new ToolError(
+        "LONG_FORM_BLOCK_TOO_LARGE",
+        "\u6B63\u6587\u91CC\u6709\u5355\u4E2A\u5757\uFF08\u4EE3\u7801\u5757 / \u8868\u683C / \u5217\u8868 / \u5F15\u7528\uFF09\u8D85\u8FC7\u4E00\u6574\u9875\u5BB9\u91CF\uFF0C\u5373\u4F7F\u7F29\u5C0F\u4E5F\u653E\u4E0D\u4E0B\uFF1A\u8BF7\u628A\u5B83\u62C6\u5C0F\u6216\u7CBE\u7B80\u540E\u518D\u6295\u3002"
+      );
+    }
+    let coverMode = "template";
+    let customCover = null;
+    if (fields.coverImg !== "") {
+      const coverUrl = await this.uploadImage(fields.coverImg, signal);
+      if (!isRemoteUrl(coverUrl)) {
+        throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${fields.coverImg}`);
+      }
+      const dataUri = await this.#coverDataUri(fields.coverImg, signal);
+      layout.pages[0].html = customCoverPageHtml(dataUri);
+      coverMode = "custom";
+      customCover = { url: coverUrl, crop: { ratio: "3:4", zoom: 1, offsetX: 0, offsetY: 0 } };
+    }
+    let renderedPages = 0;
+    let uploadedPages = 0;
+    const totalPages = layout.pages.length;
+    const budgetController = new AbortController();
+    const forwardAbort = () => budgetController.abort(signal.reason);
+    if (signal !== void 0) {
+      if (signal.aborted) budgetController.abort(signal.reason);
+      else signal.addEventListener("abort", forwardAbort, { once: true });
+    }
+    const budgetTimer = setTimeout(
+      () => budgetController.abort(
+        new ToolError(
+          "TIMEOUT",
+          `\u5199\u957F\u6587\u8D85\u8FC7 ${LONGFORM_BUDGET_MS / 1e3} \u79D2\u9884\u7B97\uFF1A\u5DF2\u6E32\u67D3 ${renderedPages}/${totalPages} \u9875\u3001\u5DF2\u4E0A\u4F20 ${uploadedPages}/${totalPages} \u9875\u3002\u8BF7\u7CBE\u7B80\u6B63\u6587\u6216\u62C6\u6210\u591A\u7BC7\u540E\u91CD\u8BD5\uFF08\u672C\u6B21\u4E0D\u4F1A\u751F\u6210\u5E16\u5B50\uFF09\u3002`
+        )
+      ),
+      LONGFORM_BUDGET_MS
+    );
+    budgetTimer.unref?.();
+    const longformSignal = budgetController.signal;
+    const tempDir = await mkdtemp(path2.join(os2.tmpdir(), "shiyanpai-longform-"));
+    try {
+      const pageFiles = [];
+      for (const page of layout.pages) {
+        throwIfAborted(longformSignal);
+        const rendered = await renderHtmlToPng({
+          html: page.html,
+          width: LONGFORM_PAGE_WIDTH,
+          height: LONGFORM_PAGE_HEIGHT,
+          scale: LONGFORM_RENDER_SCALE,
+          timeoutMs: 3e4,
+          bridgeFile: this.#bridgeFile,
+          signal: longformSignal
+        });
+        for (const warning of rendered.warnings) this.#log(`page ${page.pageNumber}: ${warning}`);
+        const file = path2.join(tempDir, `page-${String(page.pageNumber).padStart(2, "0")}.png`);
+        await writeFile(file, rendered.png);
+        pageFiles.push(file);
+        renderedPages += 1;
+      }
+      const uploadedImages = await mapWithConcurrency(
+        pageFiles,
+        UPLOAD_CONCURRENCY,
+        async (file, index) => {
+          throwIfAborted(longformSignal);
+          const url = await this.uploadImage(file, longformSignal);
+          if (!isRemoteUrl(url)) {
+            throw new ToolError("IMAGE_PATH", `\u7B2C ${index + 1} \u9875\u9875\u9762\u56FE\u4E0A\u4F20\u5931\u8D25\u3002`);
+          }
+          if (url.length > IMAGE_URL_MAX) {
+            throw new ToolError(
+              "IMAGES_INVALID",
+              `\u4E0A\u4F20\u540E\u7684\u9875\u9762\u56FE\u5730\u5740\u8D85\u8FC7 ${IMAGE_URL_MAX} \u4E2A\u5B57\u7B26\uFF08\u5E73\u53F0\u4E0A\u9650\uFF09\u3002`
+            );
+          }
+          uploadedPages += 1;
+          return url;
+        }
+      );
+      const publishExt = serializeLongformPublishExt({
+        categoryId: category?.id ?? null,
+        declareOriginal,
+        allowCopy,
+        summary,
+        rawText: sanitized,
+        coverMode: (
+          /** @type {'template' | 'custom'} */
+          coverMode
+        ),
+        customCover: (
+          /** @type {any} */
+          customCover
+        )
+      });
+      throwIfAborted(longformSignal);
+      const payload = buildSubmitPayload({
+        postType: POST_IMAGE,
+        site: SITE_HOME,
+        title: fields.title,
+        summary,
+        coverImg: uploadedImages[0],
+        content: plainText,
+        images: uploadedImages,
+        categoryId: category?.id ?? null,
+        declareOriginal,
+        allowCopy,
+        publishExt,
+        demands: [],
+        draftId
+      });
+      const postId = await this.#submitPayload(payload, longformSignal);
+      return {
+        postId,
+        postType: POST_IMAGE,
+        mode: MODE_LONGFORM,
+        site: SITE_HOME,
+        publishSite: siteToPublishSite(SITE_HOME),
+        title: fields.title,
+        summary,
+        images: uploadedImages,
+        coverUrl: uploadedImages[0],
+        videoUrl: "",
+        content: plainText,
+        category,
+        allowCopy,
+        declareOriginal,
+        demands: 0,
+        pages: { total: layout.totalPages, cover: 1, content: layout.contentPages }
+      };
+    } finally {
+      clearTimeout(budgetTimer);
+      if (signal !== void 0) signal.removeEventListener("abort", forwardAbort);
+      await rm(tempDir, { recursive: true, force: true }).catch(() => {
       });
     }
+  }
+  /**
+   * @param {Record<string, unknown>} payload
+   * @param {AbortSignal} [signal]
+   */
+  async #submitPayload(payload, signal) {
     throwIfAborted(signal);
-    const payload = buildSubmitPayload({
-      postType,
-      site,
-      title: fields.title,
-      summary: fields.summary,
-      coverImg: coverUrl,
-      content: cleanHtml,
-      tagIds: tagResult.ids,
-      videoUrl,
-      videoWidth: fields.videoWidth,
-      videoHeight: fields.videoHeight,
-      demands: uploadedDemands,
-      draftId: normalizeDraftId(input.draftId) ?? void 0
-    });
     const data = await this.#call("/post/submit", { method: "POST", body: payload, signal });
     const postId = Number(data);
-    return {
-      postId: Number.isInteger(postId) && postId > 0 ? postId : null,
-      postType,
-      site,
-      publishSite: siteToPublishSite(site),
-      title: fields.title,
-      summary: fields.summary,
-      tags: tagResult.names,
-      coverUrl,
-      videoUrl: videoUrl === "" ? null : videoUrl,
-      demands: uploadedDemands.length
-    };
+    return Number.isInteger(postId) && postId > 0 ? postId : null;
   }
 };
 
 // <skill>/src/credentials.mjs
-import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile as readFile2, rename, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
-import path2 from "node:path";
+import { randomBytes as randomBytes2 } from "node:crypto";
+import { chmod, mkdir, readFile as readFile3, rename, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
+import os3 from "node:os";
+import path3 from "node:path";
 var CONFIG_DIR_NAME = "shiyanpai-post";
 var CREDENTIALS_FILE = "credentials.json";
 var PENDING_FILE = "pending-login.json";
 var PENDING_TTL_MS = 15 * 6e4;
 function defaultConfigDir() {
-  return path2.join(os.homedir(), ".config", CONFIG_DIR_NAME);
+  return path3.join(os3.homedir(), ".config", CONFIG_DIR_NAME);
 }
 async function writePrivateJson(dir, filename, value) {
   await mkdir(dir, { recursive: true, mode: 448 });
   await chmod(dir, 448).catch(() => {
   });
-  const target = path2.join(dir, filename);
-  const temporary = `${target}.${randomBytes(6).toString("hex")}.tmp`;
+  const target = path3.join(dir, filename);
+  const temporary = `${target}.${randomBytes2(6).toString("hex")}.tmp`;
   try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}
+    await writeFile2(temporary, `${JSON.stringify(value, null, 2)}
 `, { mode: 384 });
     await chmod(temporary, 384).catch(() => {
     });
@@ -14003,7 +15569,7 @@ async function writePrivateJson(dir, filename, value) {
     await chmod(target, 384).catch(() => {
     });
   } catch (error) {
-    await rm(temporary, { force: true }).catch(() => {
+    await rm2(temporary, { force: true }).catch(() => {
     });
     throw error;
   }
@@ -14011,7 +15577,7 @@ async function writePrivateJson(dir, filename, value) {
 async function readJson(dir, filename) {
   let raw;
   try {
-    raw = await readFile2(path2.join(dir, filename), "utf8");
+    raw = await readFile3(path3.join(dir, filename), "utf8");
   } catch (error) {
     if (error?.code === "ENOENT") return { status: "missing" };
     return { status: "unreadable" };
@@ -14029,13 +15595,13 @@ async function readJson(dir, filename) {
 var CredentialStore = class {
   /** @param {{ dir: string }} input */
   constructor(input) {
-    this.dir = path2.resolve(input.dir);
+    this.dir = path3.resolve(input.dir);
   }
   get credentialsPath() {
-    return path2.join(this.dir, CREDENTIALS_FILE);
+    return path3.join(this.dir, CREDENTIALS_FILE);
   }
   get pendingPath() {
-    return path2.join(this.dir, PENDING_FILE);
+    return path3.join(this.dir, PENDING_FILE);
   }
   /**
    * 读取本机保存的凭据。
@@ -14091,7 +15657,7 @@ var CredentialStore = class {
   /** 删除凭据文件；返回是否真的删掉了文件。 */
   async clear() {
     try {
-      await rm(this.credentialsPath);
+      await rm2(this.credentialsPath);
       return true;
     } catch (error) {
       if (error?.code === "ENOENT") return false;
@@ -14127,7 +15693,7 @@ var CredentialStore = class {
   }
   async clearPending() {
     try {
-      await rm(this.pendingPath);
+      await rm2(this.pendingPath);
       return true;
     } catch (error) {
       if (error?.code === "ENOENT") return false;
@@ -14138,7 +15704,7 @@ var CredentialStore = class {
 
 // <skill>/src/cli.mjs
 var CLI_NAME = "shiyanpai-post";
-var CLI_VERSION = "1.0.0";
+var CLI_VERSION = "1.1.0";
 var LOGIN_GUIDE = `\u8FD0\u884C \`${CLI_NAME} login\`\uFF08\u4EA4\u4E92\u5F0F\uFF0C\u63A8\u8350\u8BA9\u7528\u6237\u5728\u81EA\u5DF1\u7684\u7EC8\u7AEF\u6267\u884C\uFF09\uFF0C\u6216 \`${CLI_NAME} login --phone <11\u4F4D\u624B\u673A\u53F7>\` \u53D1\u9001\u9A8C\u8BC1\u7801\u540E\u518D\u8FD0\u884C \`${CLI_NAME} login --verify <\u9A8C\u8BC1\u7801>\`\uFF08Agent \u4EE3\u8DD1\u4E24\u6BB5\u5F0F\uFF09`;
 var FIELD_GUIDE = [
   {
@@ -14157,7 +15723,7 @@ var FIELD_GUIDE = [
     required: false,
     type: "string",
     enum: [SITE_HOME, SITE_MARKET],
-    description: `\u9ED8\u8BA4\u300C${SITE_HOME}\u300D\u3002\u7AD9\u70B9\u51B3\u5B9A\u6807\u7B7E\u7EC4\uFF08\u9996\u9875 tagType=2 / \u5E02\u96C6 tagType=3\uFF09\uFF1B\u53EA\u6709\u5E02\u96C6\u5E16\u80FD\u63D0\u4EA4 demands\u3002`
+    description: `\u9ED8\u8BA4\u300C${SITE_HOME}\u300D\u3002\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\uFF09\u53EA\u80FD\u53D1\u9996\u9875\uFF1B\u5E02\u96C6\u8BF7\u7528 --images \u7EC4\u56FE\u3002\u53EA\u6709\u5E02\u96C6\u5E16\u80FD\u63D0\u4EA4 --demands\u3002`
   },
   {
     key: "title",
@@ -14171,43 +15737,67 @@ var FIELD_GUIDE = [
   {
     key: "summary",
     flag: "--summary",
-    title: "\u7B80\u4ECB",
+    title: "\u6458\u8981 / \u7B80\u4ECB",
     required: false,
     type: "string",
     maxLength: SUMMARY_MAX,
-    description: "\u5217\u8868 / \u5361\u7247\u4E0A\u7684\u7B80\u4ECB\uFF0C\u4E0D\u8D85\u8FC7 100 \u5B57\uFF1B\u53EF\u7559\u7A7A\u3002\u89C6\u9891\u5E16\u7684\u8BF4\u660E\u5199\u5728\u8FD9\u91CC\u3002"
+    description: "\u4E0D\u8D85\u8FC7 500 \u5B57\uFF1B\u53EF\u7559\u7A7A\uFF08\u5199\u957F\u6587\u65F6\u7559\u7A7A\u4F1A\u81EA\u52A8\u53D6\u6B63\u6587\u524D 120 \u5B57\u4F5C\u6458\u8981\uFF09\u3002\u89C6\u9891\u5E16\u7684\u8BF4\u660E\u5199\u5728\u8FD9\u91CC\u3002"
+  },
+  {
+    key: "images",
+    flag: "--images\uFF08\u53EF\u91CD\u590D\uFF09",
+    title: "\u7EC4\u56FE\uFF08\u56FE\u6587\u591A\u56FE\uFF09",
+    required: false,
+    type: "array",
+    description: `\u6709\u5E8F\u56FE\u7247\u6570\u7EC4\uFF08\u6700\u591A ${IMAGES_MAX} \u5F20\uFF0C\u987A\u5E8F\u5373\u5C55\u793A\u987A\u5E8F\uFF0C\u9996\u5F20\u5C01\u9762\uFF09\uFF1A\u6BCF\u9879\u662F http(s) \u56FE\u7247 URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF08png / jpg / webp / gif / bmp / tiff\uFF0C\u226420MB\uFF09\uFF0C\u672C\u673A\u6587\u4EF6\u4F1A\u81EA\u52A8\u4E0A\u4F20\u3002\u4F20\u4E86 --images \u5C31\u662F\u7EC4\u56FE\u5E16\uFF1A--content \u6309\u7EAF\u6587\u672C\u63CF\u8FF0\u63D0\u4EA4\uFF08\u22641000 \u5B57\uFF09\uFF0C--cover \u53EF\u7701\u7565\uFF08\u9ED8\u8BA4\u7528\u7B2C\u4E00\u5F20\uFF09\u3002\u6807\u7B7E\u5DF2\u5E9F\u5F03\uFF0C\u6295\u7A3F\u4E0D\u518D\u4F7F\u7528\u6807\u7B7E\u3002`
   },
   {
     key: "content_markdown",
     flag: "--content / --content-file",
-    title: "\u6B63\u6587\uFF08Markdown\uFF0C\u63A8\u8350\uFF09",
+    title: "\u6B63\u6587\uFF08\u6587\u5B57\u7A3F\u4EF6\uFF09",
     required: false,
     type: "string",
-    description: "GFM Markdown\uFF1A\u6807\u9898\u3001\u5217\u8868\u3001\u8868\u683C\u3001\u4EE3\u7801\u5757\u3001\u56FE\u7247\u90FD\u652F\u6301\u3002\u56FE\u7247\u5199 ![\u8BF4\u660E](http(s) URL \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84)\uFF0C\u672C\u673A\u56FE\u7247\u4F1A\u81EA\u52A8\u4E0A\u4F20\u3002--content-file <\u8DEF\u5F84> \u4ECE\u6587\u4EF6\u8BFB\u53D6\uFF0C--content-file - \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6\u3002\u4E0E --content-html \u4E8C\u9009\u4E00\uFF1B\u89C6\u9891\u5E16\u4E0D\u8981\u4F20\u3002"
+    description: `\u4E24\u79CD\u7528\u6CD5\uFF1A\u2460 \u4F20\u4E86 --images\uFF08\u7EC4\u56FE\u5E16\uFF09\uFF1A\u539F\u6837\u6309\u7EAF\u6587\u672C\u63CF\u8FF0\u63D0\u4EA4\uFF08\u2264${GALLERY_CONTENT_MAX} \u5B57\uFF0C\u53EF\u542B #\u8BDD\u9898\uFF0C\u4E0D\u63A5\u53D7 --content-html\uFF09\uFF1B\u2461 \u6CA1\u4F20 --images\uFF08\u5199\u957F\u6587\uFF09\uFF1ACLI \u6309\u5B9E\u7814\u6D3E\u5B98\u65B9\u957F\u6587\u7248\u5F0F\u628A\u6B63\u6587\u6392\u7248\u6210\u9875\u9762\u56FE\uFF08\u5C01\u9762 + \u6B63\u6587\u9875\uFF0C\u6700\u591A 54 \u9875\uFF09\u4E0A\u4F20\u540E\u6295\u7A3F\uFF0C\u6B63\u6587\u539F\u6587\u7EAF\u6587\u672C\u4ECD\u968F\u5E16\u4FDD\u5B58\u3002\u957F\u6587\u6B63\u6587\u4E0D\u652F\u6301\u63D2\u56FE\u3002--content-file <\u8DEF\u5F84> \u4ECE\u6587\u4EF6\u8BFB\u53D6\uFF0C\u4F20 - \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6\uFF1B\u4E0E --content-html \u4E8C\u9009\u4E00\uFF0C\u89C6\u9891\u5E16\u4E0D\u8981\u4F20\u3002`
   },
   {
     key: "content_html",
     flag: "--content-html / --content-html-file",
-    title: "\u6B63\u6587\uFF08HTML\uFF0C\u8FDB\u9636\uFF09",
+    title: "\u6B63\u6587\uFF08HTML\uFF0C\u8FDB\u9636\uFF0C\u4EC5\u5199\u957F\u6587\uFF09",
     required: false,
     type: "string",
-    description: "\u5DF2\u7ECF\u6392\u7248\u597D\u7684 HTML\uFF1B\u4E0E --content \u7CFB\u5217\u4E8C\u9009\u4E00\u3002\u63D0\u4EA4\u524D\u6309\u767D\u540D\u5355\u6E05\u6D17\u6807\u7B7E / \u5C5E\u6027\u4E0E\u94FE\u63A5\u534F\u8BAE\u3002"
+    description: "\u5DF2\u7ECF\u6392\u7248\u597D\u7684 HTML\uFF1B\u4E0E --content \u7CFB\u5217\u4E8C\u9009\u4E00\u3002\u53EA\u7528\u4E8E\u5199\u957F\u6587\u65F6\u4F5C\u4E3A\u6392\u7248\u6E90\uFF08\u4E0D\u652F\u6301 <img>\uFF09\uFF1B\u7EC4\u56FE\u5E16\u6B63\u6587\u53EA\u652F\u6301\u7EAF\u6587\u672C\uFF0C\u4F20 --images \u65F6\u4E0D\u8981\u4F20 --content-html\u3002"
+  },
+  {
+    key: "category_id",
+    flag: "--category-id",
+    title: "\u7C7B\u522B ID",
+    required: false,
+    type: "number",
+    description: "\u6240\u5C5E\u7C7B\u522B id\uFF08\u5148\u8FD0\u884C categories \u547D\u4EE4\u770B\u5F53\u524D\u7AD9\u70B9\u53EF\u7528\u7C7B\u522B\uFF09\u3002\u5E73\u53F0\u5F00\u542F\u300C\u7C7B\u522B\u5FC5\u586B\u300D\u65F6\u7F3A\u5931\u4F1A\u88AB\u62D2\u7EDD\uFF08CLI \u4E5F\u4F1A\u63D0\u524D\u62A5\u9519\u5E76\u5217\u53EF\u7528\u7C7B\u522B\uFF09\uFF1B\u7C7B\u522B\u5FC5\u987B\u5C5E\u4E8E\u6240\u9009\u7AD9\u70B9\u3002"
   },
   {
     key: "cover",
     flag: "--cover",
     title: "\u5C01\u9762\u56FE",
-    required: true,
+    required: false,
     type: "string",
-    description: "http(s) \u56FE\u7247 URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF08png / jpg / webp / gif / bmp / tiff\uFF0C\u226420MB\uFF09\u3002\u56FE\u6587\u4E0E\u89C6\u9891\u5E16\u90FD\u9700\u8981\u3002"
+    description: "http(s) \u56FE\u7247 URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF08png / jpg / webp / gif / bmp / tiff\uFF0C\u226420MB\uFF09\u3002\u89C6\u9891\u5E16\u5FC5\u586B\uFF1B\u7EC4\u56FE\u53EF\u7701\u7565\uFF08\u9ED8\u8BA4\u7528\u7B2C\u4E00\u5F20\u56FE\uFF09\uFF1B\u5199\u957F\u6587\u65F6\u4F20\u4E86\u5C31\u7528\u5B83\u6E32\u67D3\u81EA\u5B9A\u4E49\u5C01\u9762\u9875\u3002"
   },
   {
-    key: "tags",
-    flag: "--tags",
-    title: "\u6807\u7B7E",
+    key: "allow_copy",
+    flag: "--allow-copy <true|false>",
+    title: "\u5141\u8BB8\u590D\u5236\u5168\u6587",
     required: false,
-    type: "array",
-    description: "\u6807\u7B7E id \u6216\u540D\u79F0\uFF08\u53EF\u9017\u53F7\u5206\u9694\uFF0C\u4E5F\u53EF\u91CD\u590D\u4F20 --tags\uFF09\uFF0C\u5FC5\u987B\u6765\u81EA\u5F53\u524D\u7AD9\u70B9 tags \u547D\u4EE4\u8FD4\u56DE\u7684\u6761\u76EE\uFF1B\u4F18\u5148\u7528 id\uFF0C\u540D\u79F0\u91CC\u53EF\u80FD\u542B\u7A7A\u683C / \u8868\u60C5\u3002"
+    type: "boolean",
+    description: "\u9ED8\u8BA4 true\u3002\u957F\u6587\u5E16\uFF1Afalse \u65F6\u8BFB\u8005\u4E0D\u80FD\u590D\u5236\u5168\u6587\uFF08\u6B63\u6587\u539F\u6587\u4ECD\u968F\u5E16\u4FDD\u5B58\uFF09\u3002"
+  },
+  {
+    key: "declare_original",
+    flag: "--declare-original",
+    title: "\u58F0\u660E\u539F\u521B",
+    required: false,
+    type: "boolean",
+    description: "\u9ED8\u8BA4 false\uFF1B\u52A0 --declare-original \u8868\u793A\u58F0\u660E\u539F\u521B\u3002"
   },
   {
     key: "video_url",
@@ -14261,8 +15851,8 @@ var HELP_TEXT = `\u5B9E\u7814\u6D3E\u6295\u7A3F CLI ${CLI_VERSION}\uFF08\u6807\u
   login --verify <4-8\u4F4D\u9A8C\u8BC1\u7801>       \u7528\u6536\u5230\u7684\u9A8C\u8BC1\u7801\u5B8C\u6210\u767B\u5F55\u5E76\u4FDD\u5B58\u51ED\u636E\uFF08\u7B2C 2 \u6B65\uFF09
   status | whoami                   \u67E5\u770B\u662F\u5426\u5DF2\u767B\u5F55\uFF08\u53EA\u663E\u793A\u8131\u654F\u624B\u673A\u53F7\uFF0C\u7EDD\u4E0D\u6253\u5370\u51ED\u636E\uFF09
   logout                            \u5220\u9664\u672C\u673A\u4FDD\u5B58\u7684\u51ED\u636E
-  context                           \u67E5\u770B\u767B\u5F55\u72B6\u6001\u3001\u6295\u7A3F\u53C2\u6570\u8BF4\u660E\u4E0E\u9996\u9875 / \u5E02\u96C6\u53EF\u7528\u6807\u7B7E
-  tags [--site \u9996\u9875|\u5E02\u96C6]            \u62C9\u53D6\u53EF\u7528\u6295\u7A3F\u6807\u7B7E\uFF08\u4E0D\u4F20 --site \u8FD4\u56DE\u4E24\u7EC4\uFF09
+  context                           \u67E5\u770B\u767B\u5F55\u72B6\u6001\u3001\u6295\u7A3F\u53C2\u6570\u8BF4\u660E\u3001\u5E73\u53F0\u6295\u7A3F\u914D\u7F6E\u4E0E\u9996\u9875 / \u5E02\u96C6\u53EF\u7528\u7C7B\u522B
+  categories [--site \u9996\u9875|\u5E02\u96C6]      \u62C9\u53D6\u53EF\u7528\u7C7B\u522B\u4E0E\u662F\u5426\u5FC5\u987B\u9009\u7C7B\u522B\uFF08category_id \u53EA\u80FD\u4ECE\u8FD9\u91CC\u9009\uFF09
   submissions [\u9009\u9879]                \u67E5\u770B\u6211\u7684\u6295\u7A3F\u5BA1\u6838\u72B6\u6001\u3001\u9A73\u56DE\u539F\u56E0\u4E0E\u80FD\u5426\u91CD\u6295\uFF08\u53EA\u8BFB\uFF09
   submit <\u9009\u9879> --confirm           \u63D0\u4EA4\u6295\u7A3F\uFF1B\u5FC5\u987B\u5E26 --confirm\uFF0C\u5426\u5219\u62D2\u7EDD\u4E14\u4E0D\u53D1\u4EFB\u4F55\u8BF7\u6C42
 
@@ -14277,15 +15867,18 @@ submissions \u9009\u9879\uFF08\u9ED8\u8BA4\u8F93\u51FA\u6587\u672C\uFF0C\u52A0 -
 
 submit \u9009\u9879\uFF1A
   --post-type <\u56FE\u6587|\u89C6\u9891>            \u9ED8\u8BA4 \u56FE\u6587
-  --site <\u9996\u9875|\u5E02\u96C6>                 \u9ED8\u8BA4 \u9996\u9875
+  --site <\u9996\u9875|\u5E02\u96C6>                 \u9ED8\u8BA4 \u9996\u9875\uFF1B\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\uFF09\u53EA\u80FD\u53D1\u9996\u9875
   --title <\u6587\u672C>                     \u5FC5\u586B\uFF0C\u2264${TITLE_MAX} \u5B57
-  --summary <\u6587\u672C>                   \u2264${SUMMARY_MAX} \u5B57\uFF1B\u89C6\u9891\u5E16\u7684\u8BF4\u660E\u5199\u8FD9\u91CC
-  --content <Markdown>               \u6B63\u6587\uFF08Markdown\uFF0C\u63A8\u8350\uFF09\uFF1B\u4E0E --content-html \u4E8C\u9009\u4E00
-  --content-file <\u8DEF\u5F84>              \u4ECE\u6587\u4EF6\u8BFB\u53D6 Markdown \u6B63\u6587\uFF1B\u4F20 - \u8868\u793A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6
-  --content-html <HTML>              \u5DF2\u6392\u7248 HTML \u6B63\u6587\uFF08\u8FDB\u9636\uFF09
+  --summary <\u6587\u672C>                   \u2264${SUMMARY_MAX} \u5B57\uFF1B\u957F\u6587\u7559\u7A7A\u81EA\u52A8\u53D6\u6B63\u6587\u524D 120 \u5B57
+  --content <Markdown>               \u7EC4\u56FE\u5E16\uFF1A\u7EAF\u6587\u672C\u63CF\u8FF0\uFF08\u2264${GALLERY_CONTENT_MAX} \u5B57\uFF09\uFF1B\u5199\u957F\u6587\uFF1AMarkdown \u6392\u7248\u6E90\uFF08\u4E0D\u652F\u6301\u56FE\u7247\uFF09
+  --content-file <\u8DEF\u5F84>              \u4ECE\u6587\u4EF6\u8BFB\u53D6\u6B63\u6587\uFF1B\u4F20 - \u8868\u793A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6
+  --content-html <HTML>              \u5DF2\u6392\u7248 HTML \u6B63\u6587\uFF08\u8FDB\u9636\uFF0C\u4EC5\u5199\u957F\u6587\uFF1B\u4E0E --content \u4E8C\u9009\u4E00\uFF09
   --content-html-file <\u8DEF\u5F84>         \u4ECE\u6587\u4EF6\u8BFB\u53D6 HTML \u6B63\u6587
-  --cover <\u5730\u5740|\u672C\u673A\u8DEF\u5F84>            \u5FC5\u586B\uFF1B\u5C01\u9762\u56FE\uFF08http(s) URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF09
-  --tags <\u6807\u7B7E[,\u6807\u7B7E...]>            \u6807\u7B7E id \u6216\u540D\u79F0\uFF0C\u53EF\u91CD\u590D\u4F20\uFF1B\u5FC5\u987B\u6765\u81EA tags \u547D\u4EE4
+  --images <\u56FE\u7247>                    \u7EC4\u56FE\u56FE\u7247\uFF0C\u53EF\u91CD\u590D\u4F20 --images\uFF1Bhttp(s) URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF08\u2264${IMAGES_MAX} \u5F20\uFF0C\u9996\u5F20\u5C01\u9762\uFF09
+  --cover <\u5730\u5740|\u672C\u673A\u8DEF\u5F84>            \u5C01\u9762\uFF08\u89C6\u9891\u5E16\u5FC5\u586B\uFF1B\u7EC4\u56FE\u53EF\u7701\u7565\uFF1B\u5199\u957F\u6587\u65F6\u4F20\u4E86\u5C31\u7528\u5B83\u505A\u81EA\u5B9A\u4E49\u5C01\u9762\u9875\uFF09
+  --category-id <\u6B63\u6574\u6570>             \u7C7B\u522B id\uFF08\u5148\u8FD0\u884C categories\uFF1B\u5E73\u53F0\u8981\u6C42\u5FC5\u586B\u65F6\u5FC5\u987B\u4F20\uFF09
+  --allow-copy <true|false>          \u662F\u5426\u5141\u8BB8\u590D\u5236\u5168\u6587\uFF0C\u9ED8\u8BA4 true
+  --declare-original                 \u58F0\u660E\u539F\u521B\uFF08\u9ED8\u8BA4\u4E0D\u58F0\u660E\uFF09
   --video <\u5730\u5740|\u672C\u673A\u8DEF\u5F84>            \u89C6\u9891\u5E16\u5FC5\u586B\uFF1BMP4\uFF0C\u2264${Math.round(VIDEO_MAX_BYTES / 1024 / 1024)}MB
   --video-width <\u6B63\u6574\u6570>             \u89C6\u9891\u5E16\u5FC5\u586B
   --video-height <\u6B63\u6574\u6570>            \u89C6\u9891\u5E16\u5FC5\u586B
@@ -14303,7 +15896,9 @@ submit \u9009\u9879\uFF1A
   node scripts/${CLI_NAME}.mjs login --phone 13800000000
   node scripts/${CLI_NAME}.mjs login --verify 123456
   node scripts/${CLI_NAME}.mjs submit --confirm --title "\u6807\u9898" --summary "\u7B80\u4ECB" \\
-    --content-file ./post.md --cover ./cover.png --tags \u591A\u7EC4\u5B66,\u57FA\u56E0\u7F16\u8F91 --site \u9996\u9875
+    --content-file ./post.md --images ./1.png --images ./2.png --category-id 11 --site \u9996\u9875
+  node scripts/${CLI_NAME}.mjs submit --confirm --title "\u957F\u6587\u6807\u9898" --content-file ./article.md \\
+    --category-id 11
   node scripts/${CLI_NAME}.mjs submissions --post-id 4321
   node scripts/${CLI_NAME}.mjs submissions --status failed --json
 `;
@@ -14420,7 +16015,7 @@ async function readStreamText(stream) {
 }
 async function readTextFile(filePath, label) {
   try {
-    return await readFile3(filePath, "utf8");
+    return await readFile4(filePath, "utf8");
   } catch (error) {
     const detail = error !== null && typeof error === "object" && "code" in error ? String(error.code) : errorText(error);
     throw new ToolError("FILE_READ", `\u65E0\u6CD5\u8BFB\u53D6${label}\uFF1A${filePath}\uFF08${detail}\uFF09\u3002`);
@@ -14504,14 +16099,19 @@ async function callAuthed(ctx, run2) {
     throw error;
   }
 }
-async function tagGroups(ctx) {
+async function categoryGroups(ctx) {
   const groups = [];
+  const warnings = [];
   for (const site of [SITE_HOME, SITE_MARKET]) {
-    const tagType = site === SITE_MARKET ? 3 : 2;
-    const tags = await ctx.api.tags(tagType);
-    groups.push({ site, tagType, tags: tagSnapshot(tags) });
+    try {
+      const categories = await ctx.api.categories(site);
+      groups.push({ site, categories });
+    } catch (error) {
+      warnings.push(`\u83B7\u53D6\u300C${site}\u300D\u7C7B\u522B\u5931\u8D25\uFF1A${errorText(error)}`);
+      groups.push({ site, categories: [] });
+    }
   }
-  return groups;
+  return { groups, warnings };
 }
 async function finishLogin(ctx, mobile, rawCode) {
   const verificationCode = normalizeVerificationCode(rawCode);
@@ -14710,8 +16310,16 @@ async function contextCommand(ctx, argv) {
   parseFlags(argv, {});
   const loaded = await ctx.store.load();
   let login;
-  let tags = null;
+  let contentConfig = null;
   const warnings = [];
+  try {
+    contentConfig = await ctx.api.contentConfig();
+  } catch (error) {
+    warnings.push(`\u83B7\u53D6\u6295\u7A3F\u914D\u7F6E\u5931\u8D25\uFF1A${errorText(error)}`);
+  }
+  const categoryResult = await categoryGroups(ctx);
+  const categories = categoryResult.groups;
+  warnings.push(...categoryResult.warnings);
   if (loaded.status === "missing") {
     login = { loggedIn: false, status: "logged_out", message: authMissingMessage() };
   } else if (loaded.status === "corrupt") {
@@ -14748,24 +16356,7 @@ async function contextCommand(ctx, argv) {
           expiresAt,
           account
         };
-        try {
-          tags = await tagGroups(ctx);
-        } catch (error) {
-          if (error instanceof ToolError && error.code === "AUTH") {
-            await ctx.store.clear().catch(() => {
-            });
-            ctx.resetToken();
-            login = {
-              loggedIn: false,
-              status: "logged_out",
-              mobile: credentials.mobileMasked,
-              message: `${error.message} \u672C\u673A\u5931\u6548\u51ED\u636E\u5DF2\u6E05\u9664\u3002`
-            };
-          } else {
-            warnings.push(`\u83B7\u53D6\u6807\u7B7E\u5931\u8D25\uFF1A${errorText(error)}`);
-          }
-        }
-        if (login.loggedIn === true && account.postPermission === 0) {
+        if (account.postPermission === 0) {
           warnings.push("\u5F53\u524D\u8D26\u53F7\u7684\u53D1\u5E16\u6743\u9650\u5DF2\u88AB\u5E73\u53F0\u5173\u95ED\uFF08postPermission=0\uFF09\uFF0C\u63D0\u4EA4\u4F1A\u88AB\u62D2\u7EDD\u3002");
         }
       } catch (error) {
@@ -14792,25 +16383,25 @@ async function contextCommand(ctx, argv) {
   }
   writeJson(ctx, {
     login,
+    contentConfig,
+    categories,
     parameters: FIELD_GUIDE,
-    tags,
     ...warnings.length > 0 ? { warnings } : {}
   });
   return 0;
 }
-async function tagsCommand(ctx, argv) {
+async function categoriesCommand(ctx, argv) {
   const flags = parseFlags(argv, { values: ["site"] });
-  await requireLiveCredentials(ctx);
+  const contentConfig = await ctx.api.contentConfig();
   const rawSite = flags.get("site");
   if (typeof rawSite !== "string" || rawSite.trim() === "") {
-    const groups = await callAuthed(ctx, () => tagGroups(ctx));
-    writeJson(ctx, { groups });
+    const { groups } = await categoryGroups(ctx);
+    writeJson(ctx, { contentConfig, groups });
     return 0;
   }
   const site = normalizeSite(rawSite);
-  const tagType = site === SITE_MARKET ? 3 : 2;
-  const tags = await callAuthed(ctx, () => ctx.api.tags(tagType));
-  writeJson(ctx, { site, tagType, tags: tagSnapshot(tags) });
+  const categories = await ctx.api.categories(site);
+  writeJson(ctx, { contentConfig, site, categories });
   return 0;
 }
 async function resolveContentInput(ctx, flags, inlineKey, fileKey) {
@@ -14838,7 +16429,7 @@ async function resolveContentInput(ctx, flags, inlineKey, fileKey) {
 }
 async function submitCommand(ctx, argv) {
   const flags = parseFlags(argv, {
-    booleans: ["confirm"],
+    booleans: ["confirm", "declare-original"],
     values: [
       "post-type",
       "site",
@@ -14849,6 +16440,8 @@ async function submitCommand(ctx, argv) {
       "content-html",
       "content-html-file",
       "cover",
+      "category-id",
+      "allow-copy",
       "video",
       "video-width",
       "video-height",
@@ -14856,12 +16449,12 @@ async function submitCommand(ctx, argv) {
       "demands-file",
       "draft-id"
     ],
-    multi: ["tags"]
+    multi: ["images"]
   });
   if (flags.get("confirm") !== true) {
     throw new ToolError(
       "CONFIRM_REQUIRED",
-      `\u63D0\u4EA4\u524D\u5FC5\u987B\u5148\u5411\u7528\u6237\u5C55\u793A\u8981\u63D0\u4EA4\u7684\u6807\u9898\u3001\u6458\u8981\u3001\u6807\u7B7E\u3001\u5C01\u9762\u4E0E\u6B63\u6587\u8981\u70B9\u7B49\u5185\u5BB9\uFF0C\u5E76\u5F97\u5230\u7528\u6237\u660E\u786E\u786E\u8BA4\uFF1B\u786E\u8BA4\u540E\u8BF7\u5728\u547D\u4EE4\u672B\u5C3E\u52A0\u4E0A --confirm \u91CD\u65B0\u8FD0\u884C\u3002\u672A\u5E26 --confirm \u65F6\u4E0D\u4F1A\u53D1\u9001\u4EFB\u4F55\u8BF7\u6C42\u3002`
+      `\u63D0\u4EA4\u524D\u5FC5\u987B\u5148\u5411\u7528\u6237\u5C55\u793A\u8981\u63D0\u4EA4\u7684\u6807\u9898\u3001\u6458\u8981\u3001\u7C7B\u522B\u3001\u5C01\u9762 / \u7EC4\u56FE\u4E0E\u6B63\u6587\u8981\u70B9\u7B49\u5185\u5BB9\uFF0C\u5E76\u5F97\u5230\u7528\u6237\u660E\u786E\u786E\u8BA4\uFF1B\u786E\u8BA4\u540E\u8BF7\u5728\u547D\u4EE4\u672B\u5C3E\u52A0\u4E0A --confirm \u91CD\u65B0\u8FD0\u884C\u3002\u672A\u5E26 --confirm \u65F6\u4E0D\u4F1A\u53D1\u9001\u4EFB\u4F55\u8BF7\u6C42\u3002`
     );
   }
   const hasMarkdown = flags.has("content") || flags.has("content-file");
@@ -14898,8 +16491,8 @@ async function submitCommand(ctx, argv) {
       throw new ToolError("DEMANDS_INVALID", "--demands-file \u5185\u5BB9\u5FC5\u987B\u662F\u5408\u6CD5 JSON \u6570\u7EC4\u3002");
     }
   }
-  const rawTags = flags.get("tags");
-  const tags = Array.isArray(rawTags) ? parseTagTokens(rawTags) : void 0;
+  const rawImages = flags.get("images");
+  const images = Array.isArray(rawImages) ? rawImages : void 0;
   const result = await callAuthed(
     ctx,
     () => ctx.api.submit({
@@ -14909,25 +16502,35 @@ async function submitCommand(ctx, argv) {
       summary: flags.get("summary"),
       contentMarkdown,
       contentHtml,
+      images,
       cover: flags.get("cover"),
-      tags,
+      categoryId: flags.get("category-id"),
+      allowCopy: flags.get("allow-copy"),
+      declareOriginal: flags.get("declare-original") === true ? true : void 0,
       video: flags.get("video"),
       videoWidth: flags.get("video-width"),
       videoHeight: flags.get("video-height"),
       demands,
-      draftId: flags.get("draft-id")
+      draftId: flags.get("draft-id"),
+      author: text(credentials.account?.nickName)
     })
   );
+  const modeLabel = result.mode === MODE_LONGFORM ? "\u5199\u957F\u6587" : result.mode === MODE_GALLERY ? "\u7EC4\u56FE" : "\u89C6\u9891";
   writeJson(ctx, {
     ok: true,
     postId: result.postId,
+    mode: modeLabel,
     postType: result.postType,
     site: result.site,
     title: result.title,
     summary: result.summary,
-    tags: result.tags,
+    category: result.category,
+    imageCount: result.images.length,
     coverUrl: result.coverUrl,
-    videoUrl: result.videoUrl,
+    videoUrl: result.videoUrl || null,
+    allowCopy: result.allowCopy,
+    declareOriginal: result.declareOriginal,
+    ...result.pages === void 0 ? {} : { pages: result.pages },
     account: { mobile: credentials.mobileMasked },
     message: "\u5DF2\u63D0\u4EA4\u6295\u7A3F\uFF0C\u5E73\u53F0\u4F1A\u5148\u505A\u654F\u611F\u8BCD\u4E0E\u4EBA\u5DE5\u5BA1\u6838\uFF1B\u5BA1\u6838\u901A\u8FC7\u524D\u4E0D\u4F1A\u5728 App \u5C55\u793A\u3002" + (result.postId === null ? "\u53EF\u7528 submissions \u547D\u4EE4\u67E5\u8BE2\u5BA1\u6838\u72B6\u6001\u3002" : `\u53EF\u7528 submissions --post-id ${result.postId} \u67E5\u8BE2\u5BA1\u6838\u72B6\u6001\u3002`)
   });
@@ -14955,6 +16558,16 @@ function formatSubmissionRow(row, index) {
   lines.push(`   \u9A73\u56DE\u539F\u56E0\uFF1A${row.rejectReason === null ? "\u65E0" : row.rejectReason}`);
   lines.push(`   \u53EF\u4FEE\u6539\u540E\u91CD\u65B0\u63D0\u4EA4\uFF1A${row.rePublishable ? "\u662F" : "\u5426"}`);
   if (row.summary !== "") lines.push(`   \u7B80\u4ECB\uFF1A${row.summary}`);
+  const category = row.categoryName !== "" ? row.categoryName : row.categoryId === null ? "" : `#${row.categoryId}`;
+  if (category !== "") lines.push(`   \u7C7B\u522B\uFF1A${category}`);
+  if (row.imageCount !== void 0) lines.push(`   \u56FE\u7247\uFF1A${row.imageCount} \u5F20`);
+  else if (Array.isArray(row.images) && row.images.length > 0) {
+    lines.push(`   \u56FE\u7247\uFF1A${row.images.length} \u5F20\uFF08${row.images[0]}\uFF09`);
+  }
+  if (row.original === true || row.originalFlag === 1) lines.push("   \u539F\u521B\uFF1A\u5DF2\u58F0\u660E");
+  if (Array.isArray(row.topics) && row.topics.length > 0) {
+    lines.push(`   \u8BDD\u9898\uFF1A${row.topics.map((topic) => `#${topic.name}`).join(" ")}`);
+  }
   return lines.join("\n");
 }
 async function findSubmission(ctx, postId, query) {
@@ -14964,11 +16577,11 @@ async function findSubmission(ctx, postId, query) {
   let total = 0;
   for (let pageNum = 1; pageNum <= maxPages; pageNum += 1) {
     const data = await ctx.api.myPosts({ ...query, pageNum, pageSize });
-    const mapped = mapSubmissionList(data);
-    if (mapped.total > total) total = mapped.total;
-    if (mapped.items.length === 0) break;
-    scanned += mapped.items.length;
-    const hit = mapped.items.find((item) => item.id === postId);
+    const items = mapSubmissionList(data.list);
+    if (data.total > total) total = data.total;
+    if (items.length === 0) break;
+    scanned += items.length;
+    const hit = items.find((item) => item.id === postId);
     if (hit !== void 0) {
       return { found: true, postId, item: hit, scanned, truncated: false };
     }
@@ -15035,29 +16648,30 @@ ${formatSubmissionRow(result.item)}`
     return 0;
   }
   const data = await callAuthed(ctx, () => ctx.api.myPosts(query));
-  const mapped = mapSubmissionList(data);
-  const pageCount = Math.ceil(mapped.total / query.pageSize);
-  const hasMore = query.pageNum * query.pageSize < mapped.total;
+  const total = data.total;
+  const items = mapSubmissionList(data.list).map((row) => compactSubmissionRow(row));
+  const pageCount = Math.ceil(total / query.pageSize);
+  const hasMore = query.pageNum * query.pageSize < total;
   if (wantJson) {
     writeJson(ctx, {
       ok: true,
       page: query.pageNum,
       pageSize: query.pageSize,
-      total: mapped.total,
+      total,
       hasMore,
-      items: mapped.items
+      items
     });
     return 0;
   }
-  if (mapped.items.length === 0) {
-    writeText(ctx, `\u6CA1\u6709\u7B26\u5408\u6761\u4EF6\u7684\u6295\u7A3F\uFF08\u5F53\u524D\u7B5B\u9009\u4E0B\u5171 ${mapped.total} \u6761\uFF09\u3002`);
+  if (items.length === 0) {
+    writeText(ctx, `\u6CA1\u6709\u7B26\u5408\u6761\u4EF6\u7684\u6295\u7A3F\uFF08\u5F53\u524D\u7B5B\u9009\u4E0B\u5171 ${total} \u6761\uFF09\u3002`);
     return 0;
   }
-  const header = `\u6211\u7684\u6295\u7A3F\uFF1A\u7B2C ${query.pageNum} \u9875\uFF08\u6BCF\u9875 ${query.pageSize} \u6761\uFF0C\u5171 ${mapped.total} \u6761${pageCount > 0 ? `\uFF0C${pageCount} \u9875` : ""}${hasMore ? "\uFF0C\u8FD8\u6709\u4E0B\u4E00\u9875" : ""}\uFF09\uFF1A`;
+  const header = `\u6211\u7684\u6295\u7A3F\uFF1A\u7B2C ${query.pageNum} \u9875\uFF08\u6BCF\u9875 ${query.pageSize} \u6761\uFF0C\u5171 ${total} \u6761${pageCount > 0 ? `\uFF0C${pageCount} \u9875` : ""}${hasMore ? "\uFF0C\u8FD8\u6709\u4E0B\u4E00\u9875" : ""}\uFF09\uFF1A`;
   writeText(
     ctx,
     `${header}
-${mapped.items.map((item, index) => formatSubmissionRow(item, index + 1)).join("\n")}`
+${items.map((item, index) => formatSubmissionRow(item, index + 1)).join("\n")}`
   );
   return 0;
 }
@@ -15085,8 +16699,8 @@ async function run(argv, ctx) {
       return statusCommand(ctx, rest);
     case "context":
       return contextCommand(ctx, rest);
-    case "tags":
-      return tagsCommand(ctx, rest);
+    case "categories":
+      return categoriesCommand(ctx, rest);
     case "submissions":
       return submissionsCommand(ctx, rest);
     case "submit":
@@ -15094,7 +16708,7 @@ async function run(argv, ctx) {
     default:
       throw new ToolError(
         "UNKNOWN_COMMAND",
-        `\u672A\u77E5\u547D\u4EE4\uFF1A${command}\u3002\u53EF\u7528\u547D\u4EE4\uFF1Alogin\u3001logout\u3001status\u3001whoami\u3001context\u3001tags\u3001submissions\u3001submit\u3002\u8FD0\u884C --help \u67E5\u770B\u7528\u6CD5\u3002`
+        `\u672A\u77E5\u547D\u4EE4\uFF1A${command}\u3002\u53EF\u7528\u547D\u4EE4\uFF1Alogin\u3001logout\u3001status\u3001whoami\u3001context\u3001categories\u3001submissions\u3001submit\u3002\u8FD0\u884C --help \u67E5\u770B\u7528\u6CD5\u3002`
       );
   }
 }
@@ -15112,7 +16726,7 @@ function isMainModule() {
   const entry = process.argv[1];
   if (typeof entry !== "string" || entry === "") return false;
   try {
-    return realpathSync(path3.resolve(entry)) === realpathSync(fileURLToPath(import.meta.url));
+    return realpathSync(path4.resolve(entry)) === realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
   }

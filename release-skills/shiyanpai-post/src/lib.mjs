@@ -1,12 +1,17 @@
 /**
  * 实研派投稿 CLI 的纯逻辑（无网络、无文件系统）。单元测试直接导入这里。
  *
- * 这些规则来自 2026-12-08 的《实研派 App 公开 API》实测记录（`app.shiypai.com`）：
+ * 这些规则来自实研派 App 公开 API（`app.shiypai.com/wechat`，契约见
+ * 实研派仓库 `app/desktop/docs/api/app-api.md` §3.3.12）：
  * - 登录：手机号 + 短信验证码换成员 JWT（`GET /wechat/auth/token?type=1`），
  *   后续请求头 `Authorization: <JWT 原文>`（没有 Bearer 前缀）；
- * - 投稿：`POST /wechat/post/submit`，`tagIds` 是逗号分隔字符串（**不传 userId**，
- *   发布者恒为当前登录用户），`postType` 图文=1 / 视频=2，`publishSite` 首页=1 / 市集=2；
- * - 标签：`GET /wechat/tag/list?tagType=2`（首页）/ `3`（市集）；
+ * - 投稿：`POST /wechat/post/submit`（**不传 userId**，发布者恒为当前登录用户），
+ *   `postType` 图文=1 / 视频=2，`publishSite` 首页=1 / 市集=2；图文帖分两种形态：
+ *   组图（`images` 有序数组，≤54 张，正文 `content` 是纯文本描述）与
+ *   写长文（无 `images`：正文原文纯文本 `content` + 渲染好的页面图 `images` +
+ *   `publishExt{source:'desktop-longform'}`）；`tagIds` 已废弃（后端写 NULL）；
+ * - 类别：`GET /wechat/post/content-config` 给出 `categoryRequired`，
+ *   `GET /wechat/post/category/list?site=1|2` 给出可用类别，`categoryId` 按站点校验；
  * - 封面与正文图片走 `/wechat/api/oss/info` 拿到的阿里云 OSS 直传签名。
  */
 
@@ -17,8 +22,17 @@ export const POST_IMAGE = '图文';
 export const POST_VIDEO = '视频';
 
 export const TITLE_MAX = 255;
-export const SUMMARY_MAX = 100;
+/** 后端 `PostSaveDto.summary` 上限 500（长文摘要同为 500）。 */
+export const SUMMARY_MAX = 500;
 export const CONTENT_MAX = 2_000_000;
+/** 组图正文描述上限（实研派图文多图流程：正文描述 ≤1000 字，含 #话题）。 */
+export const GALLERY_CONTENT_MAX = 1000;
+/** 单帖组图上限（后端 `PostSaveDto.images @Size(max = 54)`；长文含封面共 54 页）。 */
+export const IMAGES_MAX = 54;
+/** 单个图片 URL 长度上限（后端 `images` 元素 @Size(max = 1024)）。 */
+export const IMAGE_URL_MAX = 1024;
+/** 投稿扩展信息（publishExt）长度上限。 */
+export const PUBLISH_EXT_MAX = 20000;
 export const DEMAND_MAX_COUNT = 20;
 export const DEMAND_DESCRIPTION_MAX = 50;
 export const DEMAND_AMOUNT_MIN = 0;
@@ -160,70 +174,6 @@ export function siteToPublishSite(site) {
 }
 
 /** @param {unknown} site */
-export function siteToTagType(site) {
-  return normalizeSite(site) === SITE_MARKET ? 3 : 2;
-}
-
-/**
- * 标签输入（数组或逗号分隔字符串）→ 去重后的 token 列表。token 可以是标签名，也可以是 id。
- * @param {unknown} value
- * @returns {string[]}
- */
-export function parseTagTokens(value) {
-  const raw = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
-  const tokens = [];
-  for (const item of raw) {
-    const pieces = String(item ?? '').split(/[,，、\n]+/);
-    for (const piece of pieces) {
-      const token = piece.trim();
-      if (token !== '' && !tokens.includes(token)) tokens.push(token);
-    }
-  }
-  return tokens;
-}
-
-/**
- * 标签名/ID → `tagIds` 字符串。未知标签直接失败，并把可用标签告诉调用方。
- * @param {Array<{ id: number | string, tagName: string }>} tags
- * @param {readonly string[]} tokens
- */
-export function mapTags(tags, tokens) {
-  const byId = new Map(tags.map((tag) => [String(tag.id), tag]));
-  const byName = new Map(tags.map((tag) => [text(tag.tagName), tag]));
-  const picked = [];
-  const unknown = [];
-  for (const token of tokens) {
-    // 名称优先：标签名本身可能是纯数字（如 `2024`），不能被当 id 抢走。
-    const hit = byName.get(token) ?? (/^\d+$/.test(token) ? byId.get(token) : undefined);
-    if (hit === undefined) {
-      unknown.push(token);
-    } else if (!picked.some((tag) => String(tag.id) === String(hit.id))) {
-      picked.push(hit);
-    }
-  }
-  if (unknown.length > 0) {
-    const available = tags
-      .map((tag) => text(tag.tagName))
-      .filter(Boolean)
-      .join('、');
-    throw new ToolError(
-      'UNKNOWN_TAG',
-      `未知标签：${unknown.join('、')}。当前站点可用标签：${available || '（无）'}。请先运行 tags 命令拉取标签列表。`,
-    );
-  }
-  return {
-    ids: picked.map((tag) => String(tag.id)).join(','),
-    names: picked.map((tag) => text(tag.tagName)),
-  };
-}
-
-/** 后端标签数组 → CLI 输出里的紧凑快照（id + 名称）。 */
-export function tagSnapshot(raw) {
-  return (Array.isArray(raw) ? raw : [])
-    .filter((tag) => tag !== null && typeof tag === 'object' && !Array.isArray(tag))
-    .map((tag) => ({ id: Number(tag.id), name: text(tag.tagName) }))
-    .filter((tag) => Number.isSafeInteger(tag.id) && tag.id > 0 && tag.name !== '');
-}
 
 /**
  * 需求条目归一化（仅市集帖可用）：字段与 `IDemandPayload` 对齐。
@@ -306,13 +256,128 @@ export function isPositiveInteger(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
+/** 投稿形态：视频 / 组图（图文 + images）/ 写长文（图文 + 纯文字）。 */
+export const MODE_VIDEO = 'video';
+export const MODE_GALLERY = 'gallery';
+export const MODE_LONGFORM = 'longform';
+
+/** 投稿形态选择：视频帖 → video；图文帖带 images → gallery；否则 → longform。 */
+export function resolvePostMode(postType, images) {
+  if (normalizePostType(postType) === POST_VIDEO) return MODE_VIDEO;
+  return Array.isArray(images) && images.length > 0 ? MODE_GALLERY : MODE_LONGFORM;
+}
+
 /**
- * 投稿参数校验（不联网）。返回归一化后的值；正文在这一步还是 HTML（可能尚未上传图片）。
+ * `images` 入参归一：接受字符串数组（http(s) URL / 本机绝对路径 / data URI），保序、去空白项。
+ * 非数组、含非字符串项、超 54 张、URL 超 1024 字符都在这里本地拒绝。
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+export function normalizeImagesInput(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new ToolError(
+      'IMAGES_INVALID',
+      '--images 需要图片地址（每项一个 URL / 本机路径 / data URI），可重复传 --images。',
+    );
+  }
+  /** @type {string[]} */
+  const images = [];
+  for (const [index, item] of value.entries()) {
+    if (typeof item !== 'string') {
+      throw new ToolError('IMAGES_INVALID', `--images 第 ${index + 1} 项不是字符串。`);
+    }
+    const src = item.trim();
+    if (src === '') continue;
+    if (/^https?:\/\//i.test(src) && src.length > IMAGE_URL_MAX) {
+      throw new ToolError(
+        'IMAGES_INVALID',
+        `--images 第 ${index + 1} 项 URL 超过 ${IMAGE_URL_MAX} 个字符（平台上限）。`,
+      );
+    }
+    images.push(src);
+  }
+  if (images.length > IMAGES_MAX) {
+    throw new ToolError(
+      'IMAGES_TOO_MANY',
+      `一次最多 ${IMAGES_MAX} 张图片，当前 ${images.length} 张（--images）。`,
+    );
+  }
+  return images;
+}
+
+/**
+ * 组图正文（纯文本描述）：按 Unicode 码点计数，超 1000 字在本地拒绝（提示改走长文流程）。
+ * @param {string} value
+ */
+export function normalizeGalleryContentText(value) {
+  const content = String(value ?? '').trim();
+  if (content === '') return '';
+  const length = Array.from(content).length;
+  if (length > GALLERY_CONTENT_MAX) {
+    throw new ToolError(
+      'CONTENT_TOO_LONG',
+      `组图帖的正文描述最多 ${GALLERY_CONTENT_MAX} 字，当前 ${length} 字（平台图文多图上限）。` +
+        '内容更长请改用写长文：不要传 images，插件会把正文排版成页面图投稿。',
+    );
+  }
+  return content;
+}
+
+/**
+ * 类别 ID 归一：正整数或纯数字字符串；空值返回 null。
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+export function normalizeCategoryId(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const raw =
+    typeof value === 'number'
+      ? value
+      : /^\d+$/.test(String(value).trim())
+        ? Number(String(value).trim())
+        : NaN;
+  if (!Number.isSafeInteger(raw) || raw <= 0) {
+    throw new ToolError(
+      'CATEGORY_INVALID',
+      `--category-id 必须是正整数（来自 categories 命令），收到：${String(value)}`,
+    );
+  }
+  return raw;
+}
+
+/** `allow_copy`：默认 true（允许复制全文），显式 false 才关闭。 */
+export function normalizeAllowCopy(value) {
+  if (value === undefined || value === null || value === '') return true;
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === 1 || value === '1') return true;
+  if (value === 'false' || value === 0 || value === '0') return false;
+  throw new ToolError('INVALID_ARGS', `--allow-copy 必须是 true / false，收到：${String(value)}`);
+}
+
+/** `declare_original`：默认 false（不声明原创）。 */
+export function normalizeDeclareOriginal(value) {
+  if (value === undefined || value === null || value === '') return false;
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === 1 || value === '1') return true;
+  if (value === 'false' || value === 0 || value === '0') return false;
+  throw new ToolError(
+    'INVALID_ARGS',
+    `declare_original 必须是布尔值（true / false），收到：${String(value)}`,
+  );
+}
+
+/**
+ * 投稿参数校验（不联网）。返回归一化后的值；正文在这一步还是 HTML / 纯文本（可能尚未上传图片）。
+ * 形态：视频（video）/ 组图（gallery：图文 + images）/ 写长文（longform：图文 + 纯文字）。
  * @param {{
  *   postType: unknown,
  *   title: unknown,
  *   summary: unknown,
  *   contentHtml: unknown,
+ *   contentText: unknown,
+ *   hasImages: boolean,
  *   coverImg: unknown,
  *   videoUrl: unknown,
  *   videoWidth: unknown,
@@ -333,19 +398,24 @@ export function validatePostInput(input) {
   if (summary.length > SUMMARY_MAX) {
     throw new ToolError(
       'SUMMARY_TOO_LONG',
-      `帖子简介最多 ${SUMMARY_MAX} 个字符，当前 ${summary.length}（--summary）。`,
+      `帖子简介 / 摘要最多 ${SUMMARY_MAX} 个字符，当前 ${summary.length}（--summary）。`,
     );
   }
   const contentHtml = typeof input.contentHtml === 'string' ? input.contentHtml.trim() : '';
+  const contentText = typeof input.contentText === 'string' ? input.contentText.trim() : '';
   const coverImg = text(input.coverImg);
   const videoUrl = text(input.videoUrl);
+  const hasImages = input.hasImages === true;
 
   if (postType === POST_VIDEO) {
-    if (contentHtml !== '') {
+    if (contentHtml !== '' || contentText !== '') {
       throw new ToolError(
         'CONTENT_NOT_ALLOWED',
         '视频帖不需要正文：请把说明写进 --summary，不要传 --content / --content-html。',
       );
+    }
+    if (hasImages) {
+      throw new ToolError('IMAGES_NOT_ALLOWED', '视频帖不要传 --images（组图只用于图文帖）。');
     }
     if (videoUrl === '') {
       throw new ToolError(
@@ -365,59 +435,100 @@ export function validatePostInput(input) {
     if (coverImg === '') {
       throw new ToolError('MISSING_COVER', '视频帖必须提供封面图（--cover）：视频不会自动截帧。');
     }
-  } else {
-    if (contentHtml === '') {
-      throw new ToolError(
-        'MISSING_CONTENT',
-        '缺少正文：请提供 --content / --content-file（Markdown，推荐）或 --content-html / --content-html-file。',
-      );
-    }
-    if (!hasMeaningfulHtml(contentHtml, { remoteImagesOnly: false })) {
-      throw new ToolError(
-        'MISSING_CONTENT',
-        '正文没有可发布的内容（只有空标签）：请补充文字或图片。',
-      );
-    }
-    if (contentHtml.length > CONTENT_MAX) {
-      throw new ToolError('CONTENT_TOO_LONG', `正文过长（上限 ${CONTENT_MAX} 个字符）。`);
-    }
-    if (videoUrl !== '') {
-      throw new ToolError(
-        'VIDEO_NOT_ALLOWED',
-        '图文帖不能带 --video；要发视频请把 --post-type 设为「视频」。',
-      );
-    }
+    return {
+      postType,
+      mode: MODE_VIDEO,
+      title,
+      summary,
+      contentHtml: '',
+      contentText: '',
+      coverImg,
+      videoUrl,
+      videoWidth: Number(input.videoWidth),
+      videoHeight: Number(input.videoHeight),
+    };
   }
-  if (coverImg === '') {
+
+  if (videoUrl !== '') {
     throw new ToolError(
-      'MISSING_COVER',
-      '缺少封面图：请传 --cover（http(s) 图片 URL、data URI 或本机绝对路径）。',
+      'VIDEO_NOT_ALLOWED',
+      '图文帖不能带 --video；要发视频请把 --post-type 设为「视频」。',
+    );
+  }
+
+  if (hasImages) {
+    // 组图：正文只支持纯文本描述（≤1000 字）；--content-html 只保留给写长文的排版源
+    // （详情页会同时展示组图与 HTML 正文导致内容重复，见实研派 longformPayload.ts）。
+    if (contentText !== '' && contentHtml !== '') {
+      throw new ToolError(
+        'CONTENT_CONFLICT',
+        '--content / --content-file 与 --content-html 只能二选一。',
+      );
+    }
+    if (contentHtml !== '') {
+      throw new ToolError(
+        'CONTENT_HTML_NOT_ALLOWED',
+        '组图帖正文只支持纯文本：请改用 --content / --content-file（≤1000 字，可含 #话题）；--content-html 只用于写长文的排版源。',
+      );
+    }
+    return {
+      postType,
+      mode: MODE_GALLERY,
+      title,
+      summary,
+      contentHtml: '',
+      contentText: normalizeGalleryContentText(contentText),
+      coverImg,
+      videoUrl: '',
+    };
+  }
+
+  // 写长文：纯文字稿件 → 排版成页面图投稿（正文在服务端保存为原文纯文本）。
+  if (contentHtml === '' && contentText === '') {
+    throw new ToolError(
+      'MISSING_CONTENT',
+      '缺少正文：请提供 --content / --content-file（Markdown，推荐）或 --content-html / --content-html-file；只想发图请传 --images。',
+    );
+  }
+  if (contentHtml !== '' && !hasMeaningfulHtml(contentHtml, { remoteImagesOnly: false })) {
+    throw new ToolError('MISSING_CONTENT', '正文没有可发布的内容（只有空标签）：请补充文字。');
+  }
+  if (contentHtml.length > CONTENT_MAX) {
+    throw new ToolError('CONTENT_TOO_LONG', `正文过长（上限 ${CONTENT_MAX} 个字符）。`);
+  }
+  if (/<img\b/i.test(contentHtml)) {
+    throw new ToolError(
+      'LONG_FORM_IMAGE',
+      '写长文（只给文字、没有 --images）时正文不支持插图：请把图片放进 --images 发组图帖，或从正文移除图片。',
     );
   }
   return {
     postType,
+    mode: MODE_LONGFORM,
     title,
     summary,
     contentHtml,
+    contentText,
     coverImg,
-    videoUrl,
-    ...(postType === POST_VIDEO
-      ? { videoWidth: Number(input.videoWidth), videoHeight: Number(input.videoHeight) }
-      : {}),
+    videoUrl: '',
   };
 }
 
 /**
- * 组装 `POST /wechat/post/submit` 的 payload（字段与 App 的 `IPostSavePayload` 一致）。
- * 注意：没有 `userId`——发布者恒为当前登录用户。
+ * 组装 `POST /wechat/post/submit` 的 payload（字段与实研派 `PostSaveDto` 一致，见 app-api.md §3.3.12）。
+ * 注意：没有 `userId`——发布者恒为当前登录用户；`tagIds` 已废弃，不再发送。
  * @param {{
  *   postType: unknown,
  *   site: unknown,
  *   title: string,
  *   summary: string,
- *   coverImg: string,
+ *   coverImg?: string,
  *   content: string,
- *   tagIds: string,
+ *   images?: string[],
+ *   categoryId?: number | null,
+ *   declareOriginal?: boolean,
+ *   allowCopy?: boolean,
+ *   publishExt?: string | null,
  *   videoUrl?: string,
  *   videoWidth?: number,
  *   videoHeight?: number,
@@ -427,14 +538,14 @@ export function validatePostInput(input) {
  */
 export function buildSubmitPayload(input) {
   const postType = normalizePostType(input.postType);
+  const images = Array.isArray(input.images) ? input.images : [];
+  /** @type {Record<string, unknown>} */
   const payload = {
     postType: postType === POST_VIDEO ? 2 : 1,
     publishSite: siteToPublishSite(input.site),
     title: input.title,
     summary: input.summary,
-    coverImg: input.coverImg,
     content: input.content,
-    tagIds: input.tagIds,
     demands: (input.demands ?? []).map((demand) => ({
       img: demand.img,
       ...(demand.amount === null ? {} : { amount: demand.amount }),
@@ -442,7 +553,17 @@ export function buildSubmitPayload(input) {
       description: demand.description,
       sort: demand.sort,
     })),
+    declareOriginal: input.declareOriginal === true,
+    allowCopy: input.allowCopy !== false,
   };
+  const coverImg = text(input.coverImg);
+  // 封面：coverImg 非空优先，为空时后端回退 images[0]；都没有就不传这个键。
+  if (coverImg !== '') payload.coverImg = coverImg;
+  if (images.length > 0) payload.images = images.map((url) => String(url));
+  if (typeof input.categoryId === 'number') payload.categoryId = input.categoryId;
+  if (typeof input.publishExt === 'string' && input.publishExt !== '') {
+    payload.publishExt = input.publishExt;
+  }
   if (postType === POST_VIDEO) {
     Object.assign(payload, {
       videoUrl: input.videoUrl ?? '',
@@ -462,6 +583,240 @@ export function normalizeDraftId(value) {
     throw new ToolError('DRAFT_ID_INVALID', `--draft-id 必须是正整数，收到：${value}`);
   }
   return id;
+}
+
+// --- 我的发布（审核状态） -------------------------------------------------------
+
+/** 工具入参里的审核状态筛选值（`all` 不筛选）。 */
+export const STATUS_ALL = 'all';
+export const STATUS_REVIEWING = 'reviewing';
+export const STATUS_PUBLISHED = 'published';
+export const STATUS_FAILED = 'failed';
+/** statusText 与 auditResult 都没命中时的兜底。 */
+export const STATUS_UNKNOWN = 'unknown';
+
+/** 后端 `auditResult`：1 待审核 / 2 审核通过 / 3 审核拒绝（展示口径：审核中 / 已发布 / 发布失败）。 */
+export const AUDIT_PENDING = 1;
+export const AUDIT_APPROVED = 2;
+export const AUDIT_REJECTED = 3;
+
+export const SUBMISSION_PAGE_SIZE_DEFAULT = 10;
+export const SUBMISSION_PAGE_SIZE_MAX = 50;
+
+/** @param {string} message */
+function invalidArgs(message) {
+  return new ToolError('INVALID_ARGS', message);
+}
+
+/** @param {unknown} value */
+function isBlank(value) {
+  return (
+    value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+  );
+}
+
+/**
+ * 正整数参数：接受数字或纯数字字符串（`1` / `'1'`）；布尔、小数、0、负数、杂串一律拒绝。
+ * @param {unknown} value @param {string} name @param {{ max?: number }} [options]
+ */
+function parsePositiveInt(value, name, options = {}) {
+  let raw = NaN;
+  if (typeof value === 'number') raw = value;
+  else if (typeof value === 'string' && /^\d+$/.test(value.trim())) raw = Number(value.trim());
+  if (!Number.isSafeInteger(raw) || raw <= 0) {
+    throw invalidArgs(`${name} 必须是正整数，收到：${String(value)}`);
+  }
+  if (options.max !== undefined && raw > options.max) {
+    throw invalidArgs(`${name} 最大 ${options.max}，收到：${raw}`);
+  }
+  return raw;
+}
+
+/** @param {unknown} value */
+export function normalizeSubmissionStatus(value) {
+  const raw = text(value).toLowerCase();
+  if (raw === '' || raw === STATUS_ALL) return STATUS_ALL;
+  if (raw === STATUS_REVIEWING || raw === STATUS_PUBLISHED || raw === STATUS_FAILED) return raw;
+  throw invalidArgs(`status 只能是 all / reviewing / published / failed，收到：${String(value)}`);
+}
+
+/** 工具 status → 后端查询参数 `auditResult`（all 不筛选，返回 undefined）。 */
+export function submissionStatusToAuditResult(status) {
+  if (status === STATUS_REVIEWING) return AUDIT_PENDING;
+  if (status === STATUS_PUBLISHED) return AUDIT_APPROVED;
+  if (status === STATUS_FAILED) return AUDIT_REJECTED;
+  return undefined;
+}
+
+/**
+ * `list_my_submissions` 入参归一与校验；非法值抛 `INVALID_ARGS`。
+ * @param {Record<string, unknown> | undefined | null} args
+ */
+export function normalizeSubmissionQuery(args) {
+  const input = args !== null && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  const status = normalizeSubmissionStatus(input.status);
+
+  /** @type {number | undefined} */
+  let postType;
+  if (!isBlank(input.post_type)) {
+    const raw = String(input.post_type).trim().toLowerCase();
+    if (raw === POST_IMAGE || raw === '1') postType = 1;
+    else if (raw === POST_VIDEO || raw === '2') postType = 2;
+    else {
+      throw invalidArgs(
+        `post_type 只能是「${POST_IMAGE}」或「${POST_VIDEO}」，收到：${String(input.post_type)}`,
+      );
+    }
+  }
+
+  /** @type {number | undefined} */
+  let publishSite;
+  if (!isBlank(input.site)) {
+    const raw = String(input.site).trim().toLowerCase();
+    if (raw === SITE_HOME || raw === '1') publishSite = 1;
+    else if (raw === SITE_MARKET || raw === '2') publishSite = 2;
+    else {
+      throw invalidArgs(
+        `site 只能是「${SITE_HOME}」或「${SITE_MARKET}」，收到：${String(input.site)}`,
+      );
+    }
+  }
+
+  const postId = isBlank(input.post_id) ? null : parsePositiveInt(input.post_id, 'post_id');
+  // post_id 由插件跨页检索时，page / page_size 只影响首屏范围；非法值忽略并回退默认值，
+  // 不让无关的分页参数阻断按 id 查询。
+  const parsePageArg = (value, name, options) => {
+    if (isBlank(value)) return undefined;
+    if (postId === null) return parsePositiveInt(value, name, options);
+    try {
+      return parsePositiveInt(value, name, options);
+    } catch {
+      return undefined;
+    }
+  };
+  const pageNum = parsePageArg(input.page, 'page') ?? 1;
+  const pageSize =
+    parsePageArg(input.page_size, 'page_size', { max: SUBMISSION_PAGE_SIZE_MAX }) ??
+    SUBMISSION_PAGE_SIZE_DEFAULT;
+
+  return {
+    status,
+    postType,
+    publishSite,
+    auditResult: submissionStatusToAuditResult(status),
+    postId,
+    pageNum,
+    pageSize,
+  };
+}
+
+/**
+ * 审核状态推导：`statusText` 优先（已发布 / 审核中 / 发布失败，关键词见下），
+ * 否则回退 `auditResult`（2 通过 / 1 待审核 / 3 拒绝），都不命中为 `unknown`。
+ * @param {unknown} row
+ */
+export function deriveSubmissionStatus(row) {
+  const source = row !== null && typeof row === 'object' ? row : {};
+  const statusText = text(/** @type {Record<string, unknown>} */ (source).statusText);
+  if (statusText.includes('已发布') || statusText.includes('通过')) return STATUS_PUBLISHED;
+  if (statusText.includes('失败') || statusText.includes('拒绝')) return STATUS_FAILED;
+  if (statusText.includes('审核')) return STATUS_REVIEWING;
+  const audit = Number(/** @type {Record<string, unknown>} */ (source).auditResult);
+  if (audit === AUDIT_APPROVED) return STATUS_PUBLISHED;
+  if (audit === AUDIT_PENDING) return STATUS_REVIEWING;
+  if (audit === AUDIT_REJECTED) return STATUS_FAILED;
+  return STATUS_UNKNOWN;
+}
+
+/** 标签名称快照（后端是逗号分隔字符串）→ 去空后的名称数组。 */
+export function normalizeTagNames(value) {
+  if (Array.isArray(value)) return value.map((item) => text(item)).filter(Boolean);
+  return text(value)
+    .split(/[,，、]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+/** @param {unknown} value */
+function toCount(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : 0;
+}
+
+/**
+ * 后端 `AppPostMineDto` → 工具输出行：字段一次性归一，空 `rejectReason` 归一为 null。
+ * 非对象行返回 null（调用方过滤掉）。
+ * @param {unknown} row
+ */
+export function mapSubmissionRow(row) {
+  if (row === null || typeof row !== 'object' || Array.isArray(row)) return null;
+  const source = /** @type {Record<string, unknown>} */ (row);
+  const id = Number(source.id);
+  const postType = Number(source.postType);
+  const publishSite = Number(source.publishSite);
+  const auditResult = Number(source.auditResult);
+  return {
+    id: Number.isSafeInteger(id) && id > 0 ? id : null,
+    title: text(source.title),
+    summary: text(source.summary),
+    postType: postType === 2 ? POST_VIDEO : postType === 1 ? POST_IMAGE : null,
+    site: publishSite === 2 ? SITE_MARKET : publishSite === 1 ? SITE_HOME : null,
+    status: deriveSubmissionStatus(source),
+    statusText: text(source.statusText),
+    auditResult:
+      auditResult === AUDIT_PENDING ||
+      auditResult === AUDIT_APPROVED ||
+      auditResult === AUDIT_REJECTED
+        ? auditResult
+        : null,
+    rejectReason: text(source.rejectReason) || null,
+    rePublishable:
+      source.rePublishable === true ||
+      source.rePublishable === 1 ||
+      source.rePublishable === '1' ||
+      source.rePublishable === 'true',
+    tagNames: normalizeTagNames(source.tagNames),
+    coverImg: text(source.coverImg),
+    // 组图 URL 列表（旧单封面帖为空数组）；列表输出里会用 compactSubmissionRow 折叠成 imageCount。
+    images: Array.isArray(source.images)
+      ? source.images.map((item) => text(item)).filter((item) => item !== '')
+      : [],
+    original: source.original === true || source.original === 1 || source.original === '1',
+    originalFlag: Number.isFinite(Number(source.originalFlag)) ? Number(source.originalFlag) : null,
+    categoryId:
+      Number.isSafeInteger(Number(source.categoryId)) && Number(source.categoryId) > 0
+        ? Number(source.categoryId)
+        : null,
+    categoryName: text(source.categoryName),
+    topics: Array.isArray(source.topics)
+      ? source.topics
+          .filter((topic) => topic !== null && typeof topic === 'object' && !Array.isArray(topic))
+          .map((topic) => ({ id: Number(topic.id) || null, name: text(topic.name) }))
+          .filter((topic) => topic.name !== '')
+      : [],
+    videoUrl: text(source.videoUrl),
+    gmtCreated: text(source.gmtCreated) || null,
+    publishTime: text(source.publishTime) || null,
+    readCount: toCount(source.readCount),
+    likeCount: toCount(source.likeCount),
+    commentCount: toCount(source.commentCount),
+    collectCount: toCount(source.collectCount),
+  };
+}
+
+/**
+ * 列表输出用的紧凑行：`images`（最多 54 条长 URL）折叠成 `imageCount` + `coverImg`，
+ * 避免一页 10 条就把工具输出顶到 30,000 字符上限；按 post_id 查单条时用完整行。
+ * @param {Record<string, unknown>} row
+ */
+export function compactSubmissionRow(row) {
+  const { images, ...rest } = row;
+  return { ...rest, imageCount: Array.isArray(images) ? images.length : 0 };
+}
+
+/** @param {unknown} list */
+export function mapSubmissionList(list) {
+  return Array.isArray(list) ? list.map(mapSubmissionRow).filter((row) => row !== null) : [];
 }
 
 /** @param {string} value */
@@ -600,262 +955,6 @@ export async function resolveImagePlaceholders(html, sources, resolve) {
   return out + html.slice(last);
 }
 
-/** 正文里第一张图片的 src（用作未指定封面时的回落）。 */
-export function firstImageSrc(html) {
-  const match = /<img\b[^>]*?\bsrc\s*=\s*(["'])(.*?)\1/i.exec(String(html ?? ''));
-  return match?.[2] ?? null;
-}
-
-// --- 投稿审核结果（我的投稿） -------------------------------------------------
-
-/** 审核状态筛选：CLI 状态名 → 接口 auditResult（1 待审核 / 2 通过 / 3 拒绝）。 */
-export const SUBMISSION_STATUS_TO_AUDIT = {
-  reviewing: 1,
-  published: 2,
-  failed: 3,
-};
-
-export const SUBMISSIONS_DEFAULT_PAGE_SIZE = 10;
-export const SUBMISSIONS_MAX_PAGE_SIZE = 50;
-
-/**
- * 解析正整数（page / page_size）。空值用默认值；非正整数或超上限报 INVALID_ARGS。
- * @param {unknown} value
- * @param {string} label
- * @param {{ defaultValue: number, max?: number }} options
- */
-function parseSubmissionPositiveInt(value, label, options) {
-  if (value === undefined || value === null || value === '') return options.defaultValue;
-  const raw = typeof value === 'number' ? String(value) : text(String(value));
-  if (!/^\d+$/.test(raw)) {
-    throw new ToolError('INVALID_ARGS', `${label} 必须是正整数，收到：${value}`);
-  }
-  const parsed = Number(raw);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new ToolError('INVALID_ARGS', `${label} 必须是正整数，收到：${value}`);
-  }
-  if (options.max !== undefined && parsed > options.max) {
-    throw new ToolError('INVALID_ARGS', `${label} 不能超过 ${options.max}，收到：${value}`);
-  }
-  return parsed;
-}
-
-/**
- * 审核状态筛选：`reviewing` / `published` / `failed`；`all` 或空表示不筛选。
- * @param {unknown} value
- * @returns {1 | 2 | 3 | undefined}
- */
-export function normalizeSubmissionStatus(value) {
-  if (value === undefined || value === null) return undefined;
-  const raw = text(String(value)).toLowerCase();
-  if (raw === '' || raw === 'all') return undefined;
-  if (raw === 'reviewing' || raw === '审核中' || raw === '待审核') return 1;
-  if (raw === 'published' || raw === '已发布' || raw === '通过') return 2;
-  if (raw === 'failed' || raw === '发布失败' || raw === '拒绝') return 3;
-  throw new ToolError(
-    'INVALID_ARGS',
-    `--status 只能是 reviewing / published / failed（或 all），收到：${value}`,
-  );
-}
-
-/**
- * `audit_result` 直接传 1 / 2 / 3；空值不筛选。
- * @param {unknown} value
- * @returns {1 | 2 | 3 | undefined}
- */
-export function normalizeSubmissionAuditResult(value) {
-  if (value === undefined || value === null) return undefined;
-  const raw = text(String(value));
-  if (raw === '') return undefined;
-  if (raw === '1') return 1;
-  if (raw === '2') return 2;
-  if (raw === '3') return 3;
-  throw new ToolError(
-    'INVALID_ARGS',
-    `audit_result 只能是 1（待审核）/ 2（通过）/ 3（拒绝），收到：${value}`,
-  );
-}
-
-/**
- * 投稿类型筛选：图文 → 1，视频 → 2；空值不筛选。
- * @param {unknown} value
- * @returns {1 | 2 | undefined}
- */
-export function normalizeSubmissionPostType(value) {
-  if (value === undefined || value === null) return undefined;
-  const raw = text(String(value)).toLowerCase();
-  if (raw === '') return undefined;
-  if (raw === '图文' || raw === '1' || raw === 'image') return 1;
-  if (raw === '视频' || raw === '2' || raw === 'video') return 2;
-  throw new ToolError(
-    'INVALID_ARGS',
-    `--type 只能是「${POST_IMAGE}」或「${POST_VIDEO}」，收到：${value}`,
-  );
-}
-
-/**
- * 站点筛选：首页 → 1，市集 → 2；空值不筛选。
- * @param {unknown} value
- * @returns {1 | 2 | undefined}
- */
-export function normalizeSubmissionSite(value) {
-  if (value === undefined || value === null) return undefined;
-  const raw = text(String(value)).toLowerCase();
-  if (raw === '') return undefined;
-  if (raw === SITE_HOME || raw === '1' || raw === 'home') return 1;
-  if (raw === SITE_MARKET || raw === '2' || raw === 'market') return 2;
-  throw new ToolError(
-    'INVALID_ARGS',
-    `--site 只能是「${SITE_HOME}」或「${SITE_MARKET}」，收到：${value}`,
-  );
-}
-
-/**
- * 我的投稿查询参数归一化（CLI / API 入参统一走这里）。
- * 返回接口字段：pageNum / pageSize / postType / publishSite / auditResult（未筛选为 undefined）。
- * @param {{
- *   status?: unknown,
- *   audit_result?: unknown,
- *   auditResult?: unknown,
- *   post_type?: unknown,
- *   postType?: unknown,
- *   site?: unknown,
- *   publishSite?: unknown,
- *   page?: unknown,
- *   page_size?: unknown,
- *   pageSize?: unknown,
- * }} input
- */
-export function normalizeSubmissionQuery(input = {}) {
-  const pageNum = parseSubmissionPositiveInt(input.page, '--page', { defaultValue: 1 });
-  const pageSize = parseSubmissionPositiveInt(input.page_size ?? input.pageSize, '--page-size', {
-    defaultValue: SUBMISSIONS_DEFAULT_PAGE_SIZE,
-    max: SUBMISSIONS_MAX_PAGE_SIZE,
-  });
-  const fromStatus = normalizeSubmissionStatus(input.status);
-  const fromAudit = normalizeSubmissionAuditResult(input.audit_result ?? input.auditResult);
-  if (fromStatus !== undefined && fromAudit !== undefined && fromStatus !== fromAudit) {
-    throw new ToolError(
-      'INVALID_ARGS',
-      `--status（auditResult=${fromStatus}）与 audit_result（${fromAudit}）冲突，只能传其中一个值。`,
-    );
-  }
-  const postType = normalizeSubmissionPostType(input.post_type ?? input.postType);
-  const publishSite = normalizeSubmissionSite(input.site ?? input.publishSite);
-  return {
-    pageNum,
-    pageSize,
-    postType,
-    publishSite,
-    auditResult: fromStatus ?? fromAudit,
-  };
-}
-
-/** 行里的列表类型 → 展示词；无法识别返回 null。 */
-function submissionPostTypeLabel(value) {
-  const raw = text(String(value ?? ''));
-  if (raw === '1' || raw === POST_IMAGE) return POST_IMAGE;
-  if (raw === '2' || raw === POST_VIDEO) return POST_VIDEO;
-  return null;
-}
-
-/** 行里的站点 → 展示词；无法识别返回 null。 */
-function submissionSiteLabel(value) {
-  const raw = text(String(value ?? ''));
-  if (raw === '1' || raw === SITE_HOME) return SITE_HOME;
-  if (raw === '2' || raw === SITE_MARKET) return SITE_MARKET;
-  return null;
-}
-
-/** statusText 优先，回退 auditResult；都没有返回 unknown。 */
-export function deriveSubmissionStatus(statusText, auditResult) {
-  const label = text(statusText);
-  if (label !== '') {
-    if (label.includes('已发布') || label.includes('通过')) return 'published';
-    if (label.includes('失败') || label.includes('拒绝')) return 'failed';
-    if (label.includes('审核')) return 'reviewing';
-  }
-  if (auditResult === 2) return 'published';
-  if (auditResult === 1) return 'reviewing';
-  if (auditResult === 3) return 'failed';
-  return 'unknown';
-}
-
-/** 标签名归一：数组或逗号分隔字符串 → 去空的字符串数组。 */
-function normalizeSubmissionTagNames(value) {
-  if (Array.isArray(value)) {
-    return value
-      .map((entry) => {
-        if (typeof entry === 'string') return entry.trim();
-        if (entry !== null && typeof entry === 'object') {
-          return text(entry.tagName ?? entry.name);
-        }
-        return text(String(entry ?? ''));
-      })
-      .filter(Boolean);
-  }
-  const raw = text(value);
-  if (raw === '') return [];
-  return raw
-    .split(/[,，、]/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
-
-function submissionCount(value) {
-  const num = Number(value);
-  return Number.isFinite(num) ? num : 0;
-}
-
-/**
- * 后端 `AppPostMineDto` 行 → CLI 输出结构。
- * `status` 是派生字段：`statusText` 优先，回退 `auditResult`，否则 `unknown`。
- * @param {unknown} raw
- */
-export function mapSubmissionRow(raw) {
-  const row = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const idNum = Number(row.id);
-  const auditNum = Number(row.auditResult);
-  const auditResult = auditNum === 1 || auditNum === 2 || auditNum === 3 ? auditNum : null;
-  const statusText = text(row.statusText);
-  const rejectReason = text(row.rejectReason);
-  return {
-    id: Number.isSafeInteger(idNum) && idNum > 0 ? idNum : null,
-    title: text(row.title),
-    summary: text(row.summary),
-    postType: submissionPostTypeLabel(row.postType),
-    site: submissionSiteLabel(row.publishSite),
-    status: deriveSubmissionStatus(statusText, auditResult),
-    statusText,
-    auditResult,
-    rejectReason: rejectReason === '' ? null : rejectReason,
-    rePublishable:
-      row.rePublishable === true ||
-      row.rePublishable === 1 ||
-      row.rePublishable === '1' ||
-      row.rePublishable === 'true',
-    tagNames: normalizeSubmissionTagNames(row.tagNames),
-    coverImg: text(row.coverImg),
-    videoUrl: text(row.videoUrl),
-    gmtCreated: text(row.gmtCreated),
-    publishTime: text(row.publishTime),
-    readCount: submissionCount(row.readCount),
-    likeCount: submissionCount(row.likeCount),
-    commentCount: submissionCount(row.commentCount),
-    collectCount: submissionCount(row.collectCount),
-  };
-}
-
-/**
- * `GET /post/mine` 的 `{ total, list }` → `{ total, items }`。
- * @param {unknown} data
- */
-export function mapSubmissionList(data) {
-  const source = data !== null && typeof data === 'object' ? data : {};
-  const rawList = Array.isArray(source.list) ? source.list : [];
-  const totalNum = Number(source.total);
-  return {
-    total: Number.isFinite(totalNum) && totalNum >= 0 ? totalNum : rawList.length,
-    items: rawList.map(mapSubmissionRow),
-  };
-}
+/** CLI 侧分页常量别名（与插件 lib 的 SUBMISSION_PAGE_SIZE_* 同值）。 */
+export const SUBMISSIONS_DEFAULT_PAGE_SIZE = SUBMISSION_PAGE_SIZE_DEFAULT;
+export const SUBMISSIONS_MAX_PAGE_SIZE = SUBMISSION_PAGE_SIZE_MAX;

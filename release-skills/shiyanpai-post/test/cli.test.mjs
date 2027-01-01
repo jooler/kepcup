@@ -135,16 +135,14 @@ async function startMock() {
     meNickName: '研究员',
     meMobile: MOBILE,
     postPermission: 1,
-    tags: {
-      2: [
-        { id: 20, tagName: '多组学', tagType: 2, sort: 1 },
-        { id: 21, tagName: '转录调控', tagType: 2, sort: 2 },
-      ],
-      3: [
-        { id: 30, tagName: '科研转化', tagType: 3, sort: 1 },
-        { id: 31, tagName: '试剂与耗材', tagType: 3, sort: 2 },
-      ],
-    },
+    categoryRequired: false,
+    categoryMode: 'category',
+    categories: [
+      { id: 11, name: '科研方法', site: 1, sort: 3 },
+      { id: 12, name: '实验技巧', site: 1, sort: 2 },
+      { id: 31, name: '科研转化', site: 2, sort: 1 },
+    ],
+    categoryRequests: [],
   };
   const server = createServer((request, response) => {
     const chunks = [];
@@ -206,10 +204,21 @@ async function startMock() {
           },
         });
       }
-      if (pathname === '/wechat/tag/list') {
-        if (!requireAuth()) return;
-        const tagType = Number(url.searchParams.get('tagType'));
-        return sendJson({ code: 0, msg: 'OK', data: state.tags[tagType] ?? [] });
+      if (pathname === '/wechat/post/content-config') {
+        return sendJson({
+          code: 0,
+          msg: 'OK',
+          data: { categoryMode: state.categoryMode, categoryRequired: state.categoryRequired },
+        });
+      }
+      if (pathname === '/wechat/post/category/list') {
+        const site = Number(url.searchParams.get('site'));
+        state.categoryRequests.push(site);
+        return sendJson({
+          code: 0,
+          msg: 'OK',
+          data: state.categories.filter((item) => item.site === site),
+        });
       }
       if (pathname === '/wechat/api/oss/info') {
         if (!requireAuth()) return;
@@ -347,6 +356,56 @@ async function setup(t) {
   }
 
   return { mock, configDir, credentialsPath, pendingPath, run, login };
+}
+
+/**
+ * 假的应用渲染桥（长文页面图）：POST /render 校验 Bearer token，不真开浏览器，
+ * 直接回 1×1 PNG；并把 SHIYANPAI_RENDER_BRIDGE_FILE 指向临时描述文件。
+ */
+async function startFakeRenderBridge(t) {
+  const token = 'bridge-token-0123456789abcdef0123456789';
+  const renders = [];
+  const fail = { value: false };
+  const server = createServer((request, response) => {
+    const chunks = [];
+    request.on('data', (chunk) => chunks.push(chunk));
+    request.on('end', () => {
+      if (request.headers.authorization !== `Bearer ${token}`) {
+        response.writeHead(401, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
+        return;
+      }
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      renders.push(payload);
+      response.writeHead(200, { 'content-type': 'application/json' });
+      if (fail.value) {
+        response.end(JSON.stringify({ ok: false, error: '模拟渲染失败' }));
+        return;
+      }
+      response.end(JSON.stringify({ ok: true, data: PNG_1X1.toString('base64'), warnings: [] }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('render bridge has no port');
+  const dir = await mkdtemp(path.join(tmpdir(), 'shiyanpai-post-bridge-'));
+  const bridgeFile = path.join(dir, 'poster-render-bridge.json');
+  await writeFile(
+    bridgeFile,
+    JSON.stringify({ version: 1, url: `http://127.0.0.1:${address.port}/render`, token }),
+  );
+  const previous = process.env.SHIYANPAI_RENDER_BRIDGE_FILE;
+  process.env.SHIYANPAI_RENDER_BRIDGE_FILE = bridgeFile;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.SHIYANPAI_RENDER_BRIDGE_FILE;
+    else process.env.SHIYANPAI_RENDER_BRIDGE_FILE = previous;
+    await new Promise((resolve) => {
+      server.closeAllConnections();
+      server.close(() => resolve());
+    });
+    await rm(dir, { recursive: true, force: true });
+  });
+  return { renders, fail, token, bridgeFile };
 }
 
 test('两段式登录：--phone 发码、--verify 保存 0600 凭据且绝不输出 token', async (t) => {
@@ -536,14 +595,24 @@ test('status / whoami：只报告登录状态与脱敏手机号，包含过期�
   assert.equal(logoutAgain.json.removed, false);
 });
 
-test('context：未登录返回引导与参数说明；登录后返回账号与两组标签', async (t) => {
+test('context：未登录返回引导与参数说明；登录后返回账号、平台配置与可用类别', async (t) => {
   const { run, login } = await setup(t);
 
   const before = await run(['context']);
   assert.equal(before.code, 0, before.stderr);
   assert.equal(before.json.login.loggedIn, false);
   assert.equal(before.json.login.status, 'logged_out');
-  assert.equal(before.json.tags, null);
+  assert.deepEqual(before.json.contentConfig, {
+    categoryMode: 'category',
+    categoryRequired: false,
+  });
+  assert.deepEqual(
+    before.json.categories.map((group) => [group.site, group.categories.map((item) => item.id)]),
+    [
+      ['首页', [11, 12]],
+      ['市集', [31]],
+    ],
+  );
   assert.ok(before.json.parameters.length >= 10);
   assert.equal(
     before.json.parameters.some((entry) => 'prefill' in entry),
@@ -559,52 +628,50 @@ test('context：未登录返回引导与参数说明；登录后返回账号与�
   assert.equal(after.json.login.status, 'ok');
   assert.equal(after.json.login.mobile, '138****0000');
   assert.equal(after.json.login.account.userId, 56);
-  assert.deepEqual(
-    after.json.tags.map((group) => [group.site, group.tagType, group.tags.length]),
-    [
-      ['首页', 2, 2],
-      ['市集', 3, 2],
-    ],
-  );
-  assert.deepEqual(after.json.tags[0].tags[0], { id: 20, name: '多组学' });
+  assert.deepEqual(after.json.contentConfig, { categoryMode: 'category', categoryRequired: false });
+  assert.deepEqual(after.json.categories[0].categories[0], {
+    id: 11,
+    name: '科研方法',
+    site: 1,
+    sort: 3,
+  });
   assert.equal(after.stdout.includes(TOKEN), false);
 });
 
-test('tags：未登录报错、默认两组、--site 单站点、未知站点被拒', async (t) => {
-  const { mock, run, login } = await setup(t);
+test('categories：游客可读、默认两站点、--site 单站点、未知站点被拒', async (t) => {
+  const { mock, run } = await setup(t);
 
-  const before = await run(['tags']);
-  assert.equal(before.code, 1);
-  assert.match(before.stderr, /AUTH_MISSING/);
-  assert.match(before.stderr, /login/);
-  assert.equal(mock.state.requests.length, 0);
-
-  await login();
-  const both = await run(['tags']);
+  const both = await run(['categories']);
   assert.equal(both.code, 0, both.stderr);
+  assert.deepEqual(both.json.contentConfig, { categoryMode: 'category', categoryRequired: false });
   assert.deepEqual(
-    both.json.groups.map((group) => [group.site, group.tagType, group.tags.length]),
+    both.json.groups.map((group) => [group.site, group.categories.length]),
     [
-      ['首页', 2, 2],
-      ['市集', 3, 2],
+      ['首页', 2],
+      ['市集', 1],
     ],
   );
   assert.equal(both.stdout.includes(TOKEN), false);
+  // 类别与内容配置都是游客可读接口：未登录也能拉到。
+  assert.equal(
+    mock.state.requests.some((request) => request.pathname === '/wechat/post/category/list'),
+    true,
+  );
+  assert.equal(mock.state.authHeaders.length, 0);
 
-  const market = await run(['tags', '--site', '市集']);
+  const market = await run(['categories', '--site', '市集']);
   assert.equal(market.code, 0, market.stderr);
   assert.equal(market.json.site, '市集');
-  assert.equal(market.json.tagType, 3);
   assert.deepEqual(
-    market.json.tags.map((tag) => tag.name),
-    ['科研转化', '试剂与耗材'],
+    market.json.categories.map((item) => [item.id, item.name]),
+    [[31, '科研转化']],
   );
 
-  const unknownSite = await run(['tags', '--site', '论坛']);
+  const unknownSite = await run(['categories', '--site', '论坛']);
   assert.equal(unknownSite.code, 1);
   assert.match(unknownSite.stderr, /INVALID_SITE/);
 
-  const unknownFlag = await run(['tags', '--nope', 'x']);
+  const unknownFlag = await run(['categories', '--nope', 'x']);
   assert.equal(unknownFlag.code, 1);
   assert.match(unknownFlag.stderr, /INVALID_ARGS/);
 });
@@ -642,12 +709,12 @@ test('submit 不带 --confirm：本地直接拒绝且零网络请求，也不要
   assert.equal(mock.state.requests.length, 0);
 });
 
-test('submit 图文首页：--confirm 后转 Markdown、上传本机封面、按名称/id 选标签', async (t) => {
+test('submit 组图首页：纯文本正文、本机图上传、首图作封面、类别校验', async (t) => {
   const { mock, run, login } = await setup(t);
   const workDir = await mkdtemp(path.join(tmpdir(), 'shiyanpai-post-files-'));
   t.after(() => rm(workDir, { recursive: true, force: true }));
-  const coverPath = path.join(workDir, 'cover.png');
-  await writeFile(coverPath, PNG_1X1);
+  const firstPath = path.join(workDir, 'first.png');
+  await writeFile(firstPath, PNG_1X1);
   await login();
 
   const result = await run([
@@ -660,18 +727,22 @@ test('submit 图文首页：--confirm 后转 Markdown、上传本机封面、按
     '--site',
     '首页',
     '--content',
-    '# 标题\n\n**加粗** 正文\n\n![远程图](https://example.com/remote.png)',
-    '--cover',
-    coverPath,
-    '--tags',
-    '多组学,21',
+    '# 标题\n\n**加粗** 正文 #科研',
+    '--images',
+    firstPath,
+    '--images',
+    'https://example.com/remote.png',
+    '--category-id',
+    '11',
   ]);
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.json.ok, true);
   assert.equal(result.json.postId, 4321);
+  assert.equal(result.json.mode, '组图');
   assert.equal(result.json.postType, '图文');
   assert.equal(result.json.site, '首页');
-  assert.deepEqual(result.json.tags, ['多组学', '转录调控']);
+  assert.deepEqual(result.json.category, { id: 11, name: '科研方法' });
+  assert.equal(result.json.imageCount, 2);
   assert.equal(result.json.account.mobile, '138****0000');
   assert.match(result.json.coverUrl, /\/cdn\/wmshop_temp\//);
   assert.equal(result.stdout.includes(TOKEN), false);
@@ -683,15 +754,26 @@ test('submit 图文首页：--confirm 后转 Markdown、上传本机封面、按
   assert.equal(post.publishSite, 1);
   assert.equal(post.title, '实研派测试');
   assert.equal(post.summary, '一句话简介');
-  assert.equal(post.tagIds, '20,21');
+  assert.equal(post.categoryId, 11);
+  // 标签已废弃：payload 里不该再有 tagIds，也不应带 userId（发布者恒为登录用户）。
+  assert.equal('tagIds' in post, false);
   assert.equal('userId' in post, false);
-  assert.match(post.content, /<h1>标题<\/h1>/);
-  assert.match(post.content, /<strong>加粗<\/strong>/);
-  assert.match(post.content, /https:\/\/example\.com\/remote\.png/);
-  assert.match(post.coverImg, /\/cdn\/wmshop_temp\//);
+  // 组图帖的正文按纯文本原样提交，不经 Markdown → HTML。
+  assert.equal(post.content, '# 标题\n\n**加粗** 正文 #科研');
+  assert.equal(post.images.length, 2);
+  assert.match(post.images[0], /\/cdn\/wmshop_temp\//);
+  assert.equal(post.images[1], 'https://example.com/remote.png');
+  // 未传 --cover：封面回退到 images[0]。
+  assert.equal(post.coverImg, post.images[0]);
+  assert.equal(post.allowCopy, true);
+  assert.equal(post.declareOriginal, false);
+  const publishExt = JSON.parse(post.publishExt);
+  assert.equal(publishExt.source, 'desktop-gallery');
+  assert.deepEqual(publishExt.images, post.images);
+  assert.equal(publishExt.content, post.content);
 
   assert.equal(mock.state.ossUploads.length, 1);
-  assert.equal(mock.state.ossUploads[0].filename, 'cover.png');
+  assert.equal(mock.state.ossUploads[0].filename, 'first.png');
   assert.equal(mock.state.ossUploads[0].contentType, 'image/png');
   // 远程图片不会被 CLI 下载（只出现 mock 服务端自身收到的请求路径）。
   assert.equal(
@@ -700,7 +782,7 @@ test('submit 图文首页：--confirm 后转 Markdown、上传本机封面、按
   );
 });
 
-test('submit 市集：正文来自 stdin、标签与 demands 映射、首页带 demands 被拒', async (t) => {
+test('submit 市集：正文来自 stdin、demands 映射、首页带 demands 被拒', async (t) => {
   const { mock, run, login } = await setup(t);
   await login();
 
@@ -716,26 +798,31 @@ test('submit 市集：正文来自 stdin、标签与 demands 映射、首页带 
       '科研转化',
       '--content-file',
       '-',
-      '--cover',
-      'https://example.com/cover.png',
-      '--tags',
-      '科研转化',
+      '--images',
+      'https://example.com/1.png',
+      '--images',
+      'https://example.com/2.png',
+      '--category-id',
+      '31',
       '--demands',
       '[{"name":"抗体","description":"求购抗体","amount":1200}]',
     ],
-    { stdinText: '## 需求说明\n\n- 规格 A\n- 规格 B\n' },
+    { stdinText: '求购抗体，预算可谈 #科研转化\n' },
   );
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.json.site, '市集');
   assert.equal(result.json.postId, 4321);
+  assert.equal(result.json.mode, '组图');
+  assert.deepEqual(result.json.category, { id: 31, name: '科研转化' });
   assert.equal(result.stdout.includes(TOKEN), false);
   assert.equal(mock.state.ossUploads.length, 0);
 
   const post = mock.state.submitted.at(-1);
   assert.equal(post.publishSite, 2);
-  assert.equal(post.tagIds, '30');
-  assert.match(post.content, /<h2>需求说明<\/h2>/);
-  assert.match(post.content, /<li>规格 A<\/li>/);
+  assert.equal(post.categoryId, 31);
+  assert.equal(post.content, '求购抗体，预算可谈 #科研转化');
+  assert.deepEqual(post.images, ['https://example.com/1.png', 'https://example.com/2.png']);
+  assert.equal('tagIds' in post, false);
   assert.equal(post.demands.length, 1);
   assert.equal(post.demands[0].name, '抗体');
   assert.equal(post.demands[0].description, '求购抗体');
@@ -751,8 +838,8 @@ test('submit 市集：正文来自 stdin、标签与 demands 映射、首页带 
     'x',
     '--content',
     '正文',
-    '--cover',
-    'https://example.com/cover.png',
+    '--images',
+    'https://example.com/a.png',
     '--demands',
     '[{"name":"抗体","amount":100}]',
   ]);
@@ -817,7 +904,7 @@ test('submit 视频：缺参数被拒；完整视频帖上传 MP4 并提交宽�
   assert.equal(mock.state.ossUploads.at(-1).contentType, 'video/mp4');
 });
 
-test('submit 未知标签：拒绝并列可用标签，不产生投稿；正文与 HTML 冲突被拒', async (t) => {
+test('submit 类别校验：未知类别列出可用类别、必填未传被拒；正文与 HTML 冲突被拒', async (t) => {
   const { mock, run, login } = await setup(t);
   await login();
 
@@ -828,15 +915,33 @@ test('submit 未知标签：拒绝并列可用标签，不产生投稿；正文�
     'x',
     '--content',
     '正文',
-    '--cover',
-    'https://example.com/cover.png',
-    '--tags',
-    '不存在的标签',
+    '--images',
+    'https://example.com/a.png',
+    '--category-id',
+    '99',
   ]);
   assert.equal(unknown.code, 1);
-  assert.match(unknown.stderr, /UNKNOWN_TAG/);
-  assert.match(unknown.stderr, /多组学/);
+  assert.match(unknown.stderr, /CATEGORY_INVALID/);
+  assert.match(unknown.stderr, /科研方法/);
+  assert.match(unknown.stderr, /实验技巧/);
   assert.equal(mock.state.submitted.length, 0);
+
+  mock.state.categoryRequired = true;
+  const missing = await run([
+    'submit',
+    '--confirm',
+    '--title',
+    'x',
+    '--content',
+    '正文',
+    '--images',
+    'https://example.com/a.png',
+  ]);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /CATEGORY_REQUIRED/);
+  assert.match(missing.stderr, /科研方法/);
+  assert.equal(mock.state.submitted.length, 0);
+  mock.state.categoryRequired = false;
 
   const conflict = await run([
     'submit',
@@ -847,8 +952,8 @@ test('submit 未知标签：拒绝并列可用标签，不产生投稿；正文�
     '正文',
     '--content-html',
     '<p>正文</p>',
-    '--cover',
-    'https://example.com/cover.png',
+    '--images',
+    'https://example.com/a.png',
   ]);
   assert.equal(conflict.code, 1);
   assert.match(conflict.stderr, /CONTENT_CONFLICT/);
@@ -867,8 +972,8 @@ test('错误映射与脱敏：HTTP 错误体含 token 被抹掉；AUTH 清除凭
     'x',
     '--content',
     '正文',
-    '--cover',
-    'https://example.com/cover.png',
+    '--images',
+    'https://example.com/a.png',
   ]);
   assert.equal(failed.code, 1);
   assert.match(failed.stderr, /HTTP 500/);
@@ -887,7 +992,7 @@ test('错误映射与脱敏：HTTP 错误体含 token 被抹掉；AUTH 清除凭
   mock.state.meNickName = '研究员';
 
   mock.state.authReject = true;
-  const rejected = await run(['tags']);
+  const rejected = await run(['submissions']);
   assert.equal(rejected.code, 1);
   assert.match(rejected.stderr, /AUTH/);
   assert.match(rejected.stderr, /login/);
@@ -972,8 +1077,8 @@ test('submit --draft-id：透传 draftId；非法 draft-id 被拒', async (t) =>
     '草稿发布',
     '--content',
     '正文',
-    '--cover',
-    'https://example.com/cover.png',
+    '--images',
+    'https://example.com/a.png',
     '--draft-id',
     '321',
   ]);
@@ -988,8 +1093,8 @@ test('submit --draft-id：透传 draftId；非法 draft-id 被拒', async (t) =>
     'x',
     '--content',
     '正文',
-    '--cover',
-    'https://example.com/cover.png',
+    '--images',
+    'https://example.com/a.png',
     '--draft-id',
     '0',
   ]);
@@ -998,64 +1103,73 @@ test('submit --draft-id：透传 draftId；非法 draft-id 被拒', async (t) =>
   assert.equal(mock.state.submitted.length, before);
 });
 
-test('submit --content-html：按白名单清洗脚本、事件属性与 javascript: 链接', async (t) => {
+test('submit 组图带 --content-html 在本地被拒（组图正文只支持纯文本）', async (t) => {
   const { mock, run, login } = await setup(t);
+  await login();
+  const result = await run([
+    'submit',
+    '--confirm',
+    '--title',
+    '富文本组图',
+    '--content-html',
+    '<p>富文本正文</p>',
+    '--images',
+    'https://example.com/a.png',
+  ]);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /CONTENT_HTML_NOT_ALLOWED/);
+  assert.match(result.stderr, /只支持纯文本/);
+  assert.match(result.stderr, /--content/);
+  assert.equal(mock.state.submitted.length, 0);
+  assert.equal(mock.state.ossUploads.length, 0);
+});
+
+test('submit 写长文 --content-html：按白名单清洗脚本与事件属性', async (t) => {
+  const { mock, run, login } = await setup(t);
+  await startFakeRenderBridge(t);
   await login();
   const dirty =
     '<p onclick="alert(1)">段落<script>alert(1)</script></p>' +
-    '<a href="javascript:alert(1)">坏链接</a>' +
-    '<img src="https://example.com/pic.png" onerror="alert(1)">' +
-    '<div style="position:fixed;color:#123456">样式</div>';
+    '<a href="javascript:alert(1)">坏链接</a><div style="position:fixed">样式</div>';
   const result = await run([
     'submit',
     '--confirm',
     '--title',
-    'HTML 清洗',
+    '长文 HTML 清洗',
     '--content-html',
     dirty,
-    '--cover',
-    'https://example.com/cover.png',
   ]);
   assert.equal(result.code, 0, result.stderr);
-  const content = mock.state.submitted.at(-1).content;
-  assert.match(content, /<p>段落<\/p>/);
-  assert.equal(content.includes('<script'), false);
-  assert.equal(content.includes('onclick'), false);
-  assert.equal(content.includes('onerror'), false);
-  assert.equal(content.includes('javascript:'), false);
-  assert.equal(content.includes('position:fixed'), false);
-  assert.match(content, /color:\s*#123456/);
-  assert.match(content, /<img[^>]+src="https:\/\/example\.com\/pic\.png"/);
+  assert.equal(result.json.mode, '写长文');
+  const post = mock.state.submitted.at(-1);
+  assert.equal(post.content.includes('<'), false);
+  assert.equal(post.content.includes('段落'), true);
+  assert.equal(post.content.includes('script'), false);
+  assert.equal(post.content.includes('onclick'), false);
+  const publishExt = JSON.parse(post.publishExt);
+  assert.equal(publishExt.longform.rawText.includes('<script'), false);
+  assert.equal(publishExt.longform.rawText.includes('onclick'), false);
+  assert.equal(publishExt.longform.rawText.includes('javascript:'), false);
+  assert.equal(publishExt.longform.rawText.includes('position:fixed'), false);
 });
 
-test('submit 正文本地图片：读取并上传到 OSS 后替换为平台 URL', async (t) => {
+test('submit 写长文带图被拒：--images 是组图，纯文字长文不支持正文插图', async (t) => {
   const { mock, run, login } = await setup(t);
-  const workDir = await mkdtemp(path.join(tmpdir(), 'shiyanpai-post-img-'));
-  t.after(() => rm(workDir, { recursive: true, force: true }));
-  const imagePath = path.join(workDir, 'body.png');
-  await writeFile(imagePath, PNG_1X1);
   await login();
-
   const result = await run([
     'submit',
     '--confirm',
     '--title',
-    '本地图',
+    '长文插图',
     '--content',
-    `# 标题\n\n![本机图](${imagePath})`,
-    '--cover',
-    'https://example.com/cover.png',
+    '# 标题\n\n![本机图](https://example.com/body.png)',
   ]);
-  assert.equal(result.code, 0, result.stderr);
-  const post = mock.state.submitted.at(-1);
-  assert.match(post.content, /\/cdn\/wmshop_temp\//);
-  assert.equal(post.content.includes(imagePath), false);
-  assert.equal(mock.state.ossUploads.length, 1);
-  assert.equal(mock.state.ossUploads[0].filename, 'body.png');
-  assert.equal(mock.state.ossUploads[0].contentType, 'image/png');
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /LONG_FORM_IMAGE/);
+  assert.equal(mock.state.submitted.length, 0);
 });
 
-test('submit data URI 封面与正文图片：解码后上传，正文与封面不保留 data:', async (t) => {
+test('submit 组图 data URI：图片 / 封面解码后上传，payload 不保留 data:', async (t) => {
   const { mock, run, login } = await setup(t);
   await login();
   const dataUri = `data:image/png;base64,${PNG_1X1.toString('base64')}`;
@@ -1064,16 +1178,20 @@ test('submit data URI 封面与正文图片：解码后上传，正文与封面�
     '--confirm',
     '--title',
     'data 图',
-    '--content-html',
-    `正文<img src="${dataUri}">`,
+    '--content',
+    '纯文本描述 #话题',
+    '--images',
+    dataUri,
     '--cover',
     dataUri,
   ]);
   assert.equal(result.code, 0, result.stderr);
   const post = mock.state.submitted.at(-1);
-  assert.equal(post.content.includes('data:'), false);
-  assert.match(post.content, /\/cdn\/wmshop_temp\//);
+  assert.equal(post.content, '纯文本描述 #话题');
   assert.match(post.coverImg, /\/cdn\/wmshop_temp\//);
+  assert.equal(post.images.length, 1);
+  assert.match(post.images[0], /\/cdn\/wmshop_temp\//);
+  assert.equal(JSON.stringify(post).includes('data:'), false);
   assert.equal(mock.state.ossUploads.length, 2);
   assert.ok(mock.state.ossUploads.every((upload) => upload.contentType === 'image/png'));
 });
@@ -1100,8 +1218,10 @@ test('submit --demands-file：从文件读取需求数组并映射（含本机�
     '需求帖',
     '--content',
     '需求说明',
-    '--cover',
+    '--images',
     'https://example.com/cover.png',
+    '--category-id',
+    '31',
     '--demands-file',
     demandsPath,
   ]);
@@ -1148,12 +1268,12 @@ test('AUTH_EXPIRED：本地过期凭据被清除，不再发请求也不读正�
   });
   await writeFile(credentialsPath, expiredCredentials);
 
-  const tags = await run(['tags']);
-  assert.equal(tags.code, 1);
-  assert.match(tags.stderr, /AUTH_EXPIRED/);
-  assert.match(tags.stderr, /已清除/);
-  assert.match(tags.stderr, /login/);
-  assert.equal(tags.stderr.includes(expiredToken), false);
+  const expired = await run(['submissions']);
+  assert.equal(expired.code, 1);
+  assert.match(expired.stderr, /AUTH_EXPIRED/);
+  assert.match(expired.stderr, /已清除/);
+  assert.match(expired.stderr, /login/);
+  assert.equal(expired.stderr.includes(expiredToken), false);
   assert.equal(existsSync(credentialsPath), false);
   assert.equal(mock.state.requests.length, 0);
 
@@ -1239,6 +1359,7 @@ test('submissions：默认文本输出、状态 / 类型 / 站点筛选与分页
   assert.match(text.stdout, /驳回原因：内容包含未授权联系方式/);
   assert.match(text.stdout, /可修改后重新提交：是/);
   assert.match(text.stdout, /提交 2026-12-28 10:00:00/);
+  assert.match(text.stdout, /图片：0 张/);
   assert.deepEqual(mock.state.myPostQueries.at(-1), {
     pageNum: '1',
     pageSize: '10',
@@ -1265,14 +1386,21 @@ test('submissions：默认文本输出、状态 / 类型 / 站点筛选与分页
     rePublishable: true,
     tagNames: ['科研转化'],
     coverImg: 'https://cdn.example/c.png',
+    original: false,
+    originalFlag: null,
+    categoryId: null,
+    categoryName: '',
+    topics: [],
     videoUrl: '',
     gmtCreated: '2026-12-28 10:00:00',
-    publishTime: '',
+    publishTime: null,
     readCount: 0,
     likeCount: 0,
     commentCount: 0,
     collectCount: 0,
+    imageCount: 0,
   });
+  assert.equal('images' in failed.json.items[0], false);
   assert.equal(mock.state.myPostQueries.at(-1).auditResult, '3');
 
   const video = await run(['submissions', '--type', '视频', '--site', '首页', '--json']);
@@ -1479,7 +1607,7 @@ test('submissions --post-id：本地跨页匹配、命中返回该条、未找�
   assert.match(truncated.json.message, /已截断，仅扫描最近 1000 条/);
 });
 
-test('submit 成功 message 指向 submissions --post-id；lib 接受 audit_result 直接传', async (t) => {
+test('submit 成功 message 指向 submissions --post-id；normalizeSubmissionQuery 状态映射', async (t) => {
   const { run, login } = await setup(t);
   await login();
   const result = await run([
@@ -1489,25 +1617,277 @@ test('submit 成功 message 指向 submissions --post-id；lib 接受 audit_resu
     '审核查询入口',
     '--content',
     '正文',
-    '--cover',
-    'https://example.com/cover.png',
+    '--images',
+    'https://example.com/a.png',
   ]);
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.json.message, /submissions --post-id 4321/);
 
-  assert.equal(normalizeSubmissionQuery({ audit_result: '2' }).auditResult, 2);
-  assert.equal(normalizeSubmissionQuery({ audit_result: 3 }).auditResult, 3);
+  assert.equal(normalizeSubmissionQuery({ status: 'published' }).auditResult, 2);
+  assert.equal(normalizeSubmissionQuery({ status: 'failed' }).auditResult, 3);
+  assert.equal(normalizeSubmissionQuery({ status: 'reviewing' }).auditResult, 1);
   assert.equal(normalizeSubmissionQuery({ status: 'all' }).auditResult, undefined);
+  assert.deepEqual(
+    normalizeSubmissionQuery({
+      status: 'failed',
+      post_type: '视频',
+      site: '市集',
+      page: 2,
+      page_size: 20,
+    }),
+    {
+      status: 'failed',
+      postType: 2,
+      publishSite: 2,
+      auditResult: 3,
+      postId: null,
+      pageNum: 2,
+      pageSize: 20,
+    },
+  );
   assert.throws(
-    () => normalizeSubmissionQuery({ audit_result: '4' }),
+    () => normalizeSubmissionQuery({ status: 'bogus' }),
     (error) => error.code === 'INVALID_ARGS',
   );
   assert.throws(
-    () => normalizeSubmissionQuery({ status: 'published', audit_result: 3 }),
-    (error) => error.code === 'INVALID_ARGS' && /冲突/.test(error.message),
+    () => normalizeSubmissionQuery({ post_type: '音频' }),
+    (error) => error.code === 'INVALID_ARGS',
   );
   assert.equal(
     mapSubmissionRow({ id: 5, statusText: '已发布', auditResult: 2 }).status,
     'published',
+  );
+});
+
+test('submit 写长文：无 --images 时按官方版式排版成页面图（假渲染桥），正文原文随帖保存', async (t) => {
+  const { mock, run, login } = await setup(t);
+  const bridge = await startFakeRenderBridge(t);
+  await login();
+
+  const result = await run([
+    'submit',
+    '--confirm',
+    '--title',
+    '长文标题',
+    '--summary',
+    '长文简介',
+    '--content',
+    '# 小标题\n\n正文段落，**加粗**。',
+    '--category-id',
+    '11',
+  ]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.ok, true);
+  assert.equal(result.json.mode, '写长文');
+  assert.equal(result.json.postType, '图文');
+  assert.equal(result.json.site, '首页');
+  assert.equal(result.json.pages.cover, 1);
+  assert.ok(result.json.pages.total >= 2);
+  assert.equal(result.json.imageCount, result.json.pages.total);
+  assert.equal(bridge.renders.length, result.json.pages.total);
+  for (const render of bridge.renders) {
+    assert.equal(render.width, 375);
+    assert.equal(render.height, 500);
+  }
+  assert.equal(result.stdout.includes(TOKEN), false);
+
+  const post = mock.state.submitted.at(-1);
+  assert.equal(post.postType, 1);
+  assert.equal(post.publishSite, 1);
+  assert.equal(post.title, '长文标题');
+  assert.equal(post.summary, '长文简介');
+  assert.equal(post.categoryId, 11);
+  assert.equal('tagIds' in post, false);
+  // 长文正文以原文纯文本随帖保存。
+  assert.equal(post.content, '小标题\n正文段落，加粗。');
+  assert.equal(post.images.length, result.json.pages.total);
+  assert.equal(post.coverImg, post.images[0]);
+  const publishExt = JSON.parse(post.publishExt);
+  assert.equal(publishExt.source, 'desktop-longform');
+  assert.equal(publishExt.longform.coverMode, 'template');
+  assert.match(publishExt.longform.rawText, /<h1>小标题<\/h1>[\s\S]*<strong>加粗<\/strong>/);
+  assert.equal(publishExt.allowCopy, true);
+  assert.equal(mock.state.ossUploads.length, result.json.pages.total);
+  assert.equal(
+    mock.state.ossUploads.every(
+      (upload) => upload.contentType === 'image/png' && /^page-\d+\.png$/.test(upload.filename),
+    ),
+    true,
+  );
+});
+
+test('submit 写长文限制：只支持首页；纯文字长文带 --images 会按组图提交', async (t) => {
+  const { mock, run, login } = await setup(t);
+  await login();
+
+  const market = await run([
+    'submit',
+    '--confirm',
+    '--site',
+    '市集',
+    '--title',
+    '市集长文',
+    '--content',
+    '只有文字，没有图片',
+  ]);
+  assert.equal(market.code, 1);
+  assert.match(market.stderr, /LONG_FORM_SITE/);
+  assert.equal(mock.state.submitted.length, 0);
+
+  const tooMany = await run([
+    'submit',
+    '--confirm',
+    '--title',
+    '图太多',
+    '--content',
+    '描述',
+    ...Array.from({ length: 55 }, (_, index) => [
+      '--images',
+      `https://example.com/${index + 1}.png`,
+    ]).flat(),
+  ]);
+  assert.equal(tooMany.code, 1);
+  assert.match(tooMany.stderr, /IMAGES_TOO_MANY/);
+  assert.match(tooMany.stderr, /54/);
+  assert.equal(mock.state.submitted.length, 0);
+});
+
+test('submit 写长文失败路径：缺桥文件 / 桥返回失败 / 正文含图 / 发市集 / 超页 / 块过大', async (t) => {
+  const { mock, run, login } = await setup(t);
+  await login();
+
+  // 1) 缺渲染桥描述文件 → RENDER_UNAVAILABLE
+  const previous = process.env.SHIYANPAI_RENDER_BRIDGE_FILE;
+  const dir = await mkdtemp(path.join(tmpdir(), 'shiyanpai-post-nobridge-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  process.env.SHIYANPAI_RENDER_BRIDGE_FILE = path.join(dir, 'missing-bridge.json');
+  try {
+    const missing = await run([
+      'submit',
+      '--confirm',
+      '--title',
+      '无桥',
+      '--content',
+      '正文一段。',
+    ]);
+    assert.equal(missing.code, 1);
+    assert.match(missing.stderr, /RENDER_UNAVAILABLE/);
+    assert.equal(mock.state.submitted.length, 0);
+  } finally {
+    if (previous === undefined) delete process.env.SHIYANPAI_RENDER_BRIDGE_FILE;
+    else process.env.SHIYANPAI_RENDER_BRIDGE_FILE = previous;
+  }
+
+  // 2) 桥返回失败 → RENDER_FAILED
+  const bridge = await startFakeRenderBridge(t);
+  bridge.fail.value = true;
+  const failed = await run([
+    'submit',
+    '--confirm',
+    '--title',
+    '渲染失败',
+    '--content',
+    '正文一段。',
+  ]);
+  assert.equal(failed.code, 1);
+  assert.match(failed.stderr, /RENDER_FAILED/);
+  assert.match(failed.stderr, /模拟渲染失败/);
+  bridge.fail.value = false;
+  assert.equal(mock.state.submitted.length, 0);
+
+  // 3) 正文含图 → LONG_FORM_IMAGE
+  const withImage = await run([
+    'submit',
+    '--confirm',
+    '--title',
+    '长文带图',
+    '--content',
+    '正文 ![图](https://example.com/a.png)',
+  ]);
+  assert.equal(withImage.code, 1);
+  assert.match(withImage.stderr, /LONG_FORM_IMAGE/);
+
+  // 4) 发到市集 → LONG_FORM_SITE
+  const market = await run([
+    'submit',
+    '--confirm',
+    '--site',
+    '市集',
+    '--title',
+    '市集长文',
+    '--content',
+    '只有文字',
+  ]);
+  assert.equal(market.code, 1);
+  assert.match(market.stderr, /LONG_FORM_SITE/);
+
+  // 5) 超 54 页 → LONG_FORM_TOO_LONG（不渲染、不提交）
+  bridge.renders.length = 0;
+  const chunk = `${'很长的一段正文。'.repeat(40)}\n\n`;
+  const tooLong = await run([
+    'submit',
+    '--confirm',
+    '--title',
+    '超长文',
+    '--content',
+    chunk.repeat(80),
+  ]);
+  assert.equal(tooLong.code, 1);
+  assert.match(tooLong.stderr, /LONG_FORM_TOO_LONG|超过|页/);
+  assert.equal(bridge.renders.length, 0);
+
+  // 6) 单个块超过一整页容量 → LONG_FORM_BLOCK_TOO_LARGE
+  const code = Array.from({ length: 60 }, (_, index) => `line ${index + 1}`).join('\n');
+  const block = await run([
+    'submit',
+    '--confirm',
+    '--title',
+    '超长代码块',
+    '--content',
+    '```js\n' + code + '\n```',
+  ]);
+  assert.equal(block.code, 1);
+  assert.match(block.stderr, /LONG_FORM_BLOCK_TOO_LARGE/);
+  assert.equal(bridge.renders.length, 0);
+  assert.equal(mock.state.submitted.length, 0);
+});
+
+test('renderHtmlToPng 渲染桥超时 → RENDER_FAILED（可注入更小超时下限）', async (t) => {
+  const { renderHtmlToPng } = await import(
+    pathToFileURL(path.join(skillDir, 'src', 'render.mjs')).href
+  );
+  const server = createServer(() => {
+    // 故意不响应：让 fetch 在 timeoutMs + graceMs 后超时。
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  );
+  const address = server.address();
+  const dir = await mkdtemp(path.join(tmpdir(), 'shiyanpai-post-render-timeout-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bridgeFile = path.join(dir, 'bridge.json');
+  await writeFile(
+    bridgeFile,
+    JSON.stringify({
+      version: 1,
+      url: `http://127.0.0.1:${address.port}/render`,
+      token: 't'.repeat(64),
+    }),
+  );
+  await assert.rejects(
+    renderHtmlToPng({
+      html: '<p>x</p>',
+      width: 375,
+      height: 500,
+      timeoutMs: 100,
+      minTimeoutMs: 50,
+      bridgeFile,
+    }),
+    (error) => error.code === 'RENDER_FAILED' && /没有返回|渲染超时/.test(error.message),
   );
 });

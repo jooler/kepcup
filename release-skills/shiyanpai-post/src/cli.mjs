@@ -3,11 +3,13 @@
  *
  * 能力：
  * - login / logout / status(whoami)：手机号 + 短信验证码登录，凭证只由 CLI 保存在本机；
- * - context：登录状态、投稿参数说明与两个站点的可用标签；
- * - tags：拉取首页 / 市集可用标签；
- * - submit：完整投稿（图文 / 视频、首页 / 市集、Markdown / HTML 正文、封面与图片上传、
- *   视频、市集需求）；**必须带 --confirm**，否则本地直接拒绝、不发任何请求；
+ * - context：登录状态、投稿参数说明、平台投稿配置（是否要求类别）与两个站点的可用类别；
+ * - categories：拉取首页 / 市集可用类别（投稿的 category_id 只能从这里选）；
+ * - submit：完整投稿（组图 images / 写长文（只给文字，自动排版成页面图）/ 视频、首页 / 市集、
+ *   类别、原创声明、允许复制全文、市集需求）；**必须带 --confirm**，否则本地直接拒绝、不发请求；
  * - submissions：只读查询「我的投稿」的审核状态、驳回原因与是否可重投（可按 --post-id 定位）。
+ *
+ * 0.3.0 起：标签已废弃（不再有 --tags / tags 命令）；图文带 --images 是组图帖，只给文字是写长文。
  *
  * 凭证只从 `~/.config/shiyanpai-post/credentials.json`（0600）读取，不接受命令行参数 /
  * 环境变量里的 token；任何输出与错误信息都会对已知 token 与类 JWT 字符串做脱敏。
@@ -23,6 +25,10 @@ import {
   DEMAND_AMOUNT_MAX,
   DEMAND_DESCRIPTION_MAX,
   DEMAND_MAX_COUNT,
+  GALLERY_CONTENT_MAX,
+  IMAGES_MAX,
+  MODE_GALLERY,
+  MODE_LONGFORM,
   POST_IMAGE,
   POST_VIDEO,
   SITE_HOME,
@@ -33,6 +39,7 @@ import {
   TITLE_MAX,
   ToolError,
   VIDEO_MAX_BYTES,
+  compactSubmissionRow,
   jwtExpiryMs,
   mapSubmissionList,
   maskMobile,
@@ -40,16 +47,14 @@ import {
   normalizeSite,
   normalizeSubmissionQuery,
   normalizeVerificationCode,
-  parseTagTokens,
   redactSecrets,
-  tagSnapshot,
   text,
 } from './lib.mjs';
 
 export { DEFAULT_BASE_URL };
 export const CLI_NAME = 'shiyanpai-post';
 /** 版本号；build.mjs 会校验它与 package.json 一致。 */
-export const CLI_VERSION = '1.0.0';
+export const CLI_VERSION = '1.1.0';
 
 const LOGIN_GUIDE =
   `运行 \`${CLI_NAME} login\`（交互式，推荐让用户在自己的终端执行），` +
@@ -73,7 +78,7 @@ const FIELD_GUIDE = [
     required: false,
     type: 'string',
     enum: [SITE_HOME, SITE_MARKET],
-    description: `默认「${SITE_HOME}」。站点决定标签组（首页 tagType=2 / 市集 tagType=3）；只有市集帖能提交 demands。`,
+    description: `默认「${SITE_HOME}」。写长文（只给文字）只能发首页；市集请用 --images 组图。只有市集帖能提交 --demands。`,
   },
   {
     key: 'title',
@@ -87,47 +92,75 @@ const FIELD_GUIDE = [
   {
     key: 'summary',
     flag: '--summary',
-    title: '简介',
+    title: '摘要 / 简介',
     required: false,
     type: 'string',
     maxLength: SUMMARY_MAX,
-    description: '列表 / 卡片上的简介，不超过 100 字；可留空。视频帖的说明写在这里。',
+    description:
+      '不超过 500 字；可留空（写长文时留空会自动取正文前 120 字作摘要）。视频帖的说明写在这里。',
+  },
+  {
+    key: 'images',
+    flag: '--images（可重复）',
+    title: '组图（图文多图）',
+    required: false,
+    type: 'array',
+    description:
+      `有序图片数组（最多 ${IMAGES_MAX} 张，顺序即展示顺序，首张封面）：每项是 http(s) 图片 URL、data URI 或本机绝对路径（png / jpg / webp / gif / bmp / tiff，≤20MB），本机文件会自动上传。` +
+      '传了 --images 就是组图帖：--content 按纯文本描述提交（≤1000 字），--cover 可省略（默认用第一张）。标签已废弃，投稿不再使用标签。',
   },
   {
     key: 'content_markdown',
     flag: '--content / --content-file',
-    title: '正文（Markdown，推荐）',
+    title: '正文（文字稿件）',
     required: false,
     type: 'string',
     description:
-      'GFM Markdown：标题、列表、表格、代码块、图片都支持。图片写 ![说明](http(s) URL 或本机绝对路径)，本机图片会自动上传。--content-file <路径> 从文件读取，--content-file - 从标准输入读取。与 --content-html 二选一；视频帖不要传。',
+      `两种用法：① 传了 --images（组图帖）：原样按纯文本描述提交（≤${GALLERY_CONTENT_MAX} 字，可含 #话题，不接受 --content-html）；` +
+      '② 没传 --images（写长文）：CLI 按实研派官方长文版式把正文排版成页面图（封面 + 正文页，最多 54 页）上传后投稿，正文原文纯文本仍随帖保存。长文正文不支持插图。--content-file <路径> 从文件读取，传 - 从标准输入读取；与 --content-html 二选一，视频帖不要传。',
   },
   {
     key: 'content_html',
     flag: '--content-html / --content-html-file',
-    title: '正文（HTML，进阶）',
+    title: '正文（HTML，进阶，仅写长文）',
     required: false,
     type: 'string',
     description:
-      '已经排版好的 HTML；与 --content 系列二选一。提交前按白名单清洗标签 / 属性与链接协议。',
+      '已经排版好的 HTML；与 --content 系列二选一。只用于写长文时作为排版源（不支持 <img>）；组图帖正文只支持纯文本，传 --images 时不要传 --content-html。',
+  },
+  {
+    key: 'category_id',
+    flag: '--category-id',
+    title: '类别 ID',
+    required: false,
+    type: 'number',
+    description:
+      '所属类别 id（先运行 categories 命令看当前站点可用类别）。平台开启「类别必填」时缺失会被拒绝（CLI 也会提前报错并列可用类别）；类别必须属于所选站点。',
   },
   {
     key: 'cover',
     flag: '--cover',
     title: '封面图',
-    required: true,
+    required: false,
     type: 'string',
     description:
-      'http(s) 图片 URL、data URI 或本机绝对路径（png / jpg / webp / gif / bmp / tiff，≤20MB）。图文与视频帖都需要。',
+      'http(s) 图片 URL、data URI 或本机绝对路径（png / jpg / webp / gif / bmp / tiff，≤20MB）。视频帖必填；组图可省略（默认用第一张图）；写长文时传了就用它渲染自定义封面页。',
   },
   {
-    key: 'tags',
-    flag: '--tags',
-    title: '标签',
+    key: 'allow_copy',
+    flag: '--allow-copy <true|false>',
+    title: '允许复制全文',
     required: false,
-    type: 'array',
-    description:
-      '标签 id 或名称（可逗号分隔，也可重复传 --tags），必须来自当前站点 tags 命令返回的条目；优先用 id，名称里可能含空格 / 表情。',
+    type: 'boolean',
+    description: '默认 true。长文帖：false 时读者不能复制全文（正文原文仍随帖保存）。',
+  },
+  {
+    key: 'declare_original',
+    flag: '--declare-original',
+    title: '声明原创',
+    required: false,
+    type: 'boolean',
+    description: '默认 false；加 --declare-original 表示声明原创。',
   },
   {
     key: 'video_url',
@@ -182,8 +215,8 @@ const HELP_TEXT = `实研派投稿 CLI ${CLI_VERSION}（标准 Agent Skill 随�
   login --verify <4-8位验证码>       用收到的验证码完成登录并保存凭据（第 2 步）
   status | whoami                   查看是否已登录（只显示脱敏手机号，绝不打印凭据）
   logout                            删除本机保存的凭据
-  context                           查看登录状态、投稿参数说明与首页 / 市集可用标签
-  tags [--site 首页|市集]            拉取可用投稿标签（不传 --site 返回两组）
+  context                           查看登录状态、投稿参数说明、平台投稿配置与首页 / 市集可用类别
+  categories [--site 首页|市集]      拉取可用类别与是否必须选类别（category_id 只能从这里选）
   submissions [选项]                查看我的投稿审核状态、驳回原因与能否重投（只读）
   submit <选项> --confirm           提交投稿；必须带 --confirm，否则拒绝且不发任何请求
 
@@ -198,15 +231,18 @@ submissions 选项（默认输出文本，加 --json 输出 JSON）：
 
 submit 选项：
   --post-type <图文|视频>            默认 图文
-  --site <首页|市集>                 默认 首页
+  --site <首页|市集>                 默认 首页；写长文（只给文字）只能发首页
   --title <文本>                     必填，≤${TITLE_MAX} 字
-  --summary <文本>                   ≤${SUMMARY_MAX} 字；视频帖的说明写这里
-  --content <Markdown>               正文（Markdown，推荐）；与 --content-html 二选一
-  --content-file <路径>              从文件读取 Markdown 正文；传 - 表示从标准输入读取
-  --content-html <HTML>              已排版 HTML 正文（进阶）
+  --summary <文本>                   ≤${SUMMARY_MAX} 字；长文留空自动取正文前 120 字
+  --content <Markdown>               组图帖：纯文本描述（≤${GALLERY_CONTENT_MAX} 字）；写长文：Markdown 排版源（不支持图片）
+  --content-file <路径>              从文件读取正文；传 - 表示从标准输入读取
+  --content-html <HTML>              已排版 HTML 正文（进阶，仅写长文；与 --content 二选一）
   --content-html-file <路径>         从文件读取 HTML 正文
-  --cover <地址|本机路径>            必填；封面图（http(s) URL、data URI 或本机绝对路径）
-  --tags <标签[,标签...]>            标签 id 或名称，可重复传；必须来自 tags 命令
+  --images <图片>                    组图图片，可重复传 --images；http(s) URL、data URI 或本机绝对路径（≤${IMAGES_MAX} 张，首张封面）
+  --cover <地址|本机路径>            封面（视频帖必填；组图可省略；写长文时传了就用它做自定义封面页）
+  --category-id <正整数>             类别 id（先运行 categories；平台要求必填时必须传）
+  --allow-copy <true|false>          是否允许复制全文，默认 true
+  --declare-original                 声明原创（默认不声明）
   --video <地址|本机路径>            视频帖必填；MP4，≤${Math.round(VIDEO_MAX_BYTES / 1024 / 1024)}MB
   --video-width <正整数>             视频帖必填
   --video-height <正整数>            视频帖必填
@@ -224,7 +260,9 @@ submit 选项：
   node scripts/${CLI_NAME}.mjs login --phone 13800000000
   node scripts/${CLI_NAME}.mjs login --verify 123456
   node scripts/${CLI_NAME}.mjs submit --confirm --title "标题" --summary "简介" \\
-    --content-file ./post.md --cover ./cover.png --tags 多组学,基因编辑 --site 首页
+    --content-file ./post.md --images ./1.png --images ./2.png --category-id 11 --site 首页
+  node scripts/${CLI_NAME}.mjs submit --confirm --title "长文标题" --content-file ./article.md \\
+    --category-id 11
   node scripts/${CLI_NAME}.mjs submissions --post-id 4321
   node scripts/${CLI_NAME}.mjs submissions --status failed --json
 `;
@@ -458,14 +496,20 @@ async function callAuthed(ctx, run) {
   }
 }
 
-async function tagGroups(ctx) {
+/** 首页 / 市集两站点的可用类别（游客可读）；单站点失败记 warning。 */
+async function categoryGroups(ctx) {
   const groups = [];
+  const warnings = [];
   for (const site of [SITE_HOME, SITE_MARKET]) {
-    const tagType = site === SITE_MARKET ? 3 : 2;
-    const tags = await ctx.api.tags(tagType);
-    groups.push({ site, tagType, tags: tagSnapshot(tags) });
+    try {
+      const categories = await ctx.api.categories(site);
+      groups.push({ site, categories });
+    } catch (error) {
+      warnings.push(`获取「${site}」类别失败：${errorText(error)}`);
+      groups.push({ site, categories: [] });
+    }
   }
-  return groups;
+  return { groups, warnings };
 }
 
 /** 登录成功后的收尾：读账号资料 → 保存凭据 → 清理待验证状态。 */
@@ -674,9 +718,18 @@ async function contextCommand(ctx, argv) {
   const loaded = await ctx.store.load();
   /** @type {Record<string, unknown>} */
   let login;
-  let tags = null;
+  /** @type {{ categoryMode: string, categoryRequired: boolean } | null} */
+  let contentConfig = null;
   /** @type {string[]} */
   const warnings = [];
+  try {
+    contentConfig = await ctx.api.contentConfig();
+  } catch (error) {
+    warnings.push(`获取投稿配置失败：${errorText(error)}`);
+  }
+  const categoryResult = await categoryGroups(ctx);
+  const categories = categoryResult.groups;
+  warnings.push(...categoryResult.warnings);
   if (loaded.status === 'missing') {
     login = { loggedIn: false, status: 'logged_out', message: authMissingMessage() };
   } else if (loaded.status === 'corrupt') {
@@ -713,23 +766,7 @@ async function contextCommand(ctx, argv) {
           expiresAt,
           account,
         };
-        try {
-          tags = await tagGroups(ctx);
-        } catch (error) {
-          if (error instanceof ToolError && error.code === 'AUTH') {
-            await ctx.store.clear().catch(() => {});
-            ctx.resetToken();
-            login = {
-              loggedIn: false,
-              status: 'logged_out',
-              mobile: credentials.mobileMasked,
-              message: `${error.message} 本机失效凭据已清除。`,
-            };
-          } else {
-            warnings.push(`获取标签失败：${errorText(error)}`);
-          }
-        }
-        if (login.loggedIn === true && account.postPermission === 0) {
+        if (account.postPermission === 0) {
           warnings.push('当前账号的发帖权限已被平台关闭（postPermission=0），提交会被拒绝。');
         }
       } catch (error) {
@@ -755,26 +792,26 @@ async function contextCommand(ctx, argv) {
   }
   writeJson(ctx, {
     login,
+    contentConfig,
+    categories,
     parameters: FIELD_GUIDE,
-    tags,
     ...(warnings.length > 0 ? { warnings } : {}),
   });
   return 0;
 }
 
-async function tagsCommand(ctx, argv) {
+async function categoriesCommand(ctx, argv) {
   const flags = parseFlags(argv, { values: ['site'] });
-  await requireLiveCredentials(ctx);
+  const contentConfig = await ctx.api.contentConfig();
   const rawSite = flags.get('site');
   if (typeof rawSite !== 'string' || rawSite.trim() === '') {
-    const groups = await callAuthed(ctx, () => tagGroups(ctx));
-    writeJson(ctx, { groups });
+    const { groups } = await categoryGroups(ctx);
+    writeJson(ctx, { contentConfig, groups });
     return 0;
   }
   const site = normalizeSite(rawSite);
-  const tagType = site === SITE_MARKET ? 3 : 2;
-  const tags = await callAuthed(ctx, () => ctx.api.tags(tagType));
-  writeJson(ctx, { site, tagType, tags: tagSnapshot(tags) });
+  const categories = await ctx.api.categories(site);
+  writeJson(ctx, { contentConfig, site, categories });
   return 0;
 }
 
@@ -805,7 +842,7 @@ async function resolveContentInput(ctx, flags, inlineKey, fileKey) {
 
 async function submitCommand(ctx, argv) {
   const flags = parseFlags(argv, {
-    booleans: ['confirm'],
+    booleans: ['confirm', 'declare-original'],
     values: [
       'post-type',
       'site',
@@ -816,6 +853,8 @@ async function submitCommand(ctx, argv) {
       'content-html',
       'content-html-file',
       'cover',
+      'category-id',
+      'allow-copy',
       'video',
       'video-width',
       'video-height',
@@ -823,14 +862,14 @@ async function submitCommand(ctx, argv) {
       'demands-file',
       'draft-id',
     ],
-    multi: ['tags'],
+    multi: ['images'],
   });
 
   // 硬门槛放在最前：没有 --confirm 时不做任何读取、联网或上传。
   if (flags.get('confirm') !== true) {
     throw new ToolError(
       'CONFIRM_REQUIRED',
-      `提交前必须先向用户展示要提交的标题、摘要、标签、封面与正文要点等内容，并得到用户明确确认；` +
+      `提交前必须先向用户展示要提交的标题、摘要、类别、封面 / 组图与正文要点等内容，并得到用户明确确认；` +
         `确认后请在命令末尾加上 --confirm 重新运行。未带 --confirm 时不会发送任何请求。`,
     );
   }
@@ -873,8 +912,8 @@ async function submitCommand(ctx, argv) {
     }
   }
 
-  const rawTags = flags.get('tags');
-  const tags = Array.isArray(rawTags) ? parseTagTokens(rawTags) : undefined;
+  const rawImages = flags.get('images');
+  const images = Array.isArray(rawImages) ? rawImages : undefined;
 
   const result = await callAuthed(ctx, () =>
     ctx.api.submit({
@@ -884,25 +923,36 @@ async function submitCommand(ctx, argv) {
       summary: flags.get('summary'),
       contentMarkdown,
       contentHtml,
+      images,
       cover: flags.get('cover'),
-      tags,
+      categoryId: flags.get('category-id'),
+      allowCopy: flags.get('allow-copy'),
+      declareOriginal: flags.get('declare-original') === true ? true : undefined,
       video: flags.get('video'),
       videoWidth: flags.get('video-width'),
       videoHeight: flags.get('video-height'),
       demands,
       draftId: flags.get('draft-id'),
+      author: text(credentials.account?.nickName),
     }),
   );
+  const modeLabel =
+    result.mode === MODE_LONGFORM ? '写长文' : result.mode === MODE_GALLERY ? '组图' : '视频';
   writeJson(ctx, {
     ok: true,
     postId: result.postId,
+    mode: modeLabel,
     postType: result.postType,
     site: result.site,
     title: result.title,
     summary: result.summary,
-    tags: result.tags,
+    category: result.category,
+    imageCount: result.images.length,
     coverUrl: result.coverUrl,
-    videoUrl: result.videoUrl,
+    videoUrl: result.videoUrl || null,
+    allowCopy: result.allowCopy,
+    declareOriginal: result.declareOriginal,
+    ...(result.pages === undefined ? {} : { pages: result.pages }),
     account: { mobile: credentials.mobileMasked },
     message:
       '已提交投稿，平台会先做敏感词与人工审核；审核通过前不会在 App 展示。' +
@@ -938,6 +988,21 @@ function formatSubmissionRow(row, index) {
   lines.push(`   驳回原因：${row.rejectReason === null ? '无' : row.rejectReason}`);
   lines.push(`   可修改后重新提交：${row.rePublishable ? '是' : '否'}`);
   if (row.summary !== '') lines.push(`   简介：${row.summary}`);
+  const category =
+    row.categoryName !== ''
+      ? row.categoryName
+      : row.categoryId === null
+        ? ''
+        : `#${row.categoryId}`;
+  if (category !== '') lines.push(`   类别：${category}`);
+  if (row.imageCount !== undefined) lines.push(`   图片：${row.imageCount} 张`);
+  else if (Array.isArray(row.images) && row.images.length > 0) {
+    lines.push(`   图片：${row.images.length} 张（${row.images[0]}）`);
+  }
+  if (row.original === true || row.originalFlag === 1) lines.push('   原创：已声明');
+  if (Array.isArray(row.topics) && row.topics.length > 0) {
+    lines.push(`   话题：${row.topics.map((topic) => `#${topic.name}`).join(' ')}`);
+  }
   return lines.join('\n');
 }
 
@@ -949,11 +1014,11 @@ async function findSubmission(ctx, postId, query) {
   let total = 0;
   for (let pageNum = 1; pageNum <= maxPages; pageNum += 1) {
     const data = await ctx.api.myPosts({ ...query, pageNum, pageSize });
-    const mapped = mapSubmissionList(data);
-    if (mapped.total > total) total = mapped.total;
-    if (mapped.items.length === 0) break;
-    scanned += mapped.items.length;
-    const hit = mapped.items.find((item) => item.id === postId);
+    const items = mapSubmissionList(data.list);
+    if (data.total > total) total = data.total;
+    if (items.length === 0) break;
+    scanned += items.length;
+    const hit = items.find((item) => item.id === postId);
     if (hit !== undefined) {
       return { found: true, postId, item: hit, scanned, truncated: false };
     }
@@ -1026,30 +1091,32 @@ async function submissionsCommand(ctx, argv) {
   }
 
   const data = await callAuthed(ctx, () => ctx.api.myPosts(query));
-  const mapped = mapSubmissionList(data);
-  const pageCount = Math.ceil(mapped.total / query.pageSize);
-  const hasMore = query.pageNum * query.pageSize < mapped.total;
+  const total = data.total;
+  // 列表行把 images 折叠成 imageCount，避免一页 10 条长 URL 数组把输出顶到截断上限。
+  const items = mapSubmissionList(data.list).map((row) => compactSubmissionRow(row));
+  const pageCount = Math.ceil(total / query.pageSize);
+  const hasMore = query.pageNum * query.pageSize < total;
   if (wantJson) {
     writeJson(ctx, {
       ok: true,
       page: query.pageNum,
       pageSize: query.pageSize,
-      total: mapped.total,
+      total,
       hasMore,
-      items: mapped.items,
+      items,
     });
     return 0;
   }
-  if (mapped.items.length === 0) {
-    writeText(ctx, `没有符合条件的投稿（当前筛选下共 ${mapped.total} 条）。`);
+  if (items.length === 0) {
+    writeText(ctx, `没有符合条件的投稿（当前筛选下共 ${total} 条）。`);
     return 0;
   }
   const header =
-    `我的投稿：第 ${query.pageNum} 页（每页 ${query.pageSize} 条，共 ${mapped.total} 条` +
+    `我的投稿：第 ${query.pageNum} 页（每页 ${query.pageSize} 条，共 ${total} 条` +
     `${pageCount > 0 ? `，${pageCount} 页` : ''}${hasMore ? '，还有下一页' : ''}）：`;
   writeText(
     ctx,
-    `${header}\n${mapped.items.map((item, index) => formatSubmissionRow(item, index + 1)).join('\n')}`,
+    `${header}\n${items.map((item, index) => formatSubmissionRow(item, index + 1)).join('\n')}`,
   );
   return 0;
 }
@@ -1078,8 +1145,8 @@ async function run(argv, ctx) {
       return statusCommand(ctx, rest);
     case 'context':
       return contextCommand(ctx, rest);
-    case 'tags':
-      return tagsCommand(ctx, rest);
+    case 'categories':
+      return categoriesCommand(ctx, rest);
     case 'submissions':
       return submissionsCommand(ctx, rest);
     case 'submit':
@@ -1087,7 +1154,7 @@ async function run(argv, ctx) {
     default:
       throw new ToolError(
         'UNKNOWN_COMMAND',
-        `未知命令：${command}。可用命令：login、logout、status、whoami、context、tags、submissions、submit。运行 --help 查看用法。`,
+        `未知命令：${command}。可用命令：login、logout、status、whoami、context、categories、submissions、submit。运行 --help 查看用法。`,
       );
   }
 }

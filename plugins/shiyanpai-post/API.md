@@ -1,6 +1,9 @@
 # 实研派投稿 API 使用记录（App 公开接口）
 
-> 记录时间：2026-12-08 · 对应插件版本：0.2.4（0.2.4 新增 §6「我的发布」；0.2.0 起改用 App 公开接口）
+> 记录时间：2026-12-08（2027-01-01 按 0.3.0 更新）· 对应插件版本：0.3.0
+> （0.3.0：组图 `images`、类别 `categoryId` 与内容配置、写长文页面图 + `publishExt`、
+> `allowCopy` / `declareOriginal`，标签 `tagIds` 已废弃；契约以实研派仓库
+> `app/desktop/docs/api/app-api.md` §3.3.12 与后端 `PostSaveDto` 为准）
 >
 > 0.2.0 起插件改用实研派 **App 公开接口**（`https://app.shiypai.com/wechat`），不再使用管理后台
 > 接口：用手机号 + 短信验证码换成员凭据，发布者恒为当前登录用户。字段与行为的完整实测记录见
@@ -53,19 +56,33 @@ signedToday, signature, postPermission, msgPermission, institutionStatus, instit
 - 插件用它校验凭据是否仍有效，并在上下文里显示账号昵称 / `userId` / `postPermission`。
 - 手机号在工具输出里只出现掩码（`138****0000`）。
 
-## 3. 标签
+## 3. 标签（已废弃）与类别
+
+标签：`GET /wechat/tag/list?tagType=2|3` 仍存在，但只用于信息流筛选；**投稿的 `tagIds` 已废弃**
+（后端忽略并写 NULL），插件 0.3.0 已删除 `tags` 入参与 `list_tags` 工具。
+
+### 3.1 内容发布配置
 
 ```http
-GET /wechat/tag/list?tagType=2
-GET /wechat/tag/list?tagType=3
+GET /wechat/post/content-config
 ```
 
-- `tagType=2` 首页帖子标签；`3` 市集帖子标签（`1` 是个人资料的行业类目，投稿不用）。
-- `data` 是**数组**（不是分页对象）：`[{ id, tagName, tagType, sort }]`。
-- 正式环境当前各 7 个：首页「多组学 / 转录调控 / 微生物组 / 基因编辑 / 结构生物学 / 免疫微环境 /
-  生物医工」，市集「科研转化 / 人员招聘 / 试剂与耗材 / 设备及软件 / 二手和共享 / 测试服务 / 定制开发」
-  （以接口实时返回为准）。
-- 投稿的 `tagIds` 只能来自这里；信息流里的 `tagId` 过滤是**包含匹配**（一条帖可挂多个标签）。
+- 游客可读（不带 `Authorization` 也可以）；`data`: `{ categoryMode: 'tag' | 'category', categoryRequired: boolean }`。
+- `categoryRequired=true` 时投稿不传 `categoryId` 会被后端拒绝（`msg: 请选择类别`）。
+- 插件不做缓存，每次投稿前实时读取。
+
+### 3.2 可用类别
+
+```http
+GET /wechat/post/category/list?site=1
+GET /wechat/post/category/list?site=2
+```
+
+- 游客可读；`data`: `[{ id, name, site, sort }]`（后端按 `sort` 倒序，插件保持返回顺序）。
+- `site`：1 首页 / 2 市集；**类别按站点区分**，`categoryId` 必须属于 `publishSite` 对应站点，否则后端报
+  「所选类别不存在或已停用」。
+- 插件提交时校验：`categoryRequired` 且缺 `category_id` → 本地 `CATEGORY_REQUIRED` 并列出可用类别；
+  传了但不在当前站点类别列表里 → `CATEGORY_INVALID` 并列出可用类别。
 
 ## 4. OSS 直传
 
@@ -103,30 +120,75 @@ Authorization: <JWT>
 Content-Type: application/json
 ```
 
-Body（`IPostSavePayload`，源码）：
+Body（`PostSaveDto`，契约见实研派 `docs/api/app-api.md` §3.3.12）：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `postType` | number | 1 图文 / 2 视频 |
 | `publishSite` | number | 1 首页 / 2 市集 |
-| `title` | string? | 标题（App 侧上限 255 字） |
-| `summary` | string? | 简介（上限 100 字） |
-| `coverImg` | string? | 封面 OSS 地址 |
-| `videoUrl` | string? | 视频 OSS 地址（视频帖） |
-| `videoWidth` / `videoHeight` | number? | 视频显示宽高（正整数像素） |
-| `content` | string? | 图文正文 HTML（原样存 `mem_post.content`） |
-| `tagIds` | string? | 逗号分隔标签 id；空字符串可接受 |
-| `demands` | `IDemandPayload[]` | 需求列表（仅市集帖），`{ img?, amount?, name?, description?, sort? }` |
+| `title` | string? | 标题（后端上限 255 字） |
+| `summary` | string? | 简介 / 摘要（后端上限 **500** 字） |
+| `coverImg` | string? | 封面；非空优先，为空才回退 `images[0]`（后端 `resolveCoverImg`） |
+| `images` | string[]? | 组图 URL 列表（有序，≤54，单个 ≤1024 字符，去空白保序） |
+| `publishExt` | string? | 投稿编辑器状态 JSON（≤20000 字符；`{v:1, source, ...}`） |
+| `content` | string? | 正文（原样存 `mem_post.content`）：图文/视频纯文本描述、长文为**原文纯文本**（不能是 HTML） |
+| `categoryId` | number? | 所属类别 id；`post_category_required=1` 时必填，且须属于 `publishSite` 站点 |
+| `declareOriginal` | boolean? | 是否声明原创（默认 false）；插件恒携带 |
+| `allowCopy` | boolean? | 是否允许复制全文（默认 true；显式 false 存 0）；插件恒携带 |
+| `videoUrl` / `videoWidth` / `videoHeight` | 视频帖 | 视频 OSS 地址与宽高（正整数像素） |
+| `tagIds` | — | **已废弃**：后端忽略并写 NULL；插件不再发送 |
+| `demands` | `IDemandPayload[]` | 需求列表，`{ img?, amount?, name?, description?, sort? }` |
 | `draftId` | number? | 从草稿发布时带上；发布成功后后端删除该草稿 |
 
 要点：
 
 - **没有 `userId`**：发布者由 `Authorization` 决定，恒为当前登录用户。
-- 响应 `data` 是新帖 id（`JsonResult<Long>`）：插件解析为 `postId`（`submit_post` 返回值），
-  可传给 `list_my_submissions` 的 `post_id` 查询审核状态（见 §6）。
+- 响应 `data` 是新帖 id（`JsonResult<Long>`）：插件解析为 `postId`。
 - 提交后进审核：敏感词检测 → 人工审核，通过后才在 App 展示。
 - 视频帖 `content` 为空，正文说明放 `summary`；封面必须显式提供（不会自动截帧）。
-- 写操作请用测试环境（`SHIYANPAI_API_BASE` 覆盖）或 mock，不要反复用真实账号刷内容。
+
+### 5.1 三种形态（插件 0.3.0 的上传内容）
+
+| 形态 | 条件 | `images` | `content` | `publishExt` |
+|---|---|---|---|---|
+| 视频 | `post_type=视频` | 不传 | 空 | 不传 |
+| 组图 | 图文 + 传了 `images`（≤54，首张封面） | 已上传组图 | `content_markdown` 纯文本（≤1000 字，可含 `#话题`）；不接受 `content_html`（`CONTENT_HTML_NOT_ALLOWED`） | `desktop-gallery`（见下） |
+| 写长文 | 图文 + 没传 `images` | 封面 + 正文页图（≤54，首张封面） | **原文纯文本** | `desktop-longform`（见下） |
+
+- **组图**：`coverImg = cover`（传了且非空）否则 `images[0]`。`publishExt` =
+  `{"v":1,"source":"desktop-gallery","activeIndex":0,"categoryId":…,"declareOriginal":…,"content":…,
+  "summary"?,"allowCopy"?,"images":[…]}`（超 20000 字符按 images → content → summary 裁剪）。
+- **写长文**：`postType=1`、`publishSite=1`（只支持首页）；`summary` 为用户摘要（≤500，留空时插件取正文
+  前 120 字）；`publishExt` =
+  `{"v":1,"source":"desktop-longform","categoryId":…,"declareOriginal":…,"allowCopy":…,"summary":…,
+  "longform":{"templateId":"clear","paletteId":"white","fontId":"sans","titleColor":"",
+  "coverMode":"template"|"custom","rawText":"<排版源 HTML>","customCover"?}}`；超 20000 字符时按官方
+  顺序裁剪：先丢 `rawText`（置 `rawTextOmitted:true`）→ 再丢 `summary` → 最后退化 `{v:1, source}`。
+- **无障碍标识**：详情页（游客 / 非作者视角拿不到 `publishExt`）据「`summary` 非空」判定新流程长文帖并
+  显示摘要、隐藏正文；所以 `content` 绝不能存 HTML（否则被当成旧 HTML 帖、正文与图片重复）。
+
+### 5.2 长文页面图（官方版式参数）
+
+来源：实研派桌面端 `src/utils/publish/longform*.ts`、`features/publish/longform/LongformPages.tsx(+css)`、
+`coverTemplates/CoverTemplateView.tsx(+css)`。
+
+- 逻辑画布 375×500（3:4）；正文可用区宽 375-24×2=327、高 500-28-46=426（上 28、页脚 46：下 14 + 高 22）。
+- 配色默认 `white`（bg `#ffffff` / surface `#f6f7f8` / title `#111111` / body `#2b2b2b` /
+  muted `#8a8f98` / accent `#2f6fd0` / border `#e8eaed`）；字体默认 `sans` 系统字体栈。
+- 正文排版：字号 15px / 行高 1.75（26.25px）；h1 22 / h2 19 / h3 17 / h4~h6 15（行高 1.32，
+  margin 0.72em / 0.36em）；p margin-bottom 0.7em；列表 padding-left 1.4em、li margin 0.18em；
+  引用左边框 3px accent + padding-left 0.9em；代码块 12px/1.6、padding 10/12、圆角 6、白底 surface；
+  表格 12px/1.5、单元格 padding 4/6、1px 边框；hr 上下 0.9em。
+- 封面（`clear` 模板）：padding 44/30/28；强调色条 56×8（圆角 4、margin-bottom 22）；kicker
+  `LONGFORM · 长文`（12px、字距 0.14em、muted）；标题 38px/1.22（最多 4 行）；摘要 15px/1.7
+  （margin-top 18、最多 3 行）；页脚 flex 两端（作者 / 日期，12px muted，margin-top auto）。
+- 正文页页脚：左侧「作者 · 标题」（max-width 70%、省略号），右侧 `页码/总页数`（11px muted）。
+- 分页：第 1 页封面；正文最多 53 页（含封面共 54 = `images` 上限）；段落按行拆分可跨页；不可拆块
+  （列表 / 引用 / 代码块 / 表格）整块放不下另起一页，单块超一页按比例缩小（下限 0.5）；标题为下一块
+  预留 48px 同页。
+- 导出：插件用逻辑 375×500 × scale 3 → **1125×1500 PNG**（官方为 pixelRatio 1080/375 的 1080×1440
+  JPEG，同 3:4）；渲染走 KepCup 桌面端渲染桥（`~/.kepcup/runtime/poster-render-bridge.json`），
+  临时 PNG 写系统临时目录并在提交后删除。
 
 ## 6. 我的发布（审核状态）
 
@@ -156,7 +218,11 @@ Query 参数（都可选）：
 | `postType` / `publishSite` | number | 1 图文 / 2 视频；1 首页 / 2 市集 |
 | `title` / `summary` | string | 标题 / 简介 |
 | `coverImg` / `videoUrl` | string \| null | 封面图 / 视频地址 |
-| `tagNames` | string | 标签名称快照，**逗号分隔**（如 `"多组学,转录调控"`） |
+| `images` | string[] | 组图 / 页面图 URL 列表（旧单封面帖为 `[]`；封面以 `coverImg` 为准） |
+| `categoryId` / `categoryName` | number / string? | 所属类别 id 与名称 |
+| `topics` | `[{id,name}]` | 正文里解析出的话题（`#XXX`） |
+| `original` / `originalFlag` | boolean / number | 是否已声明原创；`0` 未声明 / `1` 已声明有效 / `2` 已撤销 |
+| `tagNames` | string | 标签名称快照，**逗号分隔**（历史数据；新投稿不再有标签） |
 | `gmtCreated` / `publishTime` | string \| null | 提交时间 / 发布时间（`yyyy-MM-dd HH:mm:ss`，UTC+8；未过审时 `publishTime` 为空） |
 | `auditResult` | number | 1 待审核 / 2 审核通过 / 3 审核拒绝（由敏感词审核 + 人工审核推导） |
 | `statusText` | string | 审核中 / 已发布 / 发布失败 |
@@ -173,9 +239,12 @@ Query 参数（都可选）：
 - 工具入参 `status`（`all|reviewing|published|failed`）映射为 `auditResult`：`reviewing`→1、`published`→2、
   `failed`→3、`all` 不传；`post_type`→`postType`（图文=1、视频=2）；`site`→`publishSite`（首页=1、市集=2）。
 - 行输出字段：`id`、`title`、`summary`、`postType`、`site`、`status`、`statusText`、`auditResult`、
-  `rejectReason`、`rePublishable`、`tagNames`、`coverImg`、`videoUrl`、`gmtCreated`、`publishTime`、
-  `readCount`、`likeCount`、`commentCount`、`collectCount`；其中 `postType` 输出「图文 / 视频」、
-  `site` 输出「首页 / 市集」、`tagNames` 拆成数组、空 `rejectReason` 归一为 `null`。
+  `rejectReason`、`rePublishable`、`tagNames`、`coverImg`、`images`、`original`、`originalFlag`、
+  `categoryId`、`categoryName`、`topics`、`videoUrl`、`gmtCreated`、`publishTime`、`readCount`、
+  `likeCount`、`commentCount`、`collectCount`；其中 `postType` 输出「图文 / 视频」、`site` 输出
+  「首页 / 市集」、`tagNames` 拆成数组、空 `rejectReason` 归一为 `null`。
+- 列表输出里每行的 `images` 折叠为 `imageCount`（最多 54 条长 URL 会顶到工具输出 30,000 字符上限）；
+  传 `post_id` 命中时 `submission` 为完整行（含 `images`）。
 - `post_id` 匹配：接口没有 id 过滤，插件先查请求的分页，再按每页 50 条逐页翻查（最多 20 页 = 最近
   1000 条）直到命中或翻完；传 `post_id` 时 `page` / `page_size` 只影响首屏范围（非法值忽略并回退默认值）。
   筛选条件（status / post_type / site）同样作用于 `post_id` 检索。返回值额外带 `submission`（命中行或
@@ -202,7 +271,11 @@ Query 参数（都可选）：
 - **内部接口**：无公开文档、无版本承诺；平台升级可能改路径 / 字段 / 校验规则。
 - **凭据是账号身份**：只保存在本机插件数据目录（0600），不要写日志、不要发到对话、不要入库明文。
 - **发布者不可指定**：没有「替别人发帖」的能力；需要换账号就换条目里的手机号并重新登录。
-- **封面必填**：图文与视频帖都要求封面；插件不做正文首图回落。
-- **标签随运营变化**：每次投稿前实时取 `/tag/list`，不要硬编码 ID。
+- **封面**：视频帖必填；组图帖默认 `images[0]`（`cover` 非空优先）；写长文用模板封面页（传 `cover`
+  则用自定义封面页）。
+- **组图正文 ≤1000 字**：按官方图文多图口径，更长请走写长文。
+- **写长文只能发首页**，正文不支持插图，超过 54 页本地报错。
+- **写长文依赖桌面端渲染桥**：桌面端未运行时报 `RENDER_UNAVAILABLE`，可改用 `images` 发组图帖；整次投稿 300 秒总预算（渲染逐页串行、上传并发 3），超预算报 `TIMEOUT`（带已完成页数）。
+- **首页 demands 本地限制**：插件本地仍拒绝首页帖带 `demands`（`DEMANDS_NOT_ALLOWED`）；后端已按 2026-09-29 口径放开首页 demands，待产品确认后再放开。
 - **审核异步**：提交成功只代表进入审核队列；用 `list_my_submissions`（`GET /wechat/post/mine`）查询结果。
 - **视频实测范围**：`postType: 2` 的字段来自 APK 源码与桌面端口径；OSS 侧 20MB 上限已实测。

@@ -1,12 +1,17 @@
 /**
  * 实研派投稿 MCP server 的纯逻辑（无网络、无文件系统）。单元测试直接导入这里。
  *
- * 这些规则来自 2026-12-08 的《实研派 App 公开 API》实测记录（`app.shiypai.com`）：
+ * 这些规则来自实研派 App 公开 API（`app.shiypai.com/wechat`，契约见
+ * 实研派仓库 `app/desktop/docs/api/app-api.md` §3.3.12）：
  * - 登录：手机号 + 短信验证码换成员 JWT（`GET /wechat/auth/token?type=1`），
  *   后续请求头 `Authorization: <JWT 原文>`（没有 Bearer 前缀）；
- * - 投稿：`POST /wechat/post/submit`，`tagIds` 是逗号分隔字符串（**不传 userId**，
- *   发布者恒为当前登录用户），`postType` 图文=1 / 视频=2，`publishSite` 首页=1 / 市集=2；
- * - 标签：`GET /wechat/tag/list?tagType=2`（首页）/ `3`（市集）；
+ * - 投稿：`POST /wechat/post/submit`（**不传 userId**，发布者恒为当前登录用户），
+ *   `postType` 图文=1 / 视频=2，`publishSite` 首页=1 / 市集=2；图文帖分两种形态：
+ *   组图（`images` 有序数组，≤54 张，正文 `content` 是纯文本描述）与
+ *   写长文（无 `images`：正文原文纯文本 `content` + 渲染好的页面图 `images` +
+ *   `publishExt{source:'desktop-longform'}`）；`tagIds` 已废弃（后端写 NULL）；
+ * - 类别：`GET /wechat/post/content-config` 给出 `categoryRequired`，
+ *   `GET /wechat/post/category/list?site=1|2` 给出可用类别，`categoryId` 按站点校验；
  * - 封面与正文图片走 `/wechat/api/oss/info` 拿到的阿里云 OSS 直传签名。
  */
 
@@ -17,8 +22,17 @@ export const POST_IMAGE = '图文';
 export const POST_VIDEO = '视频';
 
 export const TITLE_MAX = 255;
-export const SUMMARY_MAX = 100;
+/** 后端 `PostSaveDto.summary` 上限 500（长文摘要同为 500）。 */
+export const SUMMARY_MAX = 500;
 export const CONTENT_MAX = 2_000_000;
+/** 组图正文描述上限（实研派图文多图流程：正文描述 ≤1000 字，含 #话题）。 */
+export const GALLERY_CONTENT_MAX = 1000;
+/** 单帖组图上限（后端 `PostSaveDto.images @Size(max = 54)`；长文含封面共 54 页）。 */
+export const IMAGES_MAX = 54;
+/** 单个图片 URL 长度上限（后端 `images` 元素 @Size(max = 1024)）。 */
+export const IMAGE_URL_MAX = 1024;
+/** 投稿扩展信息（publishExt）长度上限。 */
+export const PUBLISH_EXT_MAX = 20000;
 export const DEMAND_MAX_COUNT = 20;
 export const DEMAND_DESCRIPTION_MAX = 50;
 export const DEMAND_AMOUNT_MIN = 0;
@@ -47,6 +61,24 @@ export class ToolError extends Error {
 /** @param {unknown} value */
 export function text(value) {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * 从输出 / 错误文本里抹掉已知凭证与类 JWT 字符串，避免任何回显把凭证带出去。
+ * 只替换完整 token 与常见的三段式 JWT；不会把普通文字误伤成空串。
+ * @param {unknown} value
+ * @param {Iterable<string>} secrets
+ */
+export function redactSecrets(value, secrets = []) {
+  let out = String(value ?? '');
+  for (const secret of secrets) {
+    const token = text(secret);
+    if (token.length < 4) continue;
+    for (const form of new Set([token, encodeURIComponent(token)])) {
+      if (form !== '' && out.includes(form)) out = out.split(form).join('[REDACTED]');
+    }
+  }
+  return out.replace(/eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, '[REDACTED]');
 }
 
 /**
@@ -139,70 +171,6 @@ export function siteToPublishSite(site) {
 }
 
 /** @param {unknown} site */
-export function siteToTagType(site) {
-  return normalizeSite(site) === SITE_MARKET ? 3 : 2;
-}
-
-/**
- * 标签输入（数组或逗号分隔字符串）→ 去重后的 token 列表。token 可以是标签名，也可以是 id。
- * @param {unknown} value
- * @returns {string[]}
- */
-export function parseTagTokens(value) {
-  const raw = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
-  const tokens = [];
-  for (const item of raw) {
-    const pieces = String(item ?? '').split(/[,，、\n]+/);
-    for (const piece of pieces) {
-      const token = piece.trim();
-      if (token !== '' && !tokens.includes(token)) tokens.push(token);
-    }
-  }
-  return tokens;
-}
-
-/**
- * 标签名/ID → `tagIds` 字符串。未知标签直接失败，并把可用标签告诉调用方。
- * @param {Array<{ id: number | string, tagName: string }>} tags
- * @param {readonly string[]} tokens
- */
-export function mapTags(tags, tokens) {
-  const byId = new Map(tags.map((tag) => [String(tag.id), tag]));
-  const byName = new Map(tags.map((tag) => [text(tag.tagName), tag]));
-  const picked = [];
-  const unknown = [];
-  for (const token of tokens) {
-    // 名称优先：标签名本身可能是纯数字（如 `2024`），不能被当 id 抢走。
-    const hit = byName.get(token) ?? (/^\d+$/.test(token) ? byId.get(token) : undefined);
-    if (hit === undefined) {
-      unknown.push(token);
-    } else if (!picked.some((tag) => String(tag.id) === String(hit.id))) {
-      picked.push(hit);
-    }
-  }
-  if (unknown.length > 0) {
-    const available = tags
-      .map((tag) => text(tag.tagName))
-      .filter(Boolean)
-      .join('、');
-    throw new ToolError(
-      'UNKNOWN_TAG',
-      `未知标签：${unknown.join('、')}。当前站点可用标签：${available || '（无）'}。请先调用 list_tags 拉取标签列表。`,
-    );
-  }
-  return {
-    ids: picked.map((tag) => String(tag.id)).join(','),
-    names: picked.map((tag) => text(tag.tagName)),
-  };
-}
-
-/** 后端标签数组 → 工具输出里的紧凑快照（id + 名称）。 */
-export function tagSnapshot(raw) {
-  return (Array.isArray(raw) ? raw : [])
-    .filter((tag) => tag !== null && typeof tag === 'object' && !Array.isArray(tag))
-    .map((tag) => ({ id: Number(tag.id), name: text(tag.tagName) }))
-    .filter((tag) => Number.isSafeInteger(tag.id) && tag.id > 0 && tag.name !== '');
-}
 
 /**
  * 需求条目归一化（仅市集帖可用）：字段与 `IDemandPayload` 对齐。
@@ -285,13 +253,131 @@ export function isPositiveInteger(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
+/** 投稿形态：视频 / 组图（图文 + images）/ 写长文（图文 + 纯文字）。 */
+export const MODE_VIDEO = 'video';
+export const MODE_GALLERY = 'gallery';
+export const MODE_LONGFORM = 'longform';
+
+/** 投稿形态选择：视频帖 → video；图文帖带 images → gallery；否则 → longform。 */
+export function resolvePostMode(postType, images) {
+  if (normalizePostType(postType) === POST_VIDEO) return MODE_VIDEO;
+  return Array.isArray(images) && images.length > 0 ? MODE_GALLERY : MODE_LONGFORM;
+}
+
 /**
- * 投稿参数校验（不联网）。返回归一化后的值；正文在这一步还是 HTML（可能尚未上传图片）。
+ * `images` 入参归一：接受字符串数组（http(s) URL / 本机绝对路径 / data URI），保序、去空白项。
+ * 非数组、含非字符串项、超 54 张、URL 超 1024 字符都在这里本地拒绝。
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+export function normalizeImagesInput(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new ToolError(
+      'IMAGES_INVALID',
+      'images 必须是图片数组（每项一个 URL / 本机路径 / data URI）。',
+    );
+  }
+  /** @type {string[]} */
+  const images = [];
+  for (const [index, item] of value.entries()) {
+    if (typeof item !== 'string') {
+      throw new ToolError('IMAGES_INVALID', `images 第 ${index + 1} 项不是字符串。`);
+    }
+    const src = item.trim();
+    if (src === '') continue;
+    if (/^https?:\/\//i.test(src) && src.length > IMAGE_URL_MAX) {
+      throw new ToolError(
+        'IMAGES_INVALID',
+        `images 第 ${index + 1} 项 URL 超过 ${IMAGE_URL_MAX} 个字符（平台上限）。`,
+      );
+    }
+    images.push(src);
+  }
+  if (images.length > IMAGES_MAX) {
+    throw new ToolError(
+      'IMAGES_TOO_MANY',
+      `一次最多 ${IMAGES_MAX} 张图片，当前 ${images.length} 张。`,
+    );
+  }
+  return images;
+}
+
+/**
+ * 组图正文（纯文本描述）：按 Unicode 码点计数，超 1000 字在本地拒绝（提示改走长文流程）。
+ * @param {string} value
+ */
+export function normalizeGalleryContentText(value) {
+  const content = String(value ?? '').trim();
+  if (content === '') return '';
+  const length = Array.from(content).length;
+  if (length > GALLERY_CONTENT_MAX) {
+    throw new ToolError(
+      'CONTENT_TOO_LONG',
+      `组图帖的正文描述最多 ${GALLERY_CONTENT_MAX} 字，当前 ${length} 字（平台图文多图上限）。` +
+        '内容更长请改用写长文：不要传 images，插件会把正文排版成页面图投稿。',
+    );
+  }
+  return content;
+}
+
+/**
+ * 类别 ID 归一：正整数或纯数字字符串；空值返回 null。
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+export function normalizeCategoryId(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const raw =
+    typeof value === 'number'
+      ? value
+      : /^\d+$/.test(String(value).trim())
+        ? Number(String(value).trim())
+        : NaN;
+  if (!Number.isSafeInteger(raw) || raw <= 0) {
+    throw new ToolError(
+      'CATEGORY_INVALID',
+      `category_id 必须是正整数（来自 list_categories），收到：${String(value)}`,
+    );
+  }
+  return raw;
+}
+
+/** `allow_copy`：默认 true（允许复制全文），显式 false 才关闭。 */
+export function normalizeAllowCopy(value) {
+  if (value === undefined || value === null || value === '') return true;
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === 1 || value === '1') return true;
+  if (value === 'false' || value === 0 || value === '0') return false;
+  throw new ToolError(
+    'INVALID_ARGS',
+    `allow_copy 必须是布尔值（true / false），收到：${String(value)}`,
+  );
+}
+
+/** `declare_original`：默认 false（不声明原创）。 */
+export function normalizeDeclareOriginal(value) {
+  if (value === undefined || value === null || value === '') return false;
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === 1 || value === '1') return true;
+  if (value === 'false' || value === 0 || value === '0') return false;
+  throw new ToolError(
+    'INVALID_ARGS',
+    `declare_original 必须是布尔值（true / false），收到：${String(value)}`,
+  );
+}
+
+/**
+ * 投稿参数校验（不联网）。返回归一化后的值；正文在这一步还是 HTML / 纯文本（可能尚未上传图片）。
+ * 形态：视频（video）/ 组图（gallery：图文 + images）/ 写长文（longform：图文 + 纯文字）。
  * @param {{
  *   postType: unknown,
  *   title: unknown,
  *   summary: unknown,
  *   contentHtml: unknown,
+ *   contentText: unknown,
+ *   hasImages: boolean,
  *   coverImg: unknown,
  *   videoUrl: unknown,
  *   videoWidth: unknown,
@@ -312,19 +398,24 @@ export function validatePostInput(input) {
   if (summary.length > SUMMARY_MAX) {
     throw new ToolError(
       'SUMMARY_TOO_LONG',
-      `帖子简介最多 ${SUMMARY_MAX} 个字符，当前 ${summary.length}。`,
+      `帖子简介 / 摘要最多 ${SUMMARY_MAX} 个字符，当前 ${summary.length}。`,
     );
   }
   const contentHtml = typeof input.contentHtml === 'string' ? input.contentHtml.trim() : '';
+  const contentText = typeof input.contentText === 'string' ? input.contentText.trim() : '';
   const coverImg = text(input.coverImg);
   const videoUrl = text(input.videoUrl);
+  const hasImages = input.hasImages === true;
 
   if (postType === POST_VIDEO) {
-    if (contentHtml !== '') {
+    if (contentHtml !== '' || contentText !== '') {
       throw new ToolError(
         'CONTENT_NOT_ALLOWED',
         '视频帖不需要正文：请把说明写进 summary，不要传正文。',
       );
+    }
+    if (hasImages) {
+      throw new ToolError('IMAGES_NOT_ALLOWED', '视频帖不要传 images（组图只用于图文帖）。');
     }
     if (videoUrl === '') {
       throw new ToolError(
@@ -344,59 +435,97 @@ export function validatePostInput(input) {
     if (coverImg === '') {
       throw new ToolError('MISSING_COVER', '视频帖必须提供封面图（cover）：视频不会自动截帧。');
     }
-  } else {
-    if (contentHtml === '') {
-      throw new ToolError(
-        'MISSING_CONTENT',
-        '缺少正文：请提供 content_markdown（推荐）或 content_html。',
-      );
-    }
-    if (!hasMeaningfulHtml(contentHtml, { remoteImagesOnly: false })) {
-      throw new ToolError(
-        'MISSING_CONTENT',
-        '正文没有可发布的内容（只有空标签）：请补充文字或图片。',
-      );
-    }
-    if (contentHtml.length > CONTENT_MAX) {
-      throw new ToolError('CONTENT_TOO_LONG', `正文过长（上限 ${CONTENT_MAX} 个字符）。`);
-    }
-    if (videoUrl !== '') {
-      throw new ToolError(
-        'VIDEO_NOT_ALLOWED',
-        '图文帖不能带 video_url；要发视频请把 post_type 设为「视频」。',
-      );
-    }
+    return {
+      postType,
+      mode: MODE_VIDEO,
+      title,
+      summary,
+      contentHtml: '',
+      contentText: '',
+      coverImg,
+      videoUrl,
+      videoWidth: Number(input.videoWidth),
+      videoHeight: Number(input.videoHeight),
+    };
   }
-  if (coverImg === '') {
+
+  if (videoUrl !== '') {
     throw new ToolError(
-      'MISSING_COVER',
-      '缺少封面图：请传 cover（http(s) 图片 URL、data URI 或本机绝对路径）。',
+      'VIDEO_NOT_ALLOWED',
+      '图文帖不能带 video_url；要发视频请把 post_type 设为「视频」。',
+    );
+  }
+
+  if (hasImages) {
+    // 组图：正文只支持纯文本描述（≤1000 字）；content_html 只保留给写长文的排版源
+    // （详情页会同时展示组图与 HTML 正文导致内容重复，见实研派 longformPayload.ts）。
+    if (contentText !== '' && contentHtml !== '') {
+      throw new ToolError('CONTENT_CONFLICT', 'content_markdown 与 content_html 只能传一个。');
+    }
+    if (contentHtml !== '') {
+      throw new ToolError(
+        'CONTENT_HTML_NOT_ALLOWED',
+        '组图帖正文只支持纯文本：请改用 content_markdown（≤1000 字，可含 #话题）；content_html 只用于写长文的排版源。',
+      );
+    }
+    return {
+      postType,
+      mode: MODE_GALLERY,
+      title,
+      summary,
+      contentHtml: '',
+      contentText: normalizeGalleryContentText(contentText),
+      coverImg,
+      videoUrl: '',
+    };
+  }
+
+  // 写长文：纯文字稿件 → 排版成页面图投稿（正文在服务端保存为原文纯文本）。
+  if (contentHtml === '' && contentText === '') {
+    throw new ToolError(
+      'MISSING_CONTENT',
+      '缺少正文：请提供 content_markdown（推荐）或 content_html；只想发图请传 images。',
+    );
+  }
+  if (contentHtml !== '' && !hasMeaningfulHtml(contentHtml, { remoteImagesOnly: false })) {
+    throw new ToolError('MISSING_CONTENT', '正文没有可发布的内容（只有空标签）：请补充文字。');
+  }
+  if (contentHtml.length > CONTENT_MAX) {
+    throw new ToolError('CONTENT_TOO_LONG', `正文过长（上限 ${CONTENT_MAX} 个字符）。`);
+  }
+  if (/<img\b/i.test(contentHtml)) {
+    throw new ToolError(
+      'LONG_FORM_IMAGE',
+      '写长文（只给文字、没有 images）时正文不支持插图：请把图片放进 images 参数发组图帖，或从正文移除图片。',
     );
   }
   return {
     postType,
+    mode: MODE_LONGFORM,
     title,
     summary,
     contentHtml,
+    contentText,
     coverImg,
-    videoUrl,
-    ...(postType === POST_VIDEO
-      ? { videoWidth: Number(input.videoWidth), videoHeight: Number(input.videoHeight) }
-      : {}),
+    videoUrl: '',
   };
 }
 
 /**
- * 组装 `POST /wechat/post/submit` 的 payload（字段与 App 的 `IPostSavePayload` 一致）。
- * 注意：没有 `userId`——发布者恒为当前登录用户。
+ * 组装 `POST /wechat/post/submit` 的 payload（字段与实研派 `PostSaveDto` 一致，见 app-api.md §3.3.12）。
+ * 注意：没有 `userId`——发布者恒为当前登录用户；`tagIds` 已废弃，不再发送。
  * @param {{
  *   postType: unknown,
  *   site: unknown,
  *   title: string,
  *   summary: string,
- *   coverImg: string,
+ *   coverImg?: string,
  *   content: string,
- *   tagIds: string,
+ *   images?: string[],
+ *   categoryId?: number | null,
+ *   declareOriginal?: boolean,
+ *   allowCopy?: boolean,
+ *   publishExt?: string | null,
  *   videoUrl?: string,
  *   videoWidth?: number,
  *   videoHeight?: number,
@@ -406,14 +535,14 @@ export function validatePostInput(input) {
  */
 export function buildSubmitPayload(input) {
   const postType = normalizePostType(input.postType);
+  const images = Array.isArray(input.images) ? input.images : [];
+  /** @type {Record<string, unknown>} */
   const payload = {
     postType: postType === POST_VIDEO ? 2 : 1,
     publishSite: siteToPublishSite(input.site),
     title: input.title,
     summary: input.summary,
-    coverImg: input.coverImg,
     content: input.content,
-    tagIds: input.tagIds,
     demands: (input.demands ?? []).map((demand) => ({
       img: demand.img,
       ...(demand.amount === null ? {} : { amount: demand.amount }),
@@ -421,7 +550,17 @@ export function buildSubmitPayload(input) {
       description: demand.description,
       sort: demand.sort,
     })),
+    declareOriginal: input.declareOriginal === true,
+    allowCopy: input.allowCopy !== false,
   };
+  const coverImg = text(input.coverImg);
+  // 封面：coverImg 非空优先，为空时后端回退 images[0]；都没有就不传这个键。
+  if (coverImg !== '') payload.coverImg = coverImg;
+  if (images.length > 0) payload.images = images.map((url) => String(url));
+  if (typeof input.categoryId === 'number') payload.categoryId = input.categoryId;
+  if (typeof input.publishExt === 'string' && input.publishExt !== '') {
+    payload.publishExt = input.publishExt;
+  }
   if (postType === POST_VIDEO) {
     Object.assign(payload, {
       videoUrl: input.videoUrl ?? '',
@@ -635,6 +774,23 @@ export function mapSubmissionRow(row) {
       source.rePublishable === 'true',
     tagNames: normalizeTagNames(source.tagNames),
     coverImg: text(source.coverImg),
+    // 组图 URL 列表（旧单封面帖为空数组）；列表输出里会用 compactSubmissionRow 折叠成 imageCount。
+    images: Array.isArray(source.images)
+      ? source.images.map((item) => text(item)).filter((item) => item !== '')
+      : [],
+    original: source.original === true || source.original === 1 || source.original === '1',
+    originalFlag: Number.isFinite(Number(source.originalFlag)) ? Number(source.originalFlag) : null,
+    categoryId:
+      Number.isSafeInteger(Number(source.categoryId)) && Number(source.categoryId) > 0
+        ? Number(source.categoryId)
+        : null,
+    categoryName: text(source.categoryName),
+    topics: Array.isArray(source.topics)
+      ? source.topics
+          .filter((topic) => topic !== null && typeof topic === 'object' && !Array.isArray(topic))
+          .map((topic) => ({ id: Number(topic.id) || null, name: text(topic.name) }))
+          .filter((topic) => topic.name !== '')
+      : [],
     videoUrl: text(source.videoUrl),
     gmtCreated: text(source.gmtCreated) || null,
     publishTime: text(source.publishTime) || null,
@@ -643,6 +799,16 @@ export function mapSubmissionRow(row) {
     commentCount: toCount(source.commentCount),
     collectCount: toCount(source.collectCount),
   };
+}
+
+/**
+ * 列表输出用的紧凑行：`images`（最多 54 条长 URL）折叠成 `imageCount` + `coverImg`，
+ * 避免一页 10 条就把工具输出顶到 30,000 字符上限；按 post_id 查单条时用完整行。
+ * @param {Record<string, unknown>} row
+ */
+export function compactSubmissionRow(row) {
+  const { images, ...rest } = row;
+  return { ...rest, imageCount: Array.isArray(images) ? images.length : 0 };
 }
 
 /** @param {unknown} list */
@@ -784,10 +950,4 @@ export async function resolveImagePlaceholders(html, sources, resolve) {
     last = match.index + match[0].length;
   }
   return out + html.slice(last);
-}
-
-/** 正文里第一张图片的 src（用作未指定封面时的回落）。 */
-export function firstImageSrc(html) {
-  const match = /<img\b[^>]*?\bsrc\s*=\s*(["'])(.*?)\1/i.exec(String(html ?? ''));
-  return match?.[2] ?? null;
 }

@@ -4,6 +4,7 @@
  *
  *   node plugins/shiyanpai-post/build.mjs            # 构建 server.mjs + MCPB
  *   node plugins/shiyanpai-post/build.mjs --no-zip   # 只构建 server.mjs（测试用，跳过 MCPB 打包）
+ *   node plugins/shiyanpai-post/build.mjs --out <p>  # 把 MCPB 写到指定路径（测试 / CI，不碰入库产物）
  *
  * 步骤：
  * 1. 校验 plugin.json / mcp/manifest.json 的版本、实例字段与 env 注入是否一致；
@@ -21,6 +22,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -43,7 +45,25 @@ const buildDir = path.join(os.tmpdir(), 'kepcup-shiyanpai-post-build');
 const output = path.join(here, 'mcp', 'shiyanpai-post.mcpb');
 const MARKED_VERSION = '18.0.11';
 const SANITIZE_HTML_VERSION = '2.17.0';
-const skipZip = process.argv.includes('--no-zip');
+
+const argv = process.argv.slice(2);
+let outPath = output;
+let skipZip = false;
+for (let index = 0; index < argv.length; index += 1) {
+  const arg = argv[index];
+  if (arg === '--no-zip') {
+    skipZip = true;
+  } else if (arg === '--out') {
+    const value = argv[index + 1];
+    if (typeof value !== 'string' || value === '') throw new Error('--out 需要一个输出路径');
+    outPath = path.resolve(value);
+    index += 1;
+  } else if (arg.startsWith('--out=')) {
+    outPath = path.resolve(arg.slice('--out='.length));
+  } else {
+    throw new Error(`未知参数：${arg}（支持 --no-zip、--out <path>）`);
+  }
+}
 
 const BANNER = `/*! 实研派投稿 MCP server
  * bundled: marked v${MARKED_VERSION} (MIT License, Copyright (c) 2018+ MarkedJS, 2011-2018 Christopher Jeffrey)
@@ -55,6 +75,7 @@ import { createRequire as __kepcupCreateRequire } from 'node:module';
 const require = __kepcupCreateRequire(import.meta.url);`;
 
 const plugin = JSON.parse(readFileSync(path.join(here, 'plugin.json'), 'utf8'));
+const packageJson = JSON.parse(readFileSync(path.join(here, 'package.json'), 'utf8'));
 const mcpManifest = JSON.parse(readFileSync(path.join(here, 'mcp', 'manifest.json'), 'utf8'));
 const contribution = plugin.contributions?.mcp?.[0];
 if (contribution === undefined || contribution.kind !== 'mcpb') {
@@ -65,6 +86,11 @@ if (contribution === undefined || contribution.kind !== 'mcpb') {
 if (plugin.version !== mcpManifest.version) {
   throw new Error(
     `版本不一致：plugin.json ${plugin.version} vs mcp/manifest.json ${mcpManifest.version}`,
+  );
+}
+if (packageJson.version !== plugin.version) {
+  throw new Error(
+    `版本不一致：plugin.json ${plugin.version} vs package.json ${packageJson.version}`,
   );
 }
 const mainSource = readFileSync(path.join(here, 'src', 'main.mjs'), 'utf8');
@@ -125,7 +151,12 @@ const usedEnv = new Set(
   [...mainSource.matchAll(/process\.env\.(SHIYANPAI_[A-Z0-9_]+)/g)].map((match) => match[1]),
 );
 const declaredEnv = new Set(Object.keys(envMap));
-const localOnlyEnv = new Set(['SHIYANPAI_API_BASE', 'SHIYANPAI_STATE_DIR', 'SHIYANPAI_DEBUG']);
+const localOnlyEnv = new Set([
+  'SHIYANPAI_API_BASE',
+  'SHIYANPAI_STATE_DIR',
+  'SHIYANPAI_DEBUG',
+  'SHIYANPAI_RENDER_BRIDGE_FILE',
+]);
 for (const name of usedEnv) {
   if (!localOnlyEnv.has(name) && !declaredEnv.has(name)) {
     throw new Error(`src/main.mjs 读取 ${name}，但 mcp/manifest.json 没有注入`);
@@ -218,7 +249,28 @@ await esbuild.build({
   nodePaths: [path.join(buildDir, 'node_modules')],
   alias: { marked: markedEntry },
 });
-console.log(`server.mjs 构建完成（${(statSync(serverFile).size / 1024).toFixed(1)} KB）`);
+// esbuild 会在模块注释与 CJS 包装键里写入依赖与源码路径：临时目录名随机、仓库路径也
+// 随机器变化。统一归一化成稳定占位符，保证不同机器 / 不同仓库路径 / 不同 TMPDIR 下
+// 重建出的 MCPB 字节一致（与 release-skills/shiyanpai-post/build.mjs 同一做法）。
+const buildDirs = [...new Set([buildDir, realpathSync(buildDir)])];
+const replaceTokens = new Set();
+for (const dir of buildDirs) {
+  const absolute = dir.split(path.sep).join('/');
+  const relative = path.relative(absRoot, dir).split(path.sep).join('/');
+  if (absolute !== '') replaceTokens.add(absolute);
+  if (relative !== '') replaceTokens.add(relative);
+}
+let normalizedServer = readFileSync(serverFile, 'utf8');
+for (const token of [...replaceTokens].sort((a, b) => b.length - a.length)) {
+  normalizedServer = normalizedServer.split(token).join('<build>');
+}
+const pluginRelative = path.relative(absRoot, here).split(path.sep).join('/');
+const srcPrefix = pluginRelative === '' ? 'src/' : `${pluginRelative}/src/`;
+for (const name of readdirSync(path.join(here, 'src'))) {
+  normalizedServer = normalizedServer.split(`${srcPrefix}${name}`).join(`<plugin>/src/${name}`);
+}
+const serverBytes = Buffer.from(normalizedServer, 'utf8');
+console.log(`server.mjs 构建完成（${(serverBytes.length / 1024).toFixed(1)} KB）`);
 
 if (skipZip) {
   console.log('--no-zip：跳过 MCPB 打包');
@@ -305,8 +357,9 @@ const mcpb = buildZip([
     name: 'manifest.json',
     data: readFileSync(path.join(here, 'mcp', 'manifest.json')),
   },
-  { name: 'server.mjs', data: readFileSync(serverFile) },
+  { name: 'server.mjs', data: serverBytes },
 ]);
-rmSync(output, { force: true });
-writeFileSync(output, mcpb);
-console.log(`MCPB 构建完成：${output}（${(statSync(output).size / 1024).toFixed(1)} KB）`);
+mkdirSync(path.dirname(outPath), { recursive: true });
+rmSync(outPath, { force: true });
+writeFileSync(outPath, mcpb);
+console.log(`MCPB 构建完成：${outPath}（${(statSync(outPath).size / 1024).toFixed(1)} KB）`);

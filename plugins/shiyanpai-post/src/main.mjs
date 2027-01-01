@@ -14,7 +14,11 @@ import {
   DEMAND_AMOUNT_MAX,
   DEMAND_DESCRIPTION_MAX,
   DEMAND_MAX_COUNT,
+  GALLERY_CONTENT_MAX,
   IMAGE_MAX_BYTES,
+  IMAGES_MAX,
+  MODE_GALLERY,
+  MODE_LONGFORM,
   POST_IMAGE,
   POST_VIDEO,
   SITE_HOME,
@@ -28,19 +32,22 @@ import {
   TITLE_MAX,
   ToolError,
   VIDEO_MAX_BYTES,
+  compactSubmissionRow,
   jwtExpiryMs,
   mapSubmissionList,
   maskMobile,
   normalizeSite,
   normalizeSubmissionQuery,
   normalizeVerificationCode,
-  tagSnapshot,
+  redactSecrets,
   text,
 } from './lib.mjs';
+import { LONGFORM_MAX_IMAGES } from './longform.mjs';
+import { defaultRenderBridgeFile } from './render.mjs';
 import { defaultStateDir, SessionStore } from './session.mjs';
 
 const SERVER_NAME = 'shiyanpai-post';
-const SERVER_VERSION = '0.2.4';
+const SERVER_VERSION = '0.3.0';
 const PROTOCOL_FALLBACK = '2025-06-18';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   '2025-11-25',
@@ -65,6 +72,9 @@ const config = {
   mobile: text(process.env.SHIYANPAI_MOBILE),
   note: text(process.env.SHIYANPAI_NOTE),
   baseUrl: text(process.env.SHIYANPAI_API_BASE) || DEFAULT_BASE_URL,
+  /** 长文页面图渲染依赖桌面端渲染桥；默认 `{KEPCUP_HOME:-~/.kepcup}/runtime/poster-render-bridge.json`。 */
+  renderBridgeFile:
+    text(process.env.SHIYANPAI_RENDER_BRIDGE_FILE) || defaultRenderBridgeFile(process.env),
 };
 
 /** 凭据由插件自己保存：目录默认 `{KEPCUP_HOME:-~/.kepcup}/plugin-data/io.kepcup/shiyanpai-post`。 */
@@ -74,6 +84,7 @@ const session = new SessionStore({
 
 const api = new ShiyanpaiApi({
   baseUrl: config.baseUrl,
+  bridgeFile: config.renderBridgeFile,
   log: (line) => debug(line),
 });
 
@@ -84,9 +95,14 @@ function debug(line) {
 
 /** @param {unknown} error */
 function errorText(error) {
-  if (error instanceof ToolError) return error.message;
-  if (error instanceof Error) return error.message || error.name;
-  return String(error);
+  const raw =
+    error instanceof ToolError
+      ? error.message
+      : error instanceof Error
+        ? error.message || error.name
+        : String(error);
+  // 所有错误出口统一脱敏：抹掉当前凭据与类 JWT 字符串，避免上游回显把凭证带出去。
+  return redactSecrets(raw, api.token === '' ? [] : [api.token]);
 }
 
 /** 条目备注在工具描述里露出来，Bot 才能在多个条目之间选对。 */
@@ -113,12 +129,13 @@ function requireMobile() {
 }
 
 /**
- * 已读入内存的凭据来源（手机号 + 文件指纹 + token）。
+ * 已读入内存的凭据来源（手机号 + 文件指纹 + token + 账号昵称）。
  * 凭据由**管理界面的登录临时进程**写盘，长驻的实例进程启动后不会自动知道它变了：
  * 每次工具调用前按文件指纹重读，登录 / 重新登录无需依赖宿主重启进程就能生效。
- * @type {{ mobile: string, stamp: string | null, token: string }}
+ * 昵称只用于长文封面页的「作者」署名（拿不到就留空）。
+ * @type {{ mobile: string, stamp: string | null, token: string, nickName: string }}
  */
-let loadedSession = { mobile: '', stamp: null, token: '' };
+let loadedSession = { mobile: '', stamp: null, token: '', nickName: '' };
 
 /**
  * 服务端已经判定这张凭证失效：清掉内存与磁盘上的旧 token，避免后续每次调用都失败。
@@ -126,7 +143,7 @@ let loadedSession = { mobile: '', stamp: null, token: '' };
  */
 async function clearAuthSession(mobile) {
   api.setToken('');
-  loadedSession = { mobile, stamp: null, token: '' };
+  loadedSession = { mobile, stamp: null, token: '', nickName: '' };
   await session.clear(mobile).catch(() => {});
 }
 
@@ -137,7 +154,7 @@ async function refreshSession() {
   const stamp = await session.stamp(mobile).catch(() => null);
   if (stamp === null) {
     if (loadedSession.mobile === mobile && loadedSession.stamp !== null) {
-      loadedSession = { mobile, stamp: null, token: '' };
+      loadedSession = { mobile, stamp: null, token: '', nickName: '' };
       api.setToken('');
     }
     return;
@@ -145,14 +162,14 @@ async function refreshSession() {
   if (loadedSession.mobile === mobile && loadedSession.stamp === stamp) return;
   const saved = await session.load(mobile).catch(() => null);
   const token = saved?.token ?? '';
-  loadedSession = { mobile, stamp, token };
+  loadedSession = { mobile, stamp, token, nickName: text(saved?.account?.nickName) };
   api.setToken(token);
 }
 
 /** 登录进程刚写完盘：同步记录新指纹与 token，避免下一次刷新误判成「被别的进程改了」。 */
-async function rememberSavedSession(mobile, token) {
+async function rememberSavedSession(mobile, token, nickName = '') {
   const stamp = await session.stamp(mobile).catch(() => null);
-  loadedSession = { mobile, stamp, token };
+  loadedSession = { mobile, stamp, token, nickName: text(nickName) };
 }
 
 await refreshSession();
@@ -172,7 +189,7 @@ const FIELD_GUIDE = [
     required: false,
     type: 'string',
     enum: [SITE_HOME, SITE_MARKET],
-    description: `默认「${SITE_HOME}」。站点决定标签组（首页 tagType=2 / 市集 tagType=3）；只有市集帖能提交 demands。`,
+    description: `默认「${SITE_HOME}」。写长文（只给文字）只能发首页；市集请用 images 组图。只有市集帖能提交 demands。`,
   },
   {
     key: 'title',
@@ -184,43 +201,68 @@ const FIELD_GUIDE = [
   },
   {
     key: 'summary',
-    title: '简介',
+    title: '摘要 / 简介',
     required: false,
     type: 'string',
     maxLength: SUMMARY_MAX,
-    description: '列表 / 卡片上的简介，不超过 100 字；可留空。视频帖的说明写在这里。',
+    description:
+      '不超过 500 字；可留空（写长文时留空会自动取正文前 120 字作摘要）。视频帖的说明写在这里。',
+  },
+  {
+    key: 'images',
+    title: '组图（图文多图）',
+    required: false,
+    type: 'array',
+    description:
+      `有序图片数组（最多 ${IMAGES_MAX} 张，顺序即展示顺序，首张封面）：每项是 http(s) 图片 URL、data URI 或本机绝对路径（png / jpg / webp / gif / bmp / tiff，≤20MB），本机文件会自动上传到平台图床。` +
+      '传了 images 就是组图帖：content_markdown 按纯文本描述提交（≤1000 字），cover 可省略（默认用第一张）。标签已废弃，投稿不再使用标签。',
   },
   {
     key: 'content_markdown',
-    title: '正文（Markdown，推荐）',
+    title: '正文（文字稿件）',
     required: false,
     type: 'string',
     description:
-      'GFM Markdown：标题、列表、表格、代码块、图片都支持。图片写 ![说明](http(s) URL 或本机绝对路径)，本机图片会自动上传。与 content_html 二选一；视频帖不要传。',
+      `两种用法：① 传了 images（组图帖）：原样按纯文本描述提交（≤${GALLERY_CONTENT_MAX} 字，可含 #话题）；` +
+      '② 没传 images（写长文）：插件把正文按官方长文版式排版成页面图（封面 + 正文页，最多 54 页）上传后投稿，正文原文纯文本仍随帖保存。长文正文不支持插图。与 content_html 二选一；视频帖不要传。',
   },
   {
     key: 'content_html',
-    title: '正文（HTML，进阶）',
+    title: '正文（HTML，进阶，仅写长文）',
     required: false,
     type: 'string',
     description:
-      '已经排版好的 HTML；与 content_markdown 二选一。服务端按白名单清洗标签 / 属性与链接协议。',
+      '已经排版好的 HTML；与 content_markdown 二选一。只用于写长文时作为排版源（不支持 <img>）；组图帖正文只支持纯文本，不要传 content_html。',
+  },
+  {
+    key: 'category_id',
+    title: '类别 ID',
+    required: false,
+    type: 'number',
+    description:
+      '所属类别 id（先调用 list_categories 看当前站点可用类别）。平台开启「类别必填」时缺失会被拒绝（本地也会提前报错并列出可用类别）；类别必须属于所选站点。',
   },
   {
     key: 'cover',
     title: '封面图',
-    required: true,
+    required: false,
     type: 'string',
     description:
-      'http(s) 图片 URL、data URI 或本机绝对路径（png / jpg / webp / gif / bmp / tiff，≤20MB）。图文与视频帖都需要。',
+      'http(s) 图片 URL、data URI 或本机绝对路径（png / jpg / webp / gif / bmp / tiff，≤20MB）。视频帖必填；组图帖可省略（默认用 images 第一张）；写长文时传了就用它渲染自定义封面页。',
   },
   {
-    key: 'tags',
-    title: '标签',
+    key: 'allow_copy',
+    title: '允许复制全文',
     required: false,
-    type: 'array',
-    description:
-      '标签 id 或名称的数组（也接受逗号分隔字符串），必须来自当前站点 list_tags 返回的条目；优先用 id，名称里可能含空格 / 表情。',
+    type: 'boolean',
+    description: '默认 true。长文帖：false 时读者不能复制全文（正文原文仍随帖保存）。',
+  },
+  {
+    key: 'declare_original',
+    title: '声明原创',
+    required: false,
+    type: 'boolean',
+    description: '默认 false；true 表示声明原创。',
   },
   {
     key: 'video_url',
@@ -314,15 +356,23 @@ async function loginStatus(signal) {
   }
 }
 
-/** @param {AbortSignal} signal */
-async function tagGroups(signal) {
+/**
+ * 首页 / 市集两站点的可用类别（游客可读）；单个站点失败只记 warning。
+ * @param {AbortSignal} signal
+ */
+async function categoryGroups(signal) {
   const groups = [];
+  const warnings = [];
   for (const site of [SITE_HOME, SITE_MARKET]) {
-    const tagType = site === SITE_MARKET ? 3 : 2;
-    const tags = tagSnapshot(await api.tags(tagType, signal));
-    groups.push({ site, tagType, tags });
+    try {
+      const categories = await api.categories(site, signal);
+      groups.push({ site, categories });
+    } catch (error) {
+      warnings.push(`获取「${site}」类别失败：${errorText(error)}`);
+      groups.push({ site, categories: [] });
+    }
   }
-  return groups;
+  return { groups, warnings };
 }
 
 /** @param {AbortSignal} signal */
@@ -330,24 +380,40 @@ async function getSubmissionContext(signal) {
   const login = await loginStatus(signal);
   /** @type {string[]} */
   const warnings = [];
-  let tags = null;
-  if (login.status === 'ok') {
-    try {
-      tags = await tagGroups(signal);
-    } catch (error) {
-      warnings.push(`获取标签失败：${errorText(error)}`);
-    }
+  /** @type {{ categoryMode: string, categoryRequired: boolean } | null} */
+  let contentConfig = null;
+  /** @type {Array<{ site: string, categories: Array<{ id: number, name: string, sort: number }> }> | null} */
+  let categories = null;
+  try {
+    contentConfig = await api.contentConfig(signal);
+  } catch (error) {
+    warnings.push(`获取投稿配置失败：${errorText(error)}`);
+  }
+  try {
+    const result = await categoryGroups(signal);
+    categories = result.groups;
+    warnings.push(...result.warnings);
+  } catch (error) {
+    warnings.push(`获取类别失败：${errorText(error)}`);
   }
   if (login.status === 'ok' && login.account?.postPermission === 0) {
     warnings.push('当前账号的发帖权限已被平台关闭（postPermission=0），提交会被拒绝。');
   }
+  const categoryHint =
+    contentConfig === null
+      ? ''
+      : contentConfig.categoryRequired
+        ? '平台当前要求必须选择类别（category_id 必填）。'
+        : '平台当前不强制选择类别（category_id 可选）。';
   return JSON.stringify(
     {
       entry: { note: config.note, mobile: maskMobile(configuredMobile()) },
       login,
+      contentConfig,
+      categories,
       // 没有任何预填值：所有投稿参数都由 Bot 根据用户要求填写。
       parameters: FIELD_GUIDE,
-      tags,
+      ...(categoryHint === '' ? {} : { hints: [categoryHint] }),
       ...(warnings.length > 0 ? { warnings } : {}),
     },
     null,
@@ -355,16 +421,26 @@ async function getSubmissionContext(signal) {
   );
 }
 
-/** @param {Record<string, unknown>} args @param {AbortSignal} signal */
-async function listTags(args, signal) {
+/**
+ * 可用类别（只读）：`GET /post/category/list?site=1|2`，附当前 content-config。
+ * @param {Record<string, unknown>} args @param {AbortSignal} signal
+ */
+async function listCategories(args, signal) {
+  /** @type {{ categoryMode: string, categoryRequired: boolean }} */
+  let contentConfig;
+  try {
+    contentConfig = await api.contentConfig(signal);
+  } catch (error) {
+    throw new ToolError('CATEGORY_LIST', `获取投稿配置失败：${errorText(error)}`);
+  }
   const raw = args.site ?? args.publish_site;
   if (raw === undefined || raw === null || text(raw) === '') {
-    return JSON.stringify({ groups: await tagGroups(signal) }, null, 2);
+    const { groups } = await categoryGroups(signal);
+    return JSON.stringify({ contentConfig, groups }, null, 2);
   }
   const site = normalizeSite(raw);
-  const tagType = site === SITE_MARKET ? 3 : 2;
-  const tags = tagSnapshot(await api.tags(tagType, signal));
-  return JSON.stringify({ site, tagType, tags }, null, 2);
+  const categories = await api.categories(site, signal);
+  return JSON.stringify({ contentConfig, site, categories }, null, 2);
 }
 
 async function sendLoginCode(signal) {
@@ -399,7 +475,7 @@ async function loginWithCode(args, signal) {
   }
   try {
     await session.save(mobile, { token: api.token, account });
-    await rememberSavedSession(mobile, api.token);
+    await rememberSavedSession(mobile, api.token, account?.nickName ?? '');
   } catch (error) {
     // 凭据没落到本机 = 这次登录不算完成（宿主表单只在成功时显示绿色提示）。
     throw new ToolError(
@@ -446,27 +522,38 @@ async function submitPost(args, signal) {
       summary: args.summary,
       contentMarkdown: args.content_markdown,
       contentHtml: args.content_html,
+      images: args.images,
       cover: args.cover,
-      tags: args.tags,
+      categoryId: args.category_id,
+      allowCopy: args.allow_copy,
+      declareOriginal: args.declare_original,
       video: args.video_url,
       videoWidth: args.video_width,
       videoHeight: args.video_height,
       demands: args.demands,
       draftId: args.draft_id,
+      author: loadedSession.mobile === mobile ? loadedSession.nickName : '',
     },
     signal,
   );
+  const modeLabel =
+    result.mode === MODE_LONGFORM ? '写长文' : result.mode === MODE_GALLERY ? '组图' : '视频';
   return JSON.stringify(
     {
       ok: true,
       postId: result.postId,
+      mode: modeLabel,
       postType: result.postType,
       site: result.site,
       title: result.title,
       summary: result.summary,
-      tags: result.tags,
+      category: result.category,
+      imageCount: result.images.length,
       coverUrl: result.coverUrl,
-      videoUrl: result.videoUrl,
+      videoUrl: result.videoUrl || null,
+      allowCopy: result.allowCopy,
+      declareOriginal: result.declareOriginal,
+      ...(result.pages === undefined ? {} : { pages: result.pages }),
       account: { mobile: maskMobile(mobile) },
       message:
         '已提交投稿，平台会先做敏感词与人工审核；审核通过前不会在 App 展示。' +
@@ -513,7 +600,10 @@ async function listMySubmissions(args, signal) {
       { pageNum: query.pageNum, pageSize: query.pageSize, ...filters },
       signal,
     );
-    const submissions = mapSubmissionList(firstPage.list);
+    const rows = mapSubmissionList(firstPage.list);
+    // 列表里的每一行把 images 折叠成 imageCount（长 URL 数组会把输出顶到 30,000 字符上限）；
+    // post_id 命中时另外返回完整行（含 images）。
+    const submissions = rows.map((row) => compactSubmissionRow(row));
     /** @type {Record<string, unknown>} */
     const result = {
       ok: true,
@@ -521,7 +611,7 @@ async function listMySubmissions(args, signal) {
       submissions,
     };
     if (query.postId !== null) {
-      let hit = submissions.find((row) => row.id === query.postId) ?? null;
+      let hit = rows.find((row) => row.id === query.postId) ?? null;
       let pages = 1;
       let scanned = submissions.length;
       let truncated = false;
@@ -530,7 +620,7 @@ async function listMySubmissions(args, signal) {
         // 计入 scanned，再从第 1 页按每页 50 条重查。
         const reuseFirst = query.pageNum === 1 && query.pageSize === SUBMISSION_SEARCH_PAGE_SIZE;
         let total = firstPage.total;
-        let searchScanned = reuseFirst ? submissions.length : 0;
+        let searchScanned = reuseFirst ? rows.length : 0;
         if (!(reuseFirst && searchScanned >= total)) {
           const startPage = reuseFirst ? 2 : 1;
           for (let pageNum = startPage; pageNum <= SUBMISSION_SEARCH_MAX_PAGES; pageNum += 1) {
@@ -538,13 +628,13 @@ async function listMySubmissions(args, signal) {
               { pageNum, pageSize: SUBMISSION_SEARCH_PAGE_SIZE, ...filters },
               signal,
             );
-            const rows = mapSubmissionList(page.list);
+            const pageRows = mapSubmissionList(page.list);
             total = page.total;
             pages += 1;
-            scanned += rows.length;
-            searchScanned += rows.length;
-            hit = rows.find((row) => row.id === query.postId) ?? null;
-            if (hit !== null || rows.length === 0 || searchScanned >= total) break;
+            scanned += pageRows.length;
+            searchScanned += pageRows.length;
+            hit = pageRows.find((row) => row.id === query.postId) ?? null;
+            if (hit !== null || pageRows.length === 0 || searchScanned >= total) break;
             if (pageNum === SUBMISSION_SEARCH_MAX_PAGES) truncated = searchScanned < total;
           }
         }
@@ -565,22 +655,23 @@ const CONTENT_TOOLS = [
   {
     name: 'get_submission_context',
     description:
-      `读取当前实研派投稿条目的登录状态、账号信息、投稿参数说明与两个站点的可用标签。${entryPrefix()}` +
+      `读取当前实研派投稿条目的登录状态、账号信息、投稿参数说明、平台投稿配置（是否要求类别）与两个站点的可用类别。${entryPrefix()}` +
       '没有任何预填值：所有投稿字段都由你根据用户要求填写。投稿前先调用它；未登录时让用户到插件管理界面登录该条目。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
-    name: 'list_tags',
+    name: 'list_categories',
     description:
-      '拉取实研派当前可用的帖子标签（首页 tagType=2 / 市集 tagType=3）。投稿时 tags 只能从这里返回的条目里选。',
+      '拉取实研派当前可用的帖子类别（首页 / 市集），并返回平台投稿配置 contentConfig（categoryRequired 表示投稿是否必须选类别）。' +
+      '投稿时 category_id 只能从返回的类别里选（类别按站点区分）。只读。',
     inputSchema: {
       type: 'object',
       properties: {
         site: {
           type: 'string',
           enum: [SITE_HOME, SITE_MARKET],
-          description: '不传时返回首页与市集两组标签。',
+          description: '不传时返回首页与市集两组类别。',
         },
       },
       additionalProperties: false,
@@ -595,7 +686,8 @@ const CONTENT_TOOLS = [
       '注意：failed / auditResult=3 不是终态——AI 拒稿后后台人工仍可能复核改判为通过（改判后 rejectReason 清空并发布），可稍后重新查询。' +
       '平台没有人工审核明细、审核人或审核时间，也不会推送审核结果；投稿后用 submit_post 返回的 postId 传 post_id 查询该帖状态。' +
       '接口不支持按 id 过滤：post_id 由插件跨页逐条匹配（每页 50 条，最多查最近 1000 条）；筛选条件（status / post_type / site）同样作用于 post_id 跨页检索，会缩短扫描范围；submission 为 null 表示本次检索未命中。' +
-      '传 post_id 时额外返回 search（pages=实际翻查页数含首页，scanned=实际逐条比对的条数，truncated=true 表示超过 1000 条仍未查到；传入非默认分页时首页与重查页可能重叠计数）。结果按帖子 id 倒序（最新在前）。',
+      '每行字段：id、title、summary、postType、site、status、statusText、auditResult、rejectReason、rePublishable、tagNames、coverImg、imageCount（组图张数；列表行不展开 images 以控制输出长度）、original / originalFlag（原创声明）、categoryId / categoryName、topics（正文里解析出的话题）、gmtCreated、publishTime、readCount、likeCount、commentCount、collectCount。' +
+      '传 post_id 时额外返回 submission（完整行，含 images 图片 URL 数组）与 search（pages=实际翻查页数含首页，scanned=实际逐条比对的条数，truncated=true 表示超过 1000 条仍未查到；传入非默认分页时首页与重查页可能重叠计数）。结果按帖子 id 倒序（最新在前）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -619,7 +711,7 @@ const CONTENT_TOOLS = [
           type: 'integer',
           minimum: 1,
           description:
-            '指定帖子 id（正整数，通常来自 submit_post 返回的 postId）：额外返回 submission（命中行；筛选条件下未命中或超过最近 1000 条均为 null）与 search（pages / scanned / truncated）；接口不支持按 id 过滤，插件会跨页匹配。筛选条件（status / post_type / site）同样作用于 id 跨页检索，会缩短扫描范围。',
+            '指定帖子 id（正整数，通常来自 submit_post 返回的 postId）：额外返回 submission（完整命中行，含 images；筛选条件下未命中或超过最近 1000 条均为 null）与 search（pages / scanned / truncated）；接口不支持按 id 过滤，插件会跨页匹配。筛选条件（status / post_type / site）同样作用于 id 跨页检索，会缩短扫描范围。',
         },
         page: {
           type: 'integer',
@@ -641,8 +733,12 @@ const CONTENT_TOOLS = [
     name: 'submit_post',
     description:
       `把一篇帖子投稿到实研派，发布者固定为当前登录用户。${entryPrefix()}` +
-      '完整参数都与 App 发布接口一致：post_type、publish_site、title、summary、正文（Markdown 或 HTML）、cover、tags、视频（video_url / video_width / video_height）、市集需求 demands、草稿 draft_id。' +
-      `正文优先用 content_markdown（GFM），服务端转 HTML 并清洗；封面、正文图片与本地视频会自动上传到平台图床。标签先用 list_tags 拉取，只能从返回条目里选。`,
+      '三种形态：' +
+      '① 视频帖（post_type=视频）：video_url / video_width / video_height / cover，说明写 summary；' +
+      `② 组图帖（图文 + images）：images 有序数组（≤${IMAGES_MAX} 张，首张即封面），content_markdown 按纯文本描述提交（≤${GALLERY_CONTENT_MAX} 字，可含 #话题，不接受 content_html），cover 可省略；` +
+      `③ 写长文（图文 + 只有文字、没有 images）：插件把正文按实研派官方长文版式排版成页面图（封面 + 正文页，≤${LONGFORM_MAX_IMAGES} 页）并上传，正文原文纯文本随帖保存（详情页按摘要展示，摘要留空时自动取正文前 120 字）。` +
+      '三个形态都需要按平台配置决定是否传 category_id（先 list_categories / get_submission_context 看 categoryRequired）；标签已废弃，不要再传 tags。' +
+      '封面、组图与正文图片可以是 http(s) URL、data URI 或本机绝对路径，本机文件会自动上传到平台图床。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -654,27 +750,44 @@ const CONTENT_TOOLS = [
         publish_site: {
           type: 'string',
           enum: [SITE_HOME, SITE_MARKET],
-          description: `发布站点，默认「${SITE_HOME}」。`,
+          description: `发布站点，默认「${SITE_HOME}」；写长文只能发首页。`,
         },
         title: { type: 'string', description: `帖子标题（≤${TITLE_MAX} 字）。` },
-        summary: { type: 'string', description: `帖子简介（≤${SUMMARY_MAX} 字）。` },
+        summary: {
+          type: 'string',
+          description: `摘要 / 简介（≤${SUMMARY_MAX} 字）。长文帖的摘要在详情页代替正文展示，留空自动取正文前 120 字。`,
+        },
+        images: {
+          type: 'array',
+          items: { type: 'string' },
+          description: `组图图片数组（有序，最多 ${IMAGES_MAX} 张，首张即封面）：每项是 http(s) URL、data URI 或本机绝对路径。传了它就走组图帖；不传（只有文字）走写长文。`,
+        },
         content_markdown: {
           type: 'string',
-          description:
-            'GFM Markdown 正文（图文帖推荐）。图片写 ![说明](http(s) URL 或本机绝对路径)；本机图片会自动上传。与 content_html 二选一。',
+          description: `正文文字。组图帖：按纯文本描述提交（≤${GALLERY_CONTENT_MAX} 字，可含 #话题）；写长文：Markdown 作为排版源（支持标题 / 列表 / 表格 / 代码块 / 引用，不支持图片），并转换为纯文本作为原文保存。与 content_html 二选一。`,
         },
         content_html: {
           type: 'string',
-          description: '已排版好的 HTML 正文（进阶）；与 content_markdown 二选一。',
+          description:
+            '已排版好的 HTML（与 content_markdown 二选一）。只用于写长文时作为排版源（不支持 <img>）；组图帖正文只支持纯文本，传 images 时不要传 content_html。',
+        },
+        category_id: {
+          type: 'integer',
+          minimum: 1,
+          description:
+            '所属类别 id（来自 list_categories）。平台开启「类别必填」时缺失会在本地报错并列出可用类别；必须属于所选站点。',
         },
         cover: {
           type: 'string',
-          description: `封面图：http(s) URL、data URI 或本机绝对路径（png/jpg/webp/gif/bmp/tiff，≤${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB）。`,
+          description: `封面图：http(s) URL、data URI 或本机绝对路径（png/jpg/webp/gif/bmp/tiff，≤${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB）。视频帖必填；组图可省略；写长文时传了就用它渲染自定义封面页。`,
         },
-        tags: {
-          type: 'array',
-          items: { type: 'string' },
-          description: '标签 id 或名称数组（优先 id）；必须是 list_tags 返回的条目。',
+        allow_copy: {
+          type: 'boolean',
+          description: '是否允许复制全文，默认 true。',
+        },
+        declare_original: {
+          type: 'boolean',
+          description: '是否声明原创，默认 false。',
         },
         video_url: {
           type: 'string',
@@ -765,8 +878,8 @@ async function dispatch(name, args, signal) {
   switch (name) {
     case 'get_submission_context':
       return getSubmissionContext(signal);
-    case 'list_tags':
-      return listTags(args, signal);
+    case 'list_categories':
+      return listCategories(args, signal);
     case 'list_my_submissions':
       return listMySubmissions(args, signal);
     case 'send_login_code':
@@ -811,7 +924,7 @@ async function handleRequest(request) {
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
         instructions:
-          '投稿前先调用 get_submission_context 查看登录状态与参数说明；未登录时请用户到插件管理界面（扩展中心 → 已安装 → 实研派投稿 → 管理）登录该条目；标签用 list_tags 拉取；投稿后用 list_my_submissions 查询审核状态与驳回原因。',
+          '投稿前先调用 get_submission_context 查看登录状态、参数说明、平台配置与可用类别；未登录时请用户到插件管理界面（扩展中心 → 已安装 → 实研派投稿 → 管理）登录该条目；类别用 list_categories 拉取（平台要求类别必填时必须传 category_id）；图文带 images 是组图帖，图文只有文字是写长文（插件自动排版出页面图）；标签已废弃；投稿后用 list_my_submissions 查询审核状态与驳回原因。',
       },
     });
     return;
