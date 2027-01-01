@@ -514,10 +514,14 @@ describe('ScreenshotHost（主进程截图宿主）', () => {
     makeHost(parent, {
       sessionTimeoutMs: 5000,
       overlayReadyFallbackMs: 5,
-      overlayActiveTimeoutMs: 80,
+      overlayActiveTimeoutMs: 400,
     });
     const { pending, overlay } = await startCaptureWithOverlay(parent);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    // Windows CI 上定时器 / 事件循环调度较慢：轮询等可见（而不是固定 25ms 一次性断言）。
+    const visibleDeadline = Date.now() + 350;
+    while (!overlay.isVisible() && Date.now() < visibleDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
     expect(overlay.isVisible()).toBe(true);
     emit(SCREENSHOT_CHANNEL_OVERLAY_READY, overlay.webContents.id);
     let settled = false;

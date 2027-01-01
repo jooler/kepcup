@@ -50,6 +50,20 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+// 三个真实执行型插件的 dist/main.js 不入库（构建钩子产出）：本文件所有用例（含「目录扫描放行」
+// 与后面的 dist 构建钩子用例）都依赖它，所以放在文件级 beforeAll，不依赖其它测试文件是否先构建过。
+beforeAll(() => {
+  for (const name of ['reference-media', 'dashscope-t2i', 'dashscope-z-image']) {
+    const build = path.join(repoRoot, 'plugins', name, 'build.mjs');
+    if (!existsSync(build)) continue;
+    execFileSync(process.execPath, [build], {
+      cwd: repoRoot,
+      stdio: 'pipe',
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    });
+  }
+}, 120_000);
+
 const runtimeManifest = {
   format_version: 1,
   id: 'io.test/runtime-scan',
@@ -405,18 +419,6 @@ describe('runtime 静态扫描（D125 P4 步骤 2）', () => {
 });
 
 describe('执行型插件 dist 构建（扫描/试点前置）', () => {
-  beforeAll(() => {
-    for (const name of ['reference-media', 'dashscope-t2i', 'dashscope-z-image']) {
-      const build = path.join(repoRoot, 'plugins', name, 'build.mjs');
-      if (!existsSync(build)) continue;
-      execFileSync(process.execPath, [build], {
-        cwd: repoRoot,
-        stdio: 'pipe',
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      });
-    }
-  }, 120_000);
-
   it('dist/main.js 已产出（构建钩子真实可用）', () => {
     for (const name of ['reference-media', 'dashscope-t2i', 'dashscope-z-image']) {
       expect(existsSync(path.join(repoRoot, 'plugins', name, 'dist', 'main.js')), name).toBe(true);

@@ -6406,6 +6406,10 @@ export class Orchestrator {
               event: 'pre_send_absorbed',
               target,
               messageIds: next.absorbed.messages.map((message) => message.id),
+              // 吸收进来的来源批 reason：合并去重后它们可能不再出现在
+              // trigger_parts_json 里（如 message_edited 的消息本就在 direct 段），
+              // 访谈自动收口守卫据此保守跳过。
+              partReasons: storedTriggerParts(next.absorbed).map((part) => part.reason),
             },
           });
         } catch (error) {
@@ -10593,6 +10597,21 @@ export class Orchestrator {
       // 合并批可能夹带其他来源（如与 relay / 事件合并）：只认整批都是 direct。
       const storedParts = await this.#deps.runs.triggerPartsOf(run.id);
       if (storedParts !== null && storedParts.some((part) => part.reason !== 'direct')) return;
+      // 发送前吸收（pre-send check）进来的批可能是非直聊来源（message_edited 事件、
+      // relay 等）：被编辑的消息本来就在 direct 段里，去重后 trigger_parts_json 里
+      // 看不出来——按吸收时记下的来源 reason 同样保守不处理。
+      const triggeredSteps = await this.#deps.runs.stepsFor(run.id, { includeRequest: false });
+      for (const step of triggeredSteps) {
+        if (step.type !== 'system') continue;
+        const payload = step.payload as { event?: unknown; partReasons?: unknown };
+        if (payload.event !== 'pre_send_absorbed') continue;
+        if (
+          Array.isArray(payload.partReasons) &&
+          payload.partReasons.some((reason) => reason !== 'direct')
+        ) {
+          return;
+        }
+      }
       let maxTriggerSeq: number | null = null;
       for (const id of run.triggerMessageIds) {
         const trigger = await this.#deps.messages.getById(id);

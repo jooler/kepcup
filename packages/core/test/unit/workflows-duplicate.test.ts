@@ -133,7 +133,10 @@ describe('workflows.duplicate（另存为新工作流：复制 workflow.md + scr
     expect(readFileSync(path.join(copyDir, 'scripts', 'lib', 'util.mjs'), 'utf8')).toBe(
       'export const x = 1;\n',
     );
-    expect(statSync(path.join(copyDir, 'scripts', 'collect.mjs')).mode & 0o111).not.toBe(0);
+    // 可执行位只在 POSIX 有意义（Windows NTFS 不存 mode 位，statSync 读到的恒为 0）。
+    if (process.platform !== 'win32') {
+      expect(statSync(path.join(copyDir, 'scripts', 'collect.mjs')).mode & 0o111).not.toBe(0);
+    }
 
     // 源工作流本身与它的版本历史都不受影响。
     expect(

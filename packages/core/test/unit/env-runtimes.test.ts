@@ -134,7 +134,9 @@ async function makeRig(options: RigOptions = {}) {
   return { manager, home, toolchainsDir, rows };
 }
 
-describe('runtime candidate validation', () => {
+// 运行时探测的单元用例大量依赖 POSIX 语义（chmod 可执行位、'/' 与 ':' 分隔的 PATH、
+// #!/bin/sh 占位脚本）；Windows 宿主上这些前提不成立，按平台跳过（Windows 适配见下个版本）。
+describe.skipIf(process.platform === 'win32')('runtime candidate validation', () => {
   it('accepts regular executable files and rejects directories / non-executable / broken symlinks', async () => {
     const dir = await tmp();
     const good = await fakeExe(path.join(dir, 'good'));
@@ -280,7 +282,7 @@ describe('version-manager directories (fake HOME)', () => {
     ).toBeNull();
   });
 
-  it('skips invalid candidates and keeps scanning', async () => {
+  it.skipIf(process.platform === 'win32')('skips invalid candidates and keeps scanning', async () => {
     const dir = await tmp();
     const bad = path.join(dir, 'bad');
     const good = path.join(dir, 'good');
@@ -406,7 +408,7 @@ describe('login shell PATH probe', () => {
     expect(calls).toBe(0);
   });
 
-  it('resolveSystemRuntime falls back to the login shell PATH when static scan misses', async () => {
+  it.skipIf(process.platform === 'win32')('resolveSystemRuntime falls back to the login shell PATH when static scan misses', async () => {
     const shellDir = await tmp();
     const exe = await fakeExe(path.join(shellDir, 'node'));
     const probe = new LoginShellPathProbe({
@@ -423,7 +425,7 @@ describe('login shell PATH probe', () => {
   });
 });
 
-describe('EnvManager runtime resolution', () => {
+describe.skipIf(process.platform === 'win32')('EnvManager runtime resolution', () => {
   it('prefers custom path > managed toolchain > system / login shell', async () => {
     const customDir = await tmp();
     const custom = await fakeExe(path.join(customDir, 'node'));
@@ -709,7 +711,7 @@ describe('EnvManager runtime resolution', () => {
   });
 });
 
-describe('probeRuntimeVersion (async spawn)', () => {
+describe.skipIf(process.platform === 'win32')('probeRuntimeVersion (async spawn)', () => {
   it('reads the first line of --version output and returns null on failure', async () => {
     const dir = await tmp();
     const ok = await fakeExe(path.join(dir, 'ok'), '#!/bin/sh\necho "v99.1.0"\n');

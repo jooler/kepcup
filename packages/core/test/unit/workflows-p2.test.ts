@@ -185,7 +185,10 @@ describe('P2 导出 / 导入 .kepworkflow', () => {
     expect(readFileSync(path.join(targetDir, 'scripts', 'lib', 'util.mjs'), 'utf8')).toBe(
       'export const x = 1;\n',
     );
-    expect(statSync(path.join(targetDir, 'scripts', 'collect.mjs')).mode & 0o111).not.toBe(0);
+    // 可执行位只在 POSIX 有意义（Windows NTFS 不存 mode 位，statSync 读到的恒为 0）。
+    if (process.platform !== 'win32') {
+      expect(statSync(path.join(targetDir, 'scripts', 'collect.mjs')).mode & 0o111).not.toBe(0);
+    }
     // 导入成功后产生版本快照
     const versions = await h.service.versions(BOT_B, 'report');
     expect(versions.length).toBeGreaterThan(0);

@@ -672,7 +672,8 @@ describe('P07 记忆与画像（集成）', () => {
         .find((entry) => entry['runId'] === failed.id);
       expect(record).toMatchObject({ level: 'warn', loopType: 'reflection' });
       expect(String(record!['error'])).toBe(failed.error);
-      expect(text).toContain('"job failed"');
+      // 500 属瞬时厂商错误：走退避重试分支并落对应日志（d9f20d75 起的分类日志）。
+      expect(text).toContain('job failed (provider transient, backoff retry)');
     } finally {
       if (!closed) await stack.cleanup();
       rmSync(home, { recursive: true, force: true });

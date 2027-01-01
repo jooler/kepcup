@@ -474,6 +474,12 @@ describe('bot setup 自动收口守卫', () => {
         .inTurn()
         .expect((req) => req.lastUserText().includes('缓冲直聊消息'))
         .replyText('合并批回复。'),
+      // steer 注入的直聊消息已被模型看到，但发送前新消息检查又吸收了缓冲的 relay 批：
+      // 草稿拦下，模型按合并批（direct + relay）重新回复。
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('请帮忙查一下资料'))
+        .replyText('合并批回复。'),
       step()
         .inTurn()
         .expect((req) => req.lastUserText().includes('把资料转给小乙'))
@@ -537,6 +543,12 @@ describe('bot setup 自动收口守卫', () => {
         .inTurn()
         .expect((req) => req.lastUserText().includes('缓冲直聊消息'))
         .replyText('编辑合并批回复。'),
+      // steer 注入的直聊消息已被模型看到，但发送前新消息检查又吸收了缓冲的编辑事件：
+      // 草稿拦下，模型按合并批（direct + event）重新回复。
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('第一轮改写后'))
+        .replyText('编辑合并批回复。'),
     ]);
     const sent = await sendBatch(core, conversationId, ['第一轮原文']);
     const first = sent[0]!;
@@ -567,7 +579,10 @@ describe('bot setup 自动收口守卫', () => {
     );
     expect(merged).toBeDefined();
     const parts = await core.services.domain!.runs.triggerPartsOf(merged!.id);
-    expect(parts?.map((part) => part.reason).sort()).toEqual(['direct', 'event']);
+    // 编辑事件批的消息就是 first 本身（已在该轮 direct 段里），发送前吸收合并时按
+    // 消息 id 去重（取最新编辑后的正文），触发来源只剩 direct 一段；编辑通知本身
+    // 仍作为 pre-send 吸收的触发段交给了模型（上面「第一轮改写后」那步匹配到）。
+    expect(parts?.map((part) => part.reason).sort()).toEqual(['direct']);
     expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
   }, 30_000);
 

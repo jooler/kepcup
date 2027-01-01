@@ -1141,7 +1141,8 @@ describe('P1 运行历史与版本快照', () => {
     expect(restored.ok).toBe(true);
     expect(restored.commit).not.toBe(versions[1]!.commit);
     const after = await h.service.get(BOT, 'greet');
-    expect(after.content).toBe(v1);
+    // Windows 上 libgit2 checkout 会按系统 core.autocrlf 转成 CRLF，比较前统一 EOL。
+    expect(after.content.replace(/\r\n/g, '\n')).toBe(v1);
     const versionsAfter = await h.service.versions(BOT, 'greet');
     expect(versionsAfter).toHaveLength(3);
     expect(versionsAfter[0]!.message).toContain('restore greet to');
@@ -1175,7 +1176,7 @@ describe('P1 运行历史与版本快照', () => {
     expect(after[0]!.current).toBe(true);
     expect(after[0]!.commit).toBe(restored.commit);
     expect(after[0]!.message).toBe(`restore greet to ${before[1]!.commit.slice(0, 10)}`);
-    expect((await h.service.get(BOT, 'greet')).content).toBe(SCRIPT_FLOW);
+    expect((await h.service.get(BOT, 'greet')).content.replace(/\r\n/g, '\n')).toBe(SCRIPT_FLOW);
   });
 
   it('A-I1：restoreVersion 失败可回滚——目标版本带符号链接脚本时报错，工作树保持原样', async () => {

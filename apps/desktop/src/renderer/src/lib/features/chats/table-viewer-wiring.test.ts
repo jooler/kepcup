@@ -83,9 +83,11 @@ describe('TableViewer mounting', () => {
     expect(area).toContain('parkChatPaneViewState');
     expect(area).toContain('restoreChatPaneViewState');
     expect(area).not.toContain("if (tableViewer.current?.host === 'chats') tableViewer.close();");
-    // 下层各覆盖层在表格浮层打开时一并 inert / aria-hidden。
-    expect(area).toMatch(/inert=\{gitDiffTarget !== null \|\| tableViewerOpen\}/);
-    expect(area).toContain('inert={tableViewerOpen}');
+    // 下层各覆盖层在表格浮层（或右栏报告浮层）打开时一并 inert / aria-hidden。
+    expect(area).toContain(
+      'inert={gitDiffTarget !== null || tableViewerOpen || panelReportOpen}',
+    );
+    expect(area).toContain('inert={tableViewerOpen || panelReportOpen}');
   });
 
   it('CardChat 在自己的对话列挂载 TableViewer', () => {
