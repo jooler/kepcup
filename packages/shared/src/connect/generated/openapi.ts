@@ -1195,7 +1195,10 @@ export interface paths {
          *     客户端识别条件：`senderType=official && messageType=text && payload.event=broadcast && broadcastId 非空`。
          *     幂等：每个用户的 `clientMessageId` 由 `broadcastId` + `userId` 确定性派生，重复投递只保留一条。
          *     受 `im.official_messaging_enabled` 约束（关闭 403 `OFFICIAL_MESSAGING_DISABLED`）；官方账号停用 403 `OFFICIAL_ACCOUNT_DISABLED`。
-         *     `actionUrl` 仅接受 http/https（非法 400）；`body` 上限为生效的 `im.quota.message_max_length`（默认 2000）；整个 payload ≤4KB。
+         *     `actionUrl` 仅接受 http/https（非法 / 含 userinfo / 非法端口 400）；`body` 上限为生效的 `im.quota.message_max_length`
+         *     （默认 2000，服务端按生效配额校验）；整体 payload（含标题 / 链接等生成字段）超过 4KB 返回 400 `INVALID_REQUEST`。
+         *     可选 `Idempotency-Key` 请求头：同一管理员用同一 key 重复创建时返回首次创建的广播（201，不重复快照 / 投递），
+         *     该 key 已被其它广播使用时 409 `IDEMPOTENCY_KEY_CONFLICT`。
          *     写审计 `admin.broadcast_created`（metadata 只含计数与开关，不含正文）。
          */
         post: operations["adminCreateBroadcast"];
@@ -1216,6 +1219,30 @@ export interface paths {
         get: operations["adminGetBroadcast"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/broadcasts/{broadcastId}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：重试广播的失败接收者
+         * @description 把该广播终态 `failed` 的接收者重置为 `pending`（attempt_count 归零）并让广播重新入队，后台 worker 立即续投；
+         *     沿用同一 `clientMessageId`（由 broadcastId + userId 确定性派生），已成功投递 / 幂等跳过的用户不会重复收到。
+         *     广播仍处于 `pending` / `sending`（投递中或退避等待）时返回 409 `BROADCAST_IN_PROGRESS`；
+         *     没有 `failed` 接收者时不做改动原样返回 200。
+         *     写审计 `admin.broadcast_retried`（metadata 只含 broadcastId 与重置数量）。
+         */
+        post: operations["adminRetryBroadcast"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3952,7 +3979,7 @@ export interface components {
             /** @description 可选标题（≤80 字）；仅用于客户端广播卡片标题，不写入正文 */
             title?: string;
             severity?: components["schemas"]["AdminBroadcastSeverity"];
-            /** @description 正文（支持 Markdown，≤2000 字符）；必须自包含完整可读（旧版客户端只显示正文） */
+            /** @description 正文（支持 Markdown）；上限为生效的 `im.quota.message_max_length`（默认 2000 字符，服务端按生效配额校验）；必须自包含完整可读（旧版客户端只显示正文） */
             body: string;
             /** @description 可选跳转链接，仅 http/https（非法 400） */
             actionUrl?: string;
@@ -3979,7 +4006,7 @@ export interface components {
             deduplicatedCount: number;
             /** @description 被审核拦截数（official_strict=true 命中 block） */
             blockedCount: number;
-            /** @description 投递失败数 */
+            /** @description 终态投递失败数（不可重试错误或超过最大尝试次数）；可用重试接口重新入队 */
             failedCount: number;
             /** Format: uuid */
             createdByAdminId: string | null;
@@ -6127,7 +6154,10 @@ export interface operations {
     adminCreateBroadcast: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 可选幂等键（≤128 字符）；同一管理员重复提交返回首次创建的广播。 */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -6137,7 +6167,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 已创建（待后台异步投递） */
+            /** @description 已创建（待后台异步投递）；命中 Idempotency-Key 时返回首次创建的广播 */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -6150,7 +6180,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            413: components["responses"]["PayloadTooLarge"];
+            409: components["responses"]["Conflict"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
@@ -6179,6 +6209,35 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminRetryBroadcast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                broadcastId: components["parameters"]["BroadcastId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 重试已受理（重新入队）或无失败接收者时原样返回 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBroadcast"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
