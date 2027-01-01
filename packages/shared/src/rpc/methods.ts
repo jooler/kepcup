@@ -1350,10 +1350,7 @@ export const mediaRerankInputSchema = z.object({
   model: z.string().min(1).optional(),
   /** 上限与 core `MediaService.rerank` 的截断 / 封顶同值（shared constants）。 */
   query: z.string().min(1).max(RERANK_QUERY_MAX_CHARS),
-  documents: z
-    .array(z.string().max(RERANK_DOCUMENT_MAX_CHARS))
-    .min(1)
-    .max(RERANK_MAX_DOCUMENTS),
+  documents: z.array(z.string().max(RERANK_DOCUMENT_MAX_CHARS)).min(1).max(RERANK_MAX_DOCUMENTS),
   /** 只返回前 N 条；缺省取上限（RERANK_MAX_TOP_N）。 */
   topN: z.number().int().min(1).max(RERANK_MAX_TOP_N).optional(),
 });

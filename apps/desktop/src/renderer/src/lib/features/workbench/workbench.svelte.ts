@@ -493,11 +493,7 @@ export class WorkbenchState {
       index > 0 ? list[index - 1]!.position : null,
       index < list.length ? list[index]!.position : null,
     );
-    this.memoGroups = [
-      ...list.slice(0, index),
-      { ...group, position },
-      ...list.slice(index),
-    ];
+    this.memoGroups = [...list.slice(0, index), { ...group, position }, ...list.slice(index)];
     try {
       await core.call('memos.groups.move', { id, beforeId });
     } catch (error) {
@@ -508,7 +504,10 @@ export class WorkbenchState {
 
   #memoGroupError(error: unknown): void {
     toast.error(
-      errorText((error as { code?: string } | undefined)?.code, t('workbench.memo.groupSaveFailed')),
+      errorText(
+        (error as { code?: string } | undefined)?.code,
+        t('workbench.memo.groupSaveFailed'),
+      ),
     );
   }
 
