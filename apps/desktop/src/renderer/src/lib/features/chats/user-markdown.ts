@@ -258,7 +258,29 @@ export function insertHardLineBreaks(markdown: string): string {
   return result.join('\n');
 }
 
-/** 用户消息正文 → markdown 源码（提及 + 硬换行）。 */
+/**
+ * 裸 URL 片段（`https://…` / `www.…`）与 URL 里被反斜杠转义的 ASCII 标点。
+ *
+ * 旧版发送链路用 TipTap `getMarkdown()`（MarkdownManager）序列化用户正文，
+ * 它会把文本里的 markdown 特殊字符反斜杠转义：`https://…/a_b` 存成了
+ * `https://…/a\_b`。反斜杠不是合法 URL 字符——渲染时 streamdown 的
+ * `new URL()` 会把 `\` 当作路径分隔符，`\_` 变成 `/_`（链接打不开），
+ * 链接文字里也会带出 `\`。发送侧已改为 URL 片段逐字输出（composerDocToMarkdown），
+ * 这里把历史消息里 URL 片段中的反斜杠转义与 `&amp;` 还原；正文其他位置的转义语义不动。
+ * 覆盖范围：只识别 `http(s)://` 与 `www.` 开头的裸 URL（`ftp://`、`mailto:` 等不还原）；
+ * URL 片段到反引号处即止（为保护行内代码，含反引号的 URL 后半段不还原）。
+ */
+const BARE_URL_SPAN = /\b(?:https?:\/\/|www\.)[^\s<>"'`]+/gi;
+const ESCAPED_ASCII_PUNCTUATION = /\\([\u0021-\u002F\u003A-\u0040\u005B-\u0060\u007B-\u007E])/g;
+
+export function unescapeEscapedUrlMarkdown(text: string): string {
+  if (!text.includes('\\') && !text.includes('&amp;')) return text;
+  return text.replace(BARE_URL_SPAN, (url) =>
+    url.replace(ESCAPED_ASCII_PUNCTUATION, '$1').replaceAll('&amp;', '&'),
+  );
+}
+
+/** 用户消息正文 → markdown 源码（旧转义 URL 还原 + 提及 + 硬换行）。 */
 export function composerTextToMarkdown(text: string, targets: MentionTarget[]): string {
-  return insertHardLineBreaks(mentionsToMarkdown(text, targets));
+  return insertHardLineBreaks(mentionsToMarkdown(unescapeEscapedUrlMarkdown(text), targets));
 }

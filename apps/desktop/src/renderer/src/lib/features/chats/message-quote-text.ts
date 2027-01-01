@@ -4,6 +4,7 @@ import {
   reportCardTextOfMessage,
   type ReportCardTextLabels,
 } from '../present/report-card';
+import { unescapeEscapedUrlMarkdown } from './user-markdown';
 
 /**
  * 引用消息的文本与发送者（普通消息 = 正文 + senderBotId，与历史行为一致；
@@ -31,7 +32,9 @@ export const QUOTE_PREVIEW_CHARS = 60;
 
 /** 引用块预览文本：与消息 / 草稿引用同一截断口径。 */
 export function quotePreviewText(text: string): string {
-  return text.slice(0, QUOTE_PREVIEW_CHARS);
+  // 历史消息里旧链路会把 URL 里的 `_` 存成 `\_`，预览不走 markdown 渲染，
+  // 这里先还原 URL 片段再截断（新消息 URL 本就原样，无影响）。
+  return unescapeEscapedUrlMarkdown(text).slice(0, QUOTE_PREVIEW_CHARS);
 }
 
 /**

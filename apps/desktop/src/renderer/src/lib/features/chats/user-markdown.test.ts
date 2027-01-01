@@ -8,6 +8,7 @@ import {
   insertHardLineBreaks,
   mentionsToMarkdown,
   parseMentionHref,
+  unescapeEscapedUrlMarkdown,
 } from './user-markdown';
 
 function bot(id: string, name: string): Bot {
@@ -189,5 +190,66 @@ describe('composerTextToMarkdown', () => {
 
   it('纯文本消息（无提及无换行）零改写', () => {
     expect(composerTextToMarkdown('就一句普通的话', allTargets)).toBe('就一句普通的话');
+  });
+});
+
+describe('unescapeEscapedUrlMarkdown', () => {
+  const wechatUrl = 'https://mp.weixin.qq.com/s/XyUHuedQMISG1GG_kDLVVA';
+
+  it('历史消息里 URL 片段被反斜杠转义的下划线 / 标点原样还原', () => {
+    // 旧版 TipTap MarkdownManager 会把文本里的 `_` 转义成 `\_`。
+    expect(unescapeEscapedUrlMarkdown('https://mp.weixin.qq.com/s/XyUHuedQMISG1GG\\_kDLVVA')).toBe(
+      wechatUrl,
+    );
+    expect(unescapeEscapedUrlMarkdown('看这个 https://example.com/a\\_b\\_c~d`e 吧')).toBe(
+      '看这个 https://example.com/a_b_c~d`e 吧',
+    );
+    // 查询串里的 `&` 等非转义字符不受影响。
+    expect(unescapeEscapedUrlMarkdown('https://example.com/a\\_b?x=1&y=2%20z#top')).toBe(
+      'https://example.com/a_b?x=1&y=2%20z#top',
+    );
+  });
+
+  it('URL 之外的转义与没有反斜杠的文本保持原样', () => {
+    expect(unescapeEscapedUrlMarkdown('正文 \\_不是 URL\\_ 的转义不动')).toBe(
+      '正文 \\_不是 URL\\_ 的转义不动',
+    );
+    expect(unescapeEscapedUrlMarkdown(wechatUrl)).toBe(wechatUrl);
+  });
+});
+
+describe('composerTextToMarkdown：链接 URL 里的下划线', () => {
+  const wechatUrl = 'https://mp.weixin.qq.com/s/XyUHuedQMISG1GG_kDLVVA';
+
+  it('新消息：URL 原样保留（不转义、不加空格、不补斜杠）', () => {
+    expect(composerTextToMarkdown(wechatUrl, allTargets)).toBe(wechatUrl);
+    expect(composerTextToMarkdown(`看这个 ${wechatUrl} 吧`, allTargets)).toBe(
+      `看这个 ${wechatUrl} 吧`,
+    );
+  });
+
+  it('历史转义形态：渲染前还原回原 URL', () => {
+    expect(
+      composerTextToMarkdown(
+        '看这个 https://mp.weixin.qq.com/s/XyUHuedQMISG1GG\\_kDLVVA 吧',
+        allTargets,
+      ),
+    ).toBe(`看这个 ${wechatUrl} 吧`);
+  });
+
+  it('URL 中 / 结尾 / 连续下划线与 - . ~ % & 等合法字符都保留', () => {
+    const urls = [
+      'https://example.com/a_b_c',
+      'https://example.com/_leading',
+      'https://example.com/ends_with_',
+      'https://example.com/a__b',
+      'https://example.com/a-b_c.d~e%20f?x=1&y=2#z',
+    ];
+    for (const url of urls) {
+      expect(composerTextToMarkdown(url, allTargets)).toBe(url);
+      // 旧转义形态：每个下划线都被转义 + 查询串 `&` 被实体编码的 URL 也要还原。
+      const legacy = url.replaceAll('_', '\\_').replaceAll('&', '&amp;');
+      expect(composerTextToMarkdown(legacy, allTargets)).toBe(url);
+    }
   });
 });

@@ -246,6 +246,13 @@ describe('report-card 纯逻辑', () => {
     );
     expect(reportCardOfMessage(tooLong)).toBeNull();
   });
+
+  it('引用预览：历史消息里 URL 的转义下划线先还原再截断', () => {
+    const legacy = '看 https://mp.weixin.qq.com/s/XyUHuedQMISG1GG\\_kDLVVA 这个链接';
+    expect(quotePreviewText(legacy)).toBe(
+      '看 https://mp.weixin.qq.com/s/XyUHuedQMISG1GG_kDLVVA 这个链接',
+    );
+  });
 });
 
 describe('report-card 动作可用性', () => {
