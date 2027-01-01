@@ -2794,11 +2794,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const checklistFacade: ChecklistToolFacade = {
       list: async (filter) => checklistService!.list(filter),
       create: async (input) => checklistService!.create(input),
-      update: async (id, patch, ownerPrincipalId) =>
-        checklistService!.update(id, patch, ownerPrincipalId),
-      setDone: async (id, done, ownerPrincipalId) =>
-        checklistService!.setDone(id, done, ownerPrincipalId),
-      delete: async (id, ownerPrincipalId) => checklistService!.delete(id, ownerPrincipalId),
+      update: async (id, patch, caller) =>
+        checklistService!.update(id, patch, { source: 'bot', ...caller }),
+      setDone: async (id, done, caller) =>
+        checklistService!.setDone(id, done, { source: 'bot', ...caller }),
+      delete: async (id, caller) => checklistService!.delete(id, { source: 'bot', ...caller }),
+      listFeedback: async (itemId, ownerPrincipalId) =>
+        checklistService!.listFeedback(itemId, ownerPrincipalId),
+      addFeedback: async (itemId, content, caller) =>
+        checklistService!.addFeedback(itemId, content, { source: 'bot', ...caller }),
     };
     // Bot OKR（右栏任务 tab 顶部）：所有 Bot、对话轮与任务轮都有的 okr_* 工具。
     let okrService: OkrService | null = null;
@@ -3881,6 +3885,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         settings,
         applyItem: (input) => settingsCatalog.applyItem(input),
       }),
+      // 反馈提交后（待办由数字员工创建时）把「待办 + 反馈」投给创建它的 Bot 作者。
+      notifyAuthor: {
+        deliver: async (input) => await orchestrator.deliverChecklistFeedbackToBot(input),
+      },
     });
     checklistService = checklists;
     // Bot OKR（右栏任务 tab 顶部，docs/design/75-bot-okr.md）：目标 / 关键结果服务 +

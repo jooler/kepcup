@@ -417,6 +417,10 @@ import {
   checklistUpdateInputSchema,
   checklistSetDoneInputSchema,
   checklistItemOutputSchema,
+  checklistAddFeedbackInputSchema,
+  checklistAddFeedbackOutputSchema,
+  checklistListFeedbackInputSchema,
+  checklistListFeedbackOutputSchema,
   okrListInputSchema,
   okrListOutputSchema,
   okrCreateInputSchema,
@@ -3440,7 +3444,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
             ...(input.title !== undefined ? { title: input.title } : {}),
             ...(input.notes !== undefined ? { notes: input.notes } : {}),
           },
-          callerPrincipal(),
+          { source: 'user', ownerPrincipalId: callerPrincipal() },
         ),
       }),
     ),
@@ -3448,14 +3452,37 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       checklistSetDoneInputSchema,
       checklistItemOutputSchema,
       async (input) => ({
-        item: await requireChecklists(services).setDone(input.id, input.done, callerPrincipal()),
+        item: await requireChecklists(services).setDone(input.id, input.done, {
+          source: 'user',
+          ownerPrincipalId: callerPrincipal(),
+        }),
       }),
     ),
     'checklist.delete': method(
       checklistIdInputSchema,
       checklistItemOutputSchema,
       async (input) => ({
-        item: await requireChecklists(services).delete(input.id, callerPrincipal()),
+        item: await requireChecklists(services).delete(input.id, {
+          source: 'user',
+          ownerPrincipalId: callerPrincipal(),
+        }),
+      }),
+    ),
+    // 反馈：用户与 Bot 都可对任意（有权看到的）条目写反馈；作者由调用方身份决定（RPC = 用户）。
+    'checklist.addFeedback': method(
+      checklistAddFeedbackInputSchema,
+      checklistAddFeedbackOutputSchema,
+      async (input) =>
+        await requireChecklists(services).addFeedback(input.itemId, input.content, {
+          source: 'user',
+          ownerPrincipalId: callerPrincipal(),
+        }),
+    ),
+    'checklist.listFeedback': method(
+      checklistListFeedbackInputSchema,
+      checklistListFeedbackOutputSchema,
+      async (input) => ({
+        feedback: await requireChecklists(services).listFeedback(input.itemId, callerPrincipal()),
       }),
     ),
 

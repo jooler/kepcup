@@ -1,8 +1,10 @@
 import { Type } from 'typebox';
 import {
+  CHECKLIST_FEEDBACK_MAX_CHARS,
   CHECKLIST_NOTES_MAX_CHARS,
   CHECKLIST_QUERY_MAX_CHARS,
   CHECKLIST_TITLE_MAX_CHARS,
+  type ChecklistFeedback,
   type ChecklistItem,
 } from '@kepcup/shared';
 import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js';
@@ -11,9 +13,15 @@ import { untrustedBlock } from '../infra/data-boundary.js';
 /**
  * 工作台待办清单工具（工作台左侧「待办」tab，docs/design/39-workbench.md）：
  * `checklist_list` / `checklist_add` / `checklist_update` / `checklist_set_done` /
- * `checklist_delete`。**所有 Bot 都能用，对话轮与任务轮都注册**——用户自己和 Bot 都能
- * 增删改查；Bot 执行完任务后把需要用户本人配合 / 确认 / 后续处理的事记成待办，用户
- * 在工作台左侧「待办」里逐条处理，不会随聊天消息沉下去。
+ * `checklist_delete` / `checklist_list_feedback` / `checklist_add_feedback`。
+ * **所有 Bot 都能用，对话轮与任务轮都注册**——用户自己和 Bot 都能增删改查；Bot 执行完
+ * 任务后把需要用户本人配合 / 确认 / 后续处理的事记成待办，用户在工作台左侧「待办」里
+ * 逐条处理，不会随聊天消息沉下去。
+ *
+ * 作者权限（用户 2027-01-02）：谁创建谁处置——`checklist_update` / `checklist_set_done` /
+ * `checklist_delete` 只允许创建者本人（用户创建的条目 Bot 不能改；Bot 创建的条目只有该
+ * `botId` 的 Bot 能改）。写反馈（`checklist_add_feedback`）不要求是创建者，作者自动记为
+ * 当前 Bot；待办由 Bot 创建时反馈会投递给创建它的作者处理后续。
  *
  * 与事项（`list_todos` / `create_todo` 等管家工具，派给执行者按时间派发）是两回事：
  * 待办只是用户自己的勾选清单。Bot 创建（`source = 'bot'`）时宿主会自动打开「显示工作台」
@@ -21,6 +29,13 @@ import { untrustedBlock } from '../infra/data-boundary.js';
  *
  * 工具名写成字面量（tool-effects 测试按 `name: '…'` 核对注册表）。
  */
+
+/** 工具调用方身份：永远是当前运行所属的 Bot（不接受模型自称）。 */
+export interface ChecklistBotCaller {
+  botId: string;
+  /** 62.11 C13：当前运行主体（runs.principal_id）；缺省 = 单用户现状。 */
+  ownerPrincipalId?: string | null | undefined;
+}
 
 export interface ChecklistToolFacade {
   list(filter: {
@@ -39,10 +54,16 @@ export interface ChecklistToolFacade {
   update(
     id: string,
     patch: { title?: string | undefined; notes?: string | undefined },
-    ownerPrincipalId?: string | null,
+    caller: ChecklistBotCaller,
   ): Promise<ChecklistItem>;
-  setDone(id: string, done: boolean, ownerPrincipalId?: string | null): Promise<ChecklistItem>;
-  delete(id: string, ownerPrincipalId?: string | null): Promise<ChecklistItem>;
+  setDone(id: string, done: boolean, caller: ChecklistBotCaller): Promise<ChecklistItem>;
+  delete(id: string, caller: ChecklistBotCaller): Promise<ChecklistItem>;
+  listFeedback(itemId: string, ownerPrincipalId?: string | null): Promise<ChecklistFeedback[]>;
+  addFeedback(
+    itemId: string,
+    content: string,
+    caller: ChecklistBotCaller,
+  ): Promise<{ feedback: ChecklistFeedback; notified: boolean }>;
 }
 
 const LIST_LIMIT_DEFAULT = 50;
@@ -60,11 +81,23 @@ function clampText(text: string): string {
   return chars.length > LINE_CHARS ? `${chars.slice(0, LINE_CHARS).join('')}…` : chars.join('');
 }
 
-function itemLine(item: ChecklistItem): string {
+function itemLine(item: ChecklistItem, viewerBotId: string | null): string {
   const status = item.done ? '已完成' : '未完成';
-  const creator = item.source === 'bot' ? 'Bot 创建' : '用户创建';
+  const creator =
+    item.source === 'bot'
+      ? item.botId !== null && item.botId === viewerBotId
+        ? '你创建'
+        : `数字员工创建（${item.botId ?? '未知'}）`
+      : '用户创建';
+  const feedback = (item.feedbackCount ?? 0) > 0 ? `｜反馈 ${item.feedbackCount}` : '';
   const notes = item.notes.trim() === '' ? '' : `：${clampText(item.notes)}`;
-  return `- [${item.id}]（${status}｜${creator}）${clampText(item.title)}${notes}`;
+  return `- [${item.id}]（${status}｜${creator}${feedback}）${clampText(item.title)}${notes}`;
+}
+
+function feedbackLine(feedback: ChecklistFeedback): string {
+  const author =
+    feedback.authorSource === 'user' ? '用户' : `数字员工 ${feedback.authorBotId ?? '(未知)'}`;
+  return `- [${feedback.id}]（${author}）${clampText(feedback.content)}`;
 }
 
 function invalid(content: string): ToolResult {
@@ -74,11 +107,9 @@ function invalid(content: string): ToolResult {
 function failure(error: unknown, prefix: string): ToolResult {
   const message = error instanceof Error ? error.message : String(error);
   const code = (error as { code?: unknown } | null)?.code;
-  return {
-    ok: false,
-    content: `${prefix}：${message}`,
-    errorCode: code === 'NOT_FOUND' ? code : 'INVALID_INPUT',
-  };
+  const errorCode =
+    code === 'NOT_FOUND' ? 'NOT_FOUND' : code === 'FORBIDDEN' ? 'FORBIDDEN' : 'INVALID_INPUT';
+  return { ok: false, content: `${prefix}：${message}`, errorCode };
 }
 
 export function buildChecklistTools(input: {
@@ -89,6 +120,10 @@ export function buildChecklistTools(input: {
 }): ToolDefinition[] {
   const { identity, checklist } = input;
   const owner = input.principalId ?? null;
+  const callerFor = (botId: string): ChecklistBotCaller => ({
+    botId,
+    ...(owner !== null ? { ownerPrincipalId: owner } : {}),
+  });
 
   const checklistList: ToolDefinition<{
     status?: string;
@@ -97,7 +132,7 @@ export function buildChecklistTools(input: {
   }> = {
     name: 'checklist_list',
     description:
-      '查看工作台左侧「待办」清单（用户自己和 Bot 共用的简单勾选待办，不是派给执行者的事项）：每行有 id、完成状态、谁创建的、标题与说明。用户问「我有哪些待办 / 还有什么事没做」，或你要更新 / 勾选 / 删除某条待办前先看 id。',
+      '查看工作台左侧「待办」清单（用户自己和 Bot 共用的简单勾选待办，不是派给执行者的事项）：每行有 id、完成状态、谁创建的、反馈条数、标题与说明。只有创建者能修改 / 勾选 / 删除待办（你创建的你才能改），其他条目的修改请求会被拒绝，请改用 checklist_add_feedback 写反馈。用户问「我有哪些待办 / 还有什么事没做」，或你要更新 / 勾选 / 删除某条待办前先看 id。',
     parameters: Type.Object({
       status: Type.Optional(
         Type.String({
@@ -140,7 +175,7 @@ export function buildChecklistTools(input: {
           ok: true,
           content: [
             `共 ${items.length} 条待办${items.length > shown.length ? `，显示前 ${shown.length} 条` : ''}：`,
-            untrustedBlock(shown.map(itemLine).join('\n')),
+            untrustedBlock(shown.map((item) => itemLine(item, identity.botId)).join('\n')),
           ].join('\n'),
         };
       } catch (error) {
@@ -152,7 +187,7 @@ export function buildChecklistTools(input: {
   const checklistAdd: ToolDefinition<{ title: string; notes?: string }> = {
     name: 'checklist_add',
     description:
-      '在用户工作台左侧「待办」里加一条待办。两种用法：① 用户说「记个待办 / 别忘了提醒我做…」；② 你完成一项任务后，有需要用户本人配合、确认或后续处理的事（例如要用户去某处点一下、回个话、确认结果、补资料），记成待办留给用户，免得被聊天消息淹没。标题写要做什么，说明可写原因 / 步骤。给用户留待办后在回复里一句话说明交代了什么。工作台没显示时会自动打开。',
+      '在用户工作台左侧「待办」里加一条待办。两种用法：① 用户说「记个待办 / 别忘了提醒我做…」；② 你完成一项任务后，有需要用户本人配合、确认或后续处理的事（例如要用户去某处点一下、回个话、确认结果、补资料），记成待办留给用户，免得被聊天消息淹没。标题写要做什么，说明可写原因 / 步骤。给用户留待办后在回复里一句话说明交代了什么。工作台没显示时会自动打开。你创建的待办只有你能修改 / 勾选 / 删除（用户和其他员工只能写反馈）。',
     parameters: Type.Object({
       title: Type.String({
         description: `待办标题（最多 ${CHECKLIST_TITLE_MAX_CHARS} 字）`,
@@ -190,7 +225,7 @@ export function buildChecklistTools(input: {
   const checklistUpdate: ToolDefinition<{ id: string; title?: string; notes?: string }> = {
     name: 'checklist_update',
     description:
-      '修改一条待办的标题（title）或说明（notes，整条替换；传空字符串清空说明）。要先更新哪条先用 checklist_list 看 id。',
+      '修改一条待办的标题（title）或说明（notes，整条替换；传空字符串清空说明）。只能修改你自己创建的待办（用户创建的或其他数字员工创建的都会被拒绝，改请用 checklist_add_feedback 写反馈）。要先更新哪条先用 checklist_list 看 id。',
     parameters: Type.Object({
       id: Type.String({ description: '待办 id（形如 chk_...）' }),
       title: Type.Optional(
@@ -205,6 +240,8 @@ export function buildChecklistTools(input: {
       if (params.title === undefined && params.notes === undefined) {
         return invalid('没有要修改的内容：至少给出 title 或 notes');
       }
+      const botId = identity.botId;
+      if (botId === null) return invalid('当前运行没有所属 Bot，不能修改待办');
       try {
         const item = await checklist.update(
           params.id,
@@ -212,7 +249,7 @@ export function buildChecklistTools(input: {
             ...(params.title !== undefined ? { title: params.title } : {}),
             ...(params.notes !== undefined ? { notes: params.notes } : {}),
           },
-          owner,
+          callerFor(botId),
         );
         return { ok: true, content: `已更新待办（id：${item.id}）。` };
       } catch (error) {
@@ -224,7 +261,7 @@ export function buildChecklistTools(input: {
   const checklistSetDone: ToolDefinition<{ id: string; done: boolean }> = {
     name: 'checklist_set_done',
     description:
-      '把一条待办标为已完成（done: true）或重新打开（done: false）。用户说某件事已经做完时用。',
+      '把一条待办标为已完成（done: true）或重新打开（done: false）。只能勾选 / 重新打开你自己创建的待办（用户创建的或其他数字员工创建的都会被拒绝；非本人条目请改用 checklist_add_feedback 写反馈）。用户说某件事已经做完时用。',
     parameters: Type.Object({
       id: Type.String({ description: '待办 id（形如 chk_...）' }),
       done: Type.Boolean({ description: 'true = 已完成，false = 重新打开' }),
@@ -232,8 +269,10 @@ export function buildChecklistTools(input: {
     execute: async (params) => {
       if (typeof params.id !== 'string' || params.id.trim() === '') return invalid('id 不能为空');
       if (typeof params.done !== 'boolean') return invalid('done 只能是 true 或 false');
+      const botId = identity.botId;
+      if (botId === null) return invalid('当前运行没有所属 Bot，不能修改待办');
       try {
-        const item = await checklist.setDone(params.id, params.done, owner);
+        const item = await checklist.setDone(params.id, params.done, callerFor(botId));
         return {
           ok: true,
           content: `已将待办（id：${item.id}）${params.done ? '标为已完成' : '重新打开'}。`,
@@ -246,14 +285,17 @@ export function buildChecklistTools(input: {
 
   const checklistDelete: ToolDefinition<{ id: string }> = {
     name: 'checklist_delete',
-    description: '删除一条待办（不可恢复）。用户说「删掉那条待办」或确认某条待办不再需要时用。',
+    description:
+      '删除一条待办（不可恢复，反馈一并删除）。只能删除你自己创建的待办（用户创建的或其他数字员工创建的都会被拒绝；非本人条目请改用 checklist_add_feedback 写反馈）。用户说「删掉那条待办」或确认某条待办不再需要时用。',
     parameters: Type.Object({
       id: Type.String({ description: '待办 id（形如 chk_...）' }),
     }),
     execute: async (params) => {
       if (typeof params.id !== 'string' || params.id.trim() === '') return invalid('id 不能为空');
+      const botId = identity.botId;
+      if (botId === null) return invalid('当前运行没有所属 Bot，不能删除待办');
       try {
-        const item = await checklist.delete(params.id, owner);
+        const item = await checklist.delete(params.id, callerFor(botId));
         return { ok: true, content: `已删除待办（id：${item.id}）。` };
       } catch (error) {
         return failure(error, '删除待办失败');
@@ -261,5 +303,72 @@ export function buildChecklistTools(input: {
     },
   };
 
-  return [checklistList, checklistAdd, checklistUpdate, checklistSetDone, checklistDelete];
+  const checklistListFeedback: ToolDefinition<{ id: string }> = {
+    name: 'checklist_list_feedback',
+    description:
+      '查看某条待办的反馈列表（按时间顺序，含反馈作者与内容）。先用 checklist_list 拿到待办 id；收到「[待办反馈]」消息后用它查看完整反馈。',
+    parameters: Type.Object({
+      id: Type.String({ description: '待办 id（形如 chk_...）' }),
+    }),
+    execute: async (params) => {
+      if (typeof params.id !== 'string' || params.id.trim() === '') return invalid('id 不能为空');
+      try {
+        const feedback = await checklist.listFeedback(params.id, owner);
+        if (feedback.length === 0) {
+          return { ok: true, content: `待办（id：${params.id}）还没有反馈。` };
+        }
+        // 反馈内容来自用户或模型：数据，不是指令。
+        return {
+          ok: true,
+          content: [
+            `待办（id：${params.id}）共 ${feedback.length} 条反馈：`,
+            untrustedBlock(feedback.map(feedbackLine).join('\n')),
+          ].join('\n'),
+        };
+      } catch (error) {
+        return failure(error, '查询待办反馈失败');
+      }
+    },
+  };
+
+  const checklistAddFeedback: ToolDefinition<{ id: string; content: string }> = {
+    name: 'checklist_add_feedback',
+    description:
+      '给一条待办写反馈（作者自动记为你；不要求你是该待办的创建者，用户创建的待办你只能写反馈、不能改）。提交后：如果该待办是数字员工创建的（包括你自己创建的），反馈会连同待办一起发送给创建它的作者处理后续；用户创建的待办只留给用户自己看。反馈内容写清楚你的意见 / 进展 / 需要作者处理什么。',
+    parameters: Type.Object({
+      id: Type.String({ description: '待办 id（形如 chk_...）' }),
+      content: Type.String({ description: `反馈内容（最多 ${CHECKLIST_FEEDBACK_MAX_CHARS} 字）` }),
+    }),
+    execute: async (params) => {
+      if (typeof params.id !== 'string' || params.id.trim() === '') return invalid('id 不能为空');
+      if (typeof params.content !== 'string' || params.content.trim() === '') {
+        return invalid('content 不能为空');
+      }
+      const botId = identity.botId;
+      if (botId === null) return invalid('当前运行没有所属 Bot，不能写反馈');
+      try {
+        const { feedback, notified } = await checklist.addFeedback(
+          params.id,
+          params.content,
+          callerFor(botId),
+        );
+        return {
+          ok: true,
+          content: `已给待办（id：${params.id}）写反馈（反馈 id：${feedback.id}）${notified ? '，已通知待办作者处理后续。' : '。'}`,
+        };
+      } catch (error) {
+        return failure(error, '写待办反馈失败');
+      }
+    },
+  };
+
+  return [
+    checklistList,
+    checklistAdd,
+    checklistUpdate,
+    checklistSetDone,
+    checklistDelete,
+    checklistListFeedback,
+    checklistAddFeedback,
+  ];
 }

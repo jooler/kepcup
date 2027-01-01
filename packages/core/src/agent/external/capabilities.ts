@@ -100,6 +100,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'list_todos',
   'list_memos',
   'checklist_list',
+  'checklist_list_feedback',
   'okr_list',
   'watch_list',
   'list_bots',

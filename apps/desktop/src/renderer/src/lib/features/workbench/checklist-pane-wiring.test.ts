@@ -117,9 +117,9 @@ describe('ChecklistPane 接线', () => {
     expect(pane).toContain("t('workbench.checklist.markDone', { title: item.title })");
     // 勾选态按条目 id 记录（不同行可同时勾选），不再是一个全局互斥的 togglingId。
     expect(pane).toContain('let togglingIds = $state<string[]>([]);');
-    expect(pane).toContain('disabled={isToggling(item.id)}');
+    expect(pane).toContain('disabled={!canEdit(item) || isToggling(item.id)}');
     expect(pane).not.toContain('togglingId === item.id');
-    expect(pane).toContain('if (isToggling(item.id)) return;');
+    expect(pane).toContain('if (!canEdit(item) || isToggling(item.id)) return;');
     // 行内编辑 / 删除确认出现时把焦点移进去。
     expect(pane).toContain('bind:this={rootEl}');
     expect(pane).toContain('[data-testid="checklist-edit-title"]');
@@ -143,6 +143,55 @@ describe('ChecklistPane 接线', () => {
     expect(pane).toContain('data-testid="checklist-edit-save"');
     expect(pane).toContain('data-testid="checklist-edit-cancel"');
   });
+
+  test('作者权限：只有用户自建条目可编辑（勾选禁用、编辑 / 删除入口隐藏），并说明只读原因', () => {
+    expect(pane).toContain('function canEdit(item: ChecklistItem): boolean {');
+    expect(pane).toContain('return canEditChecklistItem(item);');
+    // 编辑 / 删除按钮整组包在 canEdit 条件里；数字员工创建的条目对用户只读。
+    expect(pane).toContain('{#if canEdit(item)}');
+    expect(pane).toContain("t('workbench.checklist.readOnlyHint', {");
+    expect(pane).toContain('data-testid="checklist-readonly-hint"');
+    // 勾选操作在逻辑层也兜底拦住（不只靠 disabled）。
+    expect(pane).toContain('if (!canEdit(item) || isToggling(item.id)) return;');
+  });
+
+  test('反馈界面：数量角标、展开后按需拉取、列表、输入框与提交', () => {
+    expect(pane).toContain('checklistFeedbackCount(item)');
+    expect(pane).toContain('data-testid="checklist-feedback-count"');
+    expect(pane).toContain("t('workbench.checklist.feedbackCountHint'");
+    // 展开时加载反馈、收起清草稿。
+    expect(pane).toContain('void workbench.loadChecklistFeedback(id);');
+    expect(pane).toContain("feedbackDraft = '';");
+    // 加载中 / 空 / 列表三态 + 作者、时间、内容。
+    expect(pane).toContain('data-testid="checklist-feedback-loading"');
+    expect(pane).toContain('data-testid="checklist-feedback-empty"');
+    expect(pane).toContain('data-testid="checklist-feedback-list"');
+    expect(pane).toContain('data-testid="checklist-feedback-item"');
+    expect(pane).toContain('data-testid="checklist-feedback-author"');
+    expect(pane).toContain('data-testid="checklist-feedback-age"');
+    expect(pane).toContain('data-testid="checklist-feedback-content"');
+    expect(pane).toContain('contacts.bots.find((bot) => bot.id === entry.authorBotId)?.name');
+    expect(pane).toContain("t('workbench.checklist.feedbackAuthorUser')");
+    // 输入框上限走 shared 常量；空内容 / 发送中禁用提交。
+    expect(pane).toContain('CHECKLIST_FEEDBACK_MAX_CHARS');
+    expect(pane).toContain('disabled={feedbackSending || feedbackDraft.trim().length === 0}');
+    expect(pane).toContain('await workbench.addChecklistFeedback(item.id, content)');
+    expect(pane).toContain('data-testid="checklist-feedback-input"');
+    expect(pane).toContain('data-testid="checklist-feedback-submit"');
+    // core 回执 notified 为真提示「已通知 <Bot名>」，否则提示已发送。
+    expect(pane).toContain("t('workbench.checklist.feedbackNotified', {");
+    expect(pane).toContain("t('workbench.checklist.feedbackSent')");
+    // 反馈加载失败有失败态与重试入口（不再一直停在「正在加载」）。
+    expect(pane).toContain('data-testid="checklist-feedback-error"');
+    expect(pane).toContain("t('workbench.checklist.feedbackLoadFailed')");
+    expect(pane).toContain('data-testid="checklist-feedback-retry"');
+    expect(pane).toContain('onclick={() => void workbench.loadChecklistFeedback(item.id)}');
+  });
+
+  test('编辑 / 删除也有逻辑层 canEdit 兜底（不只靠入口隐藏）', () => {
+    expect(pane).toContain('if (!canEdit(item) || editSaving) return;');
+    expect(pane).toContain('if (target === undefined || !canEdit(target)) return;');
+  });
 });
 
 describe('store 接线（workbench.svelte.ts）', () => {
@@ -158,5 +207,13 @@ describe('store 接线（workbench.svelte.ts）', () => {
     expect(store).toContain("core.call('checklist.update', payload)");
     expect(store).toContain("core.call('checklist.setDone', { id, done })");
     expect(store).toContain("core.call('checklist.delete', { id })");
+  });
+
+  test('反馈读写走 checklist.listFeedback / checklist.addFeedback，事件带 feedbackId 时刷新已加载条目', () => {
+    expect(store).toContain("core.call('checklist.listFeedback', { itemId })");
+    expect(store).toContain("core.call('checklist.addFeedback', {");
+    expect(store).toContain('this.checklistFeedback[itemId] !== undefined');
+    expect(store).toContain('this.#soon(`checklist-feedback:${itemId}`');
+    expect(store).toContain('this.dropChecklistFeedback(id)');
   });
 });

@@ -283,6 +283,8 @@ describe('0013 public_skills 迁移', () => {
     db.exec('drop table if exists checklist_items;');
     // 0106（Bot OKR）新表同位置摘除。
     db.exec('drop table if exists okr_key_results; drop table if exists okr_goals;');
+    // 0107（工作台待办反馈）新表同位置摘除。
+    db.exec('drop table if exists checklist_feedback;');
     db.pragma('user_version = 12');
 
     // 2) 升级：应用 0013 与其后新增的迁移

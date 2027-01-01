@@ -1,6 +1,15 @@
-import type { ChecklistItem } from '@kepcup/shared';
+import type { ChecklistFeedback, ChecklistItem } from '@kepcup/shared';
+import { CHECKLIST_FEEDBACK_MAX_CHARS } from '@kepcup/shared';
 import { describe, expect, it } from 'vitest';
-import { matchesChecklistFilter, sortChecklist } from './checklist-model';
+import {
+  canEditChecklistItem,
+  checklistFeedbackCount,
+  insertChecklistFeedback,
+  matchesChecklistFilter,
+  sortChecklist,
+  sortChecklistFeedback,
+  validateChecklistFeedback,
+} from './checklist-model';
 
 /** 待办清单的纯逻辑：排序（与 core 同口径）与本地筛选判定（写操作就地更新用）。 */
 
@@ -35,6 +44,62 @@ describe('sortChecklist', () => {
     const copy = [...input];
     sortChecklist(input);
     expect(input).toEqual(copy);
+  });
+});
+
+function feedback(id: string, patch: Partial<ChecklistFeedback> = {}): ChecklistFeedback {
+  return {
+    id,
+    itemId: 'chk_a',
+    content: id,
+    authorSource: 'user',
+    authorBotId: null,
+    createdAt: 1,
+    ...patch,
+  };
+}
+
+describe('作者权限与反馈计数', () => {
+  it('用户自建条目可编辑；数字员工创建的条目对用户只读', () => {
+    expect(canEditChecklistItem(item('chk_u', { source: 'user' }))).toBe(true);
+    expect(canEditChecklistItem(item('chk_b', { source: 'bot', botId: 'bot_1' }))).toBe(false);
+  });
+
+  it('feedbackCount：缺字段的旧夹具按 0；有值原样返回', () => {
+    expect(checklistFeedbackCount(item('a'))).toBe(0);
+    expect(checklistFeedbackCount(item('b', { feedbackCount: 3 }))).toBe(3);
+  });
+});
+
+describe('反馈排序 / 校验', () => {
+  it('按 created_at asc, id asc 排序（与 core 同口径）', () => {
+    const sorted = sortChecklistFeedback([
+      feedback('c', { createdAt: 20 }),
+      feedback('b', { createdAt: 10 }),
+      feedback('a', { createdAt: 10 }),
+    ]);
+    expect(sorted.map((entry) => entry.id)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('insertChecklistFeedback：按 id 去重并按时间插入，不改入参', () => {
+    const current = [feedback('a', { createdAt: 1 })];
+    const next = insertChecklistFeedback(current, feedback('b', { createdAt: 2 }));
+    expect(next.map((entry) => entry.id)).toEqual(['a', 'b']);
+    expect(current.map((entry) => entry.id)).toEqual(['a']);
+    const dup = insertChecklistFeedback(next, feedback('b', { createdAt: 2, content: '更新' }));
+    expect(dup.map((entry) => entry.id)).toEqual(['a', 'b']);
+    expect(dup.find((entry) => entry.id === 'b')?.content).toBe('b');
+  });
+
+  it('validateChecklistFeedback：去首尾空白、非空、不超过 shared 上限', () => {
+    expect(validateChecklistFeedback('   ')).toEqual({ ok: false, reason: 'empty' });
+    expect(validateChecklistFeedback('  请补充说明 ')).toEqual({
+      ok: true,
+      value: '请补充说明',
+    });
+    const tooLong = 'a'.repeat(CHECKLIST_FEEDBACK_MAX_CHARS + 1);
+    expect(validateChecklistFeedback(tooLong)).toEqual({ ok: false, reason: 'too-long' });
+    expect(validateChecklistFeedback('a'.repeat(CHECKLIST_FEEDBACK_MAX_CHARS)).ok).toBe(true);
   });
 });
 

@@ -22,14 +22,18 @@ function codeOf(error: unknown): string | undefined {
 }
 
 /**
- * RPC 错误的展示文案：INVALID_INPUT 带服务端的具体原因（如「时间在过去」「项目组已只读」），
- * 直接展示；其余按错误码映射。
+ * RPC 错误的展示文案：INVALID_INPUT / FORBIDDEN 带服务端的具体原因（如「时间在过去」「这条待办
+ * 由用户创建，只有创建者可以修改，其他人可以写反馈」），直接展示；其余按错误码映射。
  */
 export function rpcErrorText(error: unknown, fallback: string): string {
   const { code, message } = (error ?? {}) as { code?: string; message?: string };
   if (code === 'CONVERSATION_READ_ONLY') return t('workbench.error.projectReadOnly');
   if (code === 'NOT_FOUND') return t('workbench.error.targetGone');
-  if (code === 'INVALID_INPUT' && typeof message === 'string' && message.trim().length > 0) {
+  if (
+    (code === 'INVALID_INPUT' || code === 'FORBIDDEN') &&
+    typeof message === 'string' &&
+    message.trim().length > 0
+  ) {
     return message.trim();
   }
   return errorText(code, fallback);

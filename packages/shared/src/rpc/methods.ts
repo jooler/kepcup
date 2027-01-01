@@ -304,6 +304,7 @@ import {
   memoSchema,
   memoGroupSchema,
   checklistItemSchema,
+  checklistFeedbackSchema,
   okrGoalSchema,
   scheduleEntrySchema,
   scheduleSchema,
@@ -428,6 +429,7 @@ import {
   GIT_LOG_MAX_LIMIT,
   GIT_LOG_MAX_SKIP,
   GIT_MUTATION_MAX_PATHS,
+  CHECKLIST_FEEDBACK_MAX_CHARS,
   CHECKLIST_NOTES_MAX_CHARS,
   CHECKLIST_TITLE_MAX_CHARS,
   OKR_GOAL_TITLE_MAX_CHARS,
@@ -3199,6 +3201,21 @@ export const checklistSetDoneInputSchema = z.object({
   done: z.boolean(),
 });
 export const checklistItemOutputSchema = z.object({ item: checklistItemSchema });
+/** 写反馈：itemId 是待办 id；content 不能为空，上限同备注量级。作者身份由调用方决定（RPC = 用户）。 */
+export const checklistAddFeedbackInputSchema = z.object({
+  itemId: z.string().min(1),
+  content: z.string().trim().min(1).max(CHECKLIST_FEEDBACK_MAX_CHARS),
+});
+export const checklistAddFeedbackOutputSchema = z.object({
+  feedback: checklistFeedbackSchema,
+  /** 是否已把反馈投递给待办的 Bot 作者（用户创建的待办 / 作者本人写的反馈 / 投递失败 = false）。 */
+  notified: z.boolean(),
+});
+export const checklistListFeedbackInputSchema = z.object({ itemId: z.string().min(1) });
+export const checklistListFeedbackOutputSchema = z.object({
+  feedback: z.array(checklistFeedbackSchema),
+});
+
 // --- Bot OKR（右栏 Bot 面板「任务」tab，docs/design/75-bot-okr.md） -----------------
 export const okrListInputSchema = z.object({
   botId: z.string().min(1),
@@ -4647,6 +4664,14 @@ export const rpcMethodSchemas = {
     output: checklistItemOutputSchema,
   },
   'checklist.delete': { input: checklistIdInputSchema, output: checklistItemOutputSchema },
+  'checklist.addFeedback': {
+    input: checklistAddFeedbackInputSchema,
+    output: checklistAddFeedbackOutputSchema,
+  },
+  'checklist.listFeedback': {
+    input: checklistListFeedbackInputSchema,
+    output: checklistListFeedbackOutputSchema,
+  },
   'okr.list': { input: okrListInputSchema, output: okrListOutputSchema },
   'okr.create': { input: okrCreateInputSchema, output: okrGoalOutputSchema },
   'okr.update': { input: okrUpdateInputSchema, output: okrGoalOutputSchema },
@@ -5731,6 +5756,8 @@ export const APP_METHODS = [
   'checklist.update',
   'checklist.setDone',
   'checklist.delete',
+  'checklist.addFeedback',
+  'checklist.listFeedback',
   'okr.list',
   'okr.create',
   'okr.update',

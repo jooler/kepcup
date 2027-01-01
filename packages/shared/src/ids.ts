@@ -75,6 +75,8 @@ export const ID_PREFIXES = {
   memo: 'memo_',
   /** 工作台待办清单条目（main.db checklist_items）；独立于事项 `todo_`。 */
   chk: 'chk_',
+  /** 工作台待办反馈（main.db checklist_feedback）。 */
+  chkf: 'chkf_',
   /** Bot OKR 目标（main.db okr_goals，docs/design/75-bot-okr.md）。 */
   okr: 'okr_',
   /** Bot OKR 关键结果（main.db okr_key_results）。 */

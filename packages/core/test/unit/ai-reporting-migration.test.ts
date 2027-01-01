@@ -193,6 +193,8 @@ describe('0084 ai reporting migration', () => {
       db.exec('drop table if exists checklist_items;');
       // 0106（Bot OKR）新表同位置摘除，否则回放 0106 会因表已存在失败。
       db.exec('drop table if exists okr_key_results; drop table if exists okr_goals;');
+      // 0107（工作台待办反馈）新表同位置摘除，否则回放 0107 会因表已存在失败。
+      db.exec('drop table if exists checklist_feedback;');
       db.exec('alter table delegations drop column attachments_json;');
       db.pragma('user_version = 83');
 

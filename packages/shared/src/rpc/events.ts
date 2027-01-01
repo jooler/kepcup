@@ -282,11 +282,15 @@ export const memosChangedPayloadSchema = z.object({
 });
 
 /**
- * A checklist item (工作台「待办」tab) was created / updated / ticked / deleted.
- * `itemId` is the row that changed; the renderer re-pulls the list either way.
+ * A checklist item (工作台「待办」tab) was created / updated / ticked / deleted,
+ * or one of its feedback entries was added. `itemId` is the row that changed
+ * (`feedbackId` is present when the change was a feedback entry); the renderer
+ * re-pulls the list / feedback either way.
  */
 export const checklistChangedPayloadSchema = z.object({
   itemId: z.string().optional(),
+  /** The feedback entry that was added (only for feedback changes). */
+  feedbackId: z.string().optional(),
   /**
    * 62.11 C13：该条目的归属主体（团队层据此只下发给归属成员的连接）。
    * 无归属（单用户现状）= 字段不出现。

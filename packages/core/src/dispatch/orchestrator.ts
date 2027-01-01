@@ -398,6 +398,12 @@ export const SETUP_DISMISSED_EVENT = 'task_setup_dismissed';
  */
 export const OKR_REMINDER_EVENT = 'okr_reminder';
 
+/**
+ * 工作台待办反馈（docs/design/39-workbench.md §2.5）：数字员工创建的待办收到反馈时
+ * 投给创建它的 Bot 作者的内部事件（`internal: true`，不作为对话内容展示）。
+ */
+export const CHECKLIST_FEEDBACK_EVENT = 'checklist_feedback';
+
 /** D140-1: per-file detail carried on a settled task's TaskChanges (capped). */
 const TASK_CHANGES_FILES_MAX = 50;
 
@@ -3047,6 +3053,8 @@ export class Orchestrator {
       return true;
     }
     await this.#deliverEventMessage(botId, conversationId, event, message, {
+      // 62.11 C13：直投路径同样把触发归属带给批次（此前只在免打扰停放时写进 payload）。
+      ...(options.ownerPrincipalId != null ? { ownerPrincipalId: options.ownerPrincipalId } : {}),
       ...(background ? { background: true } : {}),
     });
     return true;
@@ -3087,6 +3095,10 @@ export class Orchestrator {
       return;
     }
     await this.#deliverEventMessage(bot.id, conversation.id, payload.event, message, {
+      // 62.11 C13：停放时写进 payload 的触发归属，重投时继续带给批次。
+      ...(typeof payload.ownerPrincipalId === 'string'
+        ? { ownerPrincipalId: payload.ownerPrincipalId }
+        : {}),
       // D153: a flag parked with the job survives the quiet-hours detour.
       ...(payload.background === true ? { background: true } : {}),
     });
@@ -3160,6 +3172,65 @@ export class Orchestrator {
         ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
       },
     );
+  }
+
+  /**
+   * 工作台待办反馈（docs/design/39-workbench.md §2.5）：数字员工创建的待办收到反馈时，
+   * 把「待办 + 反馈」作为内部事件投给创建它的 Bot 作者（唤醒一轮处理后续），与 OKR
+   * 提醒同一条内部事件通道（不向 UI 推送；免打扰时段停放到结束）。返回是否投递成功。
+   */
+  async deliverChecklistFeedbackToBot(input: {
+    botId: string;
+    text: string;
+    /** 62.11 C13：待办的归属主体（团队层）；缺省 = 现状。 */
+    ownerPrincipalId?: string | null;
+  }): Promise<boolean> {
+    const conversationId = await this.#resolveDirectConversationForBot(
+      input.botId,
+      input.ownerPrincipalId ?? null,
+    );
+    if (conversationId === null) {
+      this.#deps.logger.warn(
+        { botId: input.botId, ownerPrincipalId: input.ownerPrincipalId ?? null },
+        'checklist feedback delivery skipped: no usable direct conversation',
+      );
+      return false;
+    }
+    return await this.deliverEventToBot(
+      input.botId,
+      conversationId,
+      CHECKLIST_FEEDBACK_EVENT,
+      input.text,
+      {
+        internal: true,
+        ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
+      },
+    );
+  }
+
+  /**
+   * 给 Bot 挑一条可用的直聊对话；找不到返回 null（调用方只记 warn，不投递）。
+   *
+   * 显式给了归属主体（团队端）时只接受同归属的直聊：投进无归属（owner NULL）的
+   * 会话会让那一轮 run 的 principal 为空，owner-scoped 工具（`checklist_list` 等）
+   * 随之失去归属过滤，所以宁可不投递也不回退到别的会话。个人版（无归属主体）照旧
+   * 取第一条可写直聊。
+   */
+  async #resolveDirectConversationForBot(
+    botId: string,
+    ownerPrincipalId: string | null,
+  ): Promise<string | null> {
+    try {
+      const directs = await this.#deps.conversations.listDirectByBot(botId);
+      const usable = directs.filter(
+        (conversation) =>
+          !conversation.readOnly &&
+          (ownerPrincipalId === null || conversation.ownerPrincipalId === ownerPrincipalId),
+      );
+      return usable[0]?.id ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /**

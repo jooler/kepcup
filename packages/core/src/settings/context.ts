@@ -97,6 +97,7 @@ export const TRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'checklist_update',
   'checklist_set_done',
   'checklist_delete',
+  'checklist_add_feedback',
   // Bot OKR（右栏任务 tab 顶部）：宿主侧本机状态变更，只回执（okr_list 读用户 / 模型写的标题，在 UNTRUSTED_TOOLS）
   'okr_create',
   'okr_update',
@@ -187,6 +188,7 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'list_todos',
   'list_memos',
   'checklist_list',
+  'checklist_list_feedback',
   'okr_list',
   'recall_memory',
   'list_commitments',

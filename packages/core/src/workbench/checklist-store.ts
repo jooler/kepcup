@@ -1,4 +1,4 @@
-import type { ChecklistItem, ChecklistSource } from '@kepcup/shared';
+import type { ChecklistFeedback, ChecklistItem, ChecklistSource } from '@kepcup/shared';
 import { newId } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
 import { sqlLikeInsensitive } from '../domain/dialect.js';
@@ -16,6 +16,17 @@ interface ChecklistRow {
   created_at: number;
   updated_at: number;
   owner_principal_id: string | null;
+  feedback_count?: number | null;
+}
+
+interface ChecklistFeedbackRow {
+  id: string;
+  item_id: string;
+  content: string;
+  author_source: ChecklistSource;
+  author_bot_id: string | null;
+  created_at: number;
+  owner_principal_id: string | null;
 }
 
 /**
@@ -25,6 +36,14 @@ interface ChecklistRow {
  * unchanged).
  */
 export interface StoredChecklistItem extends ChecklistItem {
+  ownerPrincipalId?: string | null;
+}
+
+/**
+ * A feedback row plus the ownership column kept out of the shared RPC shape
+ * (denormalised from the item, same convention as okr_key_results).
+ */
+export interface StoredChecklistFeedback extends ChecklistFeedback {
   ownerPrincipalId?: string | null;
 }
 
@@ -39,6 +58,19 @@ export function rowToChecklistItem(row: ChecklistRow): StoredChecklistItem {
     botId: row.bot_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    feedbackCount: Number(row.feedback_count ?? 0),
+    ...(row.owner_principal_id !== null ? { ownerPrincipalId: row.owner_principal_id } : {}),
+  };
+}
+
+export function rowToChecklistFeedback(row: ChecklistFeedbackRow): StoredChecklistFeedback {
+  return {
+    id: row.id,
+    itemId: row.item_id,
+    content: row.content,
+    authorSource: row.author_source,
+    authorBotId: row.author_bot_id,
+    createdAt: row.created_at,
     ...(row.owner_principal_id !== null ? { ownerPrincipalId: row.owner_principal_id } : {}),
   };
 }
@@ -66,6 +98,17 @@ export interface UpdateChecklistPatch {
   /** Only passed when the caller changes the completion state (setDone). */
   done?: boolean | undefined;
 }
+
+export interface InsertChecklistFeedbackInput {
+  itemId: string;
+  content: string;
+  authorSource: ChecklistSource;
+  authorBotId?: string | null | undefined;
+  ownerPrincipalId?: string | null | undefined;
+}
+
+/** Every item read carries its feedback count via a correlated subquery. */
+const ITEM_SELECT = `select checklist_items.*, (select count(*) from checklist_feedback where checklist_feedback.item_id = checklist_items.id) as feedback_count from checklist_items`;
 
 /**
  * Data access for the checklist_items table (main.db): the workbench 「待办」
@@ -106,7 +149,7 @@ export class ChecklistStore {
   }
 
   async get(id: string): Promise<StoredChecklistItem | null> {
-    const row = (await this.db.prepare('select * from checklist_items where id = ?').get(id)) as
+    const row = (await this.db.prepare(`${ITEM_SELECT} where id = ?`).get(id)) as
       ChecklistRow | undefined;
     return row ? rowToChecklistItem(row) : null;
   }
@@ -130,9 +173,7 @@ export class ChecklistStore {
     const clause = where.length === 0 ? '' : ` where ${where.join(' and ')}`;
     return (
       (await this.db
-        .prepare(
-          `select * from checklist_items${clause} order by done asc, created_at desc, id desc`,
-        )
+        .prepare(`${ITEM_SELECT}${clause} order by done asc, created_at desc, id desc`)
         .all(...params)) as ChecklistRow[]
     ).map(rowToChecklistItem);
   }
@@ -159,8 +200,50 @@ export class ChecklistStore {
     return await this.get(id);
   }
 
-  /** Hard delete (the checklist has no trash). False when the item does not exist. */
+  /**
+   * Hard delete (the checklist has no trash). Feedback rows go with the item.
+   * False when the item does not exist.
+   */
   async delete(id: string): Promise<boolean> {
-    return (await this.db.prepare('delete from checklist_items where id = ?').run(id)).changes > 0;
+    return await this.db.transaction(async (tx) => {
+      await tx.prepare('delete from checklist_feedback where item_id = ?').run(id);
+      return (await tx.prepare('delete from checklist_items where id = ?').run(id)).changes > 0;
+    });
+  }
+
+  async insertFeedback(input: InsertChecklistFeedbackInput): Promise<StoredChecklistFeedback> {
+    const id = newId('chkf');
+    const now = this.clock.now();
+    await this.db
+      .prepare(
+        `insert into checklist_feedback (id, item_id, content, author_source, author_bot_id, created_at, owner_principal_id)
+         values (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.itemId,
+        input.content,
+        input.authorSource,
+        input.authorBotId ?? null,
+        now,
+        input.ownerPrincipalId ?? null,
+      );
+    const feedback = await this.getFeedback(id);
+    if (feedback === null) throw new Error(`checklist feedback ${id} disappeared after insert`);
+    return feedback;
+  }
+
+  async getFeedback(id: string): Promise<StoredChecklistFeedback | null> {
+    const row = (await this.db.prepare('select * from checklist_feedback where id = ?').get(id)) as
+      ChecklistFeedbackRow | undefined;
+    return row ? rowToChecklistFeedback(row) : null;
+  }
+
+  /** Feedback of one item in chronological order (oldest first; ties by id). */
+  async listFeedback(itemId: string): Promise<StoredChecklistFeedback[]> {
+    const rows = (await this.db
+      .prepare('select * from checklist_feedback where item_id = ? order by created_at asc, id asc')
+      .all(itemId)) as ChecklistFeedbackRow[];
+    return rows.map(rowToChecklistFeedback);
   }
 }

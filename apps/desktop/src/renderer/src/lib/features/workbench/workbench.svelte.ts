@@ -1,6 +1,7 @@
 import { untrack } from 'svelte';
 import { toast } from 'svelte-sonner';
 import type {
+  ChecklistFeedback,
   ChecklistItem,
   Memo,
   MemoGroup,
@@ -8,12 +9,20 @@ import type {
   TodoAssignee,
   TodoEntry,
 } from '@kepcup/shared';
-import { WORKBENCH_POSITION_STEP } from '@kepcup/shared';
+import { CHECKLIST_FEEDBACK_MAX_CHARS, WORKBENCH_POSITION_STEP } from '@kepcup/shared';
 import { core } from '$lib/rpc/client.svelte';
 import { shell } from '$lib/stores/shell.svelte';
 import { errorText, t } from '$lib/i18n';
 import { rpcErrorText } from './todo-actions';
-import { matchesChecklistFilter, sortChecklist, type ChecklistStatus } from './checklist-model';
+import {
+  checklistFeedbackCount,
+  insertChecklistFeedback,
+  matchesChecklistFilter,
+  sortChecklist,
+  sortChecklistFeedback,
+  validateChecklistFeedback,
+  type ChecklistStatus,
+} from './checklist-model';
 import {
   canReassignTodo,
   isOpenTodo,
@@ -69,6 +78,11 @@ export class WorkbenchState {
   trashOpen = $state(false);
   /** 工作台左侧「待办」清单（当前筛选下的列表；与事项 `todos` 是两套数据）。 */
   checklist = $state<ChecklistItem[]>([]);
+  /**
+   * 按需拉到的待办反馈（itemId → 列表）；没展开过的条目不在其中。
+   * 值为 `null` = 该条反馈加载失败（界面显示失败提示与重试）。
+   */
+  checklistFeedback = $state<Record<string, ChecklistFeedback[] | null>>({});
   loadState = $state<LoadState>('idle');
   drawer = $state<DrawerState | null>(null);
   /** 每次 todos 重拉后 +1：抽屉据此重读自己打开的事项。 */
@@ -147,9 +161,14 @@ export class WorkbenchState {
       core.onEvent('schedules.changed', () =>
         this.#soon('schedules', () => this.refreshSchedules()),
       ),
-      core.onEvent('checklist.changed', () =>
-        this.#soon('checklist', () => this.refreshChecklist()),
-      ),
+      core.onEvent('checklist.changed', (payload) => {
+        this.#soon('checklist', () => this.refreshChecklist());
+        // 已加载反馈的条目有变动（含 feedbackId 的写反馈）：去抖重拉该条反馈。
+        const itemId = (payload as { itemId?: string } | null | undefined)?.itemId;
+        if (typeof itemId === 'string' && this.checklistFeedback[itemId] !== undefined) {
+          this.#soon(`checklist-feedback:${itemId}`, () => this.loadChecklistFeedback(itemId));
+        }
+      }),
     ];
     void this.refreshAll();
   }
@@ -163,6 +182,10 @@ export class WorkbenchState {
     this.#timers = {};
     this.#firstPending = {};
     this.trashOpen = false;
+    // 反馈缓存随工作台卸载清空（重新挂载后展开条目时再拉）。
+    this.checklistFeedback = {};
+    // 清空请求序号：卸载前发出的迟到响应不再写回 store。
+    this.#seq = {};
     // 离开工作台：抽屉不留到下次进来（对话里的「在工作台查看」是先开抽屉再切视图，
     // 那条路径发生在挂载之前，不受影响）。
     this.drawer = null;
@@ -192,11 +215,16 @@ export class WorkbenchState {
     } else this.loadState = this.#everLoaded ? 'ready' : 'loading';
   }
 
-  /** 迟到的旧响应不覆盖新响应：每类请求一个序号，只认最后发出的。 */
+  /**
+   * 迟到的旧响应不覆盖新响应：每类请求一个序号，只认最后发出的。
+   * `onFail`（可选）：只有最后一次发出的请求失败且未被更新的请求取代时才调用
+   * （给按需加载的小块数据留失败态用）。
+   */
   async #fetch<T>(
     key: string,
     load: () => Promise<T>,
     apply: (value: T) => void,
+    onFail?: () => void,
   ): Promise<boolean> {
     const seq = (this.#seq[key] = (this.#seq[key] ?? 0) + 1);
     const current = (): boolean => this.#seq[key] === seq;
@@ -209,7 +237,10 @@ export class WorkbenchState {
       return true;
     } catch (error) {
       console.warn(`[kepcup] workbench ${key} refresh failed`, error);
-      if (current()) this.#settle(key, 'fail');
+      if (current()) {
+        this.#settle(key, 'fail');
+        onFail?.();
+      }
       return false;
     }
   }
@@ -286,6 +317,7 @@ export class WorkbenchState {
   refreshChecklist(): Promise<boolean> {
     const status = this.checklistStatus;
     const query = this.checklistQuery.trim();
+    const unfiltered = status === 'all' && query.length === 0;
     return this.#fetch(
       'checklist',
       async () =>
@@ -297,8 +329,24 @@ export class WorkbenchState {
         ).items,
       (items) => {
         this.checklist = items;
+        // 无筛选的全量清单刷新后，丢掉已不存在条目的反馈缓存（被 Bot 删掉的条目
+        // 不留内存残留）；带筛选时清单不全，不拿来裁剪。
+        if (unfiltered) this.#pruneChecklistFeedback(items);
       },
     );
+  }
+
+  /** 只保留仍存在于清单里的条目的反馈缓存。 */
+  #pruneChecklistFeedback(items: readonly ChecklistItem[]): void {
+    const keys = Object.keys(this.checklistFeedback);
+    const live = (id: string): boolean => items.some((item) => item.id === id);
+    if (keys.every(live)) return;
+    const next: Record<string, ChecklistFeedback[] | null> = {};
+    for (const id of keys) {
+      const entry = this.checklistFeedback[id];
+      if (entry !== undefined && live(id)) next[id] = entry;
+    }
+    this.checklistFeedback = next;
   }
 
   setChecklistStatus(status: ChecklistStatus): void {
@@ -341,6 +389,7 @@ export class WorkbenchState {
       return true;
     } catch (error) {
       toast.error(rpcErrorText(error, t('workbench.checklist.updateFailed')));
+      this.#refreshChecklistAfterWriteError(error);
       return false;
     }
   }
@@ -355,6 +404,7 @@ export class WorkbenchState {
       return true;
     } catch (error) {
       toast.error(rpcErrorText(error, t('workbench.checklist.toggleFailed')));
+      this.#refreshChecklistAfterWriteError(error);
       return false;
     }
   }
@@ -364,12 +414,104 @@ export class WorkbenchState {
     try {
       await core.call('checklist.delete', { id });
       this.checklist = this.checklist.filter((item) => item.id !== id);
+      this.dropChecklistFeedback(id);
       toast.success(t('workbench.checklist.deleted'));
       return true;
     } catch (error) {
       toast.error(rpcErrorText(error, t('workbench.checklist.deleteFailed')));
+      this.#refreshChecklistAfterWriteError(error);
       return false;
     }
+  }
+
+  /**
+   * 条目写操作失败后的收敛：非创建者（FORBIDDEN）或条目已不存在（NOT_FOUND，例如被作者删掉）
+   * 时重拉清单，让界面回到服务端的真实状态。
+   */
+  #refreshChecklistAfterWriteError(error: unknown): void {
+    const code = (error as { code?: string } | undefined)?.code;
+    if (code === 'FORBIDDEN' || code === 'NOT_FOUND') void this.refreshChecklist();
+  }
+
+  /**
+   * 按需拉某条待办的反馈（展开时调用；按 created_at asc, id asc 与 core 同序）。
+   * 失败时记 `null`（界面显示失败提示与重试按钮）；重试期间先回到「加载中」。
+   */
+  loadChecklistFeedback(itemId: string): Promise<boolean> {
+    if (this.checklistFeedback[itemId] === null) {
+      const next = { ...this.checklistFeedback };
+      delete next[itemId];
+      this.checklistFeedback = next;
+    }
+    return this.#fetch(
+      `checklist-feedback:${itemId}`,
+      async () =>
+        (
+          (await core.call('checklist.listFeedback', { itemId })) as {
+            feedback: ChecklistFeedback[];
+          }
+        ).feedback,
+      (feedback) => {
+        this.checklistFeedback = {
+          ...this.checklistFeedback,
+          [itemId]: sortChecklistFeedback(feedback),
+        };
+      },
+      () => {
+        this.checklistFeedback = { ...this.checklistFeedback, [itemId]: null };
+      },
+    );
+  }
+
+  /**
+   * 写反馈（作者恒为当前用户，不要求是创建者）。成功后就地插入已加载的反馈并 +1 条数；
+   * 返回 core 的 `notified`（是否已把「待办 + 反馈」投给待办的数字员工作者）。
+   * 校验不过 / 失败时 toast；FORBIDDEN / NOT_FOUND 时重拉清单。
+   */
+  async addChecklistFeedback(
+    itemId: string,
+    content: string,
+  ): Promise<{ ok: boolean; notified: boolean }> {
+    const checked = validateChecklistFeedback(content);
+    if (!checked.ok) {
+      toast.error(
+        checked.reason === 'too-long'
+          ? t('workbench.checklist.feedbackTooLong', { max: CHECKLIST_FEEDBACK_MAX_CHARS })
+          : t('workbench.checklist.feedbackRequired'),
+      );
+      return { ok: false, notified: false };
+    }
+    try {
+      const result = (await core.call('checklist.addFeedback', {
+        itemId,
+        content: checked.value,
+      })) as { feedback: ChecklistFeedback; notified: boolean };
+      const loaded = this.checklistFeedback[itemId];
+      if (Array.isArray(loaded)) {
+        this.checklistFeedback = {
+          ...this.checklistFeedback,
+          [itemId]: insertChecklistFeedback(loaded, result.feedback),
+        };
+      }
+      this.checklist = this.checklist.map((item) =>
+        item.id === itemId ? { ...item, feedbackCount: checklistFeedbackCount(item) + 1 } : item,
+      );
+      return { ok: true, notified: result.notified };
+    } catch (error) {
+      toast.error(rpcErrorText(error, t('workbench.checklist.feedbackFailed')));
+      const code = (error as { code?: string } | undefined)?.code;
+      if (code === 'NOT_FOUND') this.dropChecklistFeedback(itemId);
+      this.#refreshChecklistAfterWriteError(error);
+      return { ok: false, notified: false };
+    }
+  }
+
+  /** 丢掉某条待办的反馈缓存（条目被删除时用）。 */
+  dropChecklistFeedback(itemId: string): void {
+    if (this.checklistFeedback[itemId] === undefined) return;
+    const next = { ...this.checklistFeedback };
+    delete next[itemId];
+    this.checklistFeedback = next;
   }
 
   /**

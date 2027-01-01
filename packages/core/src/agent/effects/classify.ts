@@ -293,6 +293,8 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   checklist_update: 'local',
   checklist_set_done: 'local',
   checklist_delete: 'local',
+  checklist_list_feedback: 'none',
+  checklist_add_feedback: 'local',
   /**
    * Bot OKR（右栏任务 tab 顶部，docs/design/75-bot-okr.md）：本机清单状态，不离开本机。
    */

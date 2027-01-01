@@ -990,6 +990,27 @@ CREATE TRIGGER messages_touch_updated_at
       ],
     },
     {
+      name: 'checklist_feedback',
+      columns: [
+        { name: 'id', type: 'text', primaryKey: true },
+        { name: 'item_id', type: 'text', notNull: true },
+        { name: 'content', type: 'text', notNull: true },
+        {
+          name: 'author_source',
+          type: 'text',
+          notNull: true,
+          check: "author_source IN ('user', 'bot')",
+        },
+        { name: 'author_bot_id', type: 'text' },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+        { name: 'owner_principal_id', type: 'text' },
+      ],
+      indexes: [
+        { name: 'checklist_feedback_item', columns: ['item_id', 'created_at', 'id'] },
+        { name: 'checklist_feedback_owner', columns: ['owner_principal_id'] },
+      ],
+    },
+    {
       name: 'okr_goals',
       columns: [
         { name: 'id', type: 'text', primaryKey: true },

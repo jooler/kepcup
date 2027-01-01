@@ -1308,7 +1308,7 @@ function checklistRulesSection(toolNames: readonly string[] | undefined): string
   ];
   if (has('checklist_list')) {
     lines.push(
-      'checklist_list 查看清单（含 id、完成状态、谁创建的）；改动、勾选、删除前先用它拿到 id。',
+      'checklist_list 查看清单（含 id、完成状态、谁创建的、反馈条数）；改动、勾选、删除前先用它拿到 id。',
     );
   }
   if (has('checklist_add')) {
@@ -1322,6 +1322,21 @@ function checklistRulesSection(toolNames: readonly string[] | undefined): string
     edits.push('checklist_set_done 标为完成或重新打开（用户说做完了时用）');
   if (has('checklist_delete')) edits.push('checklist_delete 删除（不可恢复）');
   if (edits.length > 0) lines.push(`修改用：${edits.join('；')}。`);
+  if (has('checklist_update') || has('checklist_set_done') || has('checklist_delete')) {
+    lines.push(
+      '作者权限（谁创建谁处置）：只有创建者能修改 / 勾选 / 删除待办——用户创建的待办你不能改，你创建的待办只有你能改，其他数字员工创建的也只有它自己能改；非本人条目被拒后用 checklist_add_feedback 写反馈。',
+    );
+  }
+  if (has('checklist_add_feedback') || has('checklist_list_feedback')) {
+    const feedbackOps: string[] = [];
+    if (has('checklist_add_feedback'))
+      feedbackOps.push('checklist_add_feedback 写反馈（作者自动记为你，不要求你是创建者）');
+    if (has('checklist_list_feedback'))
+      feedbackOps.push('checklist_list_feedback 查看某条待办的反馈');
+    lines.push(
+      `反馈：${feedbackOps.join('；')}。对用户创建的待办，你的反馈给用户看（可直接用反馈答复 / 补充）；你创建的待办收到反馈时，你会收到一条「[待办反馈]」内部消息（含待办与反馈内容），收到后先查看该待办与反馈，再按反馈处理后续（更新 / 勾选 / 删除自己创建的这条待办、写反馈回复，或向用户说明）。`,
+    );
+  }
   lines.push(
     has('create_todo')
       ? '待办只是用户自己的勾选清单：要派给某个员工的活、有执行人和时间的安排，用 create_todo 建事项或 schedule 建定时任务，不要放进待办清单。'

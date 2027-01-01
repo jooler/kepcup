@@ -1,5 +1,5 @@
 import { flushSync } from 'svelte';
-import type { ChecklistItem, Memo, TodoEntry } from '@kepcup/shared';
+import type { ChecklistFeedback, ChecklistItem, Memo, TodoEntry } from '@kepcup/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -15,6 +15,11 @@ let checklistResult: ChecklistItem[] = [];
 let failTodos = false;
 let failMemos = false;
 let failChecklist = false;
+let checklistWriteError: unknown = null;
+let feedbackResult: Record<string, ChecklistFeedback[]> = {};
+let addFeedbackNotified = false;
+let failFeedback = false;
+let feedbackError: unknown = null;
 
 function memoFx(id: string, patch: Partial<Memo> = {}): Memo {
   return {
@@ -28,6 +33,18 @@ function memoFx(id: string, patch: Partial<Memo> = {}): Memo {
     deletedAt: null,
     groupId: null,
     position: 1,
+    ...patch,
+  };
+}
+
+function feedbackFx(id: string, patch: Partial<ChecklistFeedback> = {}): ChecklistFeedback {
+  return {
+    id,
+    itemId: 'a',
+    content: id,
+    authorSource: 'user',
+    authorBotId: null,
+    createdAt: 1,
     ...patch,
   };
 }
@@ -79,6 +96,7 @@ vi.mock('$lib/rpc/client.svelte', () => ({
           };
         }
         case 'checklist.update': {
+          if (checklistWriteError !== null) throw checklistWriteError;
           if (failChecklist) throw new Error('boom');
           const p = params as { id: string; title?: string; notes?: string };
           const current = checklistResult.find((item) => item.id === p.id) ?? checklistFx(p.id);
@@ -91,6 +109,7 @@ vi.mock('$lib/rpc/client.svelte', () => ({
           return { item: next };
         }
         case 'checklist.setDone': {
+          if (checklistWriteError !== null) throw checklistWriteError;
           if (failChecklist) throw new Error('boom');
           const p = params as { id: string; done: boolean };
           const current = checklistResult.find((item) => item.id === p.id) ?? checklistFx(p.id);
@@ -103,8 +122,26 @@ vi.mock('$lib/rpc/client.svelte', () => ({
           return { item: next };
         }
         case 'checklist.delete':
+          if (checklistWriteError !== null) throw checklistWriteError;
           if (failChecklist) throw new Error('boom');
           return { item: checklistFx((params as { id: string }).id) };
+        case 'checklist.listFeedback': {
+          if (failFeedback) throw new Error('boom');
+          const itemId = (params as { itemId: string }).itemId;
+          return { feedback: feedbackResult[itemId] ?? [] };
+        }
+        case 'checklist.addFeedback': {
+          if (feedbackError !== null) throw feedbackError;
+          if (failFeedback) throw new Error('boom');
+          const p = params as { itemId: string; content: string };
+          const entry = feedbackFx('cfb_new', {
+            itemId: p.itemId,
+            content: p.content,
+            createdAt: 20,
+          });
+          feedbackResult[p.itemId] = [...(feedbackResult[p.itemId] ?? []), entry];
+          return { feedback: entry, notified: addFeedbackNotified };
+        }
         case 'memos.list':
           if (failMemos) throw new Error('boom');
           return { memos: [] };
@@ -157,12 +194,18 @@ beforeEach(() => {
   failTodos = false;
   failMemos = false;
   failChecklist = false;
+  checklistWriteError = null;
+  feedbackResult = {};
+  addFeedbackNotified = false;
+  failFeedback = false;
+  feedbackError = null;
   workbench.todos = [];
   workbench.drawer = null;
   workbench.memoDraft = '';
   workbench.memoQuery = '';
   workbench.todoDraft = '';
   workbench.checklist = [];
+  workbench.checklistFeedback = {};
   workbench.checklistDraft = '';
   workbench.checklistQuery = '';
   workbench.checklistStatus = 'all';
@@ -367,6 +410,166 @@ describe('待办清单（checklist）', () => {
     expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(4);
     expect(workbench.checklist.map((item) => item.id)).toEqual(['a']);
     expect(workbench.checklist[0]).toMatchObject({ title: 'a', done: false });
+  });
+});
+
+describe('待办反馈', () => {
+  it('loadChecklistFeedback 按条目拉取并按时间缓存；卸载清空缓存', async () => {
+    feedbackResult = {
+      a: [feedbackFx('f2', { createdAt: 20 }), feedbackFx('f1', { createdAt: 10 })],
+    };
+    detach = workbench.attach();
+    await wait(20);
+    expect(await workbench.loadChecklistFeedback('a')).toBe(true);
+    expect(calls.find((c) => c.method === 'checklist.listFeedback')?.params).toEqual({
+      itemId: 'a',
+    });
+    expect(workbench.checklistFeedback.a?.map((entry) => entry.id)).toEqual(['f1', 'f2']);
+    detach();
+    detach = null;
+    expect(workbench.checklistFeedback).toEqual({});
+  });
+
+  it('checklist.changed 只重拉已加载反馈的条目，未加载的不请求', async () => {
+    checklistResult = [checklistFx('a'), checklistFx('b')];
+    detach = workbench.attach();
+    await wait(20);
+    await workbench.loadChecklistFeedback('a');
+    calls.length = 0;
+    emit('checklist.changed', { itemId: 'b', feedbackId: 'f1' });
+    await wait(REFRESH_DEBOUNCE_MS + 60);
+    expect(count('checklist.listFeedback')).toBe(0);
+    emit('checklist.changed', { itemId: 'a', feedbackId: 'f1' });
+    await wait(REFRESH_DEBOUNCE_MS + 60);
+    expect(count('checklist.listFeedback')).toBe(1);
+    expect(count('checklist.list')).toBe(2);
+  });
+
+  it('addChecklistFeedback：去空白后写反馈，插入已加载列表并 +1 条数，返回 notified', async () => {
+    checklistResult = [checklistFx('a', { source: 'bot', botId: 'bot_1', feedbackCount: 0 })];
+    feedbackResult = { a: [feedbackFx('f1', { createdAt: 1 })] };
+    addFeedbackNotified = true;
+    detach = workbench.attach();
+    await wait(20);
+    await workbench.loadChecklistFeedback('a');
+    const result = await workbench.addChecklistFeedback('a', '  请补充说明  ');
+    expect(result).toEqual({ ok: true, notified: true });
+    expect(calls.find((c) => c.method === 'checklist.addFeedback')?.params).toEqual({
+      itemId: 'a',
+      content: '请补充说明',
+    });
+    expect(workbench.checklistFeedback.a?.map((entry) => entry.id)).toEqual(['f1', 'cfb_new']);
+    expect(workbench.checklist[0]?.feedbackCount).toBe(1);
+  });
+
+  it('addChecklistFeedback：空内容 / 超长不发请求并提示', async () => {
+    detach = workbench.attach();
+    await wait(20);
+    calls.length = 0;
+    expect(await workbench.addChecklistFeedback('a', '   ')).toEqual({
+      ok: false,
+      notified: false,
+    });
+    expect(await workbench.addChecklistFeedback('a', 'x'.repeat(2001))).toEqual({
+      ok: false,
+      notified: false,
+    });
+    expect(count('checklist.addFeedback')).toBe(0);
+    expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(2);
+  });
+
+  it('写反馈失败：toast 展示 core 的 FORBIDDEN 文案并重拉清单', async () => {
+    checklistResult = [checklistFx('a')];
+    feedbackError = Object.assign(new Error('只有创建者可以修改，其他人可以写反馈'), {
+      code: 'FORBIDDEN',
+    });
+    detach = workbench.attach();
+    await wait(20);
+    calls.length = 0;
+    expect(await workbench.addChecklistFeedback('a', '反馈')).toEqual({
+      ok: false,
+      notified: false,
+    });
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith('只有创建者可以修改，其他人可以写反馈');
+    await wait(20);
+    expect(count('checklist.list')).toBe(1);
+  });
+
+  it('修改 / 勾选 / 删除非本人条目 FORBIDDEN：展示 core 文案并重拉清单', async () => {
+    checklistResult = [checklistFx('a', { source: 'bot', botId: 'bot_1' })];
+    checklistWriteError = Object.assign(new Error('只有创建者可以修改，其他人可以写反馈'), {
+      code: 'FORBIDDEN',
+    });
+    detach = workbench.attach();
+    await wait(20);
+    calls.length = 0;
+    expect(await workbench.updateChecklist('a', { title: 'x' })).toBe(false);
+    expect(await workbench.setChecklistDone('a', true)).toBe(false);
+    expect(await workbench.deleteChecklist('a')).toBe(false);
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith('只有创建者可以修改，其他人可以写反馈');
+    await wait(20);
+    expect(count('checklist.list')).toBe(3);
+  });
+
+  it('删除条目时丢掉已缓存的反馈', async () => {
+    checklistResult = [checklistFx('a')];
+    feedbackResult = { a: [feedbackFx('f1')] };
+    detach = workbench.attach();
+    await wait(20);
+    await workbench.loadChecklistFeedback('a');
+    expect(workbench.checklistFeedback.a).toHaveLength(1);
+    expect(await workbench.deleteChecklist('a')).toBe(true);
+    expect(workbench.checklistFeedback).toEqual({});
+  });
+
+  it('反馈加载失败记失败态（null），重试成功后恢复正常列表', async () => {
+    failFeedback = true;
+    detach = workbench.attach();
+    await wait(20);
+    expect(await workbench.loadChecklistFeedback('a')).toBe(false);
+    expect(workbench.checklistFeedback.a).toBeNull();
+    failFeedback = false;
+    feedbackResult = { a: [feedbackFx('f1')] };
+    expect(await workbench.loadChecklistFeedback('a')).toBe(true);
+    expect(workbench.checklistFeedback.a?.map((entry) => entry.id)).toEqual(['f1']);
+  });
+
+  it('反馈处于失败态时写反馈：不把 null 当列表插入，清单计数照常 +1', async () => {
+    checklistResult = [checklistFx('a', { source: 'bot', botId: 'bot_1', feedbackCount: 0 })];
+    failFeedback = true;
+    detach = workbench.attach();
+    await wait(20);
+    await workbench.loadChecklistFeedback('a');
+    expect(workbench.checklistFeedback.a).toBeNull();
+    failFeedback = false;
+    const result = await workbench.addChecklistFeedback('a', '请处理');
+    expect(result).toEqual({ ok: true, notified: false });
+    expect(workbench.checklistFeedback.a).toBeNull();
+    expect(workbench.checklist[0]?.feedbackCount).toBe(1);
+  });
+
+  it('全量刷新后丢掉已删除条目的反馈缓存', async () => {
+    checklistResult = [checklistFx('a'), checklistFx('b')];
+    feedbackResult = { a: [feedbackFx('f1')], b: [feedbackFx('f2', { itemId: 'b' })] };
+    detach = workbench.attach();
+    await wait(20);
+    await workbench.loadChecklistFeedback('a');
+    await workbench.loadChecklistFeedback('b');
+    checklistResult = [checklistFx('a')];
+    await workbench.refreshChecklist();
+    expect(Object.keys(workbench.checklistFeedback)).toEqual(['a']);
+  });
+
+  it('带筛选的刷新不裁剪反馈缓存（清单本身不全）', async () => {
+    checklistResult = [checklistFx('a')];
+    feedbackResult = { a: [feedbackFx('f1')] };
+    detach = workbench.attach();
+    await wait(20);
+    await workbench.loadChecklistFeedback('a');
+    checklistResult = [];
+    workbench.setChecklistStatus('open');
+    await wait(20);
+    expect(workbench.checklistFeedback.a).toHaveLength(1);
   });
 });
 

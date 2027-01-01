@@ -1,7 +1,11 @@
 <script lang="ts">
-  import type { ChecklistItem } from '@kepcup/shared';
-  import { CHECKLIST_NOTES_MAX_CHARS, CHECKLIST_TITLE_MAX_CHARS } from '@kepcup/shared';
-  import { Pencil, Search, Trash2 } from '@lucide/svelte';
+  import type { ChecklistFeedback, ChecklistItem } from '@kepcup/shared';
+  import {
+    CHECKLIST_FEEDBACK_MAX_CHARS,
+    CHECKLIST_NOTES_MAX_CHARS,
+    CHECKLIST_TITLE_MAX_CHARS,
+  } from '@kepcup/shared';
+  import { MessageSquareText, Pencil, Search, Trash2 } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { contacts } from '$lib/stores/contacts.svelte';
@@ -10,7 +14,12 @@
   import { Input } from '$lib/components/ui/input';
   import { Textarea } from '$lib/components/ui/textarea';
   import { ageText } from './age-text';
-  import { CHECKLIST_STATUSES, sortChecklist } from './checklist-model';
+  import {
+    canEditChecklistItem,
+    checklistFeedbackCount,
+    CHECKLIST_STATUSES,
+    sortChecklist,
+  } from './checklist-model';
   import { workbench } from './workbench.svelte';
 
   /**
@@ -20,9 +29,14 @@
    * - 每行：勾选框（`checklist.setDone`）+ 标题 + Bot 来源徽标 + 编辑 / 删除按钮；点击标题展开
    *   说明与时间；编辑是行内表单（标题 + 备注，`checklist.update`）；删除要在这行里再确认一次
    *   （硬删，没有回收站）。
+   * - 作者权限（谁创建谁处置）：用户自建的条目可勾选 / 编辑 / 删除；数字员工创建的条目对用户
+   *   只读（勾选框禁用、编辑 / 删除入口隐藏），展开时说明原因并引导写反馈。
+   * - 反馈：条目上显示反馈数量角标；展开时按需拉取（`checklist.listFeedback`），按时间升序
+   *   展示作者 / 时间 / 内容，底部可写反馈（`checklist.addFeedback`，作者恒为当前用户）；
+   *   core 回执 `notified` 为真时提示「已通知 <Bot名>」。
    * - 草稿、搜索词、筛选与宽屏左栏当前 tab 放 `workbench` store（切到对话会把工作台整棵卸载，
    *   切回来还在）；展开 / 编辑 / 删除确认是临时态，留组件里。
-   * - 上限走 shared 常量（标题 / 备注），不硬编码数字。
+   * - 上限走 shared 常量（标题 / 备注 / 反馈），不硬编码数字。
    */
   let saving = $state(false);
   let inputEl = $state<HTMLInputElement | null>(null);
@@ -33,6 +47,9 @@
   let editSaving = $state(false);
   let deleteConfirmId = $state<string | null>(null);
   let deletingId = $state<string | null>(null);
+  /** 当前展开条目的反馈输入草稿（同一时间只展开一条，切换 / 收起时清空）。 */
+  let feedbackDraft = $state('');
+  let feedbackSending = $state(false);
   /** 正在勾选 / 取消勾选的条目 id 集合（按 id 记录，不同行可以同时勾选）。 */
   let togglingIds = $state<string[]>([]);
   /** 根元素：行内编辑 / 删除确认出现时把焦点移进对应控件。 */
@@ -82,8 +99,60 @@
     void add();
   }
 
+  function canEdit(item: ChecklistItem): boolean {
+    return canEditChecklistItem(item);
+  }
+
+  function feedbackCount(item: ChecklistItem): number {
+    return checklistFeedbackCount(item);
+  }
+
   function toggleExpanded(id: string): void {
-    expandedId = expandedId === id ? null : id;
+    if (expandedId === id) {
+      expandedId = null;
+      feedbackDraft = '';
+      return;
+    }
+    expandedId = id;
+    feedbackDraft = '';
+    // 展开时按需拉这条待办的反馈（已加载过也顺带刷新一次，避免陈旧）。
+    void workbench.loadChecklistFeedback(id);
+  }
+
+  /** 反馈作者显示：用户，或能查到名字的 Bot（查不到退回通用 Bot 标签）。 */
+  function feedbackAuthor(entry: ChecklistFeedback): string {
+    if (entry.authorSource !== 'bot') return t('workbench.checklist.feedbackAuthorUser');
+    const name =
+      entry.authorBotId !== null
+        ? contacts.bots.find((bot) => bot.id === entry.authorBotId)?.name
+        : undefined;
+    return name ?? t('workbench.checklist.byBot');
+  }
+
+  async function submitFeedback(item: ChecklistItem): Promise<void> {
+    if (feedbackSending) return;
+    const content = feedbackDraft.trim();
+    if (content.length === 0) {
+      toast.error(t('workbench.checklist.feedbackRequired'));
+      return;
+    }
+    feedbackSending = true;
+    try {
+      const result = await workbench.addChecklistFeedback(item.id, content);
+      if (!result.ok) return;
+      feedbackDraft = '';
+      if (result.notified) {
+        toast.success(
+          t('workbench.checklist.feedbackNotified', {
+            bot: botBadge(item) ?? t('workbench.checklist.byBot'),
+          }),
+        );
+      } else {
+        toast.success(t('workbench.checklist.feedbackSent'));
+      }
+    } finally {
+      feedbackSending = false;
+    }
   }
 
   function botBadge(item: ChecklistItem): string | null {
@@ -94,7 +163,7 @@
   }
 
   async function toggleDone(item: ChecklistItem, done: boolean): Promise<void> {
-    if (isToggling(item.id)) return;
+    if (!canEdit(item) || isToggling(item.id)) return;
     togglingIds = [...togglingIds, item.id];
     try {
       await workbench.setChecklistDone(item.id, done);
@@ -117,7 +186,8 @@
   }
 
   async function saveEdit(item: ChecklistItem): Promise<void> {
-    if (editSaving) return;
+    // 逻辑层兜底（与 toggleDone 同口径）：入口已对非本人条目隐藏，这里再拦一道。
+    if (!canEdit(item) || editSaving) return;
     const title = editTitle.trim();
     if (title.length === 0) {
       toast.error(t('workbench.checklist.titleRequired'));
@@ -163,11 +233,16 @@
 
   async function remove(id: string): Promise<void> {
     if (deletingId !== null) return;
+    const target = items.find((entry) => entry.id === id);
+    if (target === undefined || !canEdit(target)) return;
     deletingId = id;
     try {
       const ok = await workbench.deleteChecklist(id);
       if (ok) {
-        if (expandedId === id) expandedId = null;
+        if (expandedId === id) {
+          expandedId = null;
+          feedbackDraft = '';
+        }
         if (editingId === id) cancelEdit();
         if (deleteConfirmId === id) deleteConfirmId = null;
       }
@@ -295,7 +370,7 @@
             <Checkbox
               class="mt-0.5"
               checked={item.done}
-              disabled={isToggling(item.id)}
+              disabled={!canEdit(item) || isToggling(item.id)}
               onCheckedChange={(checked) => void toggleDone(item, checked === true)}
               aria-label={item.done
                 ? t('workbench.checklist.markOpen', { title: item.title })
@@ -327,6 +402,18 @@
                     {badge}
                   </span>
                 {/if}
+                {#if feedbackCount(item) > 0}
+                  <span
+                    class="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                    title={t('workbench.checklist.feedbackCountHint', {
+                      count: feedbackCount(item),
+                    })}
+                    data-testid="checklist-feedback-count"
+                  >
+                    <MessageSquareText class="size-3" aria-hidden="true" />
+                    {feedbackCount(item)}
+                  </span>
+                {/if}
               </span>
               {#if item.notes.trim() !== '' && !expanded}
                 <span
@@ -337,30 +424,33 @@
                 </span>
               {/if}
             </button>
-            <div class="flex shrink-0 items-center gap-0.5 text-muted-foreground">
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label={t('workbench.checklist.edit')}
-                title={t('workbench.checklist.edit')}
-                onclick={() => startEdit(item)}
-                data-testid="checklist-edit"
-              >
-                <Pencil />
-              </Button>
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label={t('workbench.checklist.delete')}
-                title={t('workbench.checklist.delete')}
-                onclick={() => (deleteConfirmId = deleteConfirmId === item.id ? null : item.id)}
-                data-testid="checklist-delete"
-              >
-                <Trash2 />
-              </Button>
-            </div>
+            {#if canEdit(item)}
+              <div class="flex shrink-0 items-center gap-0.5 text-muted-foreground">
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={t('workbench.checklist.edit')}
+                  title={t('workbench.checklist.edit')}
+                  onclick={() => startEdit(item)}
+                  data-testid="checklist-edit"
+                >
+                  <Pencil />
+                </Button>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={t('workbench.checklist.delete')}
+                  title={t('workbench.checklist.delete')}
+                  onclick={() => (deleteConfirmId = deleteConfirmId === item.id ? null : item.id)}
+                  data-testid="checklist-delete"
+                >
+                  <Trash2 />
+                </Button>
+              </div>
+            {/if}
           </div>
           {#if expanded}
+            {@const feedback = workbench.checklistFeedback[item.id]}
             <div class="mt-1.5 ml-6 flex flex-col gap-1">
               {#if item.notes.trim() !== ''}
                 <p
@@ -375,6 +465,91 @@
                   ? t('workbench.checklist.doneAt', { when: ageText(item.doneAt) })
                   : ageText(item.createdAt)}
               </span>
+              {#if !canEdit(item)}
+                <p class="text-xs text-muted-foreground" data-testid="checklist-readonly-hint">
+                  {t('workbench.checklist.readOnlyHint', {
+                    bot: badge ?? t('workbench.checklist.byBot'),
+                  })}
+                </p>
+              {/if}
+              <div
+                class="mt-1.5 flex flex-col gap-1.5 border-t border-border pt-2"
+                data-testid="checklist-feedback-section"
+              >
+                <span class="text-xs font-medium text-muted-foreground">
+                  {t('workbench.checklist.feedbackTitle')}
+                </span>
+                {#if feedback === undefined}
+                  <p class="text-xs text-muted-foreground" data-testid="checklist-feedback-loading">
+                    {t('workbench.checklist.feedbackLoading')}
+                  </p>
+                {:else if feedback === null}
+                  <div class="flex items-center gap-1.5" data-testid="checklist-feedback-error">
+                    <span class="text-xs text-muted-foreground">
+                      {t('workbench.checklist.feedbackLoadFailed')}
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onclick={() => void workbench.loadChecklistFeedback(item.id)}
+                      data-testid="checklist-feedback-retry"
+                    >
+                      {t('workbench.retry')}
+                    </Button>
+                  </div>
+                {:else if feedback.length === 0}
+                  <p class="text-xs text-muted-foreground" data-testid="checklist-feedback-empty">
+                    {t('workbench.checklist.feedbackEmpty')}
+                  </p>
+                {:else}
+                  <ul class="flex flex-col gap-1.5" data-testid="checklist-feedback-list">
+                    {#each feedback as entry (entry.id)}
+                      <li
+                        class="rounded-md bg-muted/50 px-2 py-1.5 text-xs"
+                        data-testid="checklist-feedback-item"
+                      >
+                        <div class="flex items-center gap-1.5 text-muted-foreground">
+                          <span
+                            class="font-medium text-foreground"
+                            data-testid="checklist-feedback-author"
+                          >
+                            {feedbackAuthor(entry)}
+                          </span>
+                          <span data-testid="checklist-feedback-age">
+                            {ageText(entry.createdAt)}
+                          </span>
+                        </div>
+                        <p
+                          class="mt-0.5 break-words whitespace-pre-wrap"
+                          data-testid="checklist-feedback-content"
+                        >
+                          {entry.content}
+                        </p>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+                <div class="flex items-end gap-1.5">
+                  <Textarea
+                    bind:value={feedbackDraft}
+                    maxlength={CHECKLIST_FEEDBACK_MAX_CHARS}
+                    rows={2}
+                    aria-label={t('workbench.checklist.feedbackInputLabel')}
+                    placeholder={t('workbench.checklist.feedbackPlaceholder')}
+                    disabled={feedbackSending}
+                    class="max-h-32 min-h-12 flex-1 resize-none"
+                    data-testid="checklist-feedback-input"
+                  />
+                  <Button
+                    size="xs"
+                    disabled={feedbackSending || feedbackDraft.trim().length === 0}
+                    onclick={() => void submitFeedback(item)}
+                    data-testid="checklist-feedback-submit"
+                  >
+                    {t('workbench.checklist.feedbackSend')}
+                  </Button>
+                </div>
+              </div>
             </div>
           {/if}
         {/if}

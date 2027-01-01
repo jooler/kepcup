@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   APP_RPC_METHODS,
+  CHECKLIST_FEEDBACK_MAX_CHARS,
   CHECKLIST_NOTES_MAX_CHARS,
   CHECKLIST_QUERY_MAX_CHARS,
   CHECKLIST_TITLE_MAX_CHARS,
   RPC_EVENT_NAMES,
+  checklistFeedbackSchema,
   checklistItemSchema,
   checklistSourceSchema,
   isId,
@@ -46,13 +48,15 @@ describe('checklist schemas', () => {
 });
 
 describe('checklist RPC contracts', () => {
-  it('registers the five checklist methods in both the schema map and APP_RPC_METHODS', () => {
+  it('registers the seven checklist methods in both the schema map and APP_RPC_METHODS', () => {
     const methods = [
       'checklist.list',
       'checklist.create',
       'checklist.update',
       'checklist.setDone',
       'checklist.delete',
+      'checklist.addFeedback',
+      'checklist.listFeedback',
     ] as const;
     for (const name of methods) {
       expect(rpcMethodSchemas[name]).toBeDefined();
@@ -94,5 +98,51 @@ describe('checklist RPC contracts', () => {
     expect(rpcEventSchemas['checklist.changed'].parse({ itemId: 'chk_1' })).toEqual({
       itemId: 'chk_1',
     });
+    expect(
+      rpcEventSchemas['checklist.changed'].parse({ itemId: 'chk_1', feedbackId: 'chkf_1' }),
+    ).toEqual({ itemId: 'chk_1', feedbackId: 'chkf_1' });
+  });
+
+  it('validates feedback schemas and the addFeedback / listFeedback contracts', () => {
+    const feedback = {
+      id: 'chkf_01H0000000000000000000000',
+      itemId: 'chk_01H0000000000000000000000',
+      content: '已确认，请更新说明',
+      authorSource: 'bot',
+      authorBotId: 'bot_1',
+      createdAt: 1,
+    };
+    expect(checklistFeedbackSchema.parse(feedback)).toEqual(feedback);
+    expect(checklistFeedbackSchema.safeParse({ ...feedback, authorSource: 'x' }).success).toBe(
+      false,
+    );
+    // 条目可带 feedbackCount（可选，兼容旧夹具）；解析后原样保留。
+    expect(checklistItemSchema.parse({ ...sample, feedbackCount: 2 })).toEqual({
+      ...sample,
+      feedbackCount: 2,
+    });
+    const addFeedback = rpcMethodSchemas['checklist.addFeedback'].input;
+    expect(addFeedback.parse({ itemId: 'chk_1', content: '  看一下  ' })).toEqual({
+      itemId: 'chk_1',
+      content: '看一下',
+    });
+    expect(addFeedback.safeParse({ itemId: 'chk_1', content: '   ' }).success).toBe(false);
+    expect(
+      addFeedback.safeParse({ itemId: 'chk_1', content: 'x'.repeat(CHECKLIST_FEEDBACK_MAX_CHARS) })
+        .success,
+    ).toBe(true);
+    expect(
+      addFeedback.safeParse({
+        itemId: 'chk_1',
+        content: 'x'.repeat(CHECKLIST_FEEDBACK_MAX_CHARS + 1),
+      }).success,
+    ).toBe(false);
+    expect(rpcMethodSchemas['checklist.listFeedback'].input.parse({ itemId: 'chk_1' })).toEqual({
+      itemId: 'chk_1',
+    });
+    // 客户端不能自报作者：输入只接受 itemId + content。
+    expect(
+      addFeedback.parse({ itemId: 'chk_1', content: 'x', authorSource: 'bot', authorBotId: 'b' }),
+    ).toEqual({ itemId: 'chk_1', content: 'x' });
   });
 });

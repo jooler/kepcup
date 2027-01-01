@@ -4791,8 +4791,31 @@ export const checklistItemSchema = z.object({
   botId: z.string().nullable(),
   createdAt: z.number(),
   updatedAt: z.number(),
+  /**
+   * Number of feedback entries on this item (checklist_feedback, main 0107).
+   * Always returned by core since the feedback feature; optional in the shared
+   * shape only so pre-feedback fixtures stay valid.
+   */
+  feedbackCount: z.number().int().nonnegative().optional(),
 });
 export type ChecklistItem = z.infer<typeof checklistItemSchema>;
+
+/**
+ * One feedback entry on a checklist item (main.db checklist_feedback): anyone
+ * (the user or any Bot) may write feedback on an item, author = whoever wrote
+ * it. Editing the item itself stays with its creator (docs/design/39-workbench.md).
+ */
+export const checklistFeedbackSchema = z.object({
+  id: z.string(),
+  itemId: z.string(),
+  content: z.string(),
+  /** Who wrote this feedback: the user, or a Bot (`authorBotId`). */
+  authorSource: checklistSourceSchema,
+  /** The Bot that wrote this feedback (`authorSource` = 'bot'); null for the user. */
+  authorBotId: z.string().nullable(),
+  createdAt: z.number(),
+});
+export type ChecklistFeedback = z.infer<typeof checklistFeedbackSchema>;
 
 // --- Bot OKR（右栏 Bot 面板「任务」tab 顶部；docs/design/75-bot-okr.md） ------------
 
