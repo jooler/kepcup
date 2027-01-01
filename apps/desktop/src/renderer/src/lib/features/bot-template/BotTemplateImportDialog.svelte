@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { BotsTemplateImportOutput, BotsTemplateInspectOutput } from '@kepcup/shared';
-  import { t } from '$lib/i18n';
+  import { t, listSeparator } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { core } from '$lib/rpc/client.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -19,6 +19,8 @@
    * `bots.templateImport` 从模板新建 Bot。已导入技能只列清单不自动安装
    *（内容在本机 git 技能库里），确认页直接提示。导入成功后 contacts
    * store 经 `bot.updated` 事件自动刷新。
+   * P2（D74）：模板可带工作流（workflow.md + scripts）——检视页列出清单（名称 + 文件数），
+   * 导入结果 toast 体现已安装工作流数与安装失败的工作流（失败不阻塞建 Bot）。
    */
 
   let { open = $bindable(false) }: { open?: boolean } = $props();
@@ -97,6 +99,33 @@
           }),
         );
       }
+      const installedWorkflows = result.installedWorkflows ?? [];
+      if (installedWorkflows.length > 0) {
+        toast.success(t('botTemplate.workflowsInstalled', { count: installedWorkflows.length }));
+      }
+      const failedWorkflows = result.failedWorkflows ?? [];
+      if (failedWorkflows.length > 0) {
+        // 安装失败不阻塞建 Bot：点名哪个工作流失败及原因。
+        const names = failedWorkflows
+          .slice(0, 5)
+          .map((workflow) => {
+            const reason = workflow.reason.trim();
+            return reason.length > 0
+              ? t('botTemplate.workflowFailureItem', {
+                  name: workflow.workflowId,
+                  reason,
+                })
+              : workflow.workflowId;
+          })
+          .join(listSeparator());
+        const more = failedWorkflows.length > 5 ? '…' : '';
+        toast.warning(
+          t('botTemplate.workflowInstallFailures', {
+            count: failedWorkflows.length,
+            names: `${names}${more}`,
+          }),
+        );
+      }
       close();
     } catch (caught) {
       toast.error(
@@ -155,6 +184,23 @@
             <p class="text-xs text-amber-600 dark:text-amber-400">
               {t('botTemplate.importedSkillsNote', { count: info.importedSkills.length })}
             </p>
+          {/if}
+          {#if info.workflows !== undefined && info.workflows.length > 0}
+            <div class="space-y-0.5" data-testid="bot-import-template-workflows">
+              <p class="text-xs text-muted-foreground">
+                {t('botTemplate.includeWorkflows', { count: info.workflows.length })}
+              </p>
+              <ul class="space-y-0.5 pl-3 text-xs text-muted-foreground">
+                {#each info.workflows as workflow (workflow.workflowId)}
+                  <li>
+                    {t('botTemplate.workflowItem', {
+                      name: workflow.name || workflow.workflowId,
+                      files: workflow.files,
+                    })}
+                  </li>
+                {/each}
+              </ul>
+            </div>
           {/if}
         </div>
       {/if}

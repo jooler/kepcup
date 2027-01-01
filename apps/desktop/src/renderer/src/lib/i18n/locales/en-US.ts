@@ -6869,6 +6869,42 @@ export const enUS = {
     'User search is not available in the running app version. Quit and reopen the app, then try again.',
   'connectIm.groupManageUnavailableRestart':
     'Group management is not available in the running app version. Quit and reopen the app, then try again.',
+  'workflowsTab.import': 'Import',
+  'workflowsTab.export': 'Export',
+  'workflowsTab.desktopOnly': 'Available in the desktop app only',
+  'workflowsTab.searchPlaceholder': 'Search name, description, id, or tag',
+  'workflowsTab.clearFilter': 'Clear filters',
+  'workflowsTab.noMatch': 'No matching workflows',
+  'workflowsTab.exportDialogTitle': 'Export workflow "{name}"',
+  'workflowsTab.exportDone': 'Exported to {path}',
+  'workflowsTab.exportFailed': 'Failed to export workflow',
+  'workflowsTab.importTitle': 'Import workflow',
+  'workflowsTab.importHint':
+    'Pick a .kepworkflow package to import into this bot. It keeps the package workflow id unless you enter a different target id to save it as a new workflow.',
+  'workflowsTab.importPickFile': 'Choose file',
+  'workflowsTab.importNoFilePicked': 'No file selected',
+  'workflowsTab.importNoFile': 'Choose a .kepworkflow file first',
+  'workflowsTab.importTargetIdLabel': 'Target workflow id (optional)',
+  'workflowsTab.importTargetIdHint':
+    'Leave empty to keep the package id; enter a different id to save as a new workflow',
+  'workflowsTab.importInvalidId':
+    'Invalid target workflow id: lowercase letters, digits, and hyphens, starting with a letter or digit, up to 64 characters',
+  'workflowsTab.importConfirm': 'Import',
+  'workflowsTab.importDone': 'Imported workflow "{name}"',
+  'workflowsTab.importOverwritten': 'Overwrote workflow "{name}"',
+  'workflowsTab.importFailed': 'Failed to import workflow',
+  'workflowsTab.importPickFailed': 'Failed to choose a file',
+  'workflowsTab.importConflictTitle': 'Overwrite the existing workflow?',
+  'workflowsTab.importConflictBody':
+    'This bot already has a workflow with the same id. Overwriting replaces its definition and scripts (a backup is taken first and restored on failure).',
+  'workflowsTab.importOverwriteConfirm': 'Overwrite',
+  'botTemplate.includeWorkflows': 'Workflows: {count}',
+  'botTemplate.workflowItem': '{name} ({files} files)',
+  'botTemplate.workflowFailureItem': '{name} ({reason})',
+  'botTemplate.workflowsInstalled': 'Installed {count} workflows',
+  'botTemplate.workflowInstallFailures': 'Failed to install {count} workflows: {names}',
+  'handover.group.workflow': 'Workflows',
+  'handover.remaining.workflows': '{count} workflows',
 } as const;
 
 export type MessageKey = keyof typeof enUS;

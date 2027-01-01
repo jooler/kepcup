@@ -14,11 +14,22 @@
    * - 运行：`workflows.run` 走任务体系（任务 tab 可见、可取消、占并发）；声明了
    *   inputs 时弹表单填值，布尔用勾选、数字校验为有限数。
    * - 删除：确认弹框后 `workflows.delete`（删定义与脚本，不可恢复）；运行进行中禁用删除。
+   * - P2：详情页「导出」→ 保存对话框选路径 + `workflows.export`（取消静默）；列表页「导入」→
+   *   选 `.kepworkflow` 包 + `workflows.import`（可选目标 id 另存；目标已存在弹覆盖确认后带
+   *   `overwrite: true` 重试）；列表搜索 + 标签筛选，卡片与详情展示 tags。
    *
    * 状态与行为在 `bot-workflows-tab.svelte.ts`（BotWorkflowsTabController，node 可测）；
    * 本组件只做渲染。
    */
-  import { Loader2, MoreHorizontal, Play, TriangleAlert, Workflow } from '@lucide/svelte';
+  import {
+    Download,
+    Loader2,
+    MoreHorizontal,
+    Play,
+    TriangleAlert,
+    Upload,
+    Workflow,
+  } from '@lucide/svelte';
   import type {
     WorkflowInputSummary,
     WorkflowRunHistoryItem,
@@ -31,10 +42,12 @@
   import {
     Dialog,
     DialogContent,
+    DialogDescription,
     DialogFooter,
     DialogHeader,
     DialogTitle,
   } from '$lib/components/ui/dialog';
+  import { endpointSupports } from '$lib/features/web-shell/endpoint';
   import DetailHeader from './DetailHeader.svelte';
   import { BotWorkflowsTabController, WORKFLOW_VERSIONS_LIMIT } from './bot-workflows-tab.svelte';
   import { workflowRunStatusKey, workflowStepTypeKey } from './workflow-view';
@@ -63,6 +76,9 @@
 
   $effect(() => tab.sync());
   $effect(() => tab.syncDetail());
+
+  /** P2 导出 / 导入需要系统文件对话框（web 端点没有，置灰并提示）。 */
+  const desktop = $derived(endpointSupports('local-file-dialog'));
 
   function formatTime(ts: number): string {
     return new Date(ts).toLocaleString();
@@ -109,7 +125,22 @@
 
 {#if tab.detailId === null}
   <div class="flex min-h-0 flex-1 flex-col gap-3" data-testid={testid}>
-    <DetailHeader title={t('rightPanel.artifactWorkflows')} {onBack} testid="artifact-back-home" />
+    <DetailHeader title={t('rightPanel.artifactWorkflows')} {onBack} testid="artifact-back-home">
+      {#snippet action()}
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-7 shrink-0 gap-1 px-2"
+          disabled={!desktop || tab.importing}
+          title={desktop ? t('workflowsTab.import') : t('workflowsTab.desktopOnly')}
+          onclick={() => tab.openImport()}
+          data-testid={`${testid}-import`}
+        >
+          <Upload class="size-3.5" aria-hidden="true" />
+          {t('workflowsTab.import')}
+        </Button>
+      {/snippet}
+    </DetailHeader>
     {#if tab.loading && !tab.loaded}
       <p class="text-sm text-muted-foreground" data-testid={`${testid}-loading`}>…</p>
     {:else if tab.loadError !== null && tab.workflows.length === 0}
@@ -132,107 +163,158 @@
         {t('workflowsTab.empty')}
       </p>
     {:else}
-      <div class="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1" data-testid={`${testid}-list`}>
-        {#each tab.workflows as entry (entry.workflowId)}
-          <div
-            class="group relative rounded-xl border p-3 text-sm transition-colors hover:bg-accent/40"
-            data-testid={`workflow-card-${entry.workflowId}`}
-          >
-            <button
-              type="button"
-              class="w-full text-left"
-              onclick={() => tab.openDetail(entry.workflowId)}
-              data-testid={`workflow-open-${entry.workflowId}`}
-            >
-              <div class="flex min-w-0 items-center gap-2 pr-16">
-                <Workflow class="size-4 shrink-0 text-violet-600" aria-hidden="true" />
-                <span class="min-w-0 flex-1 truncate font-medium">{entry.name}</span>
-                {#if !entry.valid}
-                  <span
-                    class="shrink-0 rounded-md bg-amber-500/10 px-1.5 py-0.5 text-xs text-amber-700 dark:text-amber-400"
-                    data-testid={`workflow-invalid-${entry.workflowId}`}
-                  >
-                    {t('workflowsTab.invalidBadge')}
-                  </span>
-                {/if}
-              </div>
-              <p
-                class="mt-1 text-xs text-muted-foreground"
-                data-testid={`workflow-meta-${entry.workflowId}`}
-              >
-                {t('workflowsTab.stepCount', { n: entry.stepCount })}{#if entry.inputs.length > 0}
-                  · {t('workflowsTab.inputCount', { n: entry.inputs.length })}{/if}
-                · {t('workflowsTab.updatedAt', {
-                  time: formatTime(entry.updatedAt),
-                })}{#if entry.lastRun !== undefined}
-                  {#if entry.lastRun.finishedAt !== null}
-                    · {t('workflowsTab.lastRunAt', {
-                      status: runStatusText(entry.lastRun.status),
-                      time: formatTime(entry.lastRun.finishedAt),
-                    })}
-                  {:else}
-                    · {t('workflowsTab.lastRun', {
-                      status: runStatusText(entry.lastRun.status),
-                    })}
-                  {/if}{/if}
-              </p>
-              {#if entry.description !== ''}
-                <div class="mt-2 border-t pt-2" data-testid={`workflow-desc-${entry.workflowId}`}>
-                  <p class="line-clamp-3 text-xs whitespace-pre-wrap text-muted-foreground">
-                    {entry.description}
-                  </p>
-                </div>
-              {/if}
-              {#if !entry.valid && entry.error !== undefined}
-                <p
-                  class="mt-2 text-xs text-destructive"
-                  data-testid={`workflow-error-${entry.workflowId}`}
-                >
-                  {entry.error}
-                </p>
-              {/if}
-            </button>
-
-            <div class="absolute top-2 right-2 flex items-center gap-0.5">
+      <div class="space-y-1.5" data-testid={`${testid}-filters`}>
+        <input
+          type="search"
+          class="h-8 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+          placeholder={t('workflowsTab.searchPlaceholder')}
+          aria-label={t('workflowsTab.searchPlaceholder')}
+          value={tab.listQuery}
+          oninput={(event) => tab.setListQuery(event.currentTarget.value)}
+          data-testid={`${testid}-search`}
+        />
+        {#if tab.allTags.length > 0}
+          <div class="flex flex-wrap items-center gap-1" data-testid={`${testid}-tag-filters`}>
+            {#each tab.allTags as tag (tag)}
+              {@const active = tab.listTags.includes(tag)}
               <button
                 type="button"
-                class="flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-                title={entry.valid ? t('workflowsTab.run') : t('workflowsTab.invalidHint')}
-                aria-label={t('workflowsTab.run')}
-                disabled={!entry.valid || tab.running}
-                onclick={() => tab.requestRun(entry)}
-                data-testid={`workflow-run-${entry.workflowId}`}
+                class="cursor-pointer rounded-md border px-1.5 py-0.5 text-[11px] transition-colors {active
+                  ? 'border-foreground/40 text-foreground'
+                  : 'border-transparent text-muted-foreground hover:text-foreground'}"
+                aria-pressed={active}
+                onclick={() => tab.toggleListTag(tag)}
+                data-testid={`workflow-tag-filter-${tag}`}>#{tag}</button
               >
-                {#if tab.running && tab.runningWorkflowId === entry.workflowId}
-                  <Loader2 class="size-4 animate-spin" aria-hidden="true" />
-                {:else}
-                  <Play class="size-4" aria-hidden="true" />
+            {/each}
+          </div>
+        {/if}
+        {#if tab.hasListFilter}
+          <button
+            type="button"
+            class="cursor-pointer text-xs text-muted-foreground hover:text-foreground"
+            onclick={() => tab.clearListFilter()}
+            data-testid={`${testid}-clear-filter`}
+          >
+            {t('workflowsTab.clearFilter')}
+          </button>
+        {/if}
+      </div>
+      {#if tab.filteredWorkflows.length === 0}
+        <p class="text-sm text-muted-foreground" data-testid={`${testid}-no-match`}>
+          {t('workflowsTab.noMatch')}
+        </p>
+      {:else}
+        <div class="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1" data-testid={`${testid}-list`}>
+          {#each tab.filteredWorkflows as entry (entry.workflowId)}
+            <div
+              class="group relative rounded-xl border p-3 text-sm transition-colors hover:bg-accent/40"
+              data-testid={`workflow-card-${entry.workflowId}`}
+            >
+              <button
+                type="button"
+                class="w-full text-left"
+                onclick={() => tab.openDetail(entry.workflowId)}
+                data-testid={`workflow-open-${entry.workflowId}`}
+              >
+                <div class="flex min-w-0 items-center gap-2 pr-16">
+                  <Workflow class="size-4 shrink-0 text-violet-600" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate font-medium">{entry.name}</span>
+                  {#if !entry.valid}
+                    <span
+                      class="shrink-0 rounded-md bg-amber-500/10 px-1.5 py-0.5 text-xs text-amber-700 dark:text-amber-400"
+                      data-testid={`workflow-invalid-${entry.workflowId}`}
+                    >
+                      {t('workflowsTab.invalidBadge')}
+                    </span>
+                  {/if}
+                </div>
+                <p
+                  class="mt-1 text-xs text-muted-foreground"
+                  data-testid={`workflow-meta-${entry.workflowId}`}
+                >
+                  {t('workflowsTab.stepCount', { n: entry.stepCount })}{#if entry.inputs.length > 0}
+                    · {t('workflowsTab.inputCount', { n: entry.inputs.length })}{/if}
+                  · {t('workflowsTab.updatedAt', {
+                    time: formatTime(entry.updatedAt),
+                  })}{#if entry.lastRun !== undefined}
+                    {#if entry.lastRun.finishedAt !== null}
+                      · {t('workflowsTab.lastRunAt', {
+                        status: runStatusText(entry.lastRun.status),
+                        time: formatTime(entry.lastRun.finishedAt),
+                      })}
+                    {:else}
+                      · {t('workflowsTab.lastRun', {
+                        status: runStatusText(entry.lastRun.status),
+                      })}
+                    {/if}{/if}
+                </p>
+                {#if entry.tags !== undefined && entry.tags.length > 0}
+                  <p
+                    class="mt-1 flex flex-wrap gap-x-1.5 text-[11px] text-muted-foreground"
+                    data-testid={`workflow-tags-${entry.workflowId}`}
+                  >
+                    {#each entry.tags as tag (tag)}<span>#{tag}</span>{/each}
+                  </p>
+                {/if}
+                {#if entry.description !== ''}
+                  <div class="mt-2 border-t pt-2" data-testid={`workflow-desc-${entry.workflowId}`}>
+                    <p class="line-clamp-3 text-xs whitespace-pre-wrap text-muted-foreground">
+                      {entry.description}
+                    </p>
+                  </div>
+                {/if}
+                {#if !entry.valid && entry.error !== undefined}
+                  <p
+                    class="mt-2 text-xs text-destructive"
+                    data-testid={`workflow-error-${entry.workflowId}`}
+                  >
+                    {entry.error}
+                  </p>
                 {/if}
               </button>
-              <DropdownMenu.Root>
-                <DropdownMenu.Trigger
-                  class="flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  aria-label={t('workflowsTab.moreMenu')}
-                  title={t('workflowsTab.moreMenu')}
-                  data-testid={`workflow-more-${entry.workflowId}`}
+
+              <div class="absolute top-2 right-2 flex items-center gap-0.5">
+                <button
+                  type="button"
+                  class="flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                  title={entry.valid ? t('workflowsTab.run') : t('workflowsTab.invalidHint')}
+                  aria-label={t('workflowsTab.run')}
+                  disabled={!entry.valid || tab.running}
+                  onclick={() => tab.requestRun(entry)}
+                  data-testid={`workflow-run-${entry.workflowId}`}
                 >
-                  <MoreHorizontal class="size-4" aria-hidden="true" />
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Content class="min-w-40" align="end">
-                  <DropdownMenu.Item
-                    class="text-destructive data-[highlighted]:text-destructive"
-                    disabled={tab.running}
-                    onSelect={() => deleteFromMenu(entry)}
-                    data-testid={`workflow-delete-${entry.workflowId}`}
+                  {#if tab.running && tab.runningWorkflowId === entry.workflowId}
+                    <Loader2 class="size-4 animate-spin" aria-hidden="true" />
+                  {:else}
+                    <Play class="size-4" aria-hidden="true" />
+                  {/if}
+                </button>
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger
+                    class="flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    aria-label={t('workflowsTab.moreMenu')}
+                    title={t('workflowsTab.moreMenu')}
+                    data-testid={`workflow-more-${entry.workflowId}`}
                   >
-                    {t('workflowsTab.delete')}
-                  </DropdownMenu.Item>
-                </DropdownMenu.Content>
-              </DropdownMenu.Root>
+                    <MoreHorizontal class="size-4" aria-hidden="true" />
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Content class="min-w-40" align="end">
+                    <DropdownMenu.Item
+                      class="text-destructive data-[highlighted]:text-destructive"
+                      disabled={tab.running}
+                      onSelect={() => deleteFromMenu(entry)}
+                      data-testid={`workflow-delete-${entry.workflowId}`}
+                    >
+                      {t('workflowsTab.delete')}
+                    </DropdownMenu.Item>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Root>
+              </div>
             </div>
-          </div>
-        {/each}
-      </div>
+          {/each}
+        </div>
+      {/if}
     {/if}
   </div>
 {:else}
@@ -246,7 +328,28 @@
         { label: tab.detail?.name ?? tab.detailId },
       ]}
       testid="workflow-detail-back"
-    />
+    >
+      {#snippet action()}
+        {#if tab.detail !== null}
+          <Button
+            variant="outline"
+            size="sm"
+            class="h-7 shrink-0 gap-1 px-2"
+            disabled={!desktop || tab.exporting || tab.saving || tab.editing || tab.restoring}
+            title={desktop ? t('workflowsTab.export') : t('workflowsTab.desktopOnly')}
+            onclick={() => void tab.exportCurrent()}
+            data-testid="workflow-detail-export"
+          >
+            {#if tab.exporting}
+              <Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+            {:else}
+              <Download class="size-3.5" aria-hidden="true" />
+            {/if}
+            {t('workflowsTab.export')}
+          </Button>
+        {/if}
+      {/snippet}
+    </DetailHeader>
     {#if tab.detailLoading && tab.detail === null}
       <p class="text-sm text-muted-foreground" data-testid="workflow-detail-loading">…</p>
     {:else if tab.detailError !== null}
@@ -277,6 +380,14 @@
             {#if detail.description !== ''}
               <p class="text-xs whitespace-pre-wrap text-muted-foreground">
                 {detail.description}
+              </p>
+            {/if}
+            {#if detail.tags !== undefined && detail.tags.length > 0}
+              <p
+                class="flex flex-wrap gap-x-1.5 text-[11px] text-muted-foreground"
+                data-testid="workflow-detail-tags"
+              >
+                {#each detail.tags as tag (tag)}<span>#{tag}</span>{/each}
               </p>
             {/if}
           </div>
@@ -925,5 +1036,103 @@
         {t('workflowsTab.deleteConfirm')}
       </Button>
     </DialogFooter>
+  </DialogContent>
+</Dialog>
+
+<!-- 导入对话框：第二步（`importConflict`）在同一弹框内切换为覆盖确认，不叠第二层弹框。 -->
+<Dialog bind:open={() => tab.importOpen, (value) => !value && tab.closeImport()}>
+  <DialogContent class="max-w-md" data-testid="workflow-import-dialog">
+    {#if tab.importConflict}
+      <div data-testid="workflow-import-conflict-step">
+        <DialogHeader>
+          <DialogTitle>{t('workflowsTab.importConflictTitle')}</DialogTitle>
+        </DialogHeader>
+        <p class="text-sm text-muted-foreground" data-testid="workflow-import-conflict-body">
+          {t('workflowsTab.importConflictBody')}
+        </p>
+        <DialogFooter>
+          <Button
+            variant="outline"
+            disabled={tab.importing}
+            onclick={() => tab.cancelImportConflict()}
+            data-testid="workflow-import-conflict-cancel"
+          >
+            {t('common.cancel')}
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={tab.importing}
+            onclick={() => void tab.confirmImportOverwrite()}
+            data-testid="workflow-import-conflict-confirm"
+          >
+            {t('workflowsTab.importOverwriteConfirm')}
+          </Button>
+        </DialogFooter>
+      </div>
+    {:else}
+      <DialogHeader>
+        <DialogTitle>{t('workflowsTab.importTitle')}</DialogTitle>
+        <DialogDescription>{t('workflowsTab.importHint')}</DialogDescription>
+      </DialogHeader>
+      <div class="space-y-2">
+        <div class="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!desktop || tab.importing}
+            onclick={() => void tab.pickImportFile()}
+            data-testid="workflow-import-pick"
+          >
+            {t('workflowsTab.importPickFile')}
+          </Button>
+          <span
+            class="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+            title={tab.importPath}
+            data-testid="workflow-import-path"
+          >
+            {tab.importPath || t('workflowsTab.importNoFilePicked')}
+          </span>
+        </div>
+        <div class="space-y-1">
+          <label class="text-sm font-medium" for="workflow-import-target-id">
+            {t('workflowsTab.importTargetIdLabel')}
+          </label>
+          <input
+            id="workflow-import-target-id"
+            type="text"
+            class="h-8 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+            value={tab.importTargetId}
+            oninput={(event) => tab.setImportTargetId(event.currentTarget.value)}
+            data-testid="workflow-import-target-id"
+          />
+          <p class="text-xs text-muted-foreground">{t('workflowsTab.importTargetIdHint')}</p>
+        </div>
+        {#if tab.importError !== null}
+          <p class="text-xs break-words text-destructive" data-testid="workflow-import-error">
+            {tab.importError}
+          </p>
+        {/if}
+      </div>
+      <DialogFooter>
+        <Button
+          variant="outline"
+          disabled={tab.importing}
+          onclick={() => tab.closeImport()}
+          data-testid="workflow-import-cancel"
+        >
+          {t('common.cancel')}
+        </Button>
+        <Button
+          disabled={tab.importing || tab.importPath.trim().length === 0}
+          onclick={() => void tab.confirmImport()}
+          data-testid="workflow-import-confirm"
+        >
+          {#if tab.importing}
+            <Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+          {/if}
+          {t('workflowsTab.importConfirm')}
+        </Button>
+      </DialogFooter>
+    {/if}
   </DialogContent>
 </Dialog>

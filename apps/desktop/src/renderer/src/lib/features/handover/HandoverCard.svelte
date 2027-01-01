@@ -460,7 +460,13 @@
         botId={retire.botId}
         botName={retire.botName}
         toBotId={view?.toBotId ?? ''}
-        remaining={retire.remaining ?? { memory: 0, wikiPages: 0, skills: 0, widgets: 0 }}
+        remaining={retire.remaining ?? {
+          memory: 0,
+          wikiPages: 0,
+          skills: 0,
+          widgets: 0,
+          workflows: 0,
+        }}
       />
     {/if}
 

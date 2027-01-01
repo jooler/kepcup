@@ -6,7 +6,9 @@ import {
   type WorkflowRunHistoryItem,
   type WorkflowSaveOutput,
   type WorkflowVersion,
+  type WorkflowsExportOutput,
   type WorkflowsGetOutput,
+  type WorkflowsImportOutput,
   type WorkflowsListItem,
   type WorkflowsRunsOutput,
   type WorkflowsVersionGetOutput,
@@ -24,6 +26,18 @@ import {
 } from './workflow-form';
 import { canRunWorkflow } from './workflow-view';
 import { rewriteWorkflowFrontmatterId, validateWorkflowDraft } from './workflow-edit';
+import {
+  collectWorkflowTags,
+  filterWorkflows,
+  hasWorkflowListFilter,
+} from './workflow-list-filter';
+import {
+  combineErrorDetail,
+  defaultWorkflowFileDialogs,
+  isWorkflowImportConflict,
+  workflowPackageFileName,
+  type WorkflowFileDialogs,
+} from './workflow-transfer';
 
 /**
  * 右栏「产物 → 工作流」的状态与行为（D74 §3.5.3）：把组件逻辑抽成 `.svelte.ts` 控制器，
@@ -38,6 +52,9 @@ import { rewriteWorkflowFrontmatterId, validateWorkflowDraft } from './workflow-
  *   scripts 的工作流禁止另存（另存只写 workflow.md，不复制 scripts/）；保存前重拉服务端内容与
  *   编辑基线比对（不一致弹覆盖确认），保存期间草稿变化则保留编辑态；`loadDetail` 校验
  *   `detailId` 并递增 `#detailSeq`，过期 / 错位响应不落地；刷新详情保留旧值直到新值到达。
+ * - P2：导出（`workflows.export`，保存对话框选路径，取消静默）与导入（`workflows.import`，
+ *   选 `.kepworkflow` 包；目标已存在弹覆盖确认后带 `overwrite: true` 重试；可选目标 id 另存）；
+ *   列表搜索 + 标签筛选（`workflow-list-filter.ts` 纯函数）。
  */
 
 export interface WorkflowRunTarget {
@@ -56,6 +73,8 @@ export interface BotWorkflowsTabInput {
   /** 运行工作流的会话落点（workflows.run 必填；缺省时运行报错提示）。 */
   conversationId: () => string | undefined;
   source: () => SourceId;
+  /** P2 导出 / 导入的文件对话框（缺省走 preload；node 测试注入替身）。 */
+  dialogs?: WorkflowFileDialogs;
 }
 
 interface WorkflowContext {
@@ -128,6 +147,24 @@ export class BotWorkflowsTabController {
   deleteTarget = $state<WorkflowsListItem | null>(null);
   deleting = $state(false);
 
+  /** P2 列表搜索 / 标签筛选（标签从当前列表聚合；切 Bot / 来源时清空）。 */
+  listQuery = $state('');
+  listTags = $state<string[]>([]);
+  allTags = $derived(collectWorkflowTags(this.workflows));
+  filteredWorkflows = $derived(
+    filterWorkflows(this.workflows, { query: this.listQuery, tags: this.listTags }),
+  );
+  hasListFilter = $derived(hasWorkflowListFilter({ query: this.listQuery, tags: this.listTags }));
+
+  /** P2 导出 / 导入。 */
+  exporting = $state(false);
+  importOpen = $state(false);
+  importPath = $state('');
+  importTargetId = $state('');
+  importError = $state<string | null>(null);
+  importing = $state(false);
+  importConflict = $state(false);
+
   #listSeq = 0;
   #detailSeq = 0;
   #runsSeq = 0;
@@ -143,9 +180,11 @@ export class BotWorkflowsTabController {
   /** 开始编辑时的服务端内容基线（保存前比对，检测期间是否被别处改过）。 */
   #editBaseline = '';
   readonly #input: BotWorkflowsTabInput;
+  readonly #dialogs: WorkflowFileDialogs;
 
   constructor(input: BotWorkflowsTabInput) {
     this.#input = input;
+    this.#dialogs = input.dialogs ?? defaultWorkflowFileDialogs();
   }
 
   /** 当前操作归属的 Bot / 来源：被草稿确认拦下的切换期间仍是原上下文。 */
@@ -186,6 +225,13 @@ export class BotWorkflowsTabController {
       this.runTarget = null;
       this.runOpen = false;
       this.deleteTarget = null;
+      this.listQuery = '';
+      this.listTags = [];
+      this.importOpen = false;
+      this.importPath = '';
+      this.importTargetId = '';
+      this.importError = null;
+      this.importConflict = false;
       void this.loadList();
     });
   }
@@ -255,6 +301,11 @@ export class BotWorkflowsTabController {
       );
       if (seq !== this.#listSeq) return;
       this.workflows = result.workflows;
+      // 已选标签在新列表里不存在（工作流被删 / 改了标签）时剔除，避免出现空列表却没有可见标签。
+      const available = collectWorkflowTags(result.workflows);
+      if (this.listTags.some((tag) => !available.includes(tag))) {
+        this.listTags = this.listTags.filter((tag) => available.includes(tag));
+      }
     } catch (error) {
       if (seq !== this.#listSeq) return;
       this.loadError = errorText(
@@ -565,6 +616,7 @@ export class BotWorkflowsTabController {
         this.#applySync(this.#pendingSwitch);
         return true;
       }
+      this.clearListFilter();
       await this.loadList();
       this.openDetail(newId);
       return true;
@@ -870,5 +922,192 @@ export class BotWorkflowsTabController {
     } finally {
       this.deleting = false;
     }
+  }
+
+  // --- P2：列表搜索 / 标签筛选 ------------------------------------------------
+
+  setListQuery(value: string): void {
+    this.listQuery = value;
+  }
+
+  /** 点击标签切换选中（多选，命中全部已选标签）。 */
+  toggleListTag(tag: string): void {
+    this.listTags = this.listTags.includes(tag)
+      ? this.listTags.filter((item) => item !== tag)
+      : [...this.listTags, tag];
+  }
+
+  clearListFilter(): void {
+    this.listQuery = '';
+    this.listTags = [];
+  }
+
+  // --- P2：导出（`workflows.export`）-------------------------------------------
+
+  /** 导出当前详情工作流：先弹保存对话框选路径（取消静默）→ `workflows.export`。 */
+  async exportCurrent(): Promise<boolean> {
+    const detail = this.detail;
+    if (detail === null || this.exporting || this.saving || this.editing || this.restoring) {
+      return false;
+    }
+    const { botId, source } = this.#ctx();
+    this.exporting = true;
+    try {
+      let target: string | null;
+      try {
+        target = await this.#dialogs.saveFile({
+          title: t('workflowsTab.exportDialogTitle', { name: detail.name }),
+          defaultFileName: workflowPackageFileName(detail.workflowId),
+          extensions: ['kepworkflow'],
+        });
+      } catch (error) {
+        toast.error(this.#failureText(error, t('workflowsTab.exportFailed')));
+        return false;
+      }
+      if (target === null || target === undefined) return false;
+      try {
+        const result = await callSource<WorkflowsExportOutput>(source, 'workflows.export', {
+          botId,
+          workflowId: detail.workflowId,
+          path: target,
+        });
+        toast.success(t('workflowsTab.exportDone', { path: result.path }));
+        return true;
+      } catch (error) {
+        toast.error(this.#failureText(error, t('workflowsTab.exportFailed')));
+        return false;
+      }
+    } finally {
+      this.exporting = false;
+    }
+  }
+
+  // --- P2：导入（`.kepworkflow`）------------------------------------------------
+
+  openImport(): void {
+    if (this.importing) return;
+    this.importPath = '';
+    this.importTargetId = '';
+    this.importError = null;
+    this.importConflict = false;
+    this.importOpen = true;
+  }
+
+  closeImport(): void {
+    if (this.importing) return;
+    this.importOpen = false;
+    this.importConflict = false;
+    this.importError = null;
+  }
+
+  setImportPath(value: string): void {
+    this.importPath = value;
+    this.importError = null;
+  }
+
+  setImportTargetId(value: string): void {
+    this.importTargetId = value;
+    this.importError = null;
+  }
+
+  /** 选 `.kepworkflow` 包文件（取消 / 无对话框环境返回 null，静默）。 */
+  async pickImportFile(): Promise<string | null> {
+    if (this.importing) return null;
+    try {
+      const picked = await this.#dialogs.selectFile(['kepworkflow']);
+      if (picked === null || picked === undefined) return null;
+      this.setImportPath(picked);
+      return picked;
+    } catch (error) {
+      this.importError = this.#failureText(error, t('workflowsTab.importPickFailed'));
+      return null;
+    }
+  }
+
+  /** 确认导入：校路径与可选目标 id → `workflows.import`；目标已存在转覆盖确认。 */
+  async confirmImport(): Promise<boolean> {
+    if (this.importing) return false;
+    const path = this.importPath.trim();
+    if (path.length === 0) {
+      this.importError = t('workflowsTab.importNoFile');
+      return false;
+    }
+    const targetId = this.importTargetId.trim();
+    if (targetId.length > 0 && !isValidWorkflowId(targetId)) {
+      this.importError = t('workflowsTab.importInvalidId');
+      return false;
+    }
+    return await this.#runImport(path, targetId.length > 0 ? targetId : undefined, false);
+  }
+
+  /** 覆盖确认（导入对话框的第二步）：取消回到导入表单，保留已选路径，可改目标 id 再试。 */
+  cancelImportConflict(): void {
+    if (this.importing) return;
+    this.importConflict = false;
+  }
+
+  /** 覆盖确认（导入对话框的第二步）：确认覆盖 → 带 `overwrite: true` 重试导入。 */
+  async confirmImportOverwrite(): Promise<boolean> {
+    if (this.importing || !this.importConflict) return false;
+    const path = this.importPath.trim();
+    const targetId = this.importTargetId.trim();
+    this.importConflict = false;
+    if (path.length === 0) {
+      this.importError = t('workflowsTab.importNoFile');
+      return false;
+    }
+    return await this.#runImport(path, targetId.length > 0 ? targetId : undefined, true);
+  }
+
+  async #runImport(
+    path: string,
+    workflowId: string | undefined,
+    overwrite: boolean,
+  ): Promise<boolean> {
+    const ctx = this.#ctx();
+    const { botId, source } = ctx;
+    this.importing = true;
+    this.importError = null;
+    try {
+      const result = await callSource<WorkflowsImportOutput>(source, 'workflows.import', {
+        botId,
+        path,
+        ...(workflowId !== undefined ? { workflowId } : {}),
+        ...(overwrite ? { overwrite: true } : {}),
+      });
+      toast.success(
+        t(result.overwritten ? 'workflowsTab.importOverwritten' : 'workflowsTab.importDone', {
+          name: result.name,
+          id: result.workflowId,
+        }),
+      );
+      this.importOpen = false;
+      this.importConflict = false;
+      this.importPath = '';
+      this.importTargetId = '';
+      this.importError = null;
+      this.clearListFilter();
+      await this.loadList();
+      // 导入期间切换了 Bot / 来源：不在新上下文里打开旧 Bot 的工作流详情。
+      if (this.#sameContext(this.#ctx(), ctx)) this.openDetail(result.workflowId);
+      return true;
+    } catch (error) {
+      if (!overwrite && isWorkflowImportConflict(error)) {
+        this.importConflict = true;
+        return false;
+      }
+      const message = this.#failureText(error, t('workflowsTab.importFailed'));
+      this.importError = message;
+      toast.error(message);
+      return false;
+    } finally {
+      this.importing = false;
+    }
+  }
+
+  /** 失败文案：通用错误码文案 + 后端具体原因（不吞掉后端 message）。 */
+  #failureText(error: unknown, fallback: string): string {
+    const code = (error as { code?: string } | undefined)?.code;
+    return combineErrorDetail(errorText(code, fallback), error);
   }
 }

@@ -134,6 +134,24 @@
               {t('botTemplate.includeImportedSkills', { count: preview.importedSkills.length })}
             </li>
           {/if}
+          {#if preview.workflows !== undefined && preview.workflows.length > 0}
+            <li>
+              {t('botTemplate.includeWorkflows', { count: preview.workflows.length })}
+              <ul
+                class="mt-0.5 space-y-0.5 pl-4 text-xs text-muted-foreground"
+                data-testid="bot-export-template-workflows"
+              >
+                {#each preview.workflows as workflow (workflow.workflowId)}
+                  <li>
+                    {t('botTemplate.workflowItem', {
+                      name: workflow.name || workflow.workflowId,
+                      files: workflow.files,
+                    })}
+                  </li>
+                {/each}
+              </ul>
+            </li>
+          {/if}
           {#if preview.avatar !== 'none'}
             <li>{t('botTemplate.includeAvatar')}</li>
           {/if}

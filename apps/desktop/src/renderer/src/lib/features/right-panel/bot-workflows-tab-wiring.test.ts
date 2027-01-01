@@ -72,4 +72,49 @@ describe('BotWorkflowsTab 模板接线', () => {
     expect(controller).toContain('if (version.current) return;');
     expect(controller).toContain("'workflows.restoreVersion'");
   });
+
+  it('P2：列表页有导入按钮与搜索 / 标签筛选，卡片与详情展示 tags', () => {
+    expect(source).toContain('onclick={() => tab.openImport()}');
+    expect(source).toContain('data-testid={`${testid}-search`}');
+    expect(source).toContain('oninput={(event) => tab.setListQuery(event.currentTarget.value)}');
+    expect(source).toContain('onclick={() => tab.toggleListTag(tag)}');
+    expect(source).toContain('onclick={() => tab.clearListFilter()}');
+    expect(source).toContain('{#each tab.filteredWorkflows as entry (entry.workflowId)}');
+    expect(source).toContain('data-testid={`workflow-tags-${entry.workflowId}`}');
+    expect(source).toContain('data-testid="workflow-detail-tags"');
+    expect(source).toContain('data-testid={`${testid}-no-match`}');
+  });
+
+  it('P2：详情页导出、导入对话框与覆盖确认都接控制器', () => {
+    expect(source).toContain('onclick={() => void tab.exportCurrent()}');
+    expect(source).toContain('data-testid="workflow-detail-export"');
+    expect(source).toContain('data-testid="workflow-import-dialog"');
+    expect(source).toContain('onclick={() => void tab.pickImportFile()}');
+    expect(source).toContain('onclick={() => void tab.confirmImport()}');
+    // 覆盖确认是导入对话框的第二步（同一弹框内切换），不叠第二层 Dialog。
+    expect(source).toContain('data-testid="workflow-import-conflict-step"');
+    expect(source).not.toContain('workflow-import-conflict-dialog');
+    expect(source).toContain('onclick={() => void tab.confirmImportOverwrite()}');
+    expect(source).toContain('onclick={() => tab.cancelImportConflict()}');
+    expect(source).toContain(
+      'disabled={!desktop || tab.exporting || tab.saving || tab.editing || tab.restoring}',
+    );
+    expect(source).toContain("endpointSupports('local-file-dialog')");
+  });
+
+  it('P2：导入按钮与弹框内选文件按钮在 web 端点 / 导入中禁用', () => {
+    const buttonBefore = (testid: string): string => {
+      const end = source.indexOf(testid);
+      expect(end).toBeGreaterThan(-1);
+      const start = source.lastIndexOf('<Button', end);
+      const close = source.indexOf('>', end);
+      return source.slice(start, close + 1);
+    };
+    expect(buttonBefore('data-testid={`${testid}-import`}')).toContain(
+      'disabled={!desktop || tab.importing}',
+    );
+    expect(buttonBefore('data-testid="workflow-import-pick"')).toContain(
+      'disabled={!desktop || tab.importing}',
+    );
+  });
 });

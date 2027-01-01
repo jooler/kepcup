@@ -6448,6 +6448,41 @@ export const zhCN = {
     '当前应用版本不支持用户搜索，请完全退出并重新打开应用后重试',
   'connectIm.groupManageUnavailableRestart':
     '当前应用版本不支持群聊管理，请完全退出并重新打开应用后重试',
+  'workflowsTab.import': '导入',
+  'workflowsTab.export': '导出',
+  'workflowsTab.desktopOnly': '仅桌面端可用',
+  'workflowsTab.searchPlaceholder': '搜索名称、描述、id 或标签',
+  'workflowsTab.clearFilter': '清除筛选',
+  'workflowsTab.noMatch': '没有匹配的工作流',
+  'workflowsTab.exportDialogTitle': '导出工作流「{name}」',
+  'workflowsTab.exportDone': '已导出到 {path}',
+  'workflowsTab.exportFailed': '导出工作流失败',
+  'workflowsTab.importTitle': '导入工作流',
+  'workflowsTab.importHint':
+    '选择 `.kepworkflow` 工作流包导入到当前 Bot。默认用包内的工作流 id，填写不同的目标 id 则另存为新工作流。',
+  'workflowsTab.importPickFile': '选择文件',
+  'workflowsTab.importNoFilePicked': '未选择文件',
+  'workflowsTab.importNoFile': '请先选择 `.kepworkflow` 文件',
+  'workflowsTab.importTargetIdLabel': '目标工作流 id（可选）',
+  'workflowsTab.importTargetIdHint': '留空 = 用包内 id；填写不同的 id = 另存为新工作流',
+  'workflowsTab.importInvalidId':
+    '目标工作流 id 不合法：小写字母、数字与连字符，以字母或数字开头，最多 64 字符',
+  'workflowsTab.importConfirm': '导入',
+  'workflowsTab.importDone': '已导入工作流「{name}」',
+  'workflowsTab.importOverwritten': '已覆盖导入工作流「{name}」',
+  'workflowsTab.importFailed': '导入工作流失败',
+  'workflowsTab.importPickFailed': '选择文件失败',
+  'workflowsTab.importConflictTitle': '覆盖已有工作流？',
+  'workflowsTab.importConflictBody':
+    '目标 Bot 已有同名工作流。覆盖会替换它的定义与脚本（覆盖前自动备份，失败会还原）。',
+  'workflowsTab.importOverwriteConfirm': '覆盖导入',
+  'botTemplate.includeWorkflows': '工作流 {count} 个',
+  'botTemplate.workflowItem': '{name}（{files} 个文件）',
+  'botTemplate.workflowFailureItem': '{name}（{reason}）',
+  'botTemplate.workflowsInstalled': '已安装 {count} 个工作流',
+  'botTemplate.workflowInstallFailures': '工作流安装失败 {count} 个：{names}',
+  'handover.group.workflow': '工作流',
+  'handover.remaining.workflows': '工作流 {count} 个',
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

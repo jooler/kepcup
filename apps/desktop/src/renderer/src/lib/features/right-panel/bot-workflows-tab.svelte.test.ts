@@ -10,6 +10,7 @@ import type {
   WorkflowsVersionsOutput,
 } from '@kepcup/shared';
 import type { SourceId } from '$lib/rpc/connections.svelte';
+import type { WorkflowFileDialogs } from './workflow-transfer';
 
 /**
  * 右栏「产物 → 工作流」控制器（BotWorkflowsTabController）的行为：列表 / 详情读取与失败
@@ -43,7 +44,8 @@ vi.mock('$lib/rpc/connections.svelte', () => ({
 vi.mock('svelte-sonner', () => ({ toast: mocks.toast }));
 
 vi.mock('$lib/i18n', () => ({
-  t: (key: string) => key,
+  t: (key: string, params?: Record<string, string | number>) =>
+    key === 'common.labelValue' ? `${params?.label}：${params?.value}` : key,
   errorText: (_code: string | undefined, fallback: string) => fallback,
 }));
 
@@ -143,7 +145,12 @@ async function settle(): Promise<void> {
 
 const stops: Array<() => void> = [];
 
-function mount(initial: { botId: string; conversationId?: string; source?: SourceId }) {
+function mount(initial: {
+  botId: string;
+  conversationId?: string;
+  source?: SourceId;
+  dialogs?: WorkflowFileDialogs;
+}) {
   const props = $state({
     botId: initial.botId,
     conversationId: initial.conversationId,
@@ -153,6 +160,7 @@ function mount(initial: { botId: string; conversationId?: string; source?: Sourc
     botId: () => props.botId,
     conversationId: () => props.conversationId,
     source: () => props.source,
+    ...(initial.dialogs !== undefined ? { dialogs: initial.dialogs } : {}),
   });
   const stop = $effect.root(() => {
     $effect(() => tab.sync());
@@ -1266,5 +1274,375 @@ describe('BotWorkflowsTabController P1 审查遗留守卫', () => {
     expect(callsOf('workflows.restoreVersion')).toHaveLength(0);
     await saving;
     expect(tab.restoring).toBe(false);
+  });
+});
+
+/** D74 P2：导出 / 导入、列表搜索与标签筛选。 */
+describe('BotWorkflowsTabController P2（导出 / 导入 / 搜索筛选）', () => {
+  function dialogs(overrides: Partial<WorkflowFileDialogs> = {}): WorkflowFileDialogs {
+    return {
+      saveFile: async () => null,
+      selectFile: async () => null,
+      ...overrides,
+    };
+  }
+
+  function rpcError(code: string, message: string, details?: unknown): Error {
+    return Object.assign(new Error(message), details === undefined ? { code } : { code, details });
+  }
+
+  it('导出：保存对话框默认文件名 <id>.kepworkflow；成功后提示路径', async () => {
+    const wf = listItem('wf-a', { name: '日报' });
+    mocks.responses.push({ workflows: [wf] });
+    const saveFile = vi.fn(async () => '/tmp/export/wf-a.kepworkflow');
+    const { tab } = mount({ botId: 'bot_1', dialogs: dialogs({ saveFile }) });
+    await settle();
+    await openDetail(tab, wf);
+
+    mocks.responses.push({
+      path: '/tmp/export/wf-a.kepworkflow',
+      bytes: 123,
+      workflowId: 'wf-a',
+      scripts: [],
+    });
+    expect(await tab.exportCurrent()).toBe(true);
+    expect(saveFile).toHaveBeenCalledWith({
+      title: 'workflowsTab.exportDialogTitle',
+      defaultFileName: 'wf-a.kepworkflow',
+      extensions: ['kepworkflow'],
+    });
+    expect(callsOf('workflows.export')[0]).toEqual({
+      method: 'workflows.export',
+      payload: { botId: 'bot_1', workflowId: 'wf-a', path: '/tmp/export/wf-a.kepworkflow' },
+    });
+    expect(mocks.toast.success).toHaveBeenCalledWith('workflowsTab.exportDone');
+    expect(tab.exporting).toBe(false);
+  });
+
+  it('导出：取消保存对话框静默（不调 RPC、不弹 toast）', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const saveFile = vi.fn(async () => null);
+    const { tab } = mount({ botId: 'bot_1', dialogs: dialogs({ saveFile }) });
+    await settle();
+    await openDetail(tab, wf);
+    expect(await tab.exportCurrent()).toBe(false);
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(callsOf('workflows.export')).toHaveLength(0);
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+    expect(tab.exporting).toBe(false);
+  });
+
+  it('导出：失败时 toast 带上后端具体原因', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({
+      botId: 'bot_1',
+      dialogs: dialogs({ saveFile: async () => '/tmp/out.kepworkflow' }),
+    });
+    await settle();
+    await openDetail(tab, wf);
+    mocks.responses.push(rpcError('INVALID_INPUT', '写入工作流包失败：磁盘已满'));
+    expect(await tab.exportCurrent()).toBe(false);
+    expect(mocks.toast.error).toHaveBeenCalledWith(
+      'workflowsTab.exportFailed：写入工作流包失败：磁盘已满',
+    );
+    expect(tab.exporting).toBe(false);
+  });
+
+  it('导出：编辑中 / 无详情 / 版本回滚中不发起导出', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const saveFile = vi.fn(async () => '/tmp/x.kepworkflow');
+    const { tab } = mount({ botId: 'bot_1', dialogs: dialogs({ saveFile }) });
+    await settle();
+    expect(await tab.exportCurrent()).toBe(false);
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+    tab.startEdit();
+    expect(await tab.exportCurrent()).toBe(false);
+    tab.cancelEdit();
+    tab.restoring = true;
+    expect(await tab.exportCurrent()).toBe(false);
+    expect(saveFile).not.toHaveBeenCalled();
+  });
+
+  it('导入：选文件 → 确认导入成功 → 刷新列表并进入新工作流详情', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const selectFile = vi.fn(async () => '/tmp/pkg/wf-b.kepworkflow');
+    const { tab } = mount({
+      botId: 'bot_1',
+      conversationId: 'conv_1',
+      dialogs: dialogs({ selectFile }),
+    });
+    await settle();
+
+    tab.openImport();
+    expect(tab.importOpen).toBe(true);
+    expect(await tab.pickImportFile()).toBe('/tmp/pkg/wf-b.kepworkflow');
+    expect(selectFile).toHaveBeenCalledWith(['kepworkflow']);
+    expect(tab.importPath).toBe('/tmp/pkg/wf-b.kepworkflow');
+
+    mocks.responses.push(
+      { workflowId: 'wf-b', name: '流程 B', scripts: ['scripts/run.sh'], overwritten: false },
+      { workflows: [wf, listItem('wf-b')] },
+      detailOf(listItem('wf-b')),
+      NO_RUNS,
+      NO_VERSIONS,
+    );
+    expect(await tab.confirmImport()).toBe(true);
+    expect(callsOf('workflows.import')[0]).toEqual({
+      method: 'workflows.import',
+      payload: { botId: 'bot_1', path: '/tmp/pkg/wf-b.kepworkflow' },
+    });
+    expect(mocks.toast.success).toHaveBeenCalledWith('workflowsTab.importDone');
+    expect(tab.importOpen).toBe(false);
+    expect(tab.importPath).toBe('');
+    await settle();
+    expect(tab.detailId).toBe('wf-b');
+    expect(tab.detail?.workflowId).toBe('wf-b');
+  });
+
+  it('导入：目标已存在 → 冲突确认 → 带 overwrite: true 重试成功', async () => {
+    mocks.responses.push({ workflows: [] });
+    const { tab } = mount({
+      botId: 'bot_1',
+      dialogs: dialogs({ selectFile: async () => '/tmp/wf-a.kepworkflow' }),
+    });
+    await settle();
+    tab.openImport();
+    await tab.pickImportFile();
+
+    mocks.responses.push(
+      rpcError('INVALID_INPUT', '目标已存在', { reason: 'workflow_exists', workflowId: 'wf-a' }),
+    );
+    expect(await tab.confirmImport()).toBe(false);
+    expect(tab.importConflict).toBe(true);
+    expect(tab.importError).toBeNull();
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+
+    mocks.responses.push(
+      { workflowId: 'wf-a', name: '流程 A', scripts: [], overwritten: true },
+      { workflows: [listItem('wf-a')] },
+      detailOf(listItem('wf-a')),
+      NO_RUNS,
+      NO_VERSIONS,
+    );
+    expect(await tab.confirmImportOverwrite()).toBe(true);
+    expect(callsOf('workflows.import')[1]).toEqual({
+      method: 'workflows.import',
+      payload: { botId: 'bot_1', path: '/tmp/wf-a.kepworkflow', overwrite: true },
+    });
+    expect(mocks.toast.success).toHaveBeenCalledWith('workflowsTab.importOverwritten');
+    expect(tab.importConflict).toBe(false);
+  });
+
+  it('导入：指定目标 id 另存（带上 workflowId）；非法 id 与空路径被拦下', async () => {
+    mocks.responses.push({ workflows: [] });
+    const { tab } = mount({
+      botId: 'bot_1',
+      dialogs: dialogs({ selectFile: async () => '/tmp/wf-a.kepworkflow' }),
+    });
+    await settle();
+    tab.openImport();
+    expect(await tab.confirmImport()).toBe(false);
+    expect(tab.importError).toBe('workflowsTab.importNoFile');
+    expect(callsOf('workflows.import')).toHaveLength(0);
+
+    await tab.pickImportFile();
+    tab.setImportTargetId('Bad_ID');
+    expect(await tab.confirmImport()).toBe(false);
+    expect(tab.importError).toBe('workflowsTab.importInvalidId');
+    expect(callsOf('workflows.import')).toHaveLength(0);
+
+    tab.setImportTargetId('wf-copy');
+    mocks.responses.push(
+      { workflowId: 'wf-copy', name: '流程 A', scripts: [], overwritten: false },
+      { workflows: [listItem('wf-copy')] },
+      detailOf(listItem('wf-copy')),
+      NO_RUNS,
+      NO_VERSIONS,
+    );
+    expect(await tab.confirmImport()).toBe(true);
+    expect(callsOf('workflows.import')[0]).toEqual({
+      method: 'workflows.import',
+      payload: { botId: 'bot_1', path: '/tmp/wf-a.kepworkflow', workflowId: 'wf-copy' },
+    });
+  });
+
+  it('导入：message 含 overwrite 但没有结构化冲突标记 → 按普通失败处理，不弹覆盖确认', async () => {
+    mocks.responses.push({ workflows: [] });
+    const { tab } = mount({
+      botId: 'bot_1',
+      dialogs: dialogs({ selectFile: async () => '/tmp/wf-a.kepworkflow' }),
+    });
+    await settle();
+    tab.openImport();
+    await tab.pickImportFile();
+    mocks.responses.push(rpcError('INVALID_INPUT', '参数 overwrite 只能是布尔值'));
+    expect(await tab.confirmImport()).toBe(false);
+    expect(tab.importConflict).toBe(false);
+    expect(tab.importError).toBe('workflowsTab.importFailed：参数 overwrite 只能是布尔值');
+    expect(tab.importOpen).toBe(true);
+    expect(mocks.toast.error).toHaveBeenCalledWith(
+      'workflowsTab.importFailed：参数 overwrite 只能是布尔值',
+    );
+  });
+
+  it('导入：成功后清除列表搜索 / 标签筛选', async () => {
+    mocks.responses.push({ workflows: [listItem('wf-a', { tags: ['daily'] })] });
+    const { tab } = mount({
+      botId: 'bot_1',
+      dialogs: dialogs({ selectFile: async () => '/tmp/wf-b.kepworkflow' }),
+    });
+    await settle();
+    tab.setListQuery('daily');
+    tab.toggleListTag('daily');
+    expect(tab.hasListFilter).toBe(true);
+    tab.openImport();
+    await tab.pickImportFile();
+    mocks.responses.push(
+      { workflowId: 'wf-b', name: '流程 B', scripts: [], overwritten: false },
+      { workflows: [listItem('wf-a', { tags: ['daily'] }), listItem('wf-b')] },
+      detailOf(listItem('wf-b')),
+      NO_RUNS,
+      NO_VERSIONS,
+    );
+    expect(await tab.confirmImport()).toBe(true);
+    expect(tab.listQuery).toBe('');
+    expect(tab.listTags).toEqual([]);
+    expect(tab.hasListFilter).toBe(false);
+    await settle();
+    expect(tab.detailId).toBe('wf-b');
+  });
+
+  it('导入：过程中切换 Bot 不打开旧 Bot 的详情，仍按新上下文刷新列表', async () => {
+    mocks.responses.push({ workflows: [listItem('wf-a')] });
+    const { tab, props } = mount({
+      botId: 'bot_1',
+      dialogs: dialogs({ selectFile: async () => '/tmp/wf-b.kepworkflow' }),
+    });
+    await settle();
+    tab.openImport();
+    await tab.pickImportFile();
+    const pendingImport = deferred<unknown>();
+    mocks.responses.push(pendingImport.promise);
+    const pending = tab.confirmImport();
+    expect(tab.importing).toBe(true);
+
+    // 导入在途时切到另一个 Bot：同步重置视图并按新 Bot 拉列表。
+    props.botId = 'bot_2';
+    mocks.responses.push({ workflows: [] });
+    await settle();
+
+    pendingImport.resolve({
+      workflowId: 'wf-b',
+      name: '流程 B',
+      scripts: [],
+      overwritten: false,
+    });
+    mocks.responses.push({ workflows: [listItem('wf-c')] });
+    expect(await pending).toBe(true);
+    expect(callsOf('workflows.import')[0]).toEqual({
+      method: 'workflows.import',
+      payload: { botId: 'bot_1', path: '/tmp/wf-b.kepworkflow' },
+    });
+    expect(callsOf('workflows.get')).toHaveLength(0);
+    expect(tab.detailId).toBeNull();
+    expect(callsOf('workflows.list').at(-1)).toEqual({
+      method: 'workflows.list',
+      payload: { botId: 'bot_2' },
+    });
+    expect(tab.importing).toBe(false);
+  });
+
+  it('导入：非冲突失败保留对话框、内联显示后端原因并 toast', async () => {
+    mocks.responses.push({ workflows: [] });
+    const { tab } = mount({
+      botId: 'bot_1',
+      dialogs: dialogs({ selectFile: async () => '/tmp/bad.kepworkflow' }),
+    });
+    await settle();
+    tab.openImport();
+    await tab.pickImportFile();
+    mocks.responses.push(rpcError('INVALID_INPUT', '工作流包缺少 manifest.json'));
+    expect(await tab.confirmImport()).toBe(false);
+    expect(tab.importConflict).toBe(false);
+    expect(tab.importError).toBe('workflowsTab.importFailed：工作流包缺少 manifest.json');
+    expect(tab.importOpen).toBe(true);
+    expect(tab.importing).toBe(false);
+    expect(mocks.toast.error).toHaveBeenCalledWith(
+      'workflowsTab.importFailed：工作流包缺少 manifest.json',
+    );
+  });
+
+  it('导入：取消选文件静默；冲突取消保留已选路径', async () => {
+    mocks.responses.push({ workflows: [] });
+    const { tab } = mount({ botId: 'bot_1', dialogs: dialogs({ selectFile: async () => null }) });
+    await settle();
+    tab.openImport();
+    expect(await tab.pickImportFile()).toBeNull();
+    expect(tab.importPath).toBe('');
+    expect(tab.importError).toBeNull();
+
+    tab.setImportPath('/tmp/wf-a.kepworkflow');
+    mocks.responses.push(rpcError('INVALID_INPUT', '目标 Bot 已有工作流 `wf-a`'));
+    await tab.confirmImport();
+    expect(tab.importConflict).toBe(true);
+    tab.cancelImportConflict();
+    expect(tab.importConflict).toBe(false);
+    expect(tab.importOpen).toBe(true);
+    expect(tab.importPath).toBe('/tmp/wf-a.kepworkflow');
+  });
+
+  it('列表搜索与标签筛选：过滤、聚合、切换与清除；切 Bot 时清空', async () => {
+    const wfA = listItem('wf-a', { name: '每日日报', tags: ['daily', '日报'] });
+    const wfB = listItem('wf-b', { name: '发布检查', description: '跑测试', tags: ['dev'] });
+    mocks.responses.push({ workflows: [wfA, wfB] });
+    const { tab, props } = mount({ botId: 'bot_1' });
+    await settle();
+    expect(tab.allTags).toEqual([...tab.allTags].sort((a, b) => a.localeCompare(b)));
+    expect([...tab.allTags].sort()).toEqual(['daily', 'dev', '日报'].sort());
+    expect(tab.filteredWorkflows.map((w) => w.workflowId)).toEqual(['wf-a', 'wf-b']);
+
+    tab.setListQuery('测试');
+    expect(tab.hasListFilter).toBe(true);
+    expect(tab.filteredWorkflows.map((w) => w.workflowId)).toEqual(['wf-b']);
+
+    tab.setListQuery('');
+    tab.toggleListTag('日报');
+    expect(tab.listTags).toEqual(['日报']);
+    expect(tab.filteredWorkflows.map((w) => w.workflowId)).toEqual(['wf-a']);
+
+    tab.toggleListTag('日报');
+    expect(tab.listTags).toEqual([]);
+
+    tab.clearListFilter();
+    expect(tab.hasListFilter).toBe(false);
+    expect(tab.filteredWorkflows).toHaveLength(2);
+
+    tab.setListQuery('daily');
+    tab.toggleListTag('daily');
+    props.botId = 'bot_2';
+    mocks.responses.push({ workflows: [] });
+    await settle();
+    expect(tab.listQuery).toBe('');
+    expect(tab.listTags).toEqual([]);
+  });
+
+  it('列表刷新后剔除已不存在的已选标签', async () => {
+    const wfA = listItem('wf-a', { tags: ['daily'] });
+    const wfB = listItem('wf-b', { tags: ['dev'] });
+    mocks.responses.push({ workflows: [wfA, wfB] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    tab.toggleListTag('daily');
+    expect(tab.filteredWorkflows.map((w) => w.workflowId)).toEqual(['wf-a']);
+
+    mocks.responses.push({ workflows: [wfB] });
+    await tab.loadList();
+    expect(tab.listTags).toEqual([]);
+    expect(tab.filteredWorkflows.map((w) => w.workflowId)).toEqual(['wf-b']);
   });
 });
