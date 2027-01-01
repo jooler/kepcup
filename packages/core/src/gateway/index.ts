@@ -43,6 +43,7 @@ import {
   type UnsandboxedGrantDuration,
 } from '../permissions/unsandboxed-grants.js';
 import { matchProtectRule, type WorkdirRuntime } from '../workdir/service.js';
+import { gitRemoteArgv } from '../workdir/git-remote.js';
 import { worktreeDirFor } from '../workdir/worktree.js';
 import type { TaskClaimRegistry } from '../workdir/claims.js';
 import type { McpToolDecision } from '../mcp/policy.js';
@@ -58,12 +59,13 @@ import { recipientFields } from '../mcp/recipients.js';
 import { activeEffectHooks } from '../permissions/tool-call-scope.js';
 import {
   expandPathForFence,
-  gitSshTransportVerdict,
+  gitRemoteFenceVerdict,
   sshCommandFence,
   sshFenceContainsSshDir,
   sshFenceDeniedMessage,
   sshFencePathVerdict,
 } from '../ssh/fence.js';
+import { createGitRemoteResolver } from '../ssh/git-remote-config.js';
 
 export interface GatewayDeps {
   paths: AppPaths;
@@ -1771,10 +1773,6 @@ export class ToolGateway {
    * `command` approval and then runs unsandboxed.
    */
   async exec(identity: RunIdentity, req: GatewayExecRequest): Promise<GatewayExecResult> {
-    // D152: before every branch (bypass / sandbox / confirm / allowlist) — an
-    // ssh-ops bot cannot run ssh / scp / sftp / remote rsync directly, even
-    // when unattended auto-approval would otherwise let it through.
-    await this.#enforceSshCommandFence(identity, req.command);
     const workspace = this.ensureWorkspace(identity);
     // D75: a read-only run's commands get a read-only policy (sandbox) or are
     // limited to the read-only allowlist (confirm mode).
@@ -1813,6 +1811,12 @@ export class ToolGateway {
     // workspace; a worktree task's `task_cwd` is already its tree root). Turns
     // and task rows without a cwd keep the historical workdir / workspace base.
     const cwd = task?.taskCwd ?? (workdir !== null ? (workdir.cwd ?? workdir.path) : workspace);
+    // D152: before every branch (bypass / sandbox / confirm / allowlist) — an
+    // ssh-ops bot cannot run ssh / scp / sftp / remote rsync directly, even
+    // when unattended auto-approval would otherwise let it through. Runs once
+    // the command cwd is known: a configured git remote name (`git push origin`)
+    // is resolved against that repository's config (GitHub SSH allowed).
+    await this.#enforceSshCommandFence(identity, req.command, cwd);
     // D154 §5.3: the policy's Bot Home is read-write only for a non-read-only
     // write task whose cwd is the home (subagents resolve to their task); every
     // other run sees it read-only. The policy itself skips a missing directory.
@@ -2255,13 +2259,13 @@ export class ToolGateway {
     reason: string,
     options: { signal?: AbortSignal; cwd?: string } = {},
   ): Promise<SandboxExecResult> {
-    // D152: the same hard fence as `exec` — no approval card can lift it.
-    await this.#enforceSshCommandFence(identity, command);
     const readOnlyReason = await this.writeDenial(identity);
     if (readOnlyReason !== null) {
       throw new AppError('RUN_READ_ONLY', `${readOnlyReason}（不能申请沙箱外执行）`);
     }
     const workspace = options.cwd ?? this.ensureWorkspace(identity);
+    // D152: the same hard fence as `exec` — no approval card can lift it.
+    await this.#enforceSshCommandFence(identity, command, workspace);
     const standingGrant = this.#unsandboxedGrants.find(identity, command);
     if (standingGrant !== null) {
       await this.audit(identity, 'approval_auto', {
@@ -2391,18 +2395,23 @@ export class ToolGateway {
     // that as a direct SSH channel — reject explicit SSH transports / config overrides
     // here and tell workdirs to disable SSH/ext transport for configured remotes too.
     const sshFenced = (await this.#sshFenceActive(identity)) === true;
-    // Explicit github.com transports are allowed for push / pull / fetch (the
-    // operation runs on the host with the user's own git credentials behind an
-    // approval anyway); any other SSH transport or a git config override stays
-    // fenced. The bash command fence keeps denying every SSH transport.
-    const githubSshAllowed =
-      input.operation === 'push' || input.operation === 'pull' || input.operation === 'fetch';
+    // Same policy as the bash command fence: github.com SSH transports are allowed
+    // (an explicit URL, or a configured remote name such as `origin` resolved
+    // against the workdir repository's config); HTTPS / local paths are allowed;
+    // anything else (other SSH hosts, ext::, config overrides, upload-pack hooks,
+    // unresolvable remote names) stays fenced. The operation runs on the host
+    // with the user's own git credentials behind an approval anyway.
     let githubSsh = false;
     if (sshFenced) {
-      const verdict = gitSshTransportVerdict(
-        input.args,
-        githubSshAllowed ? { allowGithub: true } : undefined,
+      const bound = await this.#deps.workdirs.boundWorkdir(
+        identity.conversationId,
+        identity.botId,
       );
+      const resolver = createGitRemoteResolver(bound?.path ?? null);
+      const verdict = gitRemoteFenceVerdict(gitRemoteArgv(input.operation, input.args), {
+        allowGithub: true,
+        ...(resolver !== undefined ? { resolveRemote: resolver } : {}),
+      });
       if (verdict.blocked) {
         await this.audit(identity, 'ssh_fence_denied', {
           program: 'git_remote',
@@ -2413,10 +2422,10 @@ export class ToolGateway {
         });
         throw new AppError(
           'SSH_FENCE',
-          `SSH 运维围栏：git 远程操作不能使用 SSH 传输或覆盖 git 配置（${verdict.reason}）。远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`,
+          `SSH 运维围栏：git 远程操作不能使用非 GitHub 的 SSH 传输、覆盖 git 配置或无法解析的远端（${verdict.reason}）。git 只放行 github.com 的 SSH 远端；其它主机的远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`,
         );
       }
-      githubSsh = githubSshAllowed && verdict.githubSsh === true;
+      githubSsh = verdict.githubSsh === true;
     }
     const target = gitRemoteGrantTarget(input.operation, input.args);
     const standingGrant =
@@ -2598,7 +2607,7 @@ export class ToolGateway {
     // D152 defense in depth: every unsandboxed path re-checks the SSH fence
     // (confirm allowlist, confined fallback, bypass, request_unsandboxed), so a
     // future caller that forgets the entry check still cannot run `ssh`.
-    await this.#enforceSshCommandFence(identity, req.command);
+    await this.#enforceSshCommandFence(identity, req.command, workspace);
     // Hard floor for every unsandboxed path (confirm mode, request_unsandboxed,
     // bypass level, allowlist fast path): disastrous commands and destructive
     // writes to critical app state are refused regardless of who approved them
@@ -2921,10 +2930,22 @@ export class ToolGateway {
    * auto-approve its way around an SSH program. A blocked command is audited
    * (redacted + truncated) and refused with `SSH_FENCE`.
    */
-  async #enforceSshCommandFence(identity: RunIdentity, command: string): Promise<void> {
+  async #enforceSshCommandFence(
+    identity: RunIdentity,
+    command: string,
+    cwd?: string,
+  ): Promise<void> {
     if (this.#deps.sshFence === undefined) return;
     if ((await this.#sshFenceActive(identity)) !== true) return;
-    const verdict = sshCommandFence(command, this.#platform, this.homeDir());
+    // Configured git remote names (`git push origin`) resolve against the repo of
+    // the command cwd; absent / unresolvable stays fail-closed.
+    const resolver = createGitRemoteResolver(cwd);
+    const verdict = sshCommandFence(
+      command,
+      this.#platform,
+      this.homeDir(),
+      resolver !== undefined ? { resolveGitRemote: resolver } : undefined,
+    );
     if (!verdict.blocked) return;
     await this.audit(identity, 'ssh_fence_denied', {
       program: verdict.program,

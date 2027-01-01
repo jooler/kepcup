@@ -65,6 +65,7 @@ import {
   blacklistSshFenceVerdict,
   type BlacklistVerdict,
 } from './blacklist.js';
+import { createGitRemoteResolver } from '../ssh/git-remote-config.js';
 import type {
   PermissionDecisionContext,
   PermissionDecisionRequest,
@@ -1202,7 +1203,16 @@ export class ApprovalsService {
           );
         }
         if (active) {
-          const fenced = blacklistSshFenceVerdict(command, process.platform, this.#deps.homeDir);
+          // Same git policy as the gateway: configured remote names resolve against
+          // the command cwd's repository config (GitHub SSH allowed, others fenced).
+          const cwd = typeof payload['cwd'] === 'string' ? payload['cwd'] : undefined;
+          const resolver = createGitRemoteResolver(cwd);
+          const fenced = blacklistSshFenceVerdict(
+            command,
+            process.platform,
+            this.#deps.homeDir,
+            resolver,
+          );
           if (fenced !== null) return fenced;
         }
       }
