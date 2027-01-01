@@ -112,8 +112,14 @@ function page(
   tasks: TaskView[],
   hasMore = false,
   nextCursor: { createdAt: number; taskId: string } | null = null,
+  doneCount?: number,
 ) {
-  return { tasks, hasMore, nextCursor };
+  return {
+    tasks,
+    hasMore,
+    nextCursor,
+    ...(doneCount === undefined ? {} : { doneCount }),
+  };
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -155,7 +161,7 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
     expect(calls).toEqual([
       {
         method: 'tasks.listByBot',
-        payload: { botId: 'bot_1', limit: TASKS_LIST_BY_BOT_PAGE_SIZE },
+        payload: { botId: 'bot_1', limit: TASKS_LIST_BY_BOT_PAGE_SIZE, scope: 'active' },
       },
     ]);
     expect(ids()).toEqual(['task_3', 'task_2']);
@@ -172,8 +178,10 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
       ),
     );
     await botTasks.load('bot_1');
-    // 已加载行先被推送更新成终态，随后到达的旧页快照里它仍是 running。
-    handlers['task.updated']?.({ task: taskView('task_2', { state: 'completed', createdAt: 2 }) });
+    // 已加载行先被推送更新（仍是进行中），随后到达的旧页快照不覆盖它。
+    handlers['task.updated']?.({
+      task: taskView('task_2', { title: '推送的新标题', createdAt: 2 }),
+    });
 
     pages.push(
       page(
@@ -188,9 +196,10 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
       botId: 'bot_1',
       limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
       cursor: CURSOR_2,
+      scope: 'active',
     });
     expect(ids()).toEqual(['task_3', 'task_2', 'task_1']);
-    expect(slice().items[1]!.state).toBe('completed');
+    expect(slice().items[1]!.title).toBe('推送的新标题');
     expect(slice().hasMore).toBe(false);
     expect(slice().loadingMore).toBe(false);
 
@@ -324,6 +333,7 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
       botId: 'bot_1',
       limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
       cursor: CURSOR_2,
+      scope: 'active',
     });
     expect(ids()).toEqual(['task_2', 'task_1']);
   });
@@ -374,7 +384,7 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
       {
         source: 'team:h1',
         method: 'tasks.listByBot',
-        payload: { botId: 'bot_1', limit: TASKS_LIST_BY_BOT_PAGE_SIZE },
+        payload: { botId: 'bot_1', limit: TASKS_LIST_BY_BOT_PAGE_SIZE, scope: 'active' },
       },
     ]);
     // 同一个 botId 在团队来源有自己的切片，本机切片不被覆盖。
@@ -400,9 +410,9 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
     );
     await botTasks.load('bot_1');
 
-    handlers['task.updated']?.({ task: taskView('task_1', { state: 'completed', createdAt: 1 }) });
+    handlers['task.updated']?.({ task: taskView('task_1', { title: '更新了进度', createdAt: 1 }) });
     expect(ids()).toEqual(['task_3', 'task_1']);
-    expect(slice().items[1]!.state).toBe('completed');
+    expect(slice().items[1]!.title).toBe('更新了进度');
 
     // 排队较久的任务开跑（createdAt 在中间）：按时间归位，不伪装成最新。
     handlers['task.updated']?.({ task: taskView('task_2', { createdAt: 2 }) });
@@ -410,6 +420,312 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
 
     handlers['task.updated']?.({ task: taskView('task_other', { botId: 'bot_9', createdAt: 9 }) });
     expect(ids()).toEqual(['task_3', 'task_2', 'task_1']);
+  });
+
+  it('轻量总数：主列表只请求 scope=active，doneCount 来自响应，不预取已完成条目', async () => {
+    pages.push(page([], false, null, 7));
+    await botTasks.load('bot_1');
+
+    expect(calls).toEqual([
+      {
+        method: 'tasks.listByBot',
+        payload: { botId: 'bot_1', limit: TASKS_LIST_BY_BOT_PAGE_SIZE, scope: 'active' },
+      },
+    ]);
+    expect(ids()).toEqual([]);
+    expect(slice().doneCount).toBe(7);
+    expect(slice().doneLoaded).toBe(false);
+    expect(slice().doneItems).toEqual([]);
+    // 根层挂载只发这一次请求，不会预取已完成列表。
+    expect(calls).toHaveLength(1);
+  });
+
+  it('已完成二级页：loadDone 才以 scope=done 拉第一页，loadMoreDone 触底分页，总数保持服务端值', async () => {
+    pages.push(page([], false, null, 3));
+    await botTasks.load('bot_1');
+    expect(slice().doneLoaded).toBe(false);
+
+    const cursor = { createdAt: 2, taskId: 'done_2' };
+    pages.push(
+      page(
+        [
+          taskView('done_3', { state: 'completed', createdAt: 3 }),
+          taskView('done_2', { state: 'completed', createdAt: 2 }),
+        ],
+        true,
+        cursor,
+        3,
+      ),
+    );
+    await botTasks.loadDone();
+    expect(calls[1]!.payload).toEqual({
+      botId: 'bot_1',
+      limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
+      scope: 'done',
+    });
+    expect(slice().doneLoaded).toBe(true);
+    expect(slice().doneItems.map((entry) => entry.taskId)).toEqual(['done_3', 'done_2']);
+    expect(slice().doneHasMore).toBe(true);
+    expect(slice().doneCount).toBe(3);
+
+    // 已加载后重复 loadDone 不重复请求。
+    await botTasks.loadDone();
+    expect(calls).toHaveLength(2);
+
+    pages.push(page([taskView('done_1', { state: 'failed', createdAt: 1 })], false, null, 3));
+    await botTasks.loadMoreDone();
+    expect(calls[2]!.payload).toEqual({
+      botId: 'bot_1',
+      limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
+      cursor,
+      scope: 'done',
+    });
+    expect(slice().doneItems.map((entry) => entry.taskId)).toEqual(['done_3', 'done_2', 'done_1']);
+    expect(slice().doneHasMore).toBe(false);
+    expect(slice().doneCount).toBe(3);
+
+    // 没有更多：再触底不发请求。
+    await botTasks.loadMoreDone();
+    expect(calls).toHaveLength(3);
+  });
+
+  it('状态变化刷新总数：进行中→终态总数 +1 并移出主列表；重试回进行中扣减；已加载二级列表同步', async () => {
+    pages.push(page([taskView('active_1', { createdAt: 5 })], false, null, 2));
+    await botTasks.load('bot_1');
+    pages.push(
+      page(
+        [
+          taskView('done_2', { state: 'completed', createdAt: 2 }),
+          taskView('done_1', { state: 'cancelled', createdAt: 1 }),
+        ],
+        false,
+        null,
+        2,
+      ),
+    );
+    await botTasks.loadDone();
+    expect(slice().doneCount).toBe(2);
+
+    // 进行中 → 完成：主列表移除、总数 +1、已加载的已完成列表插入。
+    handlers['task.updated']?.({
+      task: taskView('active_1', { state: 'completed', createdAt: 5 }),
+    });
+    expect(ids()).toEqual([]);
+    expect(slice().doneCount).toBe(3);
+    expect(slice().doneItems.map((entry) => entry.taskId)).toEqual([
+      'active_1',
+      'done_2',
+      'done_1',
+    ]);
+
+    // 新建任务（进行中）不改总数；随后失败（终态）同样计入。
+    handlers['task.updated']?.({ task: taskView('active_2', { state: 'running', createdAt: 6 }) });
+    expect(ids()).toEqual(['active_2']);
+    expect(slice().doneCount).toBe(3);
+    handlers['task.updated']?.({ task: taskView('active_2', { state: 'failed', createdAt: 6 }) });
+    expect(ids()).toEqual([]);
+    expect(slice().doneCount).toBe(4);
+
+    // 终态任务重新进入进行中（重试）：从已完成列表移出、总数 -1、回到主列表。
+    handlers['task.updated']?.({ task: taskView('done_1', { state: 'running', createdAt: 1 }) });
+    expect(ids()).toEqual(['done_1']);
+    expect(slice().doneCount).toBe(3);
+    expect(slice().doneItems.map((entry) => entry.taskId)).toEqual([
+      'active_2',
+      'active_1',
+      'done_2',
+    ]);
+
+    // 未见过终态事件不改总数（快照已含该条）。
+    handlers['task.updated']?.({
+      task: taskView('unseen_done', { state: 'completed', createdAt: 0 }),
+    });
+    expect(slice().doneCount).toBe(3);
+  });
+
+  it('刷新 / 换 Bot 重置已完成二级列表与总数，在途 loadDone 响应作废', async () => {
+    pages.push(page([], false, null, 4));
+    await botTasks.load('bot_1');
+    pages.push(page([taskView('done_1', { state: 'completed', createdAt: 1 })], false, null, 4));
+    await botTasks.loadDone();
+    expect(slice().doneLoaded).toBe(true);
+
+    // 刷新：新总数覆盖，二级列表回到未加载（需重新按需拉取）。
+    pages.push(page([taskView('active_1', { createdAt: 2 })], false, null, 5));
+    await botTasks.load('bot_1');
+    expect(slice().doneCount).toBe(5);
+    expect(slice().doneLoaded).toBe(false);
+    expect(slice().doneItems).toEqual([]);
+
+    // 在途 loadDone 在换 Bot 后落地：丢弃，不污染新 Bot。
+    const stale = deferred<unknown>();
+    pages.push(() => stale.promise);
+    const loadingDone = botTasks.loadDone();
+    pages.push(page([taskView('task_b', { botId: 'bot_2', createdAt: 1 })], false, null, 1));
+    await botTasks.load('bot_2');
+    stale.resolve(
+      page(
+        [taskView('old_done', { botId: 'bot_1', state: 'completed', createdAt: 1 })],
+        false,
+        null,
+        5,
+      ),
+    );
+    await loadingDone;
+    expect(slice().botId).toBe('bot_2');
+    expect(slice().doneLoaded).toBe(false);
+    expect(slice().doneItems).toEqual([]);
+    expect(slice().doneCount).toBe(1);
+  });
+
+  it('老 core 降级：响应无 doneCount 时本地分组（终态不混进主列表、进已完成列表并计数）', async () => {
+    // 老 core / 未升级的 team-server 忽略 scope（一页混着全部状态）且不返回 doneCount。
+    pages.push({
+      tasks: [
+        taskView('a1', { createdAt: 3 }),
+        taskView('d1', { state: 'completed', createdAt: 2 }),
+        taskView('a2', { createdAt: 1, state: 'submitted' }),
+      ],
+      hasMore: true,
+      nextCursor: { createdAt: 1, taskId: 'a2' },
+    });
+    await botTasks.load('bot_1');
+    expect(slice().legacy).toBe(true);
+    // 主列表只含进行中；终态进本地「已完成」列表并派生总数（不再混进主列表）。
+    expect(ids()).toEqual(['a1', 'a2']);
+    expect(slice().doneItems.map((entry) => entry.taskId)).toEqual(['d1']);
+    expect(slice().doneCount).toBe(1);
+    expect(slice().doneLoaded).toBe(true);
+    expect(slice().doneHasMore).toBe(true);
+
+    // 翻页沿用同一条流（仍按新口径带 scope=active，老 core 会忽略）：终态累积。
+    pages.push({
+      tasks: [taskView('d2', { state: 'failed', createdAt: 0 })],
+      hasMore: false,
+      nextCursor: null,
+    });
+    await botTasks.loadMore();
+    expect(ids()).toEqual(['a1', 'a2']);
+    expect(slice().doneItems.map((entry) => entry.taskId)).toEqual(['d1', 'd2']);
+    expect(slice().doneCount).toBe(2);
+    expect(slice().hasMore).toBe(false);
+    expect(slice().doneHasMore).toBe(false);
+
+    // 降级态下终态事件照常维护：进行中 → 终态移出主列表、进已完成列表、总数 +1。
+    handlers['task.updated']?.({ task: taskView('a1', { state: 'completed', createdAt: 3 }) });
+    expect(ids()).toEqual(['a2']);
+    expect(slice().doneItems.map((entry) => entry.taskId)).toEqual(['a1', 'd1', 'd2']);
+    expect(slice().doneCount).toBe(3);
+  });
+
+  it('老 core 降级：loadDone 不发请求（列表随主流累积），loadMoreDone 沿用主流游标', async () => {
+    pages.push({
+      tasks: [
+        taskView('a1', { createdAt: 3 }),
+        taskView('d1', { state: 'completed', createdAt: 2 }),
+      ],
+      hasMore: true,
+      nextCursor: CURSOR_2,
+    });
+    await botTasks.load('bot_1');
+    await botTasks.loadDone();
+    expect(calls).toHaveLength(1); // 降级态没有独立的 scope=done 请求
+
+    pages.push({
+      tasks: [taskView('d2', { state: 'completed', createdAt: 1 })],
+      hasMore: false,
+      nextCursor: null,
+    });
+    await botTasks.loadMoreDone();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.payload).toEqual({
+      botId: 'bot_1',
+      limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
+      cursor: CURSOR_2,
+      scope: 'active',
+    });
+    expect(slice().doneItems.map((entry) => entry.taskId)).toEqual(['d1', 'd2']);
+    expect(slice().doneCount).toBe(2);
+    expect(slice().doneHasMore).toBe(false);
+  });
+
+  it('服务端游标没有前进：视为服务端异常，停止自动续拉（不无限翻页）', async () => {
+    pages.push(page([taskView('task_2', { createdAt: 2 })], true, CURSOR_2));
+    await botTasks.load('bot_1');
+    expect(slice().hasMore).toBe(true);
+
+    // 返回 hasMore=true 但游标原地不动：这一页不落地，置失败标记停自动续拉。
+    pages.push(page([taskView('task_1', { createdAt: 1 })], true, CURSOR_2));
+    await botTasks.loadMore();
+    expect(slice().loadMoreFailed).toBe(true);
+    expect(slice().loadingMore).toBe(false);
+    expect(ids()).toEqual(['task_2']);
+  });
+
+  it('已完成二级列表：游标没有前进同样停止续拉', async () => {
+    pages.push(page([], false, null, 2));
+    await botTasks.load('bot_1');
+    const cursor = { createdAt: 2, taskId: 'done_2' };
+    pages.push(page([taskView('done_2', { state: 'completed', createdAt: 2 })], true, cursor, 2));
+    await botTasks.loadDone();
+    pages.push(page([taskView('done_1', { state: 'completed', createdAt: 1 })], true, cursor, 2));
+    await botTasks.loadMoreDone();
+    expect(slice().doneLoadMoreFailed).toBe(true);
+    expect(slice().doneItems.map((entry) => entry.taskId)).toEqual(['done_2']);
+  });
+
+  it('loadDone 在途期间有终态事件：响应里的旧总数不覆盖本地已修正的值', async () => {
+    pages.push(page([taskView('active_1', { createdAt: 5 })], false, null, 2));
+    await botTasks.load('bot_1');
+    const pending = deferred<unknown>();
+    pages.push(() => pending.promise);
+    const loadingDone = botTasks.loadDone();
+
+    // 在途期间任务完成：本地总数 2 → 3（epoch 变化）。
+    handlers['task.updated']?.({
+      task: taskView('active_1', { state: 'completed', createdAt: 5 }),
+    });
+    expect(slice().doneCount).toBe(3);
+
+    // 响应快照是事件之前的：doneCount 仍是 2 —— 不覆盖本地修正值。
+    pending.resolve(
+      page([taskView('done_2', { state: 'completed', createdAt: 2 })], false, null, 2),
+    );
+    await loadingDone;
+    expect(slice().doneCount).toBe(3);
+    expect(slice().doneItems.map((entry) => entry.taskId)).toContain('done_2');
+  });
+
+  it('翻页响应省略 doneCount（只在第一页统计）：沿用首屏总数', async () => {
+    pages.push(page([taskView('task_2', { createdAt: 2 })], true, CURSOR_2, 5));
+    await botTasks.load('bot_1');
+    expect(slice().doneCount).toBe(5);
+    // loadMore 响应不带 doneCount（新 core 翻页省略字段）→ 保持首屏总数。
+    pages.push(page([taskView('task_1', { createdAt: 1 })], false, null));
+    await botTasks.loadMore();
+    expect(slice().doneCount).toBe(5);
+    expect(slice().legacy).toBe(false);
+  });
+
+  it('终态事件后到达的旧进行中页快照不再把该任务加回主列表', async () => {
+    pages.push(page([taskView('task_2', { createdAt: 2 })], true, CURSOR_2, 0));
+    await botTasks.load('bot_1');
+    handlers['task.updated']?.({ task: taskView('task_2', { state: 'completed', createdAt: 2 }) });
+    expect(ids()).toEqual([]);
+    expect(slice().doneCount).toBe(1);
+
+    // 旧查询在完成前发出：响应仍把 task_2 当作进行中。
+    pages.push(
+      page(
+        [taskView('task_2', { createdAt: 2 }), taskView('task_1', { createdAt: 1 })],
+        false,
+        null,
+        1,
+      ),
+    );
+    await botTasks.loadMore();
+    expect(ids()).toEqual(['task_1']);
+    expect(slice().doneCount).toBe(1);
   });
 });
 

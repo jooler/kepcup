@@ -466,8 +466,10 @@ test('inject dock steers a running task; bot detail tabs list its tasks', async 
     );
     await expect(page.locator('[data-testid="right-panel-tab-tasks-badge"]')).toHaveCount(0);
 
-    // 任务 tab: the finished task is listed; clicking the row reopens its page.
+    // 任务 tab: the finished task is folded into the「已完成」entry — open the
+    // secondary list, then click the row to reopen its page.
     await page.locator('[data-testid="right-panel-tab-tasks"]').click();
+    await page.locator('[data-testid="bot-tasks-panel-done-entry"]').click();
     const row = page.locator('[data-testid^="bot-task-item-"]').first();
     await expect(row).toBeVisible({ timeout: 15_000 });
     await expect(row).toContainText('直注任务');

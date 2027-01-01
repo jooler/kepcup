@@ -66,8 +66,23 @@ interface RunRow {
   principal_id: string | null;
 }
 
-const ACTIVE_STATUSES_SQL = "('queued', 'running', 'waiting_approval', 'waiting_lease')";
-const TERMINAL_STATUSES_SQL = "('completed', 'failed', 'cancelled', 'interrupted')";
+/**
+ * 非终态 run 状态（进行中）：与 `TerminalRunStatus` 互斥穷尽 `RunStatus`。
+ * 导出给跨包消费方（team-server 按可见会话重算任务计数）共用同一口径，
+ * 避免各处硬编码状态列表后随枚举扩展静默漂移。
+ */
+export const ACTIVE_RUN_STATUSES = [
+  'queued',
+  'running',
+  'waiting_approval',
+  'waiting_lease',
+] as const;
+/** 终态 run 状态（已完成）：与 {@link ACTIVE_RUN_STATUSES} 互斥穷尽。 */
+export const TERMINAL_RUN_STATUSES = ['completed', 'failed', 'cancelled', 'interrupted'] as const;
+const statusSqlList = (statuses: readonly string[]): string =>
+  `(${statuses.map((status) => `'${status}'`).join(', ')})`;
+const ACTIVE_STATUSES_SQL = statusSqlList(ACTIVE_RUN_STATUSES);
+const TERMINAL_STATUSES_SQL = statusSqlList(TERMINAL_RUN_STATUSES);
 
 interface StepRow {
   id: string;
@@ -889,23 +904,47 @@ export class RunsService {
     botId: string,
     limit: number,
     cursor: { createdAt: number; taskId: string } | null = null,
+    scope: 'all' | 'active' | 'done' = 'all',
   ): Promise<{ runs: Run[]; hasMore: boolean }> {
+    const scopeSql =
+      scope === 'active'
+        ? ` and status in ${ACTIVE_STATUSES_SQL}`
+        : scope === 'done'
+          ? ` and status in ${TERMINAL_STATUSES_SQL}`
+          : '';
     const rows = (
       cursor === null
         ? await this.db
             .prepare(
-              "select * from runs where loop_type = 'task' and bot_id = ? order by created_at desc, id desc limit ?",
+              `select * from runs where loop_type = 'task' and bot_id = ?${scopeSql} order by created_at desc, id desc limit ?`,
             )
             .all(botId, limit + 1)
         : await this.db
             .prepare(
-              "select * from runs where loop_type = 'task' and bot_id = ? and (created_at < ? or (created_at = ? and id < ?)) order by created_at desc, id desc limit ?",
+              `select * from runs where loop_type = 'task' and bot_id = ?${scopeSql} and (created_at < ? or (created_at = ? and id < ?)) order by created_at desc, id desc limit ?`,
             )
             .all(botId, cursor.createdAt, cursor.createdAt, cursor.taskId, limit + 1)
     ) as RunRow[];
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
     return { runs: page.map(rowToRun), hasMore };
+  }
+
+  /**
+   * 该 Bot 任务计数（轻量 COUNT，不构视图）：已完成总数（「已完成」条目右侧
+   * 总数，2027-01-02）与进行中计数复用同一遍历口径（loop_type='task'）。
+   */
+  async countTasksByBot(botId: string, scope: 'all' | 'active' | 'done' = 'all'): Promise<number> {
+    const scopeSql =
+      scope === 'active'
+        ? ` and status in ${ACTIVE_STATUSES_SQL}`
+        : scope === 'done'
+          ? ` and status in ${TERMINAL_STATUSES_SQL}`
+          : '';
+    const row = (await this.db
+      .prepare(`select count(*) as n from runs where loop_type = 'task' and bot_id = ?${scopeSql}`)
+      .get(botId)) as { n: number } | undefined;
+    return Number(row?.n ?? 0);
   }
 
   /**

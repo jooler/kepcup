@@ -47,6 +47,7 @@ import {
   type TaskEventContent,
   type TaskView,
   type TasksListByBotCursor,
+  type TasksListByBotScope,
   type ToolEffect,
 } from '@kepcup/shared';
 import { capabilityIdOfSetup } from '../capabilities/catalog.js';
@@ -2975,13 +2976,25 @@ export class TaskHost implements TaskToolFacade {
    * 带 keyset 游标的一页（`tasks.listByBot`）：`tasks` 是渲染层的一页视图，
    * `hasMore` 与 `nextCursor` 直接来自同一份序列快照——游标取服务端返回行的
    * 最后一行（即使其视图被过滤掉也不改变边界），因此翻页不重不漏。
+   *
+   * `doneCount`（该 Bot 已完成总数，轻量 COUNT）只在第一页（`cursor === null`）
+   * 统计并返回：客户端首屏拿到总数后翻页沿用，不必每页都把历史 run 全表数一遍。
    */
   async listByBotPageViews(
     botId: string,
     limit: number,
     cursor: TasksListByBotCursor | null,
-  ): Promise<{ tasks: TaskView[]; hasMore: boolean; nextCursor: TasksListByBotCursor | null }> {
-    const page = await this.#deps.runs.listTasksByBotPage(botId, limit, cursor);
+    scope: TasksListByBotScope = 'all',
+  ): Promise<{
+    tasks: TaskView[];
+    hasMore: boolean;
+    nextCursor: TasksListByBotCursor | null;
+    doneCount?: number;
+  }> {
+    const [page, doneCount] = await Promise.all([
+      this.#deps.runs.listTasksByBotPage(botId, limit, cursor, scope),
+      cursor === null ? this.#deps.runs.countTasksByBot(botId, 'done') : Promise.resolve(null),
+    ]);
     const last = page.runs.at(-1);
     const views = await Promise.all(page.runs.map(async (task) => await this.view(task.id)));
     return {
@@ -2989,6 +3002,7 @@ export class TaskHost implements TaskToolFacade {
       hasMore: page.hasMore,
       nextCursor:
         page.hasMore && last !== undefined ? { createdAt: last.createdAt, taskId: last.id } : null,
+      ...(doneCount === null ? {} : { doneCount }),
     };
   }
 

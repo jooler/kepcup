@@ -1,4 +1,4 @@
-import type { TaskView } from '@kepcup/shared';
+import type { TaskView, TasksListByBotCursor } from '@kepcup/shared';
 
 /**
  * D116「右栏 - Bot 详情 - 任务」分页的纯逻辑（可单测，不依赖 Svelte 与 DOM）：
@@ -56,6 +56,18 @@ export function appendPage(current: readonly TaskView[], page: readonly TaskView
     next.push(entry);
   }
   return next.sort(newestFirst);
+}
+
+/**
+ * 两个 keyset 游标是否相同：服务端若返回 `hasMore=true` 但游标原地不动，继续
+ * 无条件翻页会无限循环——由调用方视为异常并停止续拉。
+ */
+export function sameCursor(
+  a: TasksListByBotCursor | null,
+  b: TasksListByBotCursor | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return a.createdAt === b.createdAt && a.taskId === b.taskId;
 }
 
 /** 滚动触底时的放行条件：同一个 Bot、还有下一页、没有在途请求、上次追加没失败。 */

@@ -2335,7 +2335,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       tasksListByBotInputSchema,
       tasksListByBotOutputSchema,
       async (input) =>
-        orchestrator.tasks.listByBotPageViews(input.botId, input.limit, input.cursor),
+        orchestrator.tasks.listByBotPageViews(input.botId, input.limit, input.cursor, input.scope),
     ),
     // 项目组「任务」页：项目会话 + 其看板卡片子会话里的全部任务（含终态），
     // created_at 倒序；成员分组在渲染层按 TaskView.botId 做。

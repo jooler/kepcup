@@ -17,6 +17,13 @@ describe('tasks.listByBot pagination contract', () => {
     const parsed = tasksListByBotInputSchema.parse({ botId: 'bot_1' });
     expect(parsed.limit).toBe(TASKS_LIST_BY_BOT_PAGE_SIZE);
     expect(parsed.cursor).toBeNull();
+    // 缺省 scope=all（兼容旧客户端）；可用 active / done 按状态过滤。
+    expect(parsed.scope).toBe('all');
+    expect(tasksListByBotInputSchema.parse({ botId: 'bot_1', scope: 'active' }).scope).toBe(
+      'active',
+    );
+    expect(tasksListByBotInputSchema.parse({ botId: 'bot_1', scope: 'done' }).scope).toBe('done');
+    expect(() => tasksListByBotInputSchema.parse({ botId: 'bot_1', scope: 'other' })).toThrow();
     // 页大小落在 schema 上限以内，服务端可以按 limit 精确截断。
     expect(TASKS_LIST_BY_BOT_PAGE_SIZE).toBeLessThanOrEqual(200);
   });
@@ -54,6 +61,23 @@ describe('tasks.listByBot pagination contract', () => {
         nextCursor: { createdAt: 10, taskId: 'task_1' },
       }),
     ).not.toThrow();
+    // 轻量已完成总数可选（老 core 不返回）；返回时必须是非负整数。
+    expect(
+      tasksListByBotOutputSchema.parse({
+        tasks: [],
+        hasMore: false,
+        nextCursor: null,
+        doneCount: 3,
+      }).doneCount,
+    ).toBe(3);
+    expect(() =>
+      tasksListByBotOutputSchema.parse({
+        tasks: [],
+        hasMore: false,
+        nextCursor: null,
+        doneCount: -1,
+      }),
+    ).toThrow();
     // 方法表引用的是同一份 schema（绑定层不会漂移）。
     expect(rpcMethodSchemas['tasks.listByBot'].output).toBe(tasksListByBotOutputSchema);
   });

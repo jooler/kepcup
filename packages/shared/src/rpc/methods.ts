@@ -2286,16 +2286,32 @@ export const tasksListByBotCursorSchema = z.object({
 });
 export type TasksListByBotCursor = z.infer<typeof tasksListByBotCursorSchema>;
 
+export const tasksListByBotScopeSchema = z.enum(['all', 'active', 'done']);
+export type TasksListByBotScope = z.infer<typeof tasksListByBotScopeSchema>;
+
 export const tasksListByBotInputSchema = z.object({
   botId: z.string().min(1),
   limit: z.number().int().min(1).max(200).default(TASKS_LIST_BY_BOT_PAGE_SIZE),
   /** Keyset 游标：上一页最后一行；省略 / null = 第一页。 */
   cursor: tasksListByBotCursorSchema.nullable().default(null),
+  /**
+   * 任务状态范围（2027-01-02）：
+   * - all（缺省，兼容旧客户端）= 全部任务；
+   * - active = 只列进行中（submitted / running，供任务 tab 主列表全部加载）；
+   * - done = 只列终态（completed / failed / cancelled / interrupted，供「已完成」二级页懒加载分页）。
+   */
+  scope: tasksListByBotScopeSchema.default('all'),
 });
 export const tasksListByBotOutputSchema = z.object({
   tasks: z.array(taskViewSchema),
   hasMore: z.boolean(),
   nextCursor: tasksListByBotCursorSchema.nullable(),
+  /**
+   * 该 Bot 已完成任务（终态）总数：轻量 COUNT，只在第一页（无游标）返回，
+   * 翻页响应省略（客户端沿用首屏值），供「已完成」条目直接展示总数而不拉全量
+   * 条目。团队端按成员会话可见性重算后返回；老版本 core 不返回（缺省 = 未知）。
+   */
+  doneCount: z.number().int().nonnegative().optional(),
 });
 /**
  * 左栏 Bot 条目的「进行中任务数」徽标：跨对话聚合每个 Bot 名下未结束的任务
