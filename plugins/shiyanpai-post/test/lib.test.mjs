@@ -42,7 +42,21 @@ import {
   validatePostInput,
   MODE_GALLERY,
   MODE_LONGFORM,
+  MODE_MARKET,
   MODE_VIDEO,
+  CONTENT_KIND_IMAGE,
+  CONTENT_KIND_MARKET,
+  CONTENT_KIND_VIDEO,
+  CONTENT_KINDS,
+  DEMAND_MAX_COUNT,
+  DEFAULT_VIDEO_MAX_MB,
+  normalizeCollectionId,
+  normalizeContentKind,
+  normalizeDemandAmount,
+  normalizeVideoMaxMb,
+  parseMp4Info,
+  resolveContentKind,
+  unsupportedVideoCodecs,
 } from '../src/lib.mjs';
 import {
   LONGFORM_CONTENT_HEIGHT,
@@ -60,6 +74,8 @@ import {
   parseHtml,
   serializeGalleryPublishExt,
   serializeLongformPublishExt,
+  serializeMarketPublishExt,
+  serializeVideoPublishExt,
 } from '../src/longform.mjs';
 
 const MP4_HEADER = Buffer.from([
@@ -174,13 +190,11 @@ test('normalizeCategoryId / allowCopy / declareOriginal', () => {
   assert.throws(() => normalizeDeclareOriginal('yes'), /布尔/);
 });
 
-test('normalizeDemands validates the market demand payload', () => {
+test('normalizeDemands：全类型最多 1 条（后端「只能添加一条需求」），说明无长度限制', () => {
+  assert.equal(DEMAND_MAX_COUNT, 1);
   assert.deepEqual(normalizeDemands(undefined), []);
   assert.deepEqual(
-    normalizeDemands([
-      { description: '求购抗体', amount: 1200, img: 'https://cdn.example/a.png' },
-      { name: '设备', amount: 0, sort: 5 },
-    ]),
+    normalizeDemands([{ description: '求购抗体', amount: 1200, img: 'https://cdn.example/a.png' }]),
     [
       {
         img: 'https://cdn.example/a.png',
@@ -189,14 +203,28 @@ test('normalizeDemands validates the market demand payload', () => {
         description: '求购抗体',
         sort: 0,
       },
-      { img: '', amount: 0, name: '设备', description: '设备', sort: 5 },
     ],
+  );
+  assert.deepEqual(normalizeDemands([{ name: '设备', amount: 0, sort: 5 }]), [
+    { img: '', amount: 0, name: '设备', description: '设备', sort: 5 },
+  ]);
+  assert.throws(
+    () => normalizeDemands([{ description: 'a' }, { description: 'b' }]),
+    /最多提交 1 条需求/,
   );
   assert.throws(() => normalizeDemands([{ amount: 1.5 }]), /金额必须/);
   assert.throws(() => normalizeDemands([{ amount: -1 }]), /金额必须/);
-  assert.throws(() => normalizeDemands([{ description: 'x'.repeat(51) }]), /最多 50 字/);
+  // 说明后端无长度限制
+  assert.equal(normalizeDemands([{ description: 'x'.repeat(500) }])[0].description.length, 500);
   assert.throws(() => normalizeDemands([{}]), /是空的/);
   assert.throws(() => normalizeDemands('x'), /必须是数组/);
+  // 市集显式金额参数
+  assert.equal(normalizeDemandAmount(undefined), null);
+  assert.equal(normalizeDemandAmount(0), 0);
+  assert.equal(normalizeDemandAmount('1200'), 1200);
+  assert.throws(() => normalizeDemandAmount(-1), /整数/);
+  assert.throws(() => normalizeDemandAmount(999_999 + 1), /整数/);
+  assert.throws(() => normalizeDemandAmount(1.5), /整数/);
 });
 
 test('redactSecrets：抹掉完整 token 与类 JWT，不误伤普通文字', async () => {
@@ -240,7 +268,9 @@ test('validatePostInput：组图（图文 + images）走纯文本描述，cover 
     videoHeight: undefined,
   };
   assert.deepEqual(validatePostInput(gallery), {
+    kind: CONTENT_KIND_IMAGE,
     postType: '图文',
+    site: '首页',
     mode: MODE_GALLERY,
     title: '标题',
     summary: '简介',
@@ -248,6 +278,8 @@ test('validatePostInput：组图（图文 + images）走纯文本描述，cover 
     contentText: '纯文本描述 #话题',
     coverImg: '',
     videoUrl: '',
+    videoWidth: null,
+    videoHeight: null,
   });
   // 组图可以完全没有正文（只有图）。
   assert.equal(validatePostInput({ ...gallery, contentText: '' }).contentText, '');
@@ -264,7 +296,7 @@ test('validatePostInput：组图（图文 + images）走纯文本描述，cover 
   assert.throws(() => validatePostInput({ ...gallery, contentHtml: '<p>x</p>' }), /只能传一个/);
   assert.throws(
     () => validatePostInput({ ...gallery, videoUrl: 'https://cdn.example/a.mp4' }),
-    /图文帖不能带 video_url/,
+    /不能带 video_url/,
   );
   // 组图帖正文只支持纯文本：content_html 富文本入口已被移除（会与组图重复展示）。
   assert.throws(
@@ -307,13 +339,13 @@ test('validatePostInput：写长文（图文 + 只有文字）要求正文且不
   );
 });
 
-test('validatePostInput enforces the video post shape', () => {
+test('validatePostInput enforces the video post shape（0.4.0 起正文描述 ≤1000 放开）', () => {
   const video = {
     postType: '视频',
     title: '视频标题',
     summary: '说明',
     contentHtml: '',
-    contentText: '',
+    contentText: '视频正文描述 #话题',
     hasImages: false,
     coverImg: 'https://cdn.example/cover.png',
     videoUrl: '/tmp/a.mp4',
@@ -321,17 +353,33 @@ test('validatePostInput enforces the video post shape', () => {
     videoHeight: 1080,
   };
   const result = validatePostInput(video);
+  assert.equal(result.kind, CONTENT_KIND_VIDEO);
   assert.equal(result.mode, MODE_VIDEO);
   assert.equal(result.videoWidth, 1920);
   assert.equal(result.videoHeight, 1080);
   assert.equal(result.videoUrl, '/tmp/a.mp4');
-  assert.throws(() => validatePostInput({ ...video, contentHtml: '<p>x</p>' }), /不需要正文/);
-  assert.throws(() => validatePostInput({ ...video, contentText: '正文' }), /不需要正文/);
+  assert.equal(result.contentText, '视频正文描述 #话题');
+  // 正文只支持纯文本（≤1000 字）
+  assert.equal(
+    validatePostInput({ ...video, contentText: '字'.repeat(1000) }).contentText.length,
+    1000,
+  );
+  assert.throws(
+    () => validatePostInput({ ...video, contentText: '字'.repeat(1001) }),
+    /最多 1000 字/,
+  );
+  assert.throws(
+    () => validatePostInput({ ...video, contentHtml: '<p>x</p>' }),
+    (error) => error.code === 'CONTENT_HTML_NOT_ALLOWED',
+  );
+  // 宽高可缺省（本机 MP4 由 API 层自动解析）；传了就必须是正整数
+  assert.equal(validatePostInput({ ...video, videoWidth: undefined }).videoWidth, null);
+  assert.equal(validatePostInput({ ...video, videoHeight: null }).videoHeight, null);
+  assert.throws(() => validatePostInput({ ...video, videoHeight: 0 }), /video_height/);
+  // 封面可缺省（API 层会尝试 ffmpeg 截帧）
+  assert.equal(validatePostInput({ ...video, coverImg: '' }).coverImg, '');
   assert.throws(() => validatePostInput({ ...video, hasImages: true }), /不要传 images/);
   assert.throws(() => validatePostInput({ ...video, videoUrl: '' }), /必须提供 video_url/);
-  assert.throws(() => validatePostInput({ ...video, videoWidth: undefined }), /video_width/);
-  assert.throws(() => validatePostInput({ ...video, videoHeight: 0 }), /video_width/);
-  assert.throws(() => validatePostInput({ ...video, coverImg: '' }), /必须提供封面图/);
 });
 
 test('buildSubmitPayload 对齐 PostSaveDto：无 tagIds / userId，带 images / publishExt / 类别与声明', () => {
@@ -348,6 +396,7 @@ test('buildSubmitPayload 对齐 PostSaveDto：无 tagIds / userId，带 images /
       declareOriginal: true,
       allowCopy: false,
       publishExt: '{"v":1,"source":"desktop-gallery"}',
+      collectionId: 5,
       demands: [{ img: 'https://cdn/d.png', amount: 100, name: 'n', description: 'd', sort: 0 }],
     }),
     {
@@ -363,8 +412,34 @@ test('buildSubmitPayload 对齐 PostSaveDto：无 tagIds / userId，带 images /
       images: ['https://cdn/1.png', 'https://cdn/2.png'],
       categoryId: 7,
       publishExt: '{"v":1,"source":"desktop-gallery"}',
+      collectionId: 5,
     },
   );
+  // 市集 payload 不带 collectionId；未选合集时其余类型顶层传 null。
+  const market = buildSubmitPayload({
+    kind: CONTENT_KIND_MARKET,
+    postType: '图文',
+    site: '市集',
+    title: '市集帖',
+    summary: '简要',
+    content: '详细',
+    images: ['https://cdn/1.png'],
+    demands: [],
+  });
+  assert.equal('collectionId' in market, false);
+  assert.equal(market.publishSite, 2);
+  const noCollection = buildSubmitPayload({
+    kind: CONTENT_KIND_IMAGE,
+    postType: '图文',
+    site: '首页',
+    title: 't',
+    summary: '',
+    content: '',
+    images: ['https://cdn/1.png'],
+  });
+  assert.equal(noCollection.collectionId, null);
+  assert.equal('coverImg' in noCollection, false);
+  // 新建投稿由 api 层归一后显式传布尔（重提未传时才省略这两个键）。
   const video = buildSubmitPayload({
     postType: '视频',
     site: '首页',
@@ -375,6 +450,8 @@ test('buildSubmitPayload 对齐 PostSaveDto：无 tagIds / userId，带 images /
     videoUrl: 'https://cdn/v.mp4',
     videoWidth: 1280,
     videoHeight: 720,
+    declareOriginal: false,
+    allowCopy: true,
   });
   assert.equal(video.postType, 2);
   assert.equal(video.publishSite, 1);
@@ -395,6 +472,8 @@ test('buildSubmitPayload 对齐 PostSaveDto：无 tagIds / userId，带 images /
     summary: '',
     content: '长文纯文本',
     images: ['https://cdn/1.png'],
+    allowCopy: true,
+    declareOriginal: false,
   });
   assert.equal('coverImg' in minimal, false);
   assert.equal('videoUrl' in minimal, false);
@@ -974,4 +1053,521 @@ test('封面页 HTML：clear 模板与自定义封面页', () => {
   const custom = customCoverPageHtml('data:image/png;base64,AAAA');
   assert.equal(custom.includes('customCoverImage'), true);
   assert.equal(custom.includes('data:image/png;base64,AAAA'), true);
+});
+
+/** 合成一个最小 ISO BMFF MP4：ftyp + moov/trak(tkhd 宽高 / mdia/vide + stsd 编码)。 */
+function makeMp4({ brand = 'isom', width = 1920, height = 1080, codec = 'avc1' } = {}) {
+  const box = (type, ...payloads) => {
+    const body = Buffer.concat(payloads);
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(8 + body.length, 0);
+    head.write(type, 4, 'latin1');
+    return Buffer.concat([head, body]);
+  };
+  const u32 = (value) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32BE(value >>> 0, 0);
+    return b;
+  };
+  const ftyp = box(
+    'ftyp',
+    Buffer.from(brand.padEnd(4, ' '), 'latin1'),
+    u32(0),
+    Buffer.from('isom', 'latin1'),
+    Buffer.from('mp42', 'latin1'),
+  );
+  // tkhd version 0：width 在 dataStart+76，height 在 +80（16.16 定点）
+  const tkhdBody = Buffer.alloc(84);
+  tkhdBody.writeUInt32BE(Math.round(width * 65536), 76);
+  tkhdBody.writeUInt32BE(Math.round(height * 65536), 80);
+  const tkhd = box('tkhd', tkhdBody);
+  const hdlrBody = Buffer.alloc(24);
+  hdlrBody.write('vide', 8, 'latin1');
+  const hdlr = box('hdlr', hdlrBody);
+  const entry = box(codec, Buffer.alloc(8));
+  const stsd = box('stsd', u32(0), u32(1), entry);
+  const stbl = box('stbl', stsd);
+  const minf = box('minf', stbl);
+  const mdia = box('mdia', hdlr, minf);
+  const trak = box('trak', tkhd, mdia);
+  const moov = box('moov', trak);
+  return Buffer.concat([ftyp, moov]);
+}
+
+test('resolveContentKind / normalizeContentKind：四类映射与旧参数兼容', () => {
+  assert.deepEqual(CONTENT_KINDS, ['image', 'video', 'longform', 'market']);
+  assert.equal(normalizeContentKind('图文'), 'image');
+  assert.equal(normalizeContentKind('Longform'), 'longform');
+  assert.equal(normalizeContentKind('市集'), 'market');
+  assert.equal(normalizeContentKind(''), '');
+  assert.throws(() => normalizeContentKind('audio'), /content_kind 只能是/);
+
+  assert.deepEqual(resolveContentKind({ contentKind: 'image' }), {
+    kind: 'image',
+    mode: MODE_GALLERY,
+    postType: '图文',
+    site: '首页',
+    publishSite: 1,
+    source: 'desktop-gallery',
+  });
+  assert.deepEqual(resolveContentKind({ contentKind: 'video' }), {
+    kind: 'video',
+    mode: MODE_VIDEO,
+    postType: '视频',
+    site: '首页',
+    publishSite: 1,
+    source: 'desktop-video',
+  });
+  assert.deepEqual(resolveContentKind({ contentKind: 'longform' }), {
+    kind: 'longform',
+    mode: MODE_LONGFORM,
+    postType: '图文',
+    site: '首页',
+    publishSite: 1,
+    source: 'desktop-longform',
+  });
+  assert.deepEqual(resolveContentKind({ contentKind: 'market' }), {
+    kind: 'market',
+    mode: MODE_MARKET,
+    postType: '图文',
+    site: '市集',
+    publishSite: 2,
+    source: 'desktop-market',
+  });
+  assert.equal(resolveContentKind({ contentKind: 'market', videoUrl: 'a.mp4' }).postType, '视频');
+  // 旧参数兼容：市集站点 / 视频 / 有 images 的图文 / 纯文字图文
+  assert.equal(resolveContentKind({ site: '市集', hasImages: true }).kind, 'market');
+  assert.equal(resolveContentKind({ postType: '视频' }).kind, 'video');
+  assert.equal(resolveContentKind({ hasImages: true }).kind, 'image');
+  assert.equal(resolveContentKind({ hasImages: false }).kind, 'longform');
+  // 冲突组合本地拒绝
+  assert.throws(
+    () => resolveContentKind({ contentKind: 'image', postType: '视频' }),
+    (error) => error.code === 'CONTENT_KIND_CONFLICT',
+  );
+  assert.throws(
+    () => resolveContentKind({ contentKind: 'market', site: '首页' }),
+    (error) => error.code === 'CONTENT_KIND_CONFLICT',
+  );
+  assert.throws(
+    () => resolveContentKind({ contentKind: 'image', site: '市集' }),
+    (error) => error.code === 'CONTENT_KIND_CONFLICT',
+  );
+});
+
+test('validatePostInput：市集（纯图 / 带视频）规则', () => {
+  const base = {
+    contentKind: 'market',
+    title: '市集标题',
+    summary: '简要说明',
+    contentText: '详细说明',
+    hasImages: true,
+    coverImg: '',
+    videoUrl: '',
+  };
+  const imageMarket = validatePostInput(base);
+  assert.equal(imageMarket.kind, 'market');
+  assert.equal(imageMarket.site, '市集');
+  assert.equal(imageMarket.mode, MODE_MARKET);
+  assert.equal(imageMarket.postType, '图文');
+  // 市集简要说明 ≤100
+  assert.throws(() => validatePostInput({ ...base, summary: 'x'.repeat(101) }), /最多 100 个字符/);
+  // 详细说明必填 ≤1000
+  assert.throws(() => validatePostInput({ ...base, contentText: '' }), /必须填写详细说明/);
+  assert.throws(
+    () => validatePostInput({ ...base, contentText: 'x'.repeat(1001) }),
+    /最多 1000 字/,
+  );
+  // 纯图至少 1 张；市集不接受 content_html
+  assert.throws(
+    () => validatePostInput({ ...base, hasImages: false }),
+    (error) => error.code === 'MISSING_IMAGES',
+  );
+  assert.throws(
+    () => validatePostInput({ ...base, contentHtml: '<p>x</p>' }),
+    (error) => error.code === 'CONTENT_HTML_NOT_ALLOWED',
+  );
+  // 带视频：video_url 必填、images 可空、封面可空
+  const videoMarket = validatePostInput({
+    ...base,
+    hasImages: false,
+    videoUrl: 'https://cdn.example/a.mp4',
+  });
+  assert.equal(videoMarket.postType, '视频');
+  assert.equal(videoMarket.site, '市集');
+  // 没图也没视频：按纯图市集校验缺图
+  assert.throws(
+    () => validatePostInput({ ...base, hasImages: false, videoUrl: '' }),
+    (error) => error.code === 'MISSING_IMAGES',
+  );
+  // 声明了 post_type=视频 但没给 video_url：报缺视频
+  assert.throws(
+    () => validatePostInput({ ...base, hasImages: false, postType: '视频', videoUrl: '' }),
+    (error) => error.code === 'MISSING_VIDEO',
+  );
+});
+
+test('parseMp4Info：解析 tkhd 宽高（16.16 定点）、stsd 编码、MOV / 非 MP4 判定', () => {
+  const info = parseMp4Info(makeMp4({ width: 1920, height: 1080, codec: 'avc1' }));
+  assert.equal(info.isMp4, true);
+  assert.equal(info.container, 'mp4');
+  assert.equal(info.brand, 'isom');
+  assert.equal(info.width, 1920);
+  assert.equal(info.height, 1080);
+  assert.deepEqual(info.codecs, ['avc1']);
+  assert.deepEqual(unsupportedVideoCodecs(info), []);
+
+  const hevc = parseMp4Info(makeMp4({ width: 720, height: 1280, codec: 'hvc1' }));
+  assert.equal(hevc.width, 720);
+  assert.equal(hevc.height, 1280);
+  assert.deepEqual(unsupportedVideoCodecs(hevc), ['hvc1']);
+
+  const mov = parseMp4Info(makeMp4({ brand: 'qt  ' }));
+  assert.equal(mov.isMp4, false);
+  assert.equal(mov.container, 'mov');
+
+  const junk = parseMp4Info(Buffer.from('not an mp4 file at all'));
+  assert.equal(junk.isMp4, false);
+  assert.equal(junk.width, null);
+});
+
+test('normalizeCollectionId / normalizeVideoMaxMb：合集 id 与视频上限归一', () => {
+  assert.equal(normalizeCollectionId(undefined), null);
+  assert.equal(normalizeCollectionId('12'), 12);
+  assert.throws(() => normalizeCollectionId(0), /collection_id 必须是正整数/);
+  assert.throws(() => normalizeCollectionId('abc'), /collection_id 必须是正整数/);
+  // 后台配置 1–200 归一；默认兜底 200MB
+  assert.equal(DEFAULT_VIDEO_MAX_MB, 200);
+  assert.equal(normalizeVideoMaxMb(undefined), 200);
+  assert.equal(normalizeVideoMaxMb('150'), 150);
+  assert.equal(normalizeVideoMaxMb(999), 200);
+  assert.equal(normalizeVideoMaxMb(0), 200);
+});
+
+test('serializeVideoPublishExt / serializeMarketPublishExt：source 与字段', () => {
+  const video = JSON.parse(
+    serializeVideoPublishExt({
+      categoryId: 11,
+      content: '视频正文',
+      summary: '简介',
+      allowCopy: false,
+      declareOriginal: true,
+      coverUrl: 'https://cdn.example/cover.png',
+      videoWidth: 1920,
+      videoHeight: 1080,
+      collectionId: 7,
+    }),
+  );
+  assert.equal(video.source, 'desktop-video');
+  assert.equal(video.categoryId, 11);
+  assert.equal(video.content, '视频正文');
+  assert.equal(video.summary, '简介');
+  assert.equal(video.allowCopy, false);
+  assert.equal(video.declareOriginal, true);
+  assert.deepEqual(video.cover, { url: 'https://cdn.example/cover.png' });
+  assert.equal(video.videoWidth, 1920);
+  assert.equal(video.videoHeight, 1080);
+  assert.equal(video.collectionId, '7');
+
+  const market = JSON.parse(
+    serializeMarketPublishExt({
+      categoryId: 21,
+      declareOriginal: false,
+      allowCopy: true,
+      content: '详细说明',
+      summary: '简要说明',
+      images: ['https://cdn.example/1.png'],
+      demandAmount: 1200,
+      videoUrl: 'https://cdn.example/a.mp4',
+      videoWidth: 1280,
+      videoHeight: 720,
+      coverUrl: 'https://cdn.example/cover.png',
+      collectionId: 9,
+    }),
+  );
+  assert.equal(market.source, 'desktop-market');
+  assert.equal(market.categoryId, 21);
+  assert.equal(market.content, '详细说明');
+  assert.equal(market.summary, '简要说明');
+  assert.equal(market.demandAmount, 1200);
+  assert.equal(market.videoUrl, 'https://cdn.example/a.mp4');
+  assert.equal(market.coverUrl, 'https://cdn.example/cover.png');
+  assert.deepEqual(market.images, ['https://cdn.example/1.png']);
+  assert.equal('collectionId' in market, false);
+});
+
+test('buildSubmitPayload：declareOriginal / allowCopy 只在显式布尔时写入（重提不传则省略）', () => {
+  const base = {
+    kind: CONTENT_KIND_IMAGE,
+    postType: 1,
+    site: 1,
+    title: '标题',
+    summary: '',
+    content: '正文',
+    images: ['https://cdn/1.png'],
+  };
+  // 新建投稿：调用方（api.#submit）恒传归一后的布尔值。
+  const submitPayload = buildSubmitPayload({ ...base, declareOriginal: false, allowCopy: true });
+  assert.equal(submitPayload.declareOriginal, false);
+  assert.equal(submitPayload.allowCopy, true);
+  // 重提未传：两个键都不出现（后端按 null 保留原帖原值）。
+  const resubmitPayload = buildSubmitPayload({
+    ...base,
+    declareOriginal: undefined,
+    allowCopy: undefined,
+  });
+  assert.equal('declareOriginal' in resubmitPayload, false);
+  assert.equal('allowCopy' in resubmitPayload, false);
+  // 显式传：即使与默认相反也按传入写。
+  const explicit = buildSubmitPayload({ ...base, declareOriginal: true, allowCopy: false });
+  assert.equal(explicit.declareOriginal, true);
+  assert.equal(explicit.allowCopy, false);
+});
+
+test('publishExt 序列化：未传 declareOriginal / allowCopy 时两个键不出现（重提口径）', () => {
+  const gallery = JSON.parse(
+    serializeGalleryPublishExt({
+      categoryId: 3,
+      content: 'x',
+      summary: '',
+      images: ['https://cdn/1.png'],
+    }),
+  );
+  assert.equal('declareOriginal' in gallery, false);
+  assert.equal('allowCopy' in gallery, false);
+
+  const market = JSON.parse(
+    serializeMarketPublishExt({ categoryId: 21, content: 'x', summary: 'y' }),
+  );
+  assert.equal('declareOriginal' in market, false);
+  assert.equal('allowCopy' in market, false);
+
+  const longform = JSON.parse(
+    serializeLongformPublishExt({
+      categoryId: 12,
+      summary: '摘要',
+      rawText: '<p>正文</p>',
+    }),
+  );
+  assert.equal('declareOriginal' in longform, false);
+  assert.equal('allowCopy' in longform, false);
+  assert.equal(longform.longform.rawText, '<p>正文</p>');
+
+  // 显式布尔仍照常写入。
+  const explicit = JSON.parse(
+    serializeLongformPublishExt({
+      categoryId: 12,
+      declareOriginal: false,
+      allowCopy: true,
+      summary: '摘要',
+      rawText: '<p>正文</p>',
+    }),
+  );
+  assert.equal(explicit.declareOriginal, false);
+  assert.equal(explicit.allowCopy, true);
+});
+
+test('serializeLongformPublishExt：极端裁剪先丢 customCover.crop，再丢整个 customCover', () => {
+  const crop = { ratio: '3:4', zoom: 1, offsetX: 0, offsetY: 0 };
+  const build = (url) =>
+    serializeLongformPublishExt({
+      categoryId: 12,
+      declareOriginal: true,
+      allowCopy: false,
+      summary: '',
+      rawText: '',
+      coverMode: 'custom',
+      customCover: { url, crop },
+    });
+  // 扫 url 长度：找到「删 crop 后放得下、不删 crop 放不下」的区间——
+  // 结果应是 longform.customCover 保留（无 crop）且 coverMode 仍为 custom。
+  let keptWithoutCrop = null;
+  let droppedWholeCover = null;
+  for (let n = 19000; n <= 20200; n += 1) {
+    const url = `https://cdn.example/${'u'.repeat(n)}`;
+    const parsed = JSON.parse(build(url));
+    if (parsed.longform === undefined) {
+      droppedWholeCover ??= parsed;
+      break;
+    }
+    if (parsed.longform.customCover === undefined) {
+      droppedWholeCover ??= parsed;
+    } else if (parsed.longform.customCover.crop === undefined) {
+      keptWithoutCrop = parsed;
+    }
+  }
+  assert.notEqual(keptWithoutCrop, null, '应存在「只丢 crop、保留 customCover」的裁剪结果');
+  assert.equal('crop' in keptWithoutCrop.longform.customCover, false);
+  assert.equal(keptWithoutCrop.longform.customCover.url.length > 19000, true);
+  assert.equal(keptWithoutCrop.longform.coverMode, 'custom');
+  // 再长就会退化为丢整个 customCover（coverMode 回 template）。
+  assert.notEqual(droppedWholeCover, null, '应存在「丢整个 customCover」的裁剪结果');
+  assert.equal(droppedWholeCover.source, 'desktop-longform');
+  assert.equal(droppedWholeCover.longform.coverMode, 'template');
+  assert.equal('customCover' in droppedWholeCover.longform, false);
+});
+
+test('transcodeCommand：单引号引用（含引号 / $() / 反引号 / 单引号）且 .mp4 输入输出改名', async () => {
+  const { transcodeCommand } = await import('../src/video.mjs');
+  const quote = (value) => `'${value.replace(/'/g, `'\\''`)}'`;
+  const tricky = `/tmp/my "video" $(touch PWNED) \`id\` it's.mp4`;
+  const expectedOut = tricky.replace(/\.mp4$/, '.converted.mp4');
+  const cmd = transcodeCommand(tricky);
+  assert.equal(
+    cmd,
+    `ffmpeg -i ${quote(tricky)} -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart ${quote(expectedOut)}`,
+  );
+  // 不再是双引号包裹（双引号里 $(...) / 反引号会被 shell 展开）。
+  assert.equal(cmd.includes(`"${tricky}"`), false);
+  assert.equal(transcodeCommand('/a/b/clip.mov').includes(`'/a/b/clip.mp4'`), true);
+  assert.equal(transcodeCommand('/a/b/clip.mp4').includes(`'/a/b/clip.converted.mp4'`), true);
+
+  // POSIX shell 实际解析验证：set -- 后参数应原样还原（不被展开）。
+  if (process.platform !== 'win32') {
+    const { spawnSync } = await import('node:child_process');
+    const script = `${cmd.replace(/^ffmpeg /, 'set -- ')}; printf '%s\\n' "$@"`;
+    const out = spawnSync('sh', ['-c', script], { encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    assert.deepEqual(out.stdout.trimEnd().split('\n'), [
+      '-i',
+      tricky,
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-movflags',
+      '+faststart',
+      expectedOut,
+    ]);
+  }
+});
+
+test('远程封面 SSRF 校验：IPv4-mapped IPv6 等内网地址一律拒绝（含 hex / 全展开 / 点分写法）', async () => {
+  const { assertPublicRemoteUrl } = await import('../src/remote-guard.mjs');
+  const blocked = [
+    'http://127.0.0.1/cover.png',
+    'http://[::1]/cover.png',
+    'http://[::]/cover.png',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://[::ffff:127.0.0.1]/cover.png',
+    'http://[::ffff:169.254.169.254]/cover.png',
+    'http://[::ffff:a9fe:a9fe]/cover.png',
+    'http://[0:0:0:0:0:ffff:127.0.0.1]/cover.png',
+    'http://[::ffff:7f00:1]/cover.png',
+    'http://[64:ff9b::7f00:1]/cover.png',
+    'http://[fd00::1]/cover.png',
+    'http://[fe80::1]/cover.png',
+    'http://10.0.0.1/cover.png',
+    'http://100.64.0.1/cover.png',
+  ];
+  for (const url of blocked) {
+    await assert.rejects(
+      assertPublicRemoteUrl(url),
+      (error) => error.code === 'COVER_URL' && /不能是本机或内网地址/.test(error.message),
+      url,
+    );
+  }
+  // 公网字面量 IP 直接通过（不做 DNS 解析、不发请求）。
+  await assertPublicRemoteUrl('http://93.184.216.34/cover.png');
+  // 非 http(s) 协议拒绝。
+  await assert.rejects(assertPublicRemoteUrl('file:///etc/passwd'), /封面地址无效/);
+});
+
+test('readResponseLimited：content-length 超限直接拒（不读 body）；无 content-length 流式累计超限即中止', async () => {
+  const { readResponseLimited } = await import('../src/remote-guard.mjs');
+  let cancelledByHeader = false;
+  let readBody = false;
+  const headerResponse = {
+    headers: new Headers({ 'content-length': '20001' }),
+    body: {
+      cancel: async () => {
+        cancelledByHeader = true;
+      },
+    },
+    arrayBuffer: async () => {
+      readBody = true;
+      return new ArrayBuffer(0);
+    },
+  };
+  await assert.rejects(
+    readResponseLimited(headerResponse, 20000, '封面图超过 20MB 上限。'),
+    (error) => error.code === 'IMAGE_TOO_LARGE' && /20MB/.test(error.message),
+  );
+  assert.equal(cancelledByHeader, true);
+  assert.equal(readBody, false);
+
+  // 没有 content-length：边读边计数，超过 20MB 立即 cancel 并不再继续拉取。
+  const chunk = new Uint8Array(1024 * 1024);
+  let pulled = 0;
+  let cancelled = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (pulled >= 30) {
+        controller.close();
+        return;
+      }
+      pulled += 1;
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  await assert.rejects(
+    readResponseLimited(new Response(stream), 20 * 1024 * 1024, '封面图超过 20MB 上限。'),
+    (error) => error.code === 'IMAGE_TOO_LARGE',
+  );
+  assert.equal(cancelled, true);
+  assert.ok(pulled <= 22, `pulled ${pulled} chunks`);
+
+  // 未超限：正常返回完整字节。
+  const ok = await readResponseLimited(new Response(Buffer.from([1, 2, 3])), 10, 'x');
+  assert.deepEqual([...ok], [1, 2, 3]);
+});
+
+test('extractVideoFrame：异步 spawn，超时与调用方取消都会终止 ffmpeg 并降级返回', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = (await import('node:path')).default;
+  const { extractVideoFrame, resetFfmpegProbeCache } = await import('../src/video.mjs');
+  const dir = await mkdtemp(path.join(tmpdir(), 'shiyanpai-frame-test-'));
+  const slow = path.join(dir, 'slow-ffmpeg.sh');
+  await writeFile(
+    slow,
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "-version" ]; then echo "ffmpeg version 6.0-fake"; exit 0; fi',
+      'sleep 5',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  const previous = process.env.SHIYANPAI_FFMPEG_BIN;
+  process.env.SHIYANPAI_FFMPEG_BIN = slow;
+  resetFfmpegProbeCache();
+  try {
+    const input = path.join(dir, 'clip.mp4');
+    // 超时：按 timeoutMs 终止，而不是等 ffmpeg 的 sleep 5 跑完。
+    const timedStart = Date.now();
+    const timed = await extractVideoFrame(input, { timeoutMs: 150 });
+    assert.equal(timed.ok, false);
+    assert.equal(timed.reason, 'timeout');
+    assert.ok(Date.now() - timedStart < 2000, 'timeout should kill ffmpeg promptly');
+
+    // 调用方取消：signal 中止后立即终止子进程并很快返回。
+    const controller = new AbortController();
+    const abortStart = Date.now();
+    const running = extractVideoFrame(input, { timeoutMs: 5000, signal: controller.signal });
+    setTimeout(() => controller.abort(), 100);
+    const aborted = await running;
+    assert.equal(aborted.ok, false);
+    assert.ok(Date.now() - abortStart < 2000, 'abort should kill ffmpeg promptly');
+  } finally {
+    if (previous === undefined) delete process.env.SHIYANPAI_FFMPEG_BIN;
+    else process.env.SHIYANPAI_FFMPEG_BIN = previous;
+    resetFfmpegProbeCache();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

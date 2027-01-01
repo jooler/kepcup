@@ -25,9 +25,41 @@ const PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=',
   'base64',
 );
-const MP4_HEADER = Buffer.from([
-  0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x00, 0x00,
-]);
+
+/** 合成最小 MP4（ftyp + moov/trak：tkhd 宽高 16.16 定点 + stsd 编码 fourcc）。 */
+function makeMp4({ brand = 'isom', width = 1920, height = 1080, codec = 'avc1' } = {}) {
+  const box = (type, ...payloads) => {
+    const body = Buffer.concat(payloads);
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(8 + body.length, 0);
+    head.write(type, 4, 'latin1');
+    return Buffer.concat([head, body]);
+  };
+  const u32 = (value) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32BE(value >>> 0, 0);
+    return b;
+  };
+  const ftyp = box(
+    'ftyp',
+    Buffer.from(brand.padEnd(4, ' '), 'latin1'),
+    u32(0),
+    Buffer.from('isom', 'latin1'),
+    Buffer.from('mp42', 'latin1'),
+  );
+  const tkhdBody = Buffer.alloc(84);
+  tkhdBody.writeUInt32BE(Math.round(width * 65536), 76);
+  tkhdBody.writeUInt32BE(Math.round(height * 65536), 80);
+  const hdlrBody = Buffer.alloc(24);
+  hdlrBody.write('vide', 8, 'latin1');
+  const stsd = box('stsd', u32(0), u32(1), box(codec, Buffer.alloc(8)));
+  const trak = box(
+    'trak',
+    box('tkhd', tkhdBody),
+    box('mdia', box('hdlr', hdlrBody), box('minf', box('stbl', stsd))),
+  );
+  return Buffer.concat([ftyp, box('moov', trak)]);
+}
 
 function makeJwt(expSeconds) {
   const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
@@ -63,6 +95,8 @@ async function startMock() {
     smsRequests: [],
     loginRequests: [],
     submitted: [],
+    resubmits: [],
+    videoMaxMb: 200,
     myPostQueries: [],
     myPosts: [
       {
@@ -274,6 +308,17 @@ async function startMock() {
           data: { total: rows.length, list: rows.slice(start, start + pageSize) },
         });
       }
+      if (pathname === '/wechat/mall/config/queryByKey') {
+        const key = url.searchParams.get('key');
+        const data = key === 'app_video_max_size_mb' ? String(state.videoMaxMb) : null;
+        return sendJson({ code: 0, msg: 'OK', data });
+      }
+      if (pathname.startsWith('/wechat/post/resubmit/')) {
+        if (!requireAuth()) return;
+        const id = pathname.slice('/wechat/post/resubmit/'.length);
+        state.resubmits.push({ id, payload: JSON.parse(body.toString('utf8')) });
+        return sendJson({ code: 0, msg: 'OK', data: Number(id) });
+      }
       if (pathname === '/wechat/post/submit') {
         if (!requireAuth()) return;
         if (state.submitHttpError !== null) {
@@ -332,13 +377,27 @@ async function setup(t) {
     const stdin = Readable.from(
       options.stdinText === undefined || options.stdinText === '' ? [] : [options.stdinText],
     );
-    const code = await main(argv, {
-      configDir: options.configDir ?? configDir,
-      baseUrl: `${mock.state.baseUrl}/wechat`,
-      stdin,
-      stdout,
-      stderr,
-    });
+    const savedEnv = new Map();
+    for (const [key, value] of Object.entries(options.env ?? {})) {
+      savedEnv.set(key, process.env[key]);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    let code;
+    try {
+      code = await main(argv, {
+        configDir: options.configDir ?? configDir,
+        baseUrl: `${mock.state.baseUrl}/wechat`,
+        stdin,
+        stdout,
+        stderr,
+      });
+    } finally {
+      for (const [key, value] of savedEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
     return {
       code,
       stdout: stdout.text,
@@ -782,7 +841,7 @@ test('submit 组图首页：纯文本正文、本机图上传、首图作封面�
   );
 });
 
-test('submit 市集：正文来自 stdin、demands 映射、首页带 demands 被拒', async (t) => {
+test('submit 市集（content_kind=market）：纯图 + demand_amount 显式金额、正文来自 stdin、publishExt=desktop-market', async (t) => {
   const { mock, run, login } = await setup(t);
   await login();
 
@@ -790,12 +849,12 @@ test('submit 市集：正文来自 stdin、demands 映射、首页带 demands �
     [
       'submit',
       '--confirm',
-      '--site',
-      '市集',
+      '--content-kind',
+      'market',
       '--title',
       '求购抗体',
       '--summary',
-      '科研转化',
+      '求购抗体',
       '--content-file',
       '-',
       '--images',
@@ -804,56 +863,133 @@ test('submit 市集：正文来自 stdin、demands 映射、首页带 demands �
       'https://example.com/2.png',
       '--category-id',
       '31',
-      '--demands',
-      '[{"name":"抗体","description":"求购抗体","amount":1200}]',
+      '--demand-amount',
+      '1200',
     ],
     { stdinText: '求购抗体，预算可谈 #科研转化\n' },
   );
   assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.kind, 'market');
+  assert.equal(result.json.mode, '市集');
   assert.equal(result.json.site, '市集');
   assert.equal(result.json.postId, 4321);
-  assert.equal(result.json.mode, '组图');
+  assert.equal(result.json.demandAmount, 1200);
+  assert.equal(result.json.demands, 1);
+  assert.equal(result.json.publishExtSource, 'desktop-market');
   assert.deepEqual(result.json.category, { id: 31, name: '科研转化' });
   assert.equal(result.stdout.includes(TOKEN), false);
   assert.equal(mock.state.ossUploads.length, 0);
 
   const post = mock.state.submitted.at(-1);
+  assert.equal(post.postType, 1);
   assert.equal(post.publishSite, 2);
   assert.equal(post.categoryId, 31);
   assert.equal(post.content, '求购抗体，预算可谈 #科研转化');
+  assert.equal(post.summary, '求购抗体');
   assert.deepEqual(post.images, ['https://example.com/1.png', 'https://example.com/2.png']);
+  assert.equal(post.coverImg, 'https://example.com/1.png');
   assert.equal('tagIds' in post, false);
+  assert.equal('collectionId' in post, false);
   assert.equal(post.demands.length, 1);
-  assert.equal(post.demands[0].name, '抗体');
-  assert.equal(post.demands[0].description, '求购抗体');
-  assert.equal(post.demands[0].amount, 1200);
+  assert.deepEqual(post.demands[0], {
+    img: 'https://example.com/1.png',
+    amount: 1200,
+    name: '求购抗体',
+    description: '求购抗体',
+    sort: 0,
+  });
+  const publishExt = JSON.parse(post.publishExt);
+  assert.equal(publishExt.source, 'desktop-market');
+  assert.equal(publishExt.demandAmount, 1200);
+  assert.equal(publishExt.coverUrl, 'https://example.com/1.png');
+  assert.equal('collectionId' in publishExt, false);
 
-  const submittedBefore = mock.state.submitted.length;
-  const homeDemands = await run([
+  // demands 显式传 JSON 数组（最多 1 条）
+  const withDemands = await run([
     'submit',
     '--confirm',
-    '--site',
-    '首页',
+    '--content-kind',
+    'market',
     '--title',
-    'x',
+    '求购抗体2',
+    '--summary',
+    '科研转化',
+    '--content',
+    '详细说明',
+    '--images',
+    'https://example.com/1.png',
+    '--category-id',
+    '31',
+    '--demands',
+    '[{"name":"抗体","description":"求购抗体","amount":1200}]',
+  ]);
+  assert.equal(withDemands.code, 0, withDemands.stderr);
+  const post2 = mock.state.submitted.at(-1);
+  assert.equal(post2.demands.length, 1);
+  assert.equal(post2.demands[0].name, '抗体');
+  assert.equal(post2.demands[0].amount, 1200);
+
+  // 两条需求被拒（全类型最多 1 条）
+  const tooMany = await run([
+    'submit',
+    '--confirm',
+    '--title',
+    '两条需求',
     '--content',
     '正文',
     '--images',
     'https://example.com/a.png',
     '--demands',
-    '[{"name":"抗体","amount":100}]',
+    '[{"name":"a"},{"name":"b"}]',
   ]);
-  assert.equal(homeDemands.code, 1);
-  assert.match(homeDemands.stderr, /DEMANDS_NOT_ALLOWED/);
-  assert.equal(mock.state.submitted.length, submittedBefore);
+  assert.equal(tooMany.code, 1);
+  assert.match(tooMany.stderr, /DEMANDS_INVALID/);
+  assert.match(tooMany.stderr, /最多提交 1 条需求/);
+
+  // 市集不支持 --collection-id；--demand-amount 仅市集可用
+  const marketCollection = await run([
+    'submit',
+    '--confirm',
+    '--content-kind',
+    'market',
+    '--title',
+    'x',
+    '--summary',
+    's',
+    '--content',
+    '详细说明',
+    '--images',
+    'https://example.com/a.png',
+    '--collection-id',
+    '5',
+  ]);
+  assert.equal(marketCollection.code, 1);
+  assert.match(marketCollection.stderr, /COLLECTION_NOT_ALLOWED/);
+
+  const imageAmount = await run([
+    'submit',
+    '--confirm',
+    '--title',
+    '图文带金额',
+    '--content',
+    '描述',
+    '--images',
+    'https://example.com/a.png',
+    '--demand-amount',
+    '100',
+  ]);
+  assert.equal(imageAmount.code, 1);
+  assert.match(imageAmount.stderr, /DEMAND_AMOUNT_NOT_ALLOWED/);
 });
 
-test('submit 视频：缺参数被拒；完整视频帖上传 MP4 并提交宽高', async (t) => {
+test('submit 视频（content_kind=video）：本机 MP4 自动解析宽高、正文描述、合集；非 MP4 给转码与 ffmpeg 指引', async (t) => {
   const { mock, run, login } = await setup(t);
   const workDir = await mkdtemp(path.join(tmpdir(), 'shiyanpai-post-video-'));
   t.after(() => rm(workDir, { recursive: true, force: true }));
   const videoPath = path.join(workDir, 'demo.mp4');
-  await writeFile(videoPath, MP4_HEADER);
+  await writeFile(videoPath, makeMp4({ width: 1920, height: 1080 }));
+  const movPath = path.join(workDir, 'demo.mov');
+  await writeFile(movPath, makeMp4({ brand: 'qt  ', width: 1920, height: 1080 }));
   await login();
 
   const missing = await run([
@@ -872,36 +1008,95 @@ test('submit 视频：缺参数被拒；完整视频帖上传 MP4 并提交宽�
   assert.match(missing.stderr, /MISSING_VIDEO/);
   assert.equal(mock.state.submitted.length, 0);
 
+  // 本机 MP4 不传宽高：自动解析（tkhd 16.16 定点）
   const ok = await run([
     'submit',
     '--confirm',
-    '--post-type',
-    '视频',
+    '--content-kind',
+    'video',
     '--title',
     '实验记录',
     '--summary',
     '视频说明',
+    '--content',
+    '视频正文描述 #话题',
     '--video',
     videoPath,
-    '--video-width',
-    '1920',
-    '--video-height',
-    '1080',
     '--cover',
     'https://example.com/cover.png',
+    '--collection-id',
+    '9',
   ]);
   assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(ok.json.kind, 'video');
+  assert.equal(ok.json.mode, '视频');
   assert.equal(ok.json.postType, '视频');
+  assert.equal(ok.json.collectionId, 9);
   assert.match(ok.json.videoUrl, /\/cdn\/wmshop_temp\//);
+  assert.equal(ok.json.video.width, 1920);
+  assert.equal(ok.json.video.height, 1080);
   assert.equal(ok.stdout.includes(TOKEN), false);
   const post = mock.state.submitted.at(-1);
   assert.equal(post.postType, 2);
-  assert.equal(post.content, '');
+  assert.equal(post.publishSite, 1);
+  assert.equal(post.content, '视频正文描述 #话题');
   assert.equal(post.videoWidth, 1920);
   assert.equal(post.videoHeight, 1080);
-  assert.match(post.videoUrl, /\/cdn\/wmshop_temp\//);
+  assert.equal(post.collectionId, 9);
+  const publishExt = JSON.parse(post.publishExt);
+  assert.equal(publishExt.source, 'desktop-video');
+  assert.equal(publishExt.content, '视频正文描述 #话题');
+  assert.equal(publishExt.videoWidth, 1920);
+  assert.equal(publishExt.videoHeight, 1080);
+  assert.equal(publishExt.collectionId, '9');
   assert.equal(mock.state.ossUploads.at(-1).filename, 'demo.mp4');
   assert.equal(mock.state.ossUploads.at(-1).contentType, 'video/mp4');
+
+  // 传了宽高以传入为准
+  const explicit = await run([
+    'submit',
+    '--confirm',
+    '--content-kind',
+    'video',
+    '--title',
+    '显式宽高',
+    '--video',
+    'https://example.com/remote.mp4',
+    '--video-width',
+    '1280',
+    '--video-height',
+    '720',
+    '--cover',
+    'https://example.com/cover.png',
+  ]);
+  assert.equal(explicit.code, 0, explicit.stderr);
+  assert.equal(mock.state.submitted.at(-1).videoWidth, 1280);
+  assert.equal(mock.state.submitted.at(-1).videoHeight, 720);
+
+  // MOV 容器 → VIDEO_TYPE，带转码命令与 ffmpeg 安装指引（不取签名/不上传）
+  const uploadsBefore = mock.state.ossUploads.length;
+  const mov = await run(
+    [
+      'submit',
+      '--confirm',
+      '--content-kind',
+      'video',
+      '--title',
+      'MOV 视频',
+      '--video',
+      movPath,
+      '--cover',
+      'https://example.com/cover.png',
+    ],
+    { env: { SHIYANPAI_FFMPEG_BIN: path.join(workDir, 'no-such-ffmpeg') } },
+  );
+  assert.equal(mov.code, 1);
+  assert.match(mov.stderr, /VIDEO_TYPE/);
+  assert.match(mov.stderr, /QuickTime MOV/);
+  assert.match(mov.stderr, /ffmpeg -i /);
+  assert.match(mov.stderr, /-c:v libx264/);
+  assert.match(mov.stderr, /brew install ffmpeg/);
+  assert.equal(mock.state.ossUploads.length, uploadsBefore);
 });
 
 test('submit 类别校验：未知类别列出可用类别、必填未传被拒；正文与 HTML 冲突被拒', async (t) => {
@@ -1723,6 +1918,8 @@ test('submit 写长文限制：只支持首页；纯文字长文带 --images 会
   const market = await run([
     'submit',
     '--confirm',
+    '--content-kind',
+    'longform',
     '--site',
     '市集',
     '--title',
@@ -1731,7 +1928,8 @@ test('submit 写长文限制：只支持首页；纯文字长文带 --images 会
     '只有文字，没有图片',
   ]);
   assert.equal(market.code, 1);
-  assert.match(market.stderr, /LONG_FORM_SITE/);
+  assert.match(market.stderr, /CONTENT_KIND_CONFLICT/);
+  assert.match(market.stderr, /只能发首页/);
   assert.equal(mock.state.submitted.length, 0);
 
   const tooMany = await run([
@@ -1811,6 +2009,8 @@ test('submit 写长文失败路径：缺桥文件 / 桥返回失败 / 正文含�
   const market = await run([
     'submit',
     '--confirm',
+    '--content-kind',
+    'longform',
     '--site',
     '市集',
     '--title',
@@ -1819,7 +2019,7 @@ test('submit 写长文失败路径：缺桥文件 / 桥返回失败 / 正文含�
     '只有文字',
   ]);
   assert.equal(market.code, 1);
-  assert.match(market.stderr, /LONG_FORM_SITE/);
+  assert.match(market.stderr, /CONTENT_KIND_CONFLICT/);
 
   // 5) 超 54 页 → LONG_FORM_TOO_LONG（不渲染、不提交）
   bridge.renders.length = 0;
@@ -1850,6 +2050,271 @@ test('submit 写长文失败路径：缺桥文件 / 桥返回失败 / 正文含�
   assert.match(block.stderr, /LONG_FORM_BLOCK_TOO_LARGE/);
   assert.equal(bridge.renders.length, 0);
   assert.equal(mock.state.submitted.length, 0);
+});
+
+test('resubmit：审核拒绝帖重提（POST /post/resubmit/{id}，body 同 submit、不带 draftId）；要求 --post-id 与 --confirm', async (t) => {
+  const { mock, run, login } = await setup(t);
+  await login();
+
+  const noPostId = await run([
+    'resubmit',
+    '--confirm',
+    '--content-kind',
+    'image',
+    '--title',
+    '重提',
+    '--content',
+    '描述',
+    '--images',
+    'https://example.com/new.png',
+  ]);
+  assert.equal(noPostId.code, 1);
+  assert.match(noPostId.stderr, /--post-id/);
+
+  const noConfirm = await run(['resubmit', '--post-id', '9003', '--title', 'x']);
+  assert.equal(noConfirm.code, 1);
+  assert.match(noConfirm.stderr, /CONFIRM_REQUIRED/);
+  assert.equal(mock.state.resubmits.length, 0);
+
+  const ok = await run([
+    'resubmit',
+    '--post-id',
+    '9003',
+    '--confirm',
+    '--content-kind',
+    'image',
+    '--title',
+    '改后的抗体帖',
+    '--content',
+    '修改后的描述 #话题',
+    '--images',
+    'https://example.com/new-1.png',
+    '--category-id',
+    '11',
+    '--collection-id',
+    '7',
+  ]);
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(ok.json.ok, true);
+  assert.equal(ok.json.postId, 9003);
+  assert.equal(ok.json.resubmitted, true);
+  assert.match(ok.json.message, /resubmit/);
+  assert.equal(mock.state.submitted.length, 0);
+  assert.equal(mock.state.resubmits.length, 1);
+  assert.equal(mock.state.resubmits[0].id, '9003');
+  const payload = mock.state.resubmits[0].payload;
+  assert.equal(payload.postType, 1);
+  assert.equal(payload.publishSite, 1);
+  assert.equal(payload.title, '改后的抗体帖');
+  assert.equal(payload.content, '修改后的描述 #话题');
+  assert.deepEqual(payload.images, ['https://example.com/new-1.png']);
+  assert.equal(payload.collectionId, 7);
+  assert.equal('draftId' in payload, false);
+  // 未传 --allow-copy / --declare-original：payload 与 publishExt 都不写这两个键（保留原帖原值）。
+  assert.equal('allowCopy' in payload, false);
+  assert.equal('declareOriginal' in payload, false);
+  const resubmitExt = JSON.parse(payload.publishExt);
+  assert.equal(resubmitExt.source, 'desktop-gallery');
+  assert.equal('allowCopy' in resubmitExt, false);
+  assert.equal('declareOriginal' in resubmitExt, false);
+  assert.equal(ok.json.allowCopy, null);
+  assert.equal(ok.json.declareOriginal, null);
+  assert.deepEqual(ok.json.preserved, ['allow_copy', 'declare_original']);
+
+  // 显式传 --allow-copy false --declare-original：按传入写进 payload 与 publishExt。
+  mock.state.resubmits.length = 0;
+  const explicit = await run([
+    'resubmit',
+    '--post-id',
+    '9004',
+    '--confirm',
+    '--content-kind',
+    'image',
+    '--title',
+    '重提显式两项',
+    '--content',
+    '描述',
+    '--images',
+    'https://example.com/new-2.png',
+    '--allow-copy',
+    'false',
+    '--declare-original',
+  ]);
+  assert.equal(explicit.code, 0, explicit.stderr);
+  assert.equal(explicit.json.allowCopy, false);
+  assert.equal(explicit.json.declareOriginal, true);
+  assert.equal('preserved' in explicit.json, false);
+  const explicitPayload = mock.state.resubmits[0].payload;
+  assert.equal(explicitPayload.allowCopy, false);
+  assert.equal(explicitPayload.declareOriginal, true);
+  const explicitExt = JSON.parse(explicitPayload.publishExt);
+  assert.equal(explicitExt.allowCopy, false);
+  assert.equal(explicitExt.declareOriginal, true);
+
+  // resubmit 不接受 --draft-id
+  const withDraft = await run([
+    'resubmit',
+    '--post-id',
+    '9003',
+    '--confirm',
+    '--title',
+    '重提',
+    '--content',
+    '描述',
+    '--images',
+    'https://example.com/new-1.png',
+    '--draft-id',
+    '5',
+  ]);
+  assert.equal(withDraft.code, 1);
+  assert.match(withDraft.stderr, /--draft-id/);
+});
+
+test('远程封面 SSRF：IPv4-mapped IPv6 等内网地址在发请求前被拒（remote-guard 单测 + CLI 端到端）', async (t) => {
+  const { assertPublicRemoteUrl, readResponseLimited } = await import(
+    pathToFileURL(path.join(skillDir, 'src', 'remote-guard.mjs')).href
+  );
+  const blocked = [
+    'http://127.0.0.1/cover.png',
+    'http://[::1]/cover.png',
+    'http://[::ffff:127.0.0.1]/cover.png',
+    'http://[::ffff:169.254.169.254]/cover.png',
+    'http://[::ffff:a9fe:a9fe]/cover.png',
+    'http://[0:0:0:0:0:ffff:127.0.0.1]/cover.png',
+    'http://[::ffff:7f00:1]/cover.png',
+    'http://[64:ff9b::7f00:1]/cover.png',
+    'http://[fd00::1]/cover.png',
+  ];
+  for (const url of blocked) {
+    await assert.rejects(
+      assertPublicRemoteUrl(url),
+      (error) => error.code === 'COVER_URL' && /不能是本机或内网地址/.test(error.message),
+      url,
+    );
+  }
+  await assertPublicRemoteUrl('http://93.184.216.34/cover.png');
+
+  // 响应体上限：content-length 超限不读 body；无 content-length 流式累计超限即中止。
+  let cancelled = false;
+  const headerResponse = {
+    headers: new Headers({ 'content-length': '20001' }),
+    body: {
+      cancel: async () => {
+        cancelled = true;
+      },
+    },
+  };
+  await assert.rejects(
+    readResponseLimited(headerResponse, 20000, '封面图超过 20MB 上限。'),
+    (error) => error.code === 'IMAGE_TOO_LARGE',
+  );
+  assert.equal(cancelled, true);
+  const chunk = new Uint8Array(1024 * 1024);
+  let pulled = 0;
+  let streamCancelled = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (pulled >= 30) {
+        controller.close();
+        return;
+      }
+      pulled += 1;
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      streamCancelled = true;
+    },
+  });
+  await assert.rejects(
+    readResponseLimited(new Response(stream), 20 * 1024 * 1024, '封面图超过 20MB 上限。'),
+    (error) => error.code === 'IMAGE_TOO_LARGE',
+  );
+  assert.equal(streamCancelled, true);
+  assert.ok(pulled <= 22, `pulled ${pulled} chunks`);
+
+  // CLI 端到端：映射到本地 mock 端口的 IPv4-mapped IPv6 封面被拒，且 mock 没收到 /cover 请求。
+  const { mock, run, login } = await setup(t);
+  await login();
+  const port = Number(new URL(mock.state.baseUrl).port);
+  const before = mock.state.requests.length;
+  for (const host of [`[::ffff:127.0.0.1]:${port}`, `[::ffff:7f00:1]:${port}`]) {
+    const rejected = await run([
+      'submit',
+      '--confirm',
+      '--content-kind',
+      'longform',
+      '--title',
+      '内网封面',
+      '--content',
+      '正文一段。',
+      '--cover',
+      `http://${host}/cover-evil.png`,
+    ]);
+    assert.equal(rejected.code, 1, host);
+    assert.match(rejected.stderr, /COVER_URL/);
+    assert.match(rejected.stderr, /不能是本机或内网地址/);
+  }
+  assert.equal(
+    mock.state.requests.slice(before).some((entry) => entry.pathname.startsWith('/cover')),
+    false,
+  );
+  assert.equal(mock.state.submitted.length, 0);
+
+  // transcodeCommand：路径按 POSIX 单引号引用（内嵌单引号写成 '\''）。
+  const { transcodeCommand } = await import(
+    pathToFileURL(path.join(skillDir, 'src', 'video.mjs')).href
+  );
+  const tricky = `/tmp/my "video" $(touch PWNED) \`id\` it's.mp4`;
+  const cmd = transcodeCommand(tricky);
+  assert.equal(
+    cmd.startsWith("ffmpeg -i '/tmp/my \"video\" $(touch PWNED) `id` it'\\''s.mp4'"),
+    true,
+  );
+  assert.equal(
+    cmd.endsWith("'/tmp/my \"video\" $(touch PWNED) `id` it'\\''s.converted.mp4'"),
+    true,
+  );
+});
+
+test('extractVideoFrame：异步 spawn，超时与取消都会终止 ffmpeg 并降级返回', async (t) => {
+  const { extractVideoFrame, resetFfmpegProbeCache } = await import(
+    pathToFileURL(path.join(skillDir, 'src', 'video.mjs')).href
+  );
+  const dir = await mkdtemp(path.join(tmpdir(), 'shiyanpai-frame-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const slow = path.join(dir, 'slow-ffmpeg.sh');
+  await writeFile(
+    slow,
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "-version" ]; then echo "ffmpeg version 6.0-fake"; exit 0; fi',
+      'sleep 5',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  const previous = process.env.SHIYANPAI_FFMPEG_BIN;
+  process.env.SHIYANPAI_FFMPEG_BIN = slow;
+  resetFfmpegProbeCache();
+  t.after(() => {
+    if (previous === undefined) delete process.env.SHIYANPAI_FFMPEG_BIN;
+    else process.env.SHIYANPAI_FFMPEG_BIN = previous;
+    resetFfmpegProbeCache();
+  });
+  const input = path.join(dir, 'clip.mp4');
+  const timedStart = Date.now();
+  const timed = await extractVideoFrame(input, { timeoutMs: 150 });
+  assert.equal(timed.ok, false);
+  assert.equal(timed.reason, 'timeout');
+  assert.ok(Date.now() - timedStart < 2000, 'timeout should kill ffmpeg promptly');
+
+  const controller = new AbortController();
+  const abortStart = Date.now();
+  const running = extractVideoFrame(input, { timeoutMs: 5000, signal: controller.signal });
+  setTimeout(() => controller.abort(), 100);
+  const aborted = await running;
+  assert.equal(aborted.ok, false);
+  assert.ok(Date.now() - abortStart < 2000, 'abort should kill ffmpeg promptly');
 });
 
 test('renderHtmlToPng 渲染桥超时 → RENDER_FAILED（可注入更小超时下限）', async (t) => {

@@ -16,7 +16,7 @@
  * 页面只会「略松」而不会溢出被裁掉。无法拆分的块（列表 / 引用 / 代码块 / 表格）整块
  * 放不下时另起一页并按比例缩小（下限 0.5），仍然放不下就直接报错请用户精简。
  */
-import { PUBLISH_EXT_MAX, ToolError } from './lib.mjs';
+import { PUBLISH_EXT_MAX, ToolError, normalizeCollectionId } from './lib.mjs';
 
 /** 逻辑画布（CSS px）：与官方 LongformPages.module.css 的 375×500 一致。 */
 export const LONGFORM_PAGE_WIDTH = 375;
@@ -1051,11 +1051,21 @@ export function serializeLongformPublishExt(state) {
     v: 1,
     source: LONGFORM_PUBLISH_EXT_SOURCE,
     categoryId: state.categoryId ?? null,
-    declareOriginal: state.declareOriginal === true,
-    allowCopy: state.allowCopy !== false,
+    // 仅在调用方显式给出布尔值时写入：新建投稿恒带（默认 false / true）；重提未传时不写，
+    // 避免用 false / true 覆盖原帖语义（后端只认顶层字段，publishExt 原样落库）。
+    ...(typeof state.declareOriginal === 'boolean'
+      ? { declareOriginal: state.declareOriginal }
+      : {}),
+    ...(typeof state.allowCopy === 'boolean' ? { allowCopy: state.allowCopy } : {}),
     summary: (state.summary ?? '').trim(),
     longform,
   };
+  const collectionId = normalizeCollectionId(state.collectionId);
+  if (collectionId !== null) {
+    full.collectionId = String(collectionId);
+    const collectionName = (state.collectionName ?? '').trim();
+    if (collectionName !== '') full.collectionName = collectionName.slice(0, 64);
+  }
   let text = JSON.stringify(full);
   if (text.length <= PUBLISH_EXT_MAX) return text;
   delete longform.pageHashes;
@@ -1068,6 +1078,13 @@ export function serializeLongformPublishExt(state) {
   full.summary = '';
   text = JSON.stringify(full);
   if (text.length <= PUBLISH_EXT_MAX) return text;
+  // 极端裁剪对齐桌面端 longformPayload.ts：先丢自定义封面的裁切参数，再丢整个 customCover。
+  const customCoverExt = /** @type {Record<string, unknown> | undefined} */ (longform.customCover);
+  if (customCoverExt !== undefined && customCoverExt.crop !== undefined) {
+    delete customCoverExt.crop;
+    text = JSON.stringify(full);
+    if (text.length <= PUBLISH_EXT_MAX) return text;
+  }
   if (longform.customCover !== undefined) {
     delete longform.customCover;
     longform.coverMode = 'template';
@@ -1078,11 +1095,22 @@ export function serializeLongformPublishExt(state) {
 }
 
 export const GALLERY_PUBLISH_EXT_SOURCE = 'desktop-gallery';
+export const VIDEO_PUBLISH_EXT_SOURCE = 'desktop-video';
+export const MARKET_PUBLISH_EXT_SOURCE = 'desktop-market';
+
+/** publishExt 里合集 id 统一写字符串（与桌面端 serialize 结果一致），可选 collectionName ≤64。 */
+function applyCollection(full, state) {
+  const collectionId = normalizeCollectionId(state.collectionId);
+  if (collectionId === null) return;
+  full.collectionId = String(collectionId);
+  const collectionName = (state.collectionName ?? '').trim();
+  if (collectionName !== '') full.collectionName = collectionName.slice(0, 64);
+}
 
 /**
  * 序列化组图 publishExt（官方 `serializeGalleryPublishExt` 同形：v / source / activeIndex /
- * categoryId / declareOriginal / content / summary? / allowCopy? / images），超长按
- * images → content → summary 的顺序裁剪。
+ * categoryId / declareOriginal / content / summary? / allowCopy? / collectionId? / images），
+ * 超长按 images → content → summary 的顺序裁剪。
  * @param {{
  *   categoryId: number | null,
  *   declareOriginal: boolean,
@@ -1090,6 +1118,8 @@ export const GALLERY_PUBLISH_EXT_SOURCE = 'desktop-gallery';
  *   content: string,
  *   summary: string,
  *   images: string[],
+ *   collectionId?: unknown,
+ *   collectionName?: string,
  * }} state
  */
 export function serializeGalleryPublishExt(state) {
@@ -1099,12 +1129,15 @@ export function serializeGalleryPublishExt(state) {
     source: GALLERY_PUBLISH_EXT_SOURCE,
     activeIndex: 0,
     categoryId: state.categoryId ?? null,
-    declareOriginal: state.declareOriginal === true,
+    ...(typeof state.declareOriginal === 'boolean'
+      ? { declareOriginal: state.declareOriginal }
+      : {}),
     content: state.content,
   };
   const summary = (state.summary ?? '').trim();
   if (summary !== '') full.summary = summary;
   if (state.allowCopy === false) full.allowCopy = false;
+  applyCollection(full, state);
   if (state.images.length > 0) full.images = state.images;
   let text = JSON.stringify(full);
   if (text.length <= PUBLISH_EXT_MAX) return text;
@@ -1120,11 +1153,115 @@ export function serializeGalleryPublishExt(state) {
   return JSON.stringify({ v: 1, source: GALLERY_PUBLISH_EXT_SOURCE });
 }
 
+/**
+ * 序列化视频 publishExt（对齐桌面端 serializeDesktopVideoPublishExt：
+ * v / source / categoryId / content / summary? / allowCopy=false? / declareOriginal=true? /
+ * cover? / videoWidth? / videoHeight? / collectionId? / collectionName?）。
+ * 超长依次丢 content → summary → cover → 宽高 → 最小对象。
+ */
+export function serializeVideoPublishExt(state) {
+  /** @type {Record<string, unknown>} */
+  const full = {
+    v: 1,
+    source: VIDEO_PUBLISH_EXT_SOURCE,
+    categoryId: state.categoryId ?? null,
+    content: state.content,
+  };
+  const summary = (state.summary ?? '').trim();
+  if (summary !== '') full.summary = summary;
+  if (state.allowCopy === false) full.allowCopy = false;
+  if (state.declareOriginal === true) full.declareOriginal = true;
+  const coverUrl = (state.coverUrl ?? '').trim();
+  if (/^https?:\/\//i.test(coverUrl)) full.cover = { url: coverUrl };
+  if (Number.isSafeInteger(state.videoWidth) && state.videoWidth > 0) {
+    full.videoWidth = state.videoWidth;
+  }
+  if (Number.isSafeInteger(state.videoHeight) && state.videoHeight > 0) {
+    full.videoHeight = state.videoHeight;
+  }
+  applyCollection(full, state);
+  let text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  delete full.content;
+  text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  delete full.summary;
+  text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  delete full.cover;
+  text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  delete full.videoWidth;
+  delete full.videoHeight;
+  text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  return JSON.stringify({ v: 1, source: VIDEO_PUBLISH_EXT_SOURCE });
+}
+
+/**
+ * 序列化市集 publishExt（对齐桌面端 serializeMarketPublishExt：
+ * v / source / activeIndex / categoryId / declareOriginal / content / summary? /
+ * allowCopy=false? / images? / demandAmount? / videoUrl? / videoWidth? / videoHeight? / coverUrl?）。
+ * 市集不带 collectionId。
+ */
+export function serializeMarketPublishExt(state) {
+  /** @type {Record<string, unknown>} */
+  const full = {
+    v: 1,
+    source: MARKET_PUBLISH_EXT_SOURCE,
+    activeIndex: 0,
+    categoryId: state.categoryId ?? null,
+    ...(typeof state.declareOriginal === 'boolean'
+      ? { declareOriginal: state.declareOriginal }
+      : {}),
+    content: state.content,
+  };
+  const summary = (state.summary ?? '').trim();
+  if (summary !== '') full.summary = summary;
+  if (state.allowCopy === false) full.allowCopy = false;
+  if (Array.isArray(state.images) && state.images.length > 0) full.images = state.images;
+  if (typeof state.demandAmount === 'number' && Number.isFinite(state.demandAmount)) {
+    full.demandAmount = state.demandAmount;
+  }
+  const videoUrl = (state.videoUrl ?? '').trim();
+  if (/^https?:\/\//i.test(videoUrl)) full.videoUrl = videoUrl;
+  if (Number.isSafeInteger(state.videoWidth) && state.videoWidth > 0) {
+    full.videoWidth = state.videoWidth;
+  }
+  if (Number.isSafeInteger(state.videoHeight) && state.videoHeight > 0) {
+    full.videoHeight = state.videoHeight;
+  }
+  const coverUrl = (state.coverUrl ?? '').trim();
+  if (/^https?:\/\//i.test(coverUrl)) full.coverUrl = coverUrl;
+  let text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  delete full.images;
+  text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  delete full.content;
+  text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  delete full.summary;
+  text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  delete full.coverUrl;
+  text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  delete full.videoWidth;
+  delete full.videoHeight;
+  text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  delete full.videoUrl;
+  text = JSON.stringify(full);
+  if (text.length <= PUBLISH_EXT_MAX) return text;
+  return JSON.stringify({ v: 1, source: MARKET_PUBLISH_EXT_SOURCE });
+}
+
 /** 页面数超上限时的统一错误（提示精简 / 拆分）。 */
 export function longformTooLongError(totalPages, maxPages = LONGFORM_MAX_IMAGES) {
   return new ToolError(
     'LONG_FORM_TOO_LONG',
     `正文太长：排版后共 ${totalPages} 页（含封面），超过平台单帖 ${maxPages} 张图片的上限。` +
-      '请精简正文、拆成多篇，或改用组图帖（传 images）分次发布。',
+      '请精简正文、拆成多篇，或改用组图帖（传 --images）分次发布。',
   );
 }

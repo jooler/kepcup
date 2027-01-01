@@ -5,11 +5,12 @@
  * 实研派仓库 `app/desktop/docs/api/app-api.md` §3.3.12）：
  * - 登录：手机号 + 短信验证码换成员 JWT（`GET /wechat/auth/token?type=1`），
  *   后续请求头 `Authorization: <JWT 原文>`（没有 Bearer 前缀）；
- * - 投稿：`POST /wechat/post/submit`（**不传 userId**，发布者恒为当前登录用户），
- *   `postType` 图文=1 / 视频=2，`publishSite` 首页=1 / 市集=2；图文帖分两种形态：
- *   组图（`images` 有序数组，≤54 张，正文 `content` 是纯文本描述）与
- *   写长文（无 `images`：正文原文纯文本 `content` + 渲染好的页面图 `images` +
- *   `publishExt{source:'desktop-longform'}`）；`tagIds` 已废弃（后端写 NULL）；
+ * - 投稿：`POST /wechat/post/submit`（**不传 userId**，发布者恒为当前登录用户）：
+ *   四种投稿类型（content_kind）统一靠 `postType`（图文=1 / 视频=2）× `publishSite`（首页=1 / 市集=2）
+ *   × `publishExt.source`（desktop-gallery / desktop-video / desktop-longform / desktop-market）区分：
+ *   图文组图（images 有序数组，≤54 张，content 纯文本描述 ≤1000）、视频（videoUrl + 宽高 + 封面，
+ *   content 正文描述纯文本 ≤1000）、写长文（正文原文纯文本 content + 渲染好的页面图 images +
+ *   desktop-longform）、市集（publishSite=2，纯图或带视频 + demands 需求）；`tagIds` 已废弃（后端写 NULL）；
  * - 类别：`GET /wechat/post/content-config` 给出 `categoryRequired`，
  *   `GET /wechat/post/category/list?site=1|2` 给出可用类别，`categoryId` 按站点校验；
  * - 封面与正文图片走 `/wechat/api/oss/info` 拿到的阿里云 OSS 直传签名。
@@ -21,26 +22,47 @@ export const SITE_MARKET = '市集';
 export const POST_IMAGE = '图文';
 export const POST_VIDEO = '视频';
 
+/** 四种投稿类型（显式参数 content_kind；三要素映射见 resolveContentKind）。 */
+export const CONTENT_KIND_IMAGE = 'image';
+export const CONTENT_KIND_VIDEO = 'video';
+export const CONTENT_KIND_LONGFORM = 'longform';
+export const CONTENT_KIND_MARKET = 'market';
+export const CONTENT_KINDS = [
+  CONTENT_KIND_IMAGE,
+  CONTENT_KIND_VIDEO,
+  CONTENT_KIND_LONGFORM,
+  CONTENT_KIND_MARKET,
+];
+
 export const TITLE_MAX = 255;
 /** 后端 `PostSaveDto.summary` 上限 500（长文摘要同为 500）。 */
 export const SUMMARY_MAX = 500;
+/** 市集「简要说明」上限 100（桌面端 MARKET_SUMMARY_MAX_LENGTH）。 */
+export const MARKET_SUMMARY_MAX = 100;
 export const CONTENT_MAX = 2_000_000;
 /** 组图正文描述上限（实研派图文多图流程：正文描述 ≤1000 字，含 #话题）。 */
 export const GALLERY_CONTENT_MAX = 1000;
+/** 视频正文描述上限（桌面端 VIDEO_CONTENT_MAX_LENGTH）。 */
+export const VIDEO_CONTENT_MAX = 1000;
+/** 市集「详细说明」上限（桌面端 MARKET_CONTENT_MAX_LENGTH）。 */
+export const MARKET_CONTENT_MAX = 1000;
 /** 单帖组图上限（后端 `PostSaveDto.images @Size(max = 54)`；长文含封面共 54 页）。 */
 export const IMAGES_MAX = 54;
 /** 单个图片 URL 长度上限（后端 `images` 元素 @Size(max = 1024)）。 */
 export const IMAGE_URL_MAX = 1024;
 /** 投稿扩展信息（publishExt）长度上限。 */
 export const PUBLISH_EXT_MAX = 20000;
-export const DEMAND_MAX_COUNT = 20;
-export const DEMAND_DESCRIPTION_MAX = 50;
+/** 后端 replaceDemands：空列表或恰好 1 条（`只能添加一条需求`），两个站点都允许。 */
+export const DEMAND_MAX_COUNT = 1;
 export const DEMAND_AMOUNT_MIN = 0;
 export const DEMAND_AMOUNT_MAX = 999_999;
-
-/** OSS 直传签名 policy 的实测上限是 20MB（图片与视频同口径）。 */
+/** 图片按 OSS policy 实测上限 20MB；视频上限读后台配置 app_video_max_size_mb（默认 200MB，1–200）。 */
 export const IMAGE_MAX_BYTES = 20 * 1024 * 1024;
-export const VIDEO_MAX_BYTES = 20 * 1024 * 1024;
+export const DEFAULT_VIDEO_MAX_MB = 200;
+export const MAX_SUPPORTED_VIDEO_MB = 200;
+export const DEFAULT_VIDEO_MAX_BYTES = DEFAULT_VIDEO_MAX_MB * 1024 * 1024;
+/** 兼容旧导出的默认视频上限（实际上限用 normalizeVideoMaxMb 读后台配置，默认 200MB）。 */
+export const VIDEO_MAX_BYTES = DEFAULT_VIDEO_MAX_BYTES;
 
 export const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff'];
 export const VIDEO_EXTENSIONS = ['mp4'];
@@ -170,11 +192,233 @@ export function siteToPublishSite(site) {
   return normalizeSite(site) === SITE_MARKET ? 2 : 1;
 }
 
-/** @param {unknown} site */
+/**
+ * 站点可选值：空返回空串（未显式指定，由 content_kind 决定默认站点），否则按 normalizeSite 归一。
+ * @param {unknown} value
+ */
+export function normalizeOptionalSite(value) {
+  return text(value) === '' ? '' : normalizeSite(value);
+}
+
+/** 内容类型归一化：image / video / longform / market（也接受中文别名）；空串表示未指定。 */
+export function normalizeContentKind(value) {
+  const raw = text(value).toLowerCase();
+  if (raw === '') return '';
+  if (
+    raw === 'image' ||
+    raw === 'gallery' ||
+    raw === POST_IMAGE ||
+    raw === '图文' ||
+    raw === '组图'
+  )
+    return CONTENT_KIND_IMAGE;
+  if (raw === 'video' || raw === POST_VIDEO || raw === '视频') return CONTENT_KIND_VIDEO;
+  if (raw === 'longform' || raw === 'long-form' || raw === '长文' || raw === '写长文')
+    return CONTENT_KIND_LONGFORM;
+  if (raw === 'market' || raw === SITE_MARKET || raw === '市集') return CONTENT_KIND_MARKET;
+  throw new ToolError(
+    'INVALID_CONTENT_KIND',
+    `content_kind 只能是 image（图文组图）/ video（视频）/ longform（写长文）/ market（市集），收到：${String(value)}`,
+  );
+}
 
 /**
- * 需求条目归一化（仅市集帖可用）：字段与 `IDemandPayload` 对齐。
- * 每项至少要有一项内容；金额必须是 0–999999 的整数；说明 ≤50 字。
+ * 解析四种投稿类型对应的 postType / publishSite / publishExt.source。
+ * - content_kind 显式指定时以它为准（同时传了与之冲突的 post_type / publish_site 会报错）；
+ * - 未传 content_kind 时兼容旧参数：市集站点 → market（带视频则 postType=视频）；首页 + 视频 → video；
+ *   首页 + 图文 + images → image；首页 + 图文 + 只有文字 → longform。
+ * @param {{ contentKind?: unknown, postType?: unknown, site?: unknown, hasImages?: boolean, videoUrl?: unknown }} input
+ * @returns {{ kind: string, mode: string, postType: string, site: string, publishSite: number, source: string }}
+ */
+export function resolveContentKind(input) {
+  const explicitKind = normalizeContentKind(input.contentKind);
+  const rawPostType = text(input.postType);
+  const postTypeExplicit = rawPostType === '' ? '' : normalizePostType(rawPostType);
+  const explicitSite = normalizeOptionalSite(input.site);
+  const hasImages = input.hasImages === true;
+  const videoUrl = text(input.videoUrl);
+  if (explicitKind === '') {
+    const site = explicitSite === '' ? SITE_HOME : explicitSite;
+    if (site === SITE_MARKET) {
+      const postType = postTypeExplicit === POST_VIDEO || videoUrl !== '' ? POST_VIDEO : POST_IMAGE;
+      return {
+        kind: CONTENT_KIND_MARKET,
+        mode: MODE_MARKET,
+        postType,
+        site,
+        publishSite: 2,
+        source: MARKET_PUBLISH_EXT_SOURCE,
+      };
+    }
+    if (postTypeExplicit === POST_VIDEO) {
+      return {
+        kind: CONTENT_KIND_VIDEO,
+        mode: MODE_VIDEO,
+        postType: POST_VIDEO,
+        site,
+        publishSite: 1,
+        source: VIDEO_PUBLISH_EXT_SOURCE,
+      };
+    }
+    if (hasImages) {
+      return {
+        kind: CONTENT_KIND_IMAGE,
+        mode: MODE_GALLERY,
+        postType: POST_IMAGE,
+        site,
+        publishSite: 1,
+        source: GALLERY_PUBLISH_EXT_SOURCE,
+      };
+    }
+    return {
+      kind: CONTENT_KIND_LONGFORM,
+      mode: MODE_LONGFORM,
+      postType: POST_IMAGE,
+      site,
+      publishSite: 1,
+      source: LONGFORM_PUBLISH_EXT_SOURCE,
+    };
+  }
+  if (explicitKind === CONTENT_KIND_IMAGE) {
+    if (postTypeExplicit === POST_VIDEO) {
+      throw new ToolError(
+        'CONTENT_KIND_CONFLICT',
+        'content_kind=image（图文组图）与 post_type=视频 冲突：视频请用 content_kind=video。',
+      );
+    }
+    if (explicitSite === SITE_MARKET) {
+      throw new ToolError(
+        'CONTENT_KIND_CONFLICT',
+        'content_kind=image（图文组图）只能发首页；发市集请用 content_kind=market。',
+      );
+    }
+    return {
+      kind: CONTENT_KIND_IMAGE,
+      mode: MODE_GALLERY,
+      postType: POST_IMAGE,
+      site: SITE_HOME,
+      publishSite: 1,
+      source: GALLERY_PUBLISH_EXT_SOURCE,
+    };
+  }
+  if (explicitKind === CONTENT_KIND_VIDEO) {
+    if (postTypeExplicit !== '' && postTypeExplicit !== POST_VIDEO) {
+      throw new ToolError(
+        'CONTENT_KIND_CONFLICT',
+        'content_kind=video 要求 post_type 为视频（或省略 post_type）。',
+      );
+    }
+    if (explicitSite === SITE_MARKET) {
+      throw new ToolError(
+        'CONTENT_KIND_CONFLICT',
+        'content_kind=video 只能发首页；市集视频帖请用 content_kind=market 并传 video_url。',
+      );
+    }
+    return {
+      kind: CONTENT_KIND_VIDEO,
+      mode: MODE_VIDEO,
+      postType: POST_VIDEO,
+      site: SITE_HOME,
+      publishSite: 1,
+      source: VIDEO_PUBLISH_EXT_SOURCE,
+    };
+  }
+  if (explicitKind === CONTENT_KIND_LONGFORM) {
+    if (postTypeExplicit === POST_VIDEO) {
+      throw new ToolError(
+        'CONTENT_KIND_CONFLICT',
+        'content_kind=longform（写长文）是图文帖，不能传 post_type=视频。',
+      );
+    }
+    if (explicitSite === SITE_MARKET) {
+      throw new ToolError(
+        'CONTENT_KIND_CONFLICT',
+        'content_kind=longform（写长文）只能发首页；发市集请用 content_kind=market。',
+      );
+    }
+    return {
+      kind: CONTENT_KIND_LONGFORM,
+      mode: MODE_LONGFORM,
+      postType: POST_IMAGE,
+      site: SITE_HOME,
+      publishSite: 1,
+      source: LONGFORM_PUBLISH_EXT_SOURCE,
+    };
+  }
+  // market
+  if (explicitSite === SITE_HOME) {
+    throw new ToolError(
+      'CONTENT_KIND_CONFLICT',
+      'content_kind=market（市集）只能发布到市集站点；发首页请改用 image / video / longform。',
+    );
+  }
+  const postType = postTypeExplicit === POST_VIDEO || videoUrl !== '' ? POST_VIDEO : POST_IMAGE;
+  if (postTypeExplicit === POST_IMAGE && videoUrl !== '') {
+    throw new ToolError(
+      'CONTENT_KIND_CONFLICT',
+      '市集帖带了 video_url 时属于带视频的市集帖（postType=2），不要同时传 post_type=图文。',
+    );
+  }
+  return {
+    kind: CONTENT_KIND_MARKET,
+    mode: MODE_MARKET,
+    postType,
+    site: SITE_MARKET,
+    publishSite: 2,
+    source: MARKET_PUBLISH_EXT_SOURCE,
+  };
+}
+
+/**
+ * 合集 ID 归一：正整数（数字或纯数字字符串）；空值返回 null。非法值抛错。
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+export function normalizeCollectionId(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const raw =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d+$/.test(value.trim())
+        ? Number(value.trim())
+        : NaN;
+  if (!Number.isSafeInteger(raw) || raw <= 0) {
+    throw new ToolError(
+      'COLLECTION_ID_INVALID',
+      `collection_id 必须是正整数（合集 id），收到：${String(value)}`,
+    );
+  }
+  return raw;
+}
+
+/** 市集需求金额（显式参数 demand_amount）：整数 0–999999；空值返回 null（不提交需求）。 */
+export function normalizeDemandAmount(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const amount = typeof value === 'number' ? value : Number(String(value).trim());
+  if (
+    typeof value === 'boolean' ||
+    !Number.isInteger(amount) ||
+    amount < DEMAND_AMOUNT_MIN ||
+    amount > DEMAND_AMOUNT_MAX
+  ) {
+    throw new ToolError(
+      'DEMAND_AMOUNT_INVALID',
+      `demand_amount 必须是 ${DEMAND_AMOUNT_MIN}–${DEMAND_AMOUNT_MAX} 的整数（0 也是合法金额），收到：${String(value)}`,
+    );
+  }
+  return amount;
+}
+
+/** 后台视频大小配置值（MB）归一为 1–200 的整数；非法值回退默认 200MB（本地兜底口径）。 */
+export function normalizeVideoMaxMb(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_VIDEO_MAX_MB;
+  return Math.min(MAX_SUPPORTED_VIDEO_MB, Math.max(1, Math.floor(num)));
+}
+
+/**
+ * 需求条目归一化：后端 `replaceDemands` 只允许 0 或 1 条（`只能添加一条需求`），两个站点都允许。
+ * 每项至少要有一项内容；金额必须是 0–999999 的整数；说明后端无长度限制。
  * @param {unknown} value
  * @returns {Array<{ img: string, amount: number | null, name: string, description: string, sort: number }>}
  */
@@ -184,7 +428,10 @@ export function normalizeDemands(value) {
     throw new ToolError('DEMANDS_INVALID', 'demands 必须是数组（每项一个需求）。');
   }
   if (value.length > DEMAND_MAX_COUNT) {
-    throw new ToolError('DEMANDS_INVALID', `一次最多提交 ${DEMAND_MAX_COUNT} 条需求。`);
+    throw new ToolError(
+      'DEMANDS_INVALID',
+      `一次最多提交 ${DEMAND_MAX_COUNT} 条需求（平台限制：只能添加一条需求）。`,
+    );
   }
   return value.map((raw, index) => {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -203,12 +450,6 @@ export function normalizeDemands(value) {
       throw new ToolError(
         'DEMANDS_INVALID',
         `第 ${index + 1} 条需求的金额必须是 ${DEMAND_AMOUNT_MIN}–${DEMAND_AMOUNT_MAX} 的整数。`,
-      );
-    }
-    if (description.length > DEMAND_DESCRIPTION_MAX) {
-      throw new ToolError(
-        'DEMANDS_INVALID',
-        `第 ${index + 1} 条需求的说明最多 ${DEMAND_DESCRIPTION_MAX} 字，当前 ${description.length}。`,
       );
     }
     if (img === '' && name === '' && description === '' && amount === null) {
@@ -253,10 +494,17 @@ export function isPositiveInteger(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
-/** 投稿形态：视频 / 组图（图文 + images）/ 写长文（图文 + 纯文字）。 */
+/** 投稿形态：视频 / 组图（图文 + images）/ 写长文（图文 + 纯文字）/ 市集。 */
 export const MODE_VIDEO = 'video';
 export const MODE_GALLERY = 'gallery';
 export const MODE_LONGFORM = 'longform';
+export const MODE_MARKET = 'market';
+
+/** publishExt.source（与实研派桌面端桌面流程一致）。 */
+export const GALLERY_PUBLISH_EXT_SOURCE = 'desktop-gallery';
+export const VIDEO_PUBLISH_EXT_SOURCE = 'desktop-video';
+export const LONGFORM_PUBLISH_EXT_SOURCE = 'desktop-longform';
+export const MARKET_PUBLISH_EXT_SOURCE = 'desktop-market';
 
 /** 投稿形态选择：视频帖 → video；图文帖带 images → gallery；否则 → longform。 */
 export function resolvePostMode(postType, images) {
@@ -368,11 +616,41 @@ export function normalizeDeclareOriginal(value) {
   );
 }
 
+/** 短正文（纯文本）校验：按 Unicode 码点计数，超上限本地拒绝。 */
+function normalizeShortContent(value, label, max, errorCode) {
+  const content = String(value ?? '').trim();
+  if (content === '') return '';
+  const length = Array.from(content).length;
+  if (length > max) {
+    throw new ToolError(
+      errorCode,
+      `${label}最多 ${max} 字，当前 ${length} 字。` +
+        (max === GALLERY_CONTENT_MAX
+          ? '内容更长请改用写长文（content_kind=longform）：插件会把正文排版成页面图投稿。'
+          : ''),
+    );
+  }
+  return content;
+}
+
+/** 可选正整数维度（视频宽高）：空返回 null；给了就必须是正整数。 */
+function optionalPositiveInt(value, name) {
+  if (value === undefined || value === null || value === '') return null;
+  const num = typeof value === 'number' ? value : Number(String(value).trim());
+  if (!isPositiveInteger(num)) {
+    throw new ToolError('INVALID_VIDEO_SIZE', `${name} 必须是正整数像素，收到：${String(value)}`);
+  }
+  return num;
+}
+
 /**
  * 投稿参数校验（不联网）。返回归一化后的值；正文在这一步还是 HTML / 纯文本（可能尚未上传图片）。
- * 形态：视频（video）/ 组图（gallery：图文 + images）/ 写长文（longform：图文 + 纯文字）。
+ * 四种类型：image（图文组图）/ video（首页视频）/ longform（写长文）/ market（市集，纯图或带视频）。
+ * 视频宽高可以先缺省（本机 MP4 由 API 层解析补齐）；传了就必须是正整数。
  * @param {{
- *   postType: unknown,
+ *   contentKind?: unknown,
+ *   postType?: unknown,
+ *   site?: unknown,
  *   title: unknown,
  *   summary: unknown,
  *   contentHtml: unknown,
@@ -385,7 +663,14 @@ export function normalizeDeclareOriginal(value) {
  * }} input
  */
 export function validatePostInput(input) {
-  const postType = normalizePostType(input.postType);
+  const resolved = resolveContentKind({
+    contentKind: input.contentKind,
+    postType: input.postType,
+    site: input.site,
+    hasImages: input.hasImages === true,
+    videoUrl: input.videoUrl,
+  });
+  const { kind, mode, postType, site } = resolved;
   const title = text(input.title);
   if (title === '') throw new ToolError('MISSING_TITLE', '缺少帖子标题。');
   if (title.length > TITLE_MAX) {
@@ -395,10 +680,13 @@ export function validatePostInput(input) {
     );
   }
   const summary = text(input.summary);
-  if (summary.length > SUMMARY_MAX) {
+  const summaryMax = kind === CONTENT_KIND_MARKET ? MARKET_SUMMARY_MAX : SUMMARY_MAX;
+  if (summary.length > summaryMax) {
     throw new ToolError(
       'SUMMARY_TOO_LONG',
-      `帖子简介 / 摘要最多 ${SUMMARY_MAX} 个字符，当前 ${summary.length}。`,
+      kind === CONTENT_KIND_MARKET
+        ? `市集帖的简要说明（summary）最多 ${summaryMax} 个字符，当前 ${summary.length}。`
+        : `帖子简介 / 摘要最多 ${summaryMax} 个字符，当前 ${summary.length}。`,
     );
   }
   const contentHtml = typeof input.contentHtml === 'string' ? input.contentHtml.trim() : '';
@@ -406,12 +694,14 @@ export function validatePostInput(input) {
   const coverImg = text(input.coverImg);
   const videoUrl = text(input.videoUrl);
   const hasImages = input.hasImages === true;
+  const videoWidth = optionalPositiveInt(input.videoWidth, 'video_width');
+  const videoHeight = optionalPositiveInt(input.videoHeight, 'video_height');
 
-  if (postType === POST_VIDEO) {
-    if (contentHtml !== '' || contentText !== '') {
+  if (kind === CONTENT_KIND_VIDEO) {
+    if (contentHtml !== '') {
       throw new ToolError(
-        'CONTENT_NOT_ALLOWED',
-        '视频帖不需要正文：请把说明写进 summary，不要传正文。',
+        'CONTENT_HTML_NOT_ALLOWED',
+        '视频帖正文只支持纯文本：请改用 content_markdown（≤1000 字，可含 #话题）。',
       );
     }
     if (hasImages) {
@@ -423,42 +713,29 @@ export function validatePostInput(input) {
         '视频帖必须提供 video_url（http(s) 地址或本机 MP4 绝对路径）。',
       );
     }
-    if (
-      !isPositiveInteger(Number(input.videoWidth)) ||
-      !isPositiveInteger(Number(input.videoHeight))
-    ) {
-      throw new ToolError(
-        'MISSING_VIDEO_SIZE',
-        '视频帖必须提供 video_width / video_height（正整数像素），用于 App 侧的显示比例。',
-      );
-    }
-    if (coverImg === '') {
-      throw new ToolError('MISSING_COVER', '视频帖必须提供封面图（cover）：视频不会自动截帧。');
-    }
+    // 封面可以为空：API 层会先尝试用本机 ffmpeg 自动截帧，失败再报 MISSING_COVER。
     return {
+      kind,
       postType,
-      mode: MODE_VIDEO,
+      site,
+      mode,
       title,
       summary,
       contentHtml: '',
-      contentText: '',
+      contentText: normalizeShortContent(
+        contentText,
+        '视频帖正文描述',
+        VIDEO_CONTENT_MAX,
+        'CONTENT_TOO_LONG',
+      ),
       coverImg,
       videoUrl,
-      videoWidth: Number(input.videoWidth),
-      videoHeight: Number(input.videoHeight),
+      videoWidth,
+      videoHeight,
     };
   }
 
-  if (videoUrl !== '') {
-    throw new ToolError(
-      'VIDEO_NOT_ALLOWED',
-      '图文帖不能带 video_url；要发视频请把 post_type 设为「视频」。',
-    );
-  }
-
-  if (hasImages) {
-    // 组图：正文只支持纯文本描述（≤1000 字）；content_html 只保留给写长文的排版源
-    // （详情页会同时展示组图与 HTML 正文导致内容重复，见实研派 longformPayload.ts）。
+  if (kind === CONTENT_KIND_IMAGE) {
     if (contentText !== '' && contentHtml !== '') {
       throw new ToolError('CONTENT_CONFLICT', 'content_markdown 与 content_html 只能传一个。');
     }
@@ -468,46 +745,134 @@ export function validatePostInput(input) {
         '组图帖正文只支持纯文本：请改用 content_markdown（≤1000 字，可含 #话题）；content_html 只用于写长文的排版源。',
       );
     }
+    if (videoUrl !== '') {
+      throw new ToolError(
+        'VIDEO_NOT_ALLOWED',
+        '图文组图帖不能带 video_url；要发视频请用 content_kind=video。',
+      );
+    }
+    if (!hasImages) {
+      throw new ToolError(
+        'MISSING_IMAGES',
+        '图文组图帖至少需要一张图片（images 1–54 张）；只有文字请用 content_kind=longform（写长文）。',
+      );
+    }
     return {
+      kind,
       postType,
-      mode: MODE_GALLERY,
+      site,
+      mode,
       title,
       summary,
       contentHtml: '',
       contentText: normalizeGalleryContentText(contentText),
       coverImg,
       videoUrl: '',
+      videoWidth: null,
+      videoHeight: null,
     };
   }
 
-  // 写长文：纯文字稿件 → 排版成页面图投稿（正文在服务端保存为原文纯文本）。
-  if (contentHtml === '' && contentText === '') {
+  if (kind === CONTENT_KIND_LONGFORM) {
+    if (hasImages) {
+      throw new ToolError(
+        'IMAGES_NOT_ALLOWED',
+        '写长文（content_kind=longform）的页面图由插件自动排版生成，不要传 images；要发组图请用 content_kind=image。',
+      );
+    }
+    if (videoUrl !== '') {
+      throw new ToolError(
+        'VIDEO_NOT_ALLOWED',
+        '写长文不能带 video_url；要发视频请用 content_kind=video。',
+      );
+    }
+    // 写长文：纯文字稿件 → 排版成页面图投稿（正文在服务端保存为原文纯文本）。
+    if (contentHtml === '' && contentText === '') {
+      throw new ToolError(
+        'MISSING_CONTENT',
+        '缺少正文：请提供 content_markdown（推荐）或 content_html；只想发图请传 images。',
+      );
+    }
+    if (contentHtml !== '' && !hasMeaningfulHtml(contentHtml, { remoteImagesOnly: false })) {
+      throw new ToolError('MISSING_CONTENT', '正文没有可发布的内容（只有空标签）：请补充文字。');
+    }
+    if (contentHtml.length > CONTENT_MAX) {
+      throw new ToolError('CONTENT_TOO_LONG', `正文过长（上限 ${CONTENT_MAX} 个字符）。`);
+    }
+    if (/<img\b/i.test(contentHtml)) {
+      throw new ToolError(
+        'LONG_FORM_IMAGE',
+        '写长文（只给文字、没有 images）时正文不支持插图：请把图片放进 images 参数发组图帖，或从正文移除图片。',
+      );
+    }
+    return {
+      kind,
+      postType,
+      site,
+      mode,
+      title,
+      summary,
+      contentHtml,
+      contentText,
+      coverImg,
+      videoUrl: '',
+      videoWidth: null,
+      videoHeight: null,
+    };
+  }
+
+  // market：市集帖（publishSite=2），纯图或带视频。
+  if (contentHtml !== '') {
+    throw new ToolError(
+      'CONTENT_HTML_NOT_ALLOWED',
+      '市集帖的详细说明只支持纯文本：请改用 content_markdown（≤1000 字，可含 #话题）。',
+    );
+  }
+  const content = normalizeShortContent(
+    contentText,
+    '市集帖的详细说明（content）',
+    MARKET_CONTENT_MAX,
+    'CONTENT_TOO_LONG',
+  );
+  if (content === '') {
     throw new ToolError(
       'MISSING_CONTENT',
-      '缺少正文：请提供 content_markdown（推荐）或 content_html；只想发图请传 images。',
+      '市集帖必须填写详细说明（content_markdown，≤1000 字，可含 #话题）。',
     );
   }
-  if (contentHtml !== '' && !hasMeaningfulHtml(contentHtml, { remoteImagesOnly: false })) {
-    throw new ToolError('MISSING_CONTENT', '正文没有可发布的内容（只有空标签）：请补充文字。');
-  }
-  if (contentHtml.length > CONTENT_MAX) {
-    throw new ToolError('CONTENT_TOO_LONG', `正文过长（上限 ${CONTENT_MAX} 个字符）。`);
-  }
-  if (/<img\b/i.test(contentHtml)) {
-    throw new ToolError(
-      'LONG_FORM_IMAGE',
-      '写长文（只给文字、没有 images）时正文不支持插图：请把图片放进 images 参数发组图帖，或从正文移除图片。',
-    );
+  const isVideoMarket = postType === POST_VIDEO;
+  if (isVideoMarket) {
+    if (videoUrl === '') {
+      throw new ToolError(
+        'MISSING_VIDEO',
+        '带视频的市集帖必须提供 video_url（http(s) 地址或本机 MP4 绝对路径）。',
+      );
+    }
+    // 市集视频帖：封面优先显式 cover，其次首张截帧 / 首张图；images（截帧）可空。
+  } else {
+    if (videoUrl !== '') {
+      throw new ToolError(
+        'CONTENT_KIND_CONFLICT',
+        '市集帖带了 video_url 时属于带视频的市集帖（postType=2），请把 post_type 设为视频或省略。',
+      );
+    }
+    if (!hasImages) {
+      throw new ToolError('MISSING_IMAGES', '市集图文帖至少需要一张图片（images 1–54 张）。');
+    }
   }
   return {
+    kind,
     postType,
-    mode: MODE_LONGFORM,
+    site,
+    mode,
     title,
     summary,
-    contentHtml,
-    contentText,
+    contentHtml: '',
+    contentText: content,
     coverImg,
-    videoUrl: '',
+    videoUrl,
+    videoWidth,
+    videoHeight,
   };
 }
 
@@ -515,6 +880,7 @@ export function validatePostInput(input) {
  * 组装 `POST /wechat/post/submit` 的 payload（字段与实研派 `PostSaveDto` 一致，见 app-api.md §3.3.12）。
  * 注意：没有 `userId`——发布者恒为当前登录用户；`tagIds` 已废弃，不再发送。
  * @param {{
+ *   kind?: string,
  *   postType: unknown,
  *   site: unknown,
  *   title: string,
@@ -527,15 +893,18 @@ export function validatePostInput(input) {
  *   allowCopy?: boolean,
  *   publishExt?: string | null,
  *   videoUrl?: string,
- *   videoWidth?: number,
- *   videoHeight?: number,
+ *   videoWidth?: number | null,
+ *   videoHeight?: number | null,
+ *   includeVideoSize?: boolean,
  *   demands?: Array<{ img: string, amount: number | null, name: string, description: string, sort: number }>,
+ *   collectionId?: unknown,
  *   draftId?: number | null,
  * }} input
  */
 export function buildSubmitPayload(input) {
   const postType = normalizePostType(input.postType);
   const images = Array.isArray(input.images) ? input.images : [];
+  const isMarket = input.kind === CONTENT_KIND_MARKET;
   /** @type {Record<string, unknown>} */
   const payload = {
     postType: postType === POST_VIDEO ? 2 : 1,
@@ -550,9 +919,11 @@ export function buildSubmitPayload(input) {
       description: demand.description,
       sort: demand.sort,
     })),
-    declareOriginal: input.declareOriginal === true,
-    allowCopy: input.allowCopy !== false,
   };
+  // 只在调用方显式给了布尔值时才写：新建投稿恒带（默认 false / true）；重提时未传
+  // allow_copy / declare_original 不写这两个键，后端按 null 保留原帖原值（见 api.resubmit）。
+  if (typeof input.declareOriginal === 'boolean') payload.declareOriginal = input.declareOriginal;
+  if (typeof input.allowCopy === 'boolean') payload.allowCopy = input.allowCopy;
   const coverImg = text(input.coverImg);
   // 封面：coverImg 非空优先，为空时后端回退 images[0]；都没有就不传这个键。
   if (coverImg !== '') payload.coverImg = coverImg;
@@ -561,12 +932,17 @@ export function buildSubmitPayload(input) {
   if (typeof input.publishExt === 'string' && input.publishExt !== '') {
     payload.publishExt = input.publishExt;
   }
+  // 合集：图文 / 视频 / 长文顶层恒传 collectionId（未选为 null）；市集 payload 没有该字段。
+  if (!isMarket) payload.collectionId = normalizeCollectionId(input.collectionId);
   if (postType === POST_VIDEO) {
-    Object.assign(payload, {
-      videoUrl: input.videoUrl ?? '',
-      videoWidth: input.videoWidth ?? 0,
-      videoHeight: input.videoHeight ?? 0,
-    });
+    payload.videoUrl = input.videoUrl ?? '';
+    // 市集视频帖宽高可选（解析不到可不传）；首页视频帖恒传正整数。
+    if (!isMarket || (input.videoWidth !== null && input.videoWidth !== undefined)) {
+      payload.videoWidth = input.videoWidth ?? 0;
+    }
+    if (!isMarket || (input.videoHeight !== null && input.videoHeight !== undefined)) {
+      payload.videoHeight = input.videoHeight ?? 0;
+    }
   }
   if (typeof input.draftId === 'number') payload.draftId = input.draftId;
   return payload;
@@ -887,7 +1263,7 @@ export function sniffImageExtension(bytes) {
 
 /**
  * 按文件头识别 MP4：offset 4..8 为 `ftyp`，首个 box 长度合法。
- * 只校验容器，不解析 brand / codec（与实研派桌面端口径一致）。
+ * 只校验容器（fs 层的快速预检）；brand / 编码 / 宽高解析见 parseMp4Info。
  * @param {Uint8Array} bytes
  * @returns {'mp4' | null}
  */
@@ -896,6 +1272,150 @@ export function sniffVideoExtension(bytes) {
   if (ascii(bytes, 4, 8) !== 'ftyp') return null;
   const size = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
   return size === 1 || size >= 8 ? 'mp4' : null;
+}
+
+/** 支持的视频编码 fourcc（H.264 / AVC；其他编码需要先转码，见 ffmpeg 指引）。 */
+export const SUPPORTED_MP4_VIDEO_CODECS = ['avc1', 'avc3'];
+
+/** @param {Uint8Array} bytes @param {number} offset */
+function readUint32BE(bytes, offset) {
+  return (
+    ((bytes[offset] << 24) |
+      (bytes[offset + 1] << 16) |
+      (bytes[offset + 2] << 8) |
+      bytes[offset + 3]) >>>
+    0
+  );
+}
+
+/**
+ * 遍历 [start, end) 内的 ISO BMFF box（支持 64 位 extended size，遇到非法长度即停止）。
+ * @param {Uint8Array} bytes @param {number} start @param {number} end
+ * @returns {Array<{ type: string, dataStart: number, end: number }>}
+ */
+function childBoxes(bytes, start, end) {
+  /** @type {Array<{ type: string, dataStart: number, end: number }>} */
+  const boxes = [];
+  let offset = start;
+  while (offset + 8 <= end) {
+    let size = readUint32BE(bytes, offset);
+    const type = ascii(bytes, offset + 4, offset + 8);
+    let header = 8;
+    if (size === 1) {
+      if (offset + 16 > end) break;
+      const high = readUint32BE(bytes, offset + 8);
+      const low = readUint32BE(bytes, offset + 12);
+      size = high * 0x100000000 + low;
+      header = 16;
+    } else if (size === 0) {
+      size = end - offset;
+    }
+    if (size < header || offset + size > end) break;
+    boxes.push({ type, dataStart: offset + header, end: offset + size });
+    offset += size;
+  }
+  return boxes;
+}
+
+/**
+ * 纯 JS 解析 MP4（ISO BMFF）：容器 / major brand、视频轨宽高（tkhd 的 16.16 定点数）、
+ * 视频编码 fourcc（stsd 样本条目）。不依赖第三方库、不联网。
+ * - major brand 为 `qt  ` 判为 MOV（container='mov'，isMp4=false）；
+ * - 找不到 moov / stsd 时 width/height 为 null、codecs 为空数组（调用方再按显式参数兜底）。
+ * @param {Uint8Array} input
+ */
+export function parseMp4Info(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  /** @type {{ isMp4: boolean, container: string, brand: string, compatibleBrands: string[], codecs: string[], width: number | null, height: number | null }} */
+  const info = {
+    isMp4: false,
+    container: 'other',
+    brand: '',
+    compatibleBrands: [],
+    codecs: [],
+    width: null,
+    height: null,
+  };
+  const top = childBoxes(bytes, 0, bytes.length);
+  const ftyp = top.find((box) => box.type === 'ftyp');
+  if (ftyp === undefined) return info;
+  info.brand = ascii(bytes, ftyp.dataStart, Math.min(ftyp.dataStart + 4, ftyp.end));
+  for (let cursor = ftyp.dataStart + 8; cursor + 4 <= ftyp.end; cursor += 4) {
+    info.compatibleBrands.push(ascii(bytes, cursor, cursor + 4));
+  }
+  if (info.brand === 'qt  ') {
+    info.container = 'mov';
+    return info;
+  }
+  info.isMp4 = true;
+  info.container = 'mp4';
+  const moov = top.find((box) => box.type === 'moov');
+  if (moov === undefined) return info;
+
+  /** @type {Set<string>} */
+  const codecs = new Set();
+  for (const trak of childBoxes(bytes, moov.dataStart, moov.end)) {
+    if (trak.type !== 'trak') continue;
+    let width = null;
+    let height = null;
+    let handler = '';
+    /** @type {string[]} */
+    const trackCodecs = [];
+    for (const child of childBoxes(bytes, trak.dataStart, trak.end)) {
+      if (child.type === 'tkhd') {
+        const version = bytes[child.dataStart];
+        const widthOffset = version === 1 ? 88 : 76;
+        if (child.dataStart + widthOffset + 8 <= child.end) {
+          const w = readUint32BE(bytes, child.dataStart + widthOffset) / 65536;
+          const h = readUint32BE(bytes, child.dataStart + widthOffset + 4) / 65536;
+          if (w >= 1 && h >= 1) {
+            width = Math.round(w);
+            height = Math.round(h);
+          }
+        }
+      } else if (child.type === 'mdia') {
+        for (const mdiaChild of childBoxes(bytes, child.dataStart, child.end)) {
+          if (mdiaChild.type === 'hdlr' && mdiaChild.dataStart + 12 <= mdiaChild.end) {
+            handler = ascii(bytes, mdiaChild.dataStart + 8, mdiaChild.dataStart + 12);
+          } else if (mdiaChild.type === 'minf') {
+            const stbl = childBoxes(bytes, mdiaChild.dataStart, mdiaChild.end).find(
+              (box) => box.type === 'stbl',
+            );
+            const stsd =
+              stbl === undefined
+                ? undefined
+                : childBoxes(bytes, stbl.dataStart, stbl.end).find((box) => box.type === 'stsd');
+            if (stsd === undefined) continue;
+            // stsd：version/flags(4) + entry_count(4) + 样本条目（size(4) + format(4) + …）
+            let cursor = stsd.dataStart + 8;
+            while (cursor + 8 <= stsd.end) {
+              const entrySize = readUint32BE(bytes, cursor);
+              const format = ascii(bytes, cursor + 4, cursor + 8);
+              if (/^[A-Za-z0-9]{4}$/.test(format)) trackCodecs.push(format);
+              if (entrySize < 8) break;
+              cursor += entrySize;
+            }
+          }
+        }
+      }
+    }
+    // 视频轨：handler 为 vide 或带有效宽高（音轨宽高为 0）。
+    if (handler === 'vide' || width !== null) {
+      for (const codec of trackCodecs) codecs.add(codec);
+      if (info.width === null && width !== null && height !== null) {
+        info.width = width;
+        info.height = height;
+      }
+    }
+  }
+  info.codecs = [...codecs];
+  return info;
+}
+
+/** 检出 MP4 里的视频编码是否全在支持列表内（没有识别到编码时返回空数组：不据此拦截）。 */
+export function unsupportedVideoCodecs(info) {
+  if (info === null || typeof info !== 'object' || !Array.isArray(info.codecs)) return [];
+  return info.codecs.filter((codec) => !SUPPORTED_MP4_VIDEO_CODECS.includes(codec));
 }
 
 /** @param {string} base @param {string} child */

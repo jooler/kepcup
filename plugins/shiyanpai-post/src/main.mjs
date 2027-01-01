@@ -11,14 +11,19 @@
 import readline from 'node:readline';
 import { DEFAULT_BASE_URL, ShiyanpaiApi } from './api.mjs';
 import {
+  CONTENT_KINDS,
   DEMAND_AMOUNT_MAX,
-  DEMAND_DESCRIPTION_MAX,
   DEMAND_MAX_COUNT,
+  DEFAULT_VIDEO_MAX_MB,
   GALLERY_CONTENT_MAX,
   IMAGE_MAX_BYTES,
   IMAGES_MAX,
+  MARKET_CONTENT_MAX,
+  MARKET_SUMMARY_MAX,
   MODE_GALLERY,
   MODE_LONGFORM,
+  MODE_MARKET,
+  MODE_VIDEO,
   POST_IMAGE,
   POST_VIDEO,
   SITE_HOME,
@@ -31,7 +36,7 @@ import {
   SUMMARY_MAX,
   TITLE_MAX,
   ToolError,
-  VIDEO_MAX_BYTES,
+  VIDEO_CONTENT_MAX,
   compactSubmissionRow,
   jwtExpiryMs,
   mapSubmissionList,
@@ -47,7 +52,7 @@ import { defaultRenderBridgeFile } from './render.mjs';
 import { defaultStateDir, SessionStore } from './session.mjs';
 
 const SERVER_NAME = 'shiyanpai-post';
-const SERVER_VERSION = '0.3.0';
+const SERVER_VERSION = '0.4.0';
 const PROTOCOL_FALLBACK = '2025-06-18';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   '2025-11-25',
@@ -176,20 +181,31 @@ await refreshSession();
 
 const FIELD_GUIDE = [
   {
+    key: 'content_kind',
+    title: '投稿类型（推荐显式指定）',
+    required: false,
+    type: 'string',
+    enum: CONTENT_KINDS,
+    description:
+      '四种投稿类型：image（图文组图）/ video（视频）/ longform（写长文）/ market（市集）。' +
+      '由它推导 postType、publishSite 与 publishExt.source；不传时按旧参数（post_type + publish_site + 是否有 images）推断。' +
+      'image：images 1–54 张 + 纯文本描述；video：video_url + 宽高 + 封面；longform：只有文字，插件排版成页面图；market：市集（纯图或带视频）。',
+  },
+  {
     key: 'post_type',
-    title: '帖子类型',
+    title: '帖子类型（旧参数，兼容）',
     required: false,
     type: 'string',
     enum: [POST_IMAGE, POST_VIDEO],
-    description: `默认「${POST_IMAGE}」。视频帖不需要正文，但必须提供 video_url / video_width / video_height / cover。`,
+    description: `旧参数，建议改用 content_kind。默认「${POST_IMAGE}」。视频（content_kind=video 或 post_type=视频）需要 video_url 与封面；本机 MP4 会自动解析宽高。`,
   },
   {
     key: 'publish_site',
-    title: '发布站点',
+    title: '发布站点（旧参数，兼容）',
     required: false,
     type: 'string',
     enum: [SITE_HOME, SITE_MARKET],
-    description: `默认「${SITE_HOME}」。写长文（只给文字）只能发首页；市集请用 images 组图。只有市集帖能提交 demands。`,
+    description: `旧参数，建议改用 content_kind。默认「${SITE_HOME}」；发市集请用 content_kind=market（publish_site=市集 等价于 market）。`,
   },
   {
     key: 'title',
@@ -204,27 +220,21 @@ const FIELD_GUIDE = [
     title: '摘要 / 简介',
     required: false,
     type: 'string',
-    maxLength: SUMMARY_MAX,
+    maxLength: MARKET_SUMMARY_MAX,
     description:
-      '不超过 500 字；可留空（写长文时留空会自动取正文前 120 字作摘要）。视频帖的说明写在这里。',
-  },
-  {
-    key: 'images',
-    title: '组图（图文多图）',
-    required: false,
-    type: 'array',
-    description:
-      `有序图片数组（最多 ${IMAGES_MAX} 张，顺序即展示顺序，首张封面）：每项是 http(s) 图片 URL、data URI 或本机绝对路径（png / jpg / webp / gif / bmp / tiff，≤20MB），本机文件会自动上传到平台图床。` +
-      '传了 images 就是组图帖：content_markdown 按纯文本描述提交（≤1000 字），cover 可省略（默认用第一张）。标签已废弃，投稿不再使用标签。',
+      `首页帖（图文 / 视频 / 长文）最多 ${SUMMARY_MAX} 字；市集帖的「简要说明」最多 ${MARKET_SUMMARY_MAX} 字。` +
+      '写长文留空会自动取正文前 120 字作摘要；视频帖的简介也写在这里。',
   },
   {
     key: 'content_markdown',
-    title: '正文（文字稿件）',
+    title: '正文 / 描述',
     required: false,
     type: 'string',
     description:
-      `两种用法：① 传了 images（组图帖）：原样按纯文本描述提交（≤${GALLERY_CONTENT_MAX} 字，可含 #话题）；` +
-      '② 没传 images（写长文）：插件把正文按官方长文版式排版成页面图（封面 + 正文页，最多 54 页）上传后投稿，正文原文纯文本仍随帖保存。长文正文不支持插图。与 content_html 二选一；视频帖不要传。',
+      `按类型：image（图文组图）→ 纯文本描述（≤${GALLERY_CONTENT_MAX} 字，可含 #话题）；` +
+      `video（视频）→ 正文描述（≤${VIDEO_CONTENT_MAX} 字，可留空）；` +
+      `longform（写长文）→ Markdown 排版源（插件排版成页面图，正文原文随帖保存）；` +
+      `market（市集）→ 详细说明（必填，≤${MARKET_CONTENT_MAX} 字，可含 #话题）。与 content_html 二选一。`,
   },
   {
     key: 'content_html',
@@ -232,7 +242,16 @@ const FIELD_GUIDE = [
     required: false,
     type: 'string',
     description:
-      '已经排版好的 HTML；与 content_markdown 二选一。只用于写长文时作为排版源（不支持 <img>）；组图帖正文只支持纯文本，不要传 content_html。',
+      '已经排版好的 HTML；与 content_markdown 二选一。只用于写长文（content_kind=longform）作为排版源（不支持 <img>）；其他类型只支持纯文本。',
+  },
+  {
+    key: 'images',
+    title: '图片（组图 / 市集截帧）',
+    required: false,
+    type: 'array',
+    description:
+      `有序图片数组（最多 ${IMAGES_MAX} 张，顺序即展示顺序；每项 http(s) URL / data URI / 本机绝对路径，png/jpg/webp/gif/bmp/tiff，≤20MB，本机文件自动上传）。` +
+      'image（图文组图）必填 1–54 张、首张默认封面；market（市集）纯图必填 ≥1 张、带视频时是可选截帧；video / longform 不要传。',
   },
   {
     key: 'category_id',
@@ -240,7 +259,8 @@ const FIELD_GUIDE = [
     required: false,
     type: 'number',
     description:
-      '所属类别 id（先调用 list_categories 看当前站点可用类别）。平台开启「类别必填」时缺失会被拒绝（本地也会提前报错并列出可用类别）；类别必须属于所选站点。',
+      '所属类别 id（先调用 list_categories 看当前站点可用类别：首页供 image / video / longform，市集供 market）。' +
+      '平台要求类别必填时缺失会在本地报错并列出可用类别；类别必须属于所选站点。',
   },
   {
     key: 'cover',
@@ -248,56 +268,82 @@ const FIELD_GUIDE = [
     required: false,
     type: 'string',
     description:
-      'http(s) 图片 URL、data URI 或本机绝对路径（png / jpg / webp / gif / bmp / tiff，≤20MB）。视频帖必填；组图帖可省略（默认用 images 第一张）；写长文时传了就用它渲染自定义封面页。',
+      'http(s) 图片 URL、data URI 或本机绝对路径（≤20MB）。video：可留空（本机装了 ffmpeg 时插件自动截帧）；' +
+      'image：可留空（默认 images 第一张）；longform：传了就渲染自定义封面页；market：可留空（默认首张截帧 / 首张图）。',
   },
   {
     key: 'allow_copy',
     title: '允许复制全文',
     required: false,
     type: 'boolean',
-    description: '默认 true。长文帖：false 时读者不能复制全文（正文原文仍随帖保存）。',
+    description:
+      '默认 true。false 时读者不能复制全文（长文正文原文仍随帖保存）；resubmit_post 不传则保留原帖原值。',
   },
   {
     key: 'declare_original',
     title: '声明原创',
     required: false,
     type: 'boolean',
-    description: '默认 false；true 表示声明原创。',
+    description: '默认 false；true 表示声明原创；resubmit_post 不传则保留原帖原值。',
   },
   {
     key: 'video_url',
     title: '视频地址',
     required: false,
     type: 'string',
-    description: '仅视频帖：http(s) MP4 地址或本机绝对路径（≤20MB，仅 MP4）。',
+    description:
+      'video（视频）必填；market 带视频时也是必填。http(s) MP4 地址或本机 MP4 绝对路径。' +
+      `仅支持 MP4（H.264 视频）；非 MP4 / MOV 会在本地直接报错并给出转码命令与 ffmpeg 安装指引。` +
+      `大小上限读后台配置 app_video_max_size_mb（默认 ${DEFAULT_VIDEO_MAX_MB}MB，以后台为准）。`,
   },
   {
     key: 'video_width',
     title: '视频宽',
     required: false,
     type: 'number',
-    description: '仅视频帖：正整数像素，App 用它计算显示比例。',
+    description:
+      '正整数像素。本机 MP4 会自动解析宽高（可省略）；远程 URL 无法探测，必须显式传；传了以传入为准。',
   },
   {
     key: 'video_height',
     title: '视频高',
     required: false,
     type: 'number',
-    description: '仅视频帖：正整数像素。',
+    description: '正整数像素。本机 MP4 自动解析；远程 URL 必须显式传。',
   },
   {
     key: 'demands',
-    title: '需求（仅市集）',
+    title: '需求（可选，所有类型最多 1 条）',
     required: false,
     type: 'array',
-    description: `市集帖可选的需求卡片，最多 ${DEMAND_MAX_COUNT} 条；每项 { name?, description?, amount?, img?, sort? }，说明 ≤${DEMAND_DESCRIPTION_MAX} 字，金额为 ${DEMAND_AMOUNT_MAX} 以内的整数。`,
+    description:
+      `需求卡片，全帖最多 ${DEMAND_MAX_COUNT} 条（平台限制：只能添加一条需求），所有类型都允许提交。` +
+      `每项 { name?, description?, amount?, img?, sort? }，amount 为 0–${DEMAND_AMOUNT_MAX} 的整数，description 无长度限制。`,
+  },
+  {
+    key: 'demand_amount',
+    title: '市集需求金额（仅市集，显式金额）',
+    required: false,
+    type: 'number',
+    description:
+      `仅 content_kind=market：填一个 0–${DEMAND_AMOUNT_MAX} 的整数，插件自动生成一条需求（名称 / 说明取简要说明 summary，图片取封面，sort=0）。` +
+      '与 demands 二选一；不传则不带需求。',
+  },
+  {
+    key: 'collection_id',
+    title: '合集 ID（image / video / longform）',
+    required: false,
+    type: 'number',
+    description:
+      '正整数合集 id；image / video / longform 可选，会同时写进 payload.collectionId 与 publishExt.collectionId。市集（market）不支持合集。',
   },
   {
     key: 'draft_id',
     title: '草稿 ID',
     required: false,
     type: 'number',
-    description: '从草稿发布时带上；发布成功后后端会删除该草稿。',
+    description:
+      '从草稿发布时带上；发布成功后后端会删除该草稿。仅 submit_post 支持（resubmit_post 不接受）。',
   },
 ];
 
@@ -497,7 +543,10 @@ async function loginWithCode(args, signal) {
 }
 
 /** @param {Record<string, unknown>} args @param {AbortSignal} signal */
-async function submitPost(args, signal) {
+/**
+ * 登录态校验：缺手机号 / 未登录 / 登录过期都给出可操作提示（与 submit_post 共用）。
+ */
+async function requireLoggedIn() {
   const mobile = requireMobile();
   if (!api.hasToken) {
     throw new ToolError(
@@ -514,54 +563,125 @@ async function submitPost(args, signal) {
       '登录已过期。请让用户到「扩展中心 → 已安装 → 实研派投稿 → 管理」重新登录后再投稿。',
     );
   }
-  const result = await api.submit(
-    {
-      postType: args.post_type,
-      site: args.publish_site,
-      title: args.title,
-      summary: args.summary,
-      contentMarkdown: args.content_markdown,
-      contentHtml: args.content_html,
-      images: args.images,
-      cover: args.cover,
-      categoryId: args.category_id,
-      allowCopy: args.allow_copy,
-      declareOriginal: args.declare_original,
-      video: args.video_url,
-      videoWidth: args.video_width,
-      videoHeight: args.video_height,
-      demands: args.demands,
-      draftId: args.draft_id,
-      author: loadedSession.mobile === mobile ? loadedSession.nickName : '',
-    },
-    signal,
-  );
-  const modeLabel =
-    result.mode === MODE_LONGFORM ? '写长文' : result.mode === MODE_GALLERY ? '组图' : '视频';
+  return mobile;
+}
+
+/**
+ * 投稿参数 → api 入参（submit_post 与 resubmit_post 共用）。
+ * @param {Record<string, unknown>} args
+ * @param {string} mobile
+ */
+function submissionInput(args, mobile) {
+  return {
+    contentKind: args.content_kind,
+    postType: args.post_type,
+    site: args.publish_site,
+    title: args.title,
+    summary: args.summary,
+    contentMarkdown: args.content_markdown,
+    contentHtml: args.content_html,
+    images: args.images,
+    cover: args.cover,
+    categoryId: args.category_id,
+    allowCopy: args.allow_copy,
+    declareOriginal: args.declare_original,
+    video: args.video_url,
+    videoWidth: args.video_width,
+    videoHeight: args.video_height,
+    demands: args.demands,
+    demandAmount: args.demand_amount,
+    collectionId: args.collection_id,
+    draftId: args.draft_id,
+    author: loadedSession.mobile === mobile ? loadedSession.nickName : '',
+  };
+}
+
+/** @param {string} mode */
+function modeLabel(mode) {
+  if (mode === MODE_LONGFORM) return '写长文';
+  if (mode === MODE_GALLERY) return '组图';
+  if (mode === MODE_VIDEO) return '视频';
+  if (mode === MODE_MARKET) return '市集';
+  return mode;
+}
+
+/**
+ * @param {Record<string, unknown>} args
+ * @param {AbortSignal} signal
+ * @param {{ resubmit?: boolean }} [options]
+ */
+async function submitPost(args, signal, options = {}) {
+  const resubmit = options.resubmit === true;
+  const mobile = await requireLoggedIn();
+  /** @type {number | null} */
+  let postId = null;
+  if (resubmit) {
+    const raw = Number(args.post_id);
+    if (!Number.isSafeInteger(raw) || raw <= 0) {
+      throw new ToolError('POST_ID_INVALID', `post_id 必须是正整数，收到：${String(args.post_id)}`);
+    }
+    postId = raw;
+  }
+  const input = submissionInput(args, mobile);
+  const result = resubmit
+    ? await api.resubmit(/** @type {number} */ (postId), input, signal)
+    : await api.submit(input, signal);
   return JSON.stringify(
     {
       ok: true,
       postId: result.postId,
-      mode: modeLabel,
+      kind: result.kind,
+      mode: modeLabel(result.mode),
       postType: result.postType,
       site: result.site,
       title: result.title,
       summary: result.summary,
+      content: result.content,
       category: result.category,
-      imageCount: result.images.length,
+      imageCount: result.imageCount ?? (Array.isArray(result.images) ? result.images.length : 0),
       coverUrl: result.coverUrl,
       videoUrl: result.videoUrl || null,
+      ...(result.coverSource === undefined ? {} : { coverSource: result.coverSource }),
+      ...(result.video === undefined ? {} : { video: result.video }),
       allowCopy: result.allowCopy,
       declareOriginal: result.declareOriginal,
+      ...(resubmit && (result.allowCopy === null || result.declareOriginal === null)
+        ? { preserved: preservedFields(result) }
+        : {}),
+      demands: result.demands ?? 0,
+      ...(result.demandAmount === undefined ? {} : { demandAmount: result.demandAmount }),
+      collectionId: result.collectionId ?? null,
+      publishExtSource: result.publishExtSource,
+      resubmitted: resubmit,
       ...(result.pages === undefined ? {} : { pages: result.pages }),
+      ...(Array.isArray(result.warnings) && result.warnings.length > 0
+        ? { warnings: result.warnings }
+        : {}),
       account: { mobile: maskMobile(mobile) },
-      message:
-        '已提交投稿，平台会先做敏感词与人工审核；审核通过前不会在 App 展示。' +
-        '审核状态可用 list_my_submissions 传 post_id 查询该帖状态。',
+      message: resubmit
+        ? '已提交重新审核（resubmit），审核状态可用 list_my_submissions 传 post_id 查询。' +
+          (result.allowCopy === null || result.declareOriginal === null
+            ? '未传的 allow_copy / declare_original 保留原帖原值（结果里为 null）。'
+            : '')
+        : '已提交投稿，平台会先做敏感词与人工审核；审核通过前不会在 App 展示。' +
+          '审核状态可用 list_my_submissions 传 post_id 查询该帖状态。',
     },
     null,
     2,
   );
+}
+
+/** 重提结果里未传（保留原值）的字段名列表（展示用）。 */
+function preservedFields(result) {
+  const fields = [];
+  if (result.allowCopy === null) fields.push('allow_copy');
+  if (result.declareOriginal === null) fields.push('declare_original');
+  return fields;
+}
+
+/** @param {Record<string, unknown>} args @param {AbortSignal} signal */
+async function resubmitPost(args, signal) {
+  return submitPost(args, signal, { resubmit: true });
 }
 
 /** 跨页匹配 post_id 时每页拉取的条数与最多翻查的页数（50 × 20 = 1000 条）。 */
@@ -733,53 +853,61 @@ const CONTENT_TOOLS = [
     name: 'submit_post',
     description:
       `把一篇帖子投稿到实研派，发布者固定为当前登录用户。${entryPrefix()}` +
-      '三种形态：' +
-      '① 视频帖（post_type=视频）：video_url / video_width / video_height / cover，说明写 summary；' +
-      `② 组图帖（图文 + images）：images 有序数组（≤${IMAGES_MAX} 张，首张即封面），content_markdown 按纯文本描述提交（≤${GALLERY_CONTENT_MAX} 字，可含 #话题，不接受 content_html），cover 可省略；` +
-      `③ 写长文（图文 + 只有文字、没有 images）：插件把正文按实研派官方长文版式排版成页面图（封面 + 正文页，≤${LONGFORM_MAX_IMAGES} 页）并上传，正文原文纯文本随帖保存（详情页按摘要展示，摘要留空时自动取正文前 120 字）。` +
-      '三个形态都需要按平台配置决定是否传 category_id（先 list_categories / get_submission_context 看 categoryRequired）；标签已废弃，不要再传 tags。' +
-      '封面、组图与正文图片可以是 http(s) URL、data URI 或本机绝对路径，本机文件会自动上传到平台图床。',
+      '四种投稿类型用 content_kind 指定（也兼容旧的 post_type + publish_site 组合）：' +
+      `① image（图文组图）：images 有序数组（1–${IMAGES_MAX} 张，首张默认封面），content_markdown 是纯文本描述（≤${GALLERY_CONTENT_MAX} 字，可含 #话题，不接受 content_html），可选 collection_id；` +
+      `② video（视频）：video_url（http(s) MP4 或本机 MP4 绝对路径）+ cover + video_width / video_height（本机 MP4 自动解析宽高，远程 URL 必须显式传），content_markdown 是正文描述（≤${VIDEO_CONTENT_MAX} 字，可留空），可选 collection_id；` +
+      `③ longform（写长文）：只给文字（content_markdown 或 content_html），插件按实研派官方长文版式排版成页面图（含封面 ≤${LONGFORM_MAX_IMAGES} 页）并上传，正文原文纯文本随帖保存，可选 collection_id；` +
+      `④ market（市集）：title + summary（简要说明 ≤${MARKET_SUMMARY_MAX} 字）+ content_markdown（详细说明 ≤${MARKET_CONTENT_MAX} 字，必填）；纯图传 images（≥1 张），带视频传 video_url（images 为可选截帧）；可传 demand_amount 或 demands（最多 ${DEMAND_MAX_COUNT} 条）；不支持 collection_id。` +
+      '所有类型都可传 demands（最多 1 条）；category_id 按平台配置与站点（首页 / 市集）校验；标签已废弃，不要传 tags。' +
+      '封面、图片可以是 http(s) URL、data URI 或本机绝对路径，本机文件会自动上传到平台图床。' +
+      '视频非 MP4 / 不支持封装时会在本地直接报错并给出转码命令与 ffmpeg 安装指引；本机装了 ffmpeg 时，未传封面会自动截帧。',
     inputSchema: {
       type: 'object',
       properties: {
+        content_kind: {
+          type: 'string',
+          enum: CONTENT_KINDS,
+          description:
+            '投稿类型：image（图文组图）/ video（视频）/ longform（写长文）/ market（市集）。推荐显式传；不传时按 post_type + publish_site + 是否传 images 旧规则推断。',
+        },
         post_type: {
           type: 'string',
           enum: [POST_IMAGE, POST_VIDEO],
-          description: `帖子类型，默认「${POST_IMAGE}」。`,
+          description: `旧参数（兼容），建议改用 content_kind；默认「${POST_IMAGE}」。`,
         },
         publish_site: {
           type: 'string',
           enum: [SITE_HOME, SITE_MARKET],
-          description: `发布站点，默认「${SITE_HOME}」；写长文只能发首页。`,
+          description: `旧参数（兼容），默认「${SITE_HOME}」；市集请用 content_kind=market。`,
         },
         title: { type: 'string', description: `帖子标题（≤${TITLE_MAX} 字）。` },
         summary: {
           type: 'string',
-          description: `摘要 / 简介（≤${SUMMARY_MAX} 字）。长文帖的摘要在详情页代替正文展示，留空自动取正文前 120 字。`,
+          description: `摘要 / 简介：首页帖 ≤${SUMMARY_MAX} 字；市集帖的简要说明 ≤${MARKET_SUMMARY_MAX} 字。`,
         },
         images: {
           type: 'array',
           items: { type: 'string' },
-          description: `组图图片数组（有序，最多 ${IMAGES_MAX} 张，首张即封面）：每项是 http(s) URL、data URI 或本机绝对路径。传了它就走组图帖；不传（只有文字）走写长文。`,
+          description: `图片数组（有序，最多 ${IMAGES_MAX} 张）：image 必填（1–54 张，首张默认封面）；market 纯图必填 ≥1 张、带视频时可选截帧；video / longform 不要传。`,
         },
         content_markdown: {
           type: 'string',
-          description: `正文文字。组图帖：按纯文本描述提交（≤${GALLERY_CONTENT_MAX} 字，可含 #话题）；写长文：Markdown 作为排版源（支持标题 / 列表 / 表格 / 代码块 / 引用，不支持图片），并转换为纯文本作为原文保存。与 content_html 二选一。`,
+          description: `正文 / 描述文字。image：纯文本描述（≤${GALLERY_CONTENT_MAX} 字）；video：正文描述（≤${VIDEO_CONTENT_MAX} 字，可空）；longform：Markdown 排版源；market：详细说明（必填，≤${MARKET_CONTENT_MAX} 字）。与 content_html 二选一。`,
         },
         content_html: {
           type: 'string',
           description:
-            '已排版好的 HTML（与 content_markdown 二选一）。只用于写长文时作为排版源（不支持 <img>）；组图帖正文只支持纯文本，传 images 时不要传 content_html。',
+            '已排版好的 HTML（与 content_markdown 二选一）。只用于 longform 排版源（不支持 <img>）。',
         },
         category_id: {
           type: 'integer',
           minimum: 1,
           description:
-            '所属类别 id（来自 list_categories）。平台开启「类别必填」时缺失会在本地报错并列出可用类别；必须属于所选站点。',
+            '所属类别 id（来自 list_categories）。平台开启「类别必填」时缺失会在本地报错并列出可用类别；必须属于所选站点（首页 / 市集）。',
         },
         cover: {
           type: 'string',
-          description: `封面图：http(s) URL、data URI 或本机绝对路径（png/jpg/webp/gif/bmp/tiff，≤${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB）。视频帖必填；组图可省略；写长文时传了就用它渲染自定义封面页。`,
+          description: `封面图：http(s) URL、data URI 或本机绝对路径（≤${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB）。video 可省略（装了 ffmpeg 自动截帧）；image 可省略（默认首图）；longform 传了渲染自定义封面页；market 可省略。`,
         },
         allow_copy: {
           type: 'boolean',
@@ -791,30 +919,141 @@ const CONTENT_TOOLS = [
         },
         video_url: {
           type: 'string',
-          description: `视频帖必填：http(s) MP4 地址或本机绝对路径（≤${Math.round(VIDEO_MAX_BYTES / 1024 / 1024)}MB）。`,
+          description: `video 必填；market 带视频时必填。http(s) MP4 地址或本机 MP4 绝对路径（仅 MP4，默认上限 ${DEFAULT_VIDEO_MAX_MB}MB，以后台配置 app_video_max_size_mb 为准）。`,
         },
-        video_width: { type: 'number', description: '视频帖必填：正整数像素宽。' },
-        video_height: { type: 'number', description: '视频帖必填：正整数像素高。' },
+        video_width: {
+          type: 'number',
+          description: '正整数像素宽。本机 MP4 可省略（自动解析）；远程 URL 必须显式传。',
+        },
+        video_height: {
+          type: 'number',
+          description: '正整数像素高。本机 MP4 可省略（自动解析）；远程 URL 必须显式传。',
+        },
         demands: {
           type: 'array',
-          description: '仅市集帖可选的需求卡片列表。',
+          maxItems: DEMAND_MAX_COUNT,
+          description: `需求卡片（可选，全类型最多 ${DEMAND_MAX_COUNT} 条）。与 demand_amount 二选一。`,
           items: {
             type: 'object',
             properties: {
               name: { type: 'string', description: '需求名称。' },
-              description: {
-                type: 'string',
-                description: `需求说明（≤${DEMAND_DESCRIPTION_MAX} 字）。`,
+              description: { type: 'string', description: '需求说明（无长度限制）。' },
+              amount: {
+                type: 'number',
+                description: `金额（0–${DEMAND_AMOUNT_MAX} 的整数）。`,
               },
-              amount: { type: 'number', description: '金额（0 起的整数）。' },
               img: { type: 'string', description: '需求图片：http(s) URL 或本机绝对路径。' },
               sort: { type: 'number', description: '排序（非负整数，缺省按数组顺序）。' },
             },
             additionalProperties: false,
           },
         },
+        demand_amount: {
+          type: 'integer',
+          minimum: 0,
+          maximum: DEMAND_AMOUNT_MAX,
+          description: `仅市集（market）：显式需求金额（0–${DEMAND_AMOUNT_MAX} 整数），插件自动生成一条需求（名称 / 说明取 summary，图片取封面）。与 demands 二选一。`,
+        },
+        collection_id: {
+          type: 'integer',
+          minimum: 1,
+          description: '合集 id（image / video / longform 可选）；市集不支持合集。',
+        },
         draft_id: { type: 'number', description: '从草稿发布时带上；发布成功后后端删除该草稿。' },
       },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: 'resubmit_post',
+    description:
+      `把一篇「审核拒绝」的帖子重新提交审核（写操作）：POST /post/resubmit/{post_id}，body 与 submit_post 相同但不带 draft_id；` +
+      `collectionId 由服务端选择性更新（重提时不传 collection_id 不会覆盖原值）；` +
+      `allow_copy / declare_original 重提时不传也保留原帖原值（不写这两个键），要改就显式传。${entryPrefix()}` +
+      '仅 auditResult=3（发布失败 / 审核拒绝）且 rePublishable 的帖子可重提；先 list_my_submissions 确认 post_id 与状态。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        post_id: {
+          type: 'integer',
+          minimum: 1,
+          description: '要重提的帖子 id（来自 list_my_submissions）。',
+        },
+        content_kind: {
+          type: 'string',
+          enum: CONTENT_KINDS,
+          description: '投稿类型，与 submit_post 相同。',
+        },
+        post_type: {
+          type: 'string',
+          enum: [POST_IMAGE, POST_VIDEO],
+          description: '旧参数（兼容），建议改用 content_kind。',
+        },
+        publish_site: {
+          type: 'string',
+          enum: [SITE_HOME, SITE_MARKET],
+          description: '旧参数（兼容）。',
+        },
+        title: { type: 'string', description: `帖子标题（≤${TITLE_MAX} 字）。` },
+        summary: { type: 'string', description: '摘要 / 简介（市集 ≤100 字）。' },
+        images: {
+          type: 'array',
+          items: { type: 'string' },
+          description: `图片数组（最多 ${IMAGES_MAX} 张）。`,
+        },
+        content_markdown: { type: 'string', description: '正文 / 描述文字。' },
+        content_html: {
+          type: 'string',
+          description: '长文排版源 HTML（与 content_markdown 二选一）。',
+        },
+        category_id: { type: 'integer', minimum: 1, description: '所属类别 id。' },
+        cover: { type: 'string', description: '封面图。' },
+        allow_copy: {
+          type: 'boolean',
+          description: '是否允许复制全文。重提时省略 = 保留原帖原值。',
+        },
+        declare_original: {
+          type: 'boolean',
+          description: '是否声明原创。重提时省略 = 保留原帖原值。',
+        },
+        video_url: { type: 'string', description: 'MP4 地址或本机绝对路径。' },
+        video_width: { type: 'number', description: '视频宽（正整数像素）。' },
+        video_height: { type: 'number', description: '视频高（正整数像素）。' },
+        demands: {
+          type: 'array',
+          maxItems: DEMAND_MAX_COUNT,
+          description: `需求卡片（最多 ${DEMAND_MAX_COUNT} 条）。`,
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              description: { type: 'string' },
+              amount: { type: 'number' },
+              img: { type: 'string' },
+              sort: { type: 'number' },
+            },
+            additionalProperties: false,
+          },
+        },
+        demand_amount: {
+          type: 'integer',
+          minimum: 0,
+          maximum: DEMAND_AMOUNT_MAX,
+          description: '仅市集：显式需求金额。',
+        },
+        collection_id: {
+          type: 'integer',
+          minimum: 1,
+          description: '合集 id（重提时不传则保持原值）。',
+        },
+      },
+      required: ['post_id'],
       additionalProperties: false,
     },
     annotations: {
@@ -890,6 +1129,8 @@ async function dispatch(name, args, signal) {
       return loginWithCode(args, signal);
     case 'submit_post':
       return submitPost(args, signal);
+    case 'resubmit_post':
+      return resubmitPost(args, signal);
     default:
       throw new ToolError('UNKNOWN_TOOL', `未知工具：${name}`);
   }
@@ -924,7 +1165,7 @@ async function handleRequest(request) {
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
         instructions:
-          '投稿前先调用 get_submission_context 查看登录状态、参数说明、平台配置与可用类别；未登录时请用户到插件管理界面（扩展中心 → 已安装 → 实研派投稿 → 管理）登录该条目；类别用 list_categories 拉取（平台要求类别必填时必须传 category_id）；图文带 images 是组图帖，图文只有文字是写长文（插件自动排版出页面图）；标签已废弃；投稿后用 list_my_submissions 查询审核状态与驳回原因。',
+          '投稿前先调用 get_submission_context 查看登录状态、参数说明、平台配置与可用类别；未登录时请用户到插件管理界面（扩展中心 → 已安装 → 实研派投稿 → 管理）登录该条目；类别用 list_categories 拉取（平台要求类别必填时必须传 category_id）；四种投稿类型用 content_kind 指定：image（组图）/ video（视频）/ longform（写长文，插件自动排版出页面图）/ market（市集，含显式 demand_amount 需求金额）；标签已废弃；投稿后用 list_my_submissions 查询审核状态与驳回原因，审核拒绝可用 resubmit_post 重提。',
       },
     });
     return;

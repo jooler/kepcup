@@ -1,9 +1,12 @@
 # 实研派投稿 API 使用记录（App 公开接口）
 
-> 记录时间：2026-12-08（2027-01-01 按 0.3.0 更新）· 对应插件版本：0.3.0
+> 记录时间：2026-12-08（2027-01-02 按 0.4.0 更新）· 对应插件版本：0.4.0
+> （0.4.0：四种投稿类型 `content_kind`（image / video / longform / market）、合集 `collectionId`、
+> 全类型 demands 上限 1 条、市集显式金额 `demand_amount`、视频本机 MP4 解析与 ffmpeg 截帧、
+> 视频大小上限读后台配置（默认 200MB）、`POST /post/resubmit/{id}` 重提；契约以实研派仓库
+> `app/desktop/docs/api/app-api.md` §3.3.12 与后端 `PostSaveDto` / `PostServiceImpl` 为准）
 > （0.3.0：组图 `images`、类别 `categoryId` 与内容配置、写长文页面图 + `publishExt`、
-> `allowCopy` / `declareOriginal`，标签 `tagIds` 已废弃；契约以实研派仓库
-> `app/desktop/docs/api/app-api.md` §3.3.12 与后端 `PostSaveDto` 为准）
+> `allowCopy` / `declareOriginal`，标签 `tagIds` 已废弃）
 >
 > 0.2.0 起插件改用实研派 **App 公开接口**（`https://app.shiypai.com/wechat`），不再使用管理后台
 > 接口：用手机号 + 短信验证码换成员凭据，发布者恒为当前登录用户。字段与行为的完整实测记录见
@@ -108,6 +111,9 @@ Authorization: <JWT>
 - MIME 白名单：`image/png|jpeg|gif|bmp|webp|tiff`、`video/mp4`、`audio/mp4`、`pdf`、`doc/docx`、
   `xls/xlsx`、`ppt/pptx`。
 - 签名 policy 实测上限 **20MB**（图片与视频同口径），超过会被 OSS 拒绝。
+  > TODO（0.4.0）：后台已把视频上限配置改为默认 **200MB**（`app_video_max_size_mb`），与 0.3.0 实测的
+  > policy 20MB 冲突——离线无法确认 policy 是否已同步放宽。当前实现按后台配置（默认 200MB）本地校验；
+  > 若线上 policy 仍是 20MB，>20MB 的视频会在 OSS 被拒（UPLOAD 错误），需真机实测确认。
 - 成功后 URL = `${cdnDomain || host}/${key}`；成功返回 HTTP 200（空响应体）。
 - 插件只上传「本机绝对路径 / `data:` URI」的图片与本机 MP4 视频；公网 http(s) 图片原样交给平台
   渲染（避免把本机内网地址当图片 URL 触发 SSRF）。上传前按文件头校验真实类型。
@@ -133,11 +139,12 @@ Body（`PostSaveDto`，契约见实研派 `docs/api/app-api.md` §3.3.12）：
 | `publishExt` | string? | 投稿编辑器状态 JSON（≤20000 字符；`{v:1, source, ...}`） |
 | `content` | string? | 正文（原样存 `mem_post.content`）：图文/视频纯文本描述、长文为**原文纯文本**（不能是 HTML） |
 | `categoryId` | number? | 所属类别 id；`post_category_required=1` 时必填，且须属于 `publishSite` 站点 |
-| `declareOriginal` | boolean? | 是否声明原创（默认 false）；插件恒携带 |
-| `allowCopy` | boolean? | 是否允许复制全文（默认 true；显式 false 存 0）；插件恒携带 |
-| `videoUrl` / `videoWidth` / `videoHeight` | 视频帖 | 视频 OSS 地址与宽高（正整数像素） |
+| `declareOriginal` | boolean? | 是否声明原创（默认 false）；新建投稿恒携带；**重提（resubmit）未传时不写该键**：后端只有显式 `true` 才声明，`false` 会清回未声明 |
+| `allowCopy` | boolean? | 是否允许复制全文（默认 true；显式 false 存 0）；新建投稿恒携带；**重提（resubmit）未传时不写该键**：后端 `null` 保留原值 |
+| `videoUrl` / `videoWidth` / `videoHeight` | 视频帖 / 市集带视频 | 视频 OSS 地址与宽高（正整数像素；市集带视频宽高可选） |
+| `collectionId` | number \| null | 合集 id：image / video / longform 顶层恒带（未选为 null）；**市集不带** |
 | `tagIds` | — | **已废弃**：后端忽略并写 NULL；插件不再发送 |
-| `demands` | `IDemandPayload[]` | 需求列表，`{ img?, amount?, name?, description?, sort? }` |
+| `demands` | `IDemandPayload[]` | 需求列表（**最多 1 条**，全类型、两站点都允许），`{ img?, amount?(0–999999 整数), name?, description?(无长度上限), sort? }` |
 | `draftId` | number? | 从草稿发布时带上；发布成功后后端删除该草稿 |
 
 要点：
@@ -145,29 +152,75 @@ Body（`PostSaveDto`，契约见实研派 `docs/api/app-api.md` §3.3.12）：
 - **没有 `userId`**：发布者由 `Authorization` 决定，恒为当前登录用户。
 - 响应 `data` 是新帖 id（`JsonResult<Long>`）：插件解析为 `postId`。
 - 提交后进审核：敏感词检测 → 人工审核，通过后才在 App 展示。
-- 视频帖 `content` 为空，正文说明放 `summary`；封面必须显式提供（不会自动截帧）。
+- 视频帖正文描述在 `content`（≤1000 字，可空）；封面可省略（本机装了 ffmpeg 时插件自动截帧，见 §5.2）。
 
-### 5.1 三种形态（插件 0.3.0 的上传内容）
+### 5.1 四种投稿形态（插件 0.4.0 的上传内容）
 
-| 形态 | 条件 | `images` | `content` | `publishExt` |
-|---|---|---|---|---|
-| 视频 | `post_type=视频` | 不传 | 空 | 不传 |
-| 组图 | 图文 + 传了 `images`（≤54，首张封面） | 已上传组图 | `content_markdown` 纯文本（≤1000 字，可含 `#话题`）；不接受 `content_html`（`CONTENT_HTML_NOT_ALLOWED`） | `desktop-gallery`（见下） |
-| 写长文 | 图文 + 没传 `images` | 封面 + 正文页图（≤54，首张封面） | **原文纯文本** | `desktop-longform`（见下） |
+四类共用 `POST /wechat/post/submit`，用 `postType` × `publishSite` × `publishExt.source` 区分：
 
-- **组图**：`coverImg = cover`（传了且非空）否则 `images[0]`。`publishExt` =
-  `{"v":1,"source":"desktop-gallery","activeIndex":0,"categoryId":…,"declareOriginal":…,"content":…,
-  "summary"?,"allowCopy"?,"images":[…]}`（超 20000 字符按 images → content → summary 裁剪）。
-- **写长文**：`postType=1`、`publishSite=1`（只支持首页）；`summary` 为用户摘要（≤500，留空时插件取正文
-  前 120 字）；`publishExt` =
-  `{"v":1,"source":"desktop-longform","categoryId":…,"declareOriginal":…,"allowCopy":…,"summary":…,
-  "longform":{"templateId":"clear","paletteId":"white","fontId":"sans","titleColor":"",
-  "coverMode":"template"|"custom","rawText":"<排版源 HTML>","customCover"?}}`；超 20000 字符时按官方
-  顺序裁剪：先丢 `rawText`（置 `rawTextOmitted:true`）→ 再丢 `summary` → 最后退化 `{v:1, source}`。
+| 形态 | `content_kind` | `postType` | `publishSite` | `source` | `images` | `content` |
+|---|---|---|---|---|---|---|
+| 图文组图 | `image` | 1 | 1 | `desktop-gallery` | 1–54 张（首张默认封面） | 纯文本描述（≤1000 字，可含 `#话题`） |
+| 视频 | `video` | 2 | 1 | `desktop-video` | 不传 | 正文描述（≤1000 字，可空） |
+| 写长文 | `longform` | 1 | 1 | `desktop-longform` | 页面图（含封面 ≤54） | **原文纯文本** |
+| 市集（纯图） | `market` | 1 | 2 | `desktop-market` | ≥1 张 | 详细说明（必填 ≤1000 字） |
+| 市集（带视频） | `market` | 2 | 2 | `desktop-market` | 可选截帧 | 详细说明（必填 ≤1000 字） |
+
+- **封面**：显式 `coverImg` 非空优先，否则后端回退 `images[0]`（`resolveCoverImg`）。市集带视频且未传封面时：
+  有 `images` 取 `images[0]`；否则本机装了 ffmpeg 时截帧并追加进 `images`。
+- **合集**：image / video / longform 顶层恒传 `collectionId`（未选为 `null`），并写入 `publishExt.collectionId`
+  （字符串）；**市集 payload 与 publishExt 都没有 `collectionId`**。
+- **需求 `demands`**：后端 `replaceDemands` 只接受 0 或 1 条（报错「只能添加一条需求」），两个站点、所有类型都允许。
+  每项 `{ img?, amount?(0–999999 整数，缺失不下发), name?, description?, sort? }`；`description` 后端无长度限制。
+- **`publishExt`**（≤20000 字符，超长按类型逐级裁剪）：
+  - 组图：`{"v":1,"source":"desktop-gallery","activeIndex":0,"categoryId":…,"declareOriginal":…,"content":…,
+    "summary"?,"allowCopy"?,"collectionId"?,"collectionName"?,"images":[…]}`；
+  - 视频：`{"v":1,"source":"desktop-video","categoryId":…,"content":…,"summary"?,"allowCopy"?:false,
+    "declareOriginal"?:true,"cover"?:{"url":…},"videoWidth":…,"videoHeight":…,"collectionId"?,"collectionName"?}`；
+  - 写长文：`{"v":1,"source":"desktop-longform","categoryId":…,"declareOriginal":…,"allowCopy":…,"summary":…,
+    "collectionId"?,"longform":{"templateId":"clear","paletteId":"white","fontId":"sans","titleColor":"",
+    "coverMode":"template"|"custom","rawText":"<排版源 HTML>","customCover"?}}`；超长顺序：丢 `pageHashes` →
+    `rawText`（置 `rawTextOmitted:true`）→ `summary` → 退化 `{v:1, source}`；
+  - 市集：`{"v":1,"source":"desktop-market","activeIndex":0,"categoryId":…,"declareOriginal":…,"content":…,
+    "summary"?,"allowCopy"?:false,"images"?,"demandAmount"?,"videoUrl"?,"videoWidth"?,"videoHeight"?,"coverUrl"?}`；
+    超长按 images → content → summary → coverUrl → 宽高 → videoUrl 裁剪。
 - **无障碍标识**：详情页（游客 / 非作者视角拿不到 `publishExt`）据「`summary` 非空」判定新流程长文帖并
-  显示摘要、隐藏正文；所以 `content` 绝不能存 HTML（否则被当成旧 HTML 帖、正文与图片重复）。
+  显示摘要、隐藏正文；所以长文 `content` 绝不能存 HTML（否则被当成旧 HTML 帖、正文与图片重复）。
+- **`demand_amount`**：仅市集，插件生成 1 条需求 `{ name: summary, description: summary, amount, img: coverUrl, sort: 0 }`。
+- **图片 / 封面文件**：`images` 与 `cover` 里的 http(s) 图片原样提交（不下载）；`data:` URI 与本机路径才上传。
 
-### 5.2 长文页面图（官方版式参数）
+### 5.2 视频（`content_kind=video`）与转码 / 截帧
+
+- 平台**没有转码接口**（阿里云侧另有处理，插件不实现转码）。非 MP4 容器（`ftyp` 缺失 / EBML 等）或
+  major brand 为 QuickTime `qt  ` 的文件在取 OSS 签名**之前**就报 `VIDEO_TYPE`，附参考转码命令
+  `ffmpeg -i <input> -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart <output>.mp4`
+  与各平台安装指引（macOS `brew install ffmpeg` / Windows `winget install Gyan.FFmpeg` / Linux 包管理器）。
+- 宽高：纯 JS 解析 MP4（ISO BMFF）`tkhd` 16.16 定点宽高与 `stsd` 视频编码 fourcc；未显式传宽高时用解析值，
+  传了以传入为准。远程 http(s) 视频无法解析，必须显式传 `video_width` / `video_height`。
+- 大小上限：`GET /wechat/mall/config/queryByKey?key=app_video_max_size_mb`（游客可读），归一为 1–200
+  的整数；取不到 / 非法回退默认 **200MB**（本地兜底口径，以后台配置为准）；读取成功缓存 10 分钟（失败不缓存，下次重试）。
+- 封面截帧（可选增强）：本机装了 ffmpeg 时用
+  `ffmpeg -y -v error -ss 0 -i <file> -frames:v 1 -vf scale='min(1280,iw)':-2 -f image2 <tmp>.png`
+  （10 秒超时）截 1 帧 PNG 并上传。视频帖无封面且截帧失败报 `MISSING_COVER`（附安装指引）；
+  市集带视频帖只记 `warnings` 不阻塞。
+- 本机 MP4 先 `stat` 检查文件 → 读 64 字节文件头校验 `ftyp` 与 major brand → 读后台配置比大小（`app_video_max_size_mb`）→ 读全文解析宽高 / 编码 → 取 OSS 签名并上传，全部在本地完成。
+- `content_kind=video` 的正文 `content` 是 `content_markdown` 纯文本（≤1000 字，可空）；不接受 `content_html`。
+
+### 5.3 审核拒绝帖重提
+
+```http
+POST /wechat/post/resubmit/{id}
+Authorization: <JWT>
+Content-Type: application/json
+```
+
+- 请求体与 `POST /post/submit` 相同，但**不带 `draftId`**（本地传 `draft_id` 报 `DRAFT_NOT_ALLOWED`）；
+  `collectionId` 传 `null` 时不覆盖原值（后端 selective 更新）。
+- `allowCopy` / `declareOriginal` **未显式传时不写这两个键**（payload 与 `publishExt` 都不写）：后端对
+  `allowCopy=null` 保留原值、`declareOriginal` 只有 `true` 才声明（`false` 会清回未声明），未传即不动原帖。
+- 仅审核拒绝（`auditResult=3`）且 `rePublishable` 的帖子可重提；响应 `data` 仍是该帖 id。
+
+### 5.4 长文页面图（官方版式参数）
 
 来源：实研派桌面端 `src/utils/publish/longform*.ts`、`features/publish/longform/LongformPages.tsx(+css)`、
 `coverTemplates/CoverTemplateView.tsx(+css)`。
@@ -271,11 +324,12 @@ Query 参数（都可选）：
 - **内部接口**：无公开文档、无版本承诺；平台升级可能改路径 / 字段 / 校验规则。
 - **凭据是账号身份**：只保存在本机插件数据目录（0600），不要写日志、不要发到对话、不要入库明文。
 - **发布者不可指定**：没有「替别人发帖」的能力；需要换账号就换条目里的手机号并重新登录。
-- **封面**：视频帖必填；组图帖默认 `images[0]`（`cover` 非空优先）；写长文用模板封面页（传 `cover`
-  则用自定义封面页）。
+- **封面**：image 默认 `images[0]`（`cover` 非空优先）；video 可省略（ffmpeg 截帧）；longform 用模板封面页（传 `cover` 则自定义封面页）；market 三级回退（`cover` → `images[0]` → 截帧）。
+- **长文自定义封面的远程下载**（仅长文 `cover` 为 http(s) 时）：校验协议 http(s)、拒绝回环 / 私网 / 链路本地 / CGNAT / 未指定地址（IPv4 与 IPv6，含 IPv4-mapped IPv6 `::ffff:a.b.c.d` 的 hex 写法、NAT64）、DNS 解析出的任一地址命中即拒、不跟随重定向；先看 `content-length` 再流式读取，超 20MB 立即中止。校验与 `fetch` 是两次 DNS 解析（未固定连接地址），残余 DNS rebinding 风险已记录在 README。
 - **组图正文 ≤1000 字**：按官方图文多图口径，更长请走写长文。
 - **写长文只能发首页**，正文不支持插图，超过 54 页本地报错。
 - **写长文依赖桌面端渲染桥**：桌面端未运行时报 `RENDER_UNAVAILABLE`，可改用 `images` 发组图帖；整次投稿 300 秒总预算（渲染逐页串行、上传并发 3），超预算报 `TIMEOUT`（带已完成页数）。
-- **首页 demands 本地限制**：插件本地仍拒绝首页帖带 `demands`（`DEMANDS_NOT_ALLOWED`）；后端已按 2026-09-29 口径放开首页 demands，待产品确认后再放开。
+- **视频只支持 MP4**：平台无转码接口；非 MP4 / MOV 本地直接报 `VIDEO_TYPE` 并给 ffmpeg 指引。大小上限读 `app_video_max_size_mb`（默认 200MB，1–200），与 §4 OSS policy 20MB 的冲突待实测。
+- **/post/mine 不返回 `publishExt`**：只能按 `postType` + `publishSite` 区分图文 / 视频与首页 / 市集，无法区分图文组图、写长文与市集。
 - **审核异步**：提交成功只代表进入审核队列；用 `list_my_submissions`（`GET /wechat/post/mine`）查询结果。
-- **视频实测范围**：`postType: 2` 的字段来自 APK 源码与桌面端口径；OSS 侧 20MB 上限已实测。
+- **视频实测范围**：视频宽高解析与 ffmpeg 截帧只在本地单测 / mock 验证，真实接口未联调。

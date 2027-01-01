@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/*! 实研派投稿 CLI 1.1.0
+/*! 实研派投稿 CLI 1.2.0
  * bundled: marked v18.0.11 (MIT License, Copyright (c) 2018+ MarkedJS, 2011-2018 Christopher Jeffrey)
  * bundled: sanitize-html v2.17.0 (MIT License, Copyright (c) 2013, 2014, 2015 P'unk Avenue LLC)
  */
@@ -4032,9 +4032,9 @@ var require_picocolors = __commonJS({
     var argv = p.argv || [];
     var env = p.env || {};
     var isColorSupported = !(!!env.NO_COLOR || argv.includes("--no-color")) && (!!env.FORCE_COLOR || argv.includes("--color") || p.platform === "win32" || (p.stdout || {}).isTTY && env.TERM !== "dumb" || !!env.CI);
-    var formatter = (open, close, replace = open) => (input) => {
-      let string = "" + input, index = string.indexOf(close, open.length);
-      return ~index ? open + replaceClose(string, close, replace, index) + close : open + string + close;
+    var formatter = (open2, close, replace = open2) => (input) => {
+      let string = "" + input, index = string.indexOf(close, open2.length);
+      return ~index ? open2 + replaceClose(string, close, replace, index) + close : open2 + string + close;
     };
     var replaceClose = (string, close, replace, index) => {
       let result = "", cursor = 0;
@@ -6069,27 +6069,27 @@ var require_util = __commonJS({
       };
     }
     var normalize = lruMemoize(function normalize2(aPath) {
-      var path5 = aPath;
+      var path6 = aPath;
       var url = urlParse(aPath);
       if (url) {
         if (!url.path) {
           return aPath;
         }
-        path5 = url.path;
+        path6 = url.path;
       }
-      var isAbsolute = exports.isAbsolute(path5);
+      var isAbsolute = exports.isAbsolute(path6);
       var parts = [];
       var start = 0;
       var i = 0;
       while (true) {
         start = i;
-        i = path5.indexOf("/", start);
+        i = path6.indexOf("/", start);
         if (i === -1) {
-          parts.push(path5.slice(start));
+          parts.push(path6.slice(start));
           break;
         } else {
-          parts.push(path5.slice(start, i));
-          while (i < path5.length && path5[i] === "/") {
+          parts.push(path6.slice(start, i));
+          while (i < path6.length && path6[i] === "/") {
             i++;
           }
         }
@@ -6110,15 +6110,15 @@ var require_util = __commonJS({
           }
         }
       }
-      path5 = parts.join("/");
-      if (path5 === "") {
-        path5 = isAbsolute ? "/" : ".";
+      path6 = parts.join("/");
+      if (path6 === "") {
+        path6 = isAbsolute ? "/" : ".";
       }
       if (url) {
-        url.path = path5;
+        url.path = path6;
         return urlGenerate(url);
       }
-      return path5;
+      return path6;
     });
     exports.normalize = normalize;
     function join(aRoot, aPath) {
@@ -8099,11 +8099,11 @@ var require_previous_map = __commonJS({
     var { existsSync, readFileSync, realpathSync: realpathSync2 } = __require("fs");
     var { dirname, isAbsolute, join, relative, sep } = __require("path");
     var { SourceMapConsumer, SourceMapGenerator } = require_source_map();
-    function realPath(path5) {
+    function realPath(path6) {
       try {
-        return realpathSync2(path5);
+        return realpathSync2(path6);
       } catch {
-        return path5;
+        return path6;
       }
     }
     function fromBase64(str) {
@@ -8166,19 +8166,19 @@ var require_previous_map = __commonJS({
           this.annotation = this.getAnnotationURL(css.substring(start, end));
         }
       }
-      loadFile(path5, cssFile, trusted) {
+      loadFile(path6, cssFile, trusted) {
         if (!trusted && !this.unsafeMap) {
-          if (!/\.map$/i.test(path5)) return void 0;
+          if (!/\.map$/i.test(path6)) return void 0;
           if (!cssFile) return void 0;
-          let rel = relative(realPath(dirname(cssFile)), realPath(path5));
+          let rel = relative(realPath(dirname(cssFile)), realPath(path6));
           if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) {
             return void 0;
           }
         }
-        this.root = dirname(path5);
-        if (existsSync(path5)) {
-          this.mapFile = path5;
-          return readFileSync(path5, "utf-8").toString().trim();
+        this.root = dirname(path6);
+        if (existsSync(path6)) {
+          this.mapFile = path6;
+          return readFileSync(path6, "utf-8").toString().trim();
         }
       }
       loadMap(file, prev) {
@@ -8976,9 +8976,9 @@ var require_map_generator = __commonJS({
         if (typeof this.mapOpts.annotation === "string") {
           from = dirname(resolve(from, this.mapOpts.annotation));
         }
-        let path5 = relative(from, file);
-        this.memoizedPaths.set(file, path5);
-        return path5;
+        let path6 = relative(from, file);
+        this.memoizedPaths.set(file, path6);
+        return path6;
       }
       previous() {
         if (!this.previousMaps) {
@@ -9033,12 +9033,12 @@ var require_map_generator = __commonJS({
           return window.btoa(unescape(encodeURIComponent(str)));
         }
       }
-      toFileUrl(path5) {
-        let cached = this.memoizedFileURLs.get(path5);
+      toFileUrl(path6) {
+        let cached = this.memoizedFileURLs.get(path6);
         if (cached) return cached;
         if (pathToFileURL) {
-          let fileURL = pathToFileURL(path5).toString();
-          this.memoizedFileURLs.set(path5, fileURL);
+          let fileURL = pathToFileURL(path6).toString();
+          this.memoizedFileURLs.set(path6, fileURL);
           return fileURL;
         } else {
           throw new Error(
@@ -9046,14 +9046,14 @@ var require_map_generator = __commonJS({
           );
         }
       }
-      toUrl(path5) {
-        let cached = this.memoizedURLs.get(path5);
+      toUrl(path6) {
+        let cached = this.memoizedURLs.get(path6);
         if (cached) return cached;
         if (sep === "\\") {
-          path5 = path5.replace(/\\/g, "/");
+          path6 = path6.replace(/\\/g, "/");
         }
-        let url = encodeURI(path5).replace(/[#?]/g, encodeURIComponent);
-        this.memoizedURLs.set(path5, url);
+        let url = encodeURI(path6).replace(/[#?]/g, encodeURIComponent);
+        this.memoizedURLs.set(path6, url);
         return url;
       }
     };
@@ -9108,7 +9108,7 @@ var require_parser = __commonJS({
         let prev;
         let shift;
         let last = false;
-        let open = false;
+        let open2 = false;
         let params = [];
         let brackets = [];
         while (!this.tokenizer.endOfFile()) {
@@ -9128,7 +9128,7 @@ var require_parser = __commonJS({
               this.semicolon = true;
               break;
             } else if (type === "{") {
-              open = true;
+              open2 = true;
               break;
             } else if (type === "}") {
               if (params.length > 0) {
@@ -9170,7 +9170,7 @@ var require_parser = __commonJS({
           node.raws.afterName = "";
           node.params = "";
         }
-        if (open) {
+        if (open2) {
           node.nodes = [];
           this.current = node;
         }
@@ -11501,37 +11501,49 @@ and ensure you are accounting for this risk.
 
 // <skill>/src/cli.mjs
 import { realpathSync } from "node:fs";
-import { readFile as readFile4 } from "node:fs/promises";
-import path4 from "node:path";
+import { readFile as readFile5 } from "node:fs/promises";
+import path5 from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 // <skill>/src/api.mjs
-import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile as readFile2, rm, stat, writeFile } from "node:fs/promises";
-import os2 from "node:os";
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
-import path2 from "node:path";
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { mkdtemp, open, readFile as readFile3, rm as rm2, stat, writeFile } from "node:fs/promises";
+import os3 from "node:os";
+import path3 from "node:path";
 
 // <skill>/src/lib.mjs
 var SITE_HOME = "\u9996\u9875";
 var SITE_MARKET = "\u5E02\u96C6";
 var POST_IMAGE = "\u56FE\u6587";
 var POST_VIDEO = "\u89C6\u9891";
+var CONTENT_KIND_IMAGE = "image";
+var CONTENT_KIND_VIDEO = "video";
+var CONTENT_KIND_LONGFORM = "longform";
+var CONTENT_KIND_MARKET = "market";
+var CONTENT_KINDS = [
+  CONTENT_KIND_IMAGE,
+  CONTENT_KIND_VIDEO,
+  CONTENT_KIND_LONGFORM,
+  CONTENT_KIND_MARKET
+];
 var TITLE_MAX = 255;
 var SUMMARY_MAX = 500;
+var MARKET_SUMMARY_MAX = 100;
 var CONTENT_MAX = 2e6;
 var GALLERY_CONTENT_MAX = 1e3;
+var VIDEO_CONTENT_MAX = 1e3;
+var MARKET_CONTENT_MAX = 1e3;
 var IMAGES_MAX = 54;
 var IMAGE_URL_MAX = 1024;
 var PUBLISH_EXT_MAX = 2e4;
-var DEMAND_MAX_COUNT = 20;
-var DEMAND_DESCRIPTION_MAX = 50;
+var DEMAND_MAX_COUNT = 1;
 var DEMAND_AMOUNT_MIN = 0;
 var DEMAND_AMOUNT_MAX = 999999;
 var IMAGE_MAX_BYTES = 20 * 1024 * 1024;
-var VIDEO_MAX_BYTES = 20 * 1024 * 1024;
+var DEFAULT_VIDEO_MAX_MB = 200;
+var MAX_SUPPORTED_VIDEO_MB = 200;
+var DEFAULT_VIDEO_MAX_BYTES = DEFAULT_VIDEO_MAX_MB * 1024 * 1024;
 var ToolError = class extends Error {
   /**
    * @param {string} code
@@ -11613,19 +11625,203 @@ function normalizePostType(value) {
   if (raw === "2" || raw === POST_VIDEO || raw === "video") return POST_VIDEO;
   throw new ToolError(
     "INVALID_POST_TYPE",
-    `\u5E16\u5B50\u7C7B\u578B\u53EA\u80FD\u662F\u300C${POST_IMAGE}\u300D\u6216\u300C${POST_VIDEO}\u300D\uFF0C\u6536\u5230\uFF1A${value}`
+    `--post-type \u53EA\u80FD\u662F\u300C${POST_IMAGE}\u300D\u6216\u300C${POST_VIDEO}\u300D\uFF0C\u6536\u5230\uFF1A${value}`
   );
 }
 function siteToPublishSite(site) {
   return normalizeSite(site) === SITE_MARKET ? 2 : 1;
 }
+function normalizeOptionalSite(value) {
+  return text(value) === "" ? "" : normalizeSite(value);
+}
+function normalizeContentKind(value) {
+  const raw = text(value).toLowerCase();
+  if (raw === "") return "";
+  if (raw === "image" || raw === "gallery" || raw === POST_IMAGE || raw === "\u56FE\u6587" || raw === "\u7EC4\u56FE")
+    return CONTENT_KIND_IMAGE;
+  if (raw === "video" || raw === POST_VIDEO || raw === "\u89C6\u9891") return CONTENT_KIND_VIDEO;
+  if (raw === "longform" || raw === "long-form" || raw === "\u957F\u6587" || raw === "\u5199\u957F\u6587")
+    return CONTENT_KIND_LONGFORM;
+  if (raw === "market" || raw === SITE_MARKET || raw === "\u5E02\u96C6") return CONTENT_KIND_MARKET;
+  throw new ToolError(
+    "INVALID_CONTENT_KIND",
+    `--content-kind \u53EA\u80FD\u662F image\uFF08\u56FE\u6587\u7EC4\u56FE\uFF09/ video\uFF08\u89C6\u9891\uFF09/ longform\uFF08\u5199\u957F\u6587\uFF09/ market\uFF08\u5E02\u96C6\uFF09\uFF0C\u6536\u5230\uFF1A${String(value)}`
+  );
+}
+function resolveContentKind(input) {
+  const explicitKind = normalizeContentKind(input.contentKind);
+  const rawPostType = text(input.postType);
+  const postTypeExplicit = rawPostType === "" ? "" : normalizePostType(rawPostType);
+  const explicitSite = normalizeOptionalSite(input.site);
+  const hasImages = input.hasImages === true;
+  const videoUrl = text(input.videoUrl);
+  if (explicitKind === "") {
+    const site = explicitSite === "" ? SITE_HOME : explicitSite;
+    if (site === SITE_MARKET) {
+      const postType2 = postTypeExplicit === POST_VIDEO || videoUrl !== "" ? POST_VIDEO : POST_IMAGE;
+      return {
+        kind: CONTENT_KIND_MARKET,
+        mode: MODE_MARKET,
+        postType: postType2,
+        site,
+        publishSite: 2,
+        source: MARKET_PUBLISH_EXT_SOURCE
+      };
+    }
+    if (postTypeExplicit === POST_VIDEO) {
+      return {
+        kind: CONTENT_KIND_VIDEO,
+        mode: MODE_VIDEO,
+        postType: POST_VIDEO,
+        site,
+        publishSite: 1,
+        source: VIDEO_PUBLISH_EXT_SOURCE
+      };
+    }
+    if (hasImages) {
+      return {
+        kind: CONTENT_KIND_IMAGE,
+        mode: MODE_GALLERY,
+        postType: POST_IMAGE,
+        site,
+        publishSite: 1,
+        source: GALLERY_PUBLISH_EXT_SOURCE
+      };
+    }
+    return {
+      kind: CONTENT_KIND_LONGFORM,
+      mode: MODE_LONGFORM,
+      postType: POST_IMAGE,
+      site,
+      publishSite: 1,
+      source: LONGFORM_PUBLISH_EXT_SOURCE
+    };
+  }
+  if (explicitKind === CONTENT_KIND_IMAGE) {
+    if (postTypeExplicit === POST_VIDEO) {
+      throw new ToolError(
+        "CONTENT_KIND_CONFLICT",
+        "--content-kind image\uFF08\u56FE\u6587\u7EC4\u56FE\uFF09\u4E0E --post-type \u89C6\u9891 \u51B2\u7A81\uFF1A\u89C6\u9891\u8BF7\u7528 --content-kind video\u3002"
+      );
+    }
+    if (explicitSite === SITE_MARKET) {
+      throw new ToolError(
+        "CONTENT_KIND_CONFLICT",
+        "--content-kind image\uFF08\u56FE\u6587\u7EC4\u56FE\uFF09\u53EA\u80FD\u53D1\u9996\u9875\uFF1B\u53D1\u5E02\u96C6\u8BF7\u7528 --content-kind market\u3002"
+      );
+    }
+    return {
+      kind: CONTENT_KIND_IMAGE,
+      mode: MODE_GALLERY,
+      postType: POST_IMAGE,
+      site: SITE_HOME,
+      publishSite: 1,
+      source: GALLERY_PUBLISH_EXT_SOURCE
+    };
+  }
+  if (explicitKind === CONTENT_KIND_VIDEO) {
+    if (postTypeExplicit !== "" && postTypeExplicit !== POST_VIDEO) {
+      throw new ToolError(
+        "CONTENT_KIND_CONFLICT",
+        "--content-kind video \u8981\u6C42 --post-type \u4E3A\u89C6\u9891\uFF08\u6216\u7701\u7565 --post-type\uFF09\u3002"
+      );
+    }
+    if (explicitSite === SITE_MARKET) {
+      throw new ToolError(
+        "CONTENT_KIND_CONFLICT",
+        "--content-kind video \u53EA\u80FD\u53D1\u9996\u9875\uFF1B\u5E02\u96C6\u89C6\u9891\u5E16\u8BF7\u7528 --content-kind market \u5E76\u4F20 --video\u3002"
+      );
+    }
+    return {
+      kind: CONTENT_KIND_VIDEO,
+      mode: MODE_VIDEO,
+      postType: POST_VIDEO,
+      site: SITE_HOME,
+      publishSite: 1,
+      source: VIDEO_PUBLISH_EXT_SOURCE
+    };
+  }
+  if (explicitKind === CONTENT_KIND_LONGFORM) {
+    if (postTypeExplicit === POST_VIDEO) {
+      throw new ToolError(
+        "CONTENT_KIND_CONFLICT",
+        "--content-kind longform\uFF08\u5199\u957F\u6587\uFF09\u662F\u56FE\u6587\u5E16\uFF0C\u4E0D\u80FD\u4F20 --post-type \u89C6\u9891\u3002"
+      );
+    }
+    if (explicitSite === SITE_MARKET) {
+      throw new ToolError(
+        "CONTENT_KIND_CONFLICT",
+        "--content-kind longform\uFF08\u5199\u957F\u6587\uFF09\u53EA\u80FD\u53D1\u9996\u9875\uFF1B\u53D1\u5E02\u96C6\u8BF7\u7528 --content-kind market\u3002"
+      );
+    }
+    return {
+      kind: CONTENT_KIND_LONGFORM,
+      mode: MODE_LONGFORM,
+      postType: POST_IMAGE,
+      site: SITE_HOME,
+      publishSite: 1,
+      source: LONGFORM_PUBLISH_EXT_SOURCE
+    };
+  }
+  if (explicitSite === SITE_HOME) {
+    throw new ToolError(
+      "CONTENT_KIND_CONFLICT",
+      "--content-kind market\uFF08\u5E02\u96C6\uFF09\u53EA\u80FD\u53D1\u5E03\u5230\u5E02\u96C6\u7AD9\u70B9\uFF1B\u53D1\u9996\u9875\u8BF7\u6539\u7528 image / video / longform\u3002"
+    );
+  }
+  const postType = postTypeExplicit === POST_VIDEO || videoUrl !== "" ? POST_VIDEO : POST_IMAGE;
+  if (postTypeExplicit === POST_IMAGE && videoUrl !== "") {
+    throw new ToolError(
+      "CONTENT_KIND_CONFLICT",
+      "\u5E02\u96C6\u5E16\u5E26\u4E86 --video \u65F6\u5C5E\u4E8E\u5E26\u89C6\u9891\u7684\u5E02\u96C6\u5E16\uFF0C\u4E0D\u8981\u540C\u65F6\u4F20 --post-type \u56FE\u6587\u3002"
+    );
+  }
+  return {
+    kind: CONTENT_KIND_MARKET,
+    mode: MODE_MARKET,
+    postType,
+    site: SITE_MARKET,
+    publishSite: 2,
+    source: MARKET_PUBLISH_EXT_SOURCE
+  };
+}
+function normalizeCollectionId(value) {
+  if (value === void 0 || value === null || value === "") return null;
+  const raw = typeof value === "number" ? value : typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  if (!Number.isSafeInteger(raw) || raw <= 0) {
+    throw new ToolError(
+      "COLLECTION_ID_INVALID",
+      `--collection-id \u5FC5\u987B\u662F\u6B63\u6574\u6570\uFF08\u5408\u96C6 id\uFF09\uFF0C\u6536\u5230\uFF1A${String(value)}`
+    );
+  }
+  return raw;
+}
+function normalizeDemandAmount(value) {
+  if (value === void 0 || value === null || value === "") return null;
+  const amount = typeof value === "number" ? value : Number(String(value).trim());
+  if (typeof value === "boolean" || !Number.isInteger(amount) || amount < DEMAND_AMOUNT_MIN || amount > DEMAND_AMOUNT_MAX) {
+    throw new ToolError(
+      "DEMAND_AMOUNT_INVALID",
+      `--demand-amount \u5FC5\u987B\u662F ${DEMAND_AMOUNT_MIN}\u2013${DEMAND_AMOUNT_MAX} \u7684\u6574\u6570\uFF080 \u4E5F\u662F\u5408\u6CD5\u91D1\u989D\uFF09\uFF0C\u6536\u5230\uFF1A${String(value)}`
+    );
+  }
+  return amount;
+}
+function normalizeVideoMaxMb(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_VIDEO_MAX_MB;
+  return Math.min(MAX_SUPPORTED_VIDEO_MB, Math.max(1, Math.floor(num)));
+}
 function normalizeDemands(value) {
   if (value === void 0 || value === null || value === "") return [];
   if (!Array.isArray(value)) {
-    throw new ToolError("DEMANDS_INVALID", "demands \u5FC5\u987B\u662F\u6570\u7EC4\uFF08\u6BCF\u9879\u4E00\u4E2A\u9700\u6C42\uFF09\u3002");
+    throw new ToolError("DEMANDS_INVALID", "--demands \u5FC5\u987B\u662F JSON \u6570\u7EC4\uFF08\u6BCF\u9879\u4E00\u4E2A\u9700\u6C42\uFF09\u3002");
   }
   if (value.length > DEMAND_MAX_COUNT) {
-    throw new ToolError("DEMANDS_INVALID", `\u4E00\u6B21\u6700\u591A\u63D0\u4EA4 ${DEMAND_MAX_COUNT} \u6761\u9700\u6C42\u3002`);
+    throw new ToolError(
+      "DEMANDS_INVALID",
+      `\u4E00\u6B21\u6700\u591A\u63D0\u4EA4 ${DEMAND_MAX_COUNT} \u6761\u9700\u6C42\uFF08\u5E73\u53F0\u9650\u5236\uFF1A\u53EA\u80FD\u6DFB\u52A0\u4E00\u6761\u9700\u6C42\uFF1B\u7528 --demands / --demands-file\uFF09\u3002`
+    );
   }
   return value.map((raw, index) => {
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
@@ -11644,12 +11840,6 @@ function normalizeDemands(value) {
       throw new ToolError(
         "DEMANDS_INVALID",
         `\u7B2C ${index + 1} \u6761\u9700\u6C42\u7684\u91D1\u989D\u5FC5\u987B\u662F ${DEMAND_AMOUNT_MIN}\u2013${DEMAND_AMOUNT_MAX} \u7684\u6574\u6570\u3002`
-      );
-    }
-    if (description.length > DEMAND_DESCRIPTION_MAX) {
-      throw new ToolError(
-        "DEMANDS_INVALID",
-        `\u7B2C ${index + 1} \u6761\u9700\u6C42\u7684\u8BF4\u660E\u6700\u591A ${DEMAND_DESCRIPTION_MAX} \u5B57\uFF0C\u5F53\u524D ${description.length}\u3002`
       );
     }
     if (img === "" && name === "" && description === "" && amount === null) {
@@ -11680,10 +11870,11 @@ function isPositiveInteger(value) {
 var MODE_VIDEO = "video";
 var MODE_GALLERY = "gallery";
 var MODE_LONGFORM = "longform";
-function resolvePostMode(postType, images) {
-  if (normalizePostType(postType) === POST_VIDEO) return MODE_VIDEO;
-  return Array.isArray(images) && images.length > 0 ? MODE_GALLERY : MODE_LONGFORM;
-}
+var MODE_MARKET = "market";
+var GALLERY_PUBLISH_EXT_SOURCE = "desktop-gallery";
+var VIDEO_PUBLISH_EXT_SOURCE = "desktop-video";
+var LONGFORM_PUBLISH_EXT_SOURCE = "desktop-longform";
+var MARKET_PUBLISH_EXT_SOURCE = "desktop-market";
 function normalizeImagesInput(value) {
   if (value === void 0 || value === null) return [];
   if (!Array.isArray(value)) {
@@ -11722,7 +11913,7 @@ function normalizeGalleryContentText(value) {
   if (length > GALLERY_CONTENT_MAX) {
     throw new ToolError(
       "CONTENT_TOO_LONG",
-      `\u7EC4\u56FE\u5E16\u7684\u6B63\u6587\u63CF\u8FF0\u6700\u591A ${GALLERY_CONTENT_MAX} \u5B57\uFF0C\u5F53\u524D ${length} \u5B57\uFF08\u5E73\u53F0\u56FE\u6587\u591A\u56FE\u4E0A\u9650\uFF09\u3002\u5185\u5BB9\u66F4\u957F\u8BF7\u6539\u7528\u5199\u957F\u6587\uFF1A\u4E0D\u8981\u4F20 images\uFF0C\u63D2\u4EF6\u4F1A\u628A\u6B63\u6587\u6392\u7248\u6210\u9875\u9762\u56FE\u6295\u7A3F\u3002`
+      `\u7EC4\u56FE\u5E16\u7684\u6B63\u6587\u63CF\u8FF0\u6700\u591A ${GALLERY_CONTENT_MAX} \u5B57\uFF0C\u5F53\u524D ${length} \u5B57\uFF08\u5E73\u53F0\u56FE\u6587\u591A\u56FE\u4E0A\u9650\uFF09\u3002\u5185\u5BB9\u66F4\u957F\u8BF7\u6539\u7528\u5199\u957F\u6587\uFF1A\u4E0D\u8981\u4F20 --images\uFF0CCLI \u4F1A\u628A\u6B63\u6587\u6392\u7248\u6210\u9875\u9762\u56FE\u6295\u7A3F\u3002`
     );
   }
   return content;
@@ -11753,11 +11944,38 @@ function normalizeDeclareOriginal(value) {
   if (value === "false" || value === 0 || value === "0") return false;
   throw new ToolError(
     "INVALID_ARGS",
-    `declare_original \u5FC5\u987B\u662F\u5E03\u5C14\u503C\uFF08true / false\uFF09\uFF0C\u6536\u5230\uFF1A${String(value)}`
+    `--declare-original \u5FC5\u987B\u662F true / false\uFF0C\u6536\u5230\uFF1A${String(value)}`
   );
 }
+function normalizeShortContent(value, label, max, errorCode) {
+  const content = String(value ?? "").trim();
+  if (content === "") return "";
+  const length = Array.from(content).length;
+  if (length > max) {
+    throw new ToolError(
+      errorCode,
+      `${label}\u6700\u591A ${max} \u5B57\uFF0C\u5F53\u524D ${length} \u5B57\u3002` + (max === GALLERY_CONTENT_MAX ? "\u5185\u5BB9\u66F4\u957F\u8BF7\u6539\u7528\u5199\u957F\u6587\uFF08content_kind=longform\uFF09\uFF1A\u63D2\u4EF6\u4F1A\u628A\u6B63\u6587\u6392\u7248\u6210\u9875\u9762\u56FE\u6295\u7A3F\u3002" : "")
+    );
+  }
+  return content;
+}
+function optionalPositiveInt(value, name) {
+  if (value === void 0 || value === null || value === "") return null;
+  const num = typeof value === "number" ? value : Number(String(value).trim());
+  if (!isPositiveInteger(num)) {
+    throw new ToolError("INVALID_VIDEO_SIZE", `${name} \u5FC5\u987B\u662F\u6B63\u6574\u6570\u50CF\u7D20\uFF0C\u6536\u5230\uFF1A${String(value)}`);
+  }
+  return num;
+}
 function validatePostInput(input) {
-  const postType = normalizePostType(input.postType);
+  const resolved = resolveContentKind({
+    contentKind: input.contentKind,
+    postType: input.postType,
+    site: input.site,
+    hasImages: input.hasImages === true,
+    videoUrl: input.videoUrl
+  });
+  const { kind, mode, postType, site } = resolved;
   const title = text(input.title);
   if (title === "") throw new ToolError("MISSING_TITLE", "\u7F3A\u5C11\u5E16\u5B50\u6807\u9898\uFF1A\u8BF7\u4F20\u5165 --title\u3002");
   if (title.length > TITLE_MAX) {
@@ -11767,10 +11985,11 @@ function validatePostInput(input) {
     );
   }
   const summary = text(input.summary);
-  if (summary.length > SUMMARY_MAX) {
+  const summaryMax = kind === CONTENT_KIND_MARKET ? MARKET_SUMMARY_MAX : SUMMARY_MAX;
+  if (summary.length > summaryMax) {
     throw new ToolError(
       "SUMMARY_TOO_LONG",
-      `\u5E16\u5B50\u7B80\u4ECB / \u6458\u8981\u6700\u591A ${SUMMARY_MAX} \u4E2A\u5B57\u7B26\uFF0C\u5F53\u524D ${summary.length}\uFF08--summary\uFF09\u3002`
+      kind === CONTENT_KIND_MARKET ? `\u5E02\u96C6\u5E16\u7684\u7B80\u8981\u8BF4\u660E\u6700\u591A ${summaryMax} \u4E2A\u5B57\u7B26\uFF0C\u5F53\u524D ${summary.length}\uFF08--summary\uFF09\u3002` : `\u5E16\u5B50\u7B80\u4ECB / \u6458\u8981\u6700\u591A ${summaryMax} \u4E2A\u5B57\u7B26\uFF0C\u5F53\u524D ${summary.length}\uFF08--summary\uFF09\u3002`
     );
   }
   const contentHtml = typeof input.contentHtml === "string" ? input.contentHtml.trim() : "";
@@ -11778,11 +11997,13 @@ function validatePostInput(input) {
   const coverImg = text(input.coverImg);
   const videoUrl = text(input.videoUrl);
   const hasImages = input.hasImages === true;
-  if (postType === POST_VIDEO) {
-    if (contentHtml !== "" || contentText !== "") {
+  const videoWidth = optionalPositiveInt(input.videoWidth, "video_width");
+  const videoHeight = optionalPositiveInt(input.videoHeight, "video_height");
+  if (kind === CONTENT_KIND_VIDEO) {
+    if (contentHtml !== "") {
       throw new ToolError(
-        "CONTENT_NOT_ALLOWED",
-        "\u89C6\u9891\u5E16\u4E0D\u9700\u8981\u6B63\u6587\uFF1A\u8BF7\u628A\u8BF4\u660E\u5199\u8FDB --summary\uFF0C\u4E0D\u8981\u4F20 --content / --content-html\u3002"
+        "CONTENT_HTML_NOT_ALLOWED",
+        "\u89C6\u9891\u5E16\u6B63\u6587\u53EA\u652F\u6301\u7EAF\u6587\u672C\uFF1A\u8BF7\u6539\u7528 --content / --content-file\uFF08\u22641000 \u5B57\uFF0C\u53EF\u542B #\u8BDD\u9898\uFF09\u3002"
       );
     }
     if (hasImages) {
@@ -11794,35 +12015,27 @@ function validatePostInput(input) {
         "\u89C6\u9891\u5E16\u5FC5\u987B\u63D0\u4F9B --video\uFF08http(s) \u5730\u5740\u6216\u672C\u673A MP4 \u7EDD\u5BF9\u8DEF\u5F84\uFF09\u3002"
       );
     }
-    if (!isPositiveInteger(Number(input.videoWidth)) || !isPositiveInteger(Number(input.videoHeight))) {
-      throw new ToolError(
-        "MISSING_VIDEO_SIZE",
-        "\u89C6\u9891\u5E16\u5FC5\u987B\u63D0\u4F9B --video-width / --video-height\uFF08\u6B63\u6574\u6570\u50CF\u7D20\uFF09\uFF0C\u7528\u4E8E App \u4FA7\u7684\u663E\u793A\u6BD4\u4F8B\u3002"
-      );
-    }
-    if (coverImg === "") {
-      throw new ToolError("MISSING_COVER", "\u89C6\u9891\u5E16\u5FC5\u987B\u63D0\u4F9B\u5C01\u9762\u56FE\uFF08--cover\uFF09\uFF1A\u89C6\u9891\u4E0D\u4F1A\u81EA\u52A8\u622A\u5E27\u3002");
-    }
     return {
+      kind,
       postType,
-      mode: MODE_VIDEO,
+      site,
+      mode,
       title,
       summary,
       contentHtml: "",
-      contentText: "",
+      contentText: normalizeShortContent(
+        contentText,
+        "\u89C6\u9891\u5E16\u6B63\u6587\u63CF\u8FF0",
+        VIDEO_CONTENT_MAX,
+        "CONTENT_TOO_LONG"
+      ),
       coverImg,
       videoUrl,
-      videoWidth: Number(input.videoWidth),
-      videoHeight: Number(input.videoHeight)
+      videoWidth,
+      videoHeight
     };
   }
-  if (videoUrl !== "") {
-    throw new ToolError(
-      "VIDEO_NOT_ALLOWED",
-      "\u56FE\u6587\u5E16\u4E0D\u80FD\u5E26 --video\uFF1B\u8981\u53D1\u89C6\u9891\u8BF7\u628A --post-type \u8BBE\u4E3A\u300C\u89C6\u9891\u300D\u3002"
-    );
-  }
-  if (hasImages) {
+  if (kind === CONTENT_KIND_IMAGE) {
     if (contentText !== "" && contentHtml !== "") {
       throw new ToolError(
         "CONTENT_CONFLICT",
@@ -11835,49 +12048,135 @@ function validatePostInput(input) {
         "\u7EC4\u56FE\u5E16\u6B63\u6587\u53EA\u652F\u6301\u7EAF\u6587\u672C\uFF1A\u8BF7\u6539\u7528 --content / --content-file\uFF08\u22641000 \u5B57\uFF0C\u53EF\u542B #\u8BDD\u9898\uFF09\uFF1B--content-html \u53EA\u7528\u4E8E\u5199\u957F\u6587\u7684\u6392\u7248\u6E90\u3002"
       );
     }
+    if (videoUrl !== "") {
+      throw new ToolError(
+        "VIDEO_NOT_ALLOWED",
+        "\u56FE\u6587\u7EC4\u56FE\u5E16\u4E0D\u80FD\u5E26 --video\uFF1B\u8981\u53D1\u89C6\u9891\u8BF7\u7528 --content-kind video\u3002"
+      );
+    }
+    if (!hasImages) {
+      throw new ToolError(
+        "MISSING_IMAGES",
+        "\u56FE\u6587\u7EC4\u56FE\u5E16\u81F3\u5C11\u9700\u8981\u4E00\u5F20\u56FE\u7247\uFF08--images 1\u201354 \u5F20\uFF09\uFF1B\u53EA\u6709\u6587\u5B57\u8BF7\u7528 --content-kind longform\uFF08\u5199\u957F\u6587\uFF09\u3002"
+      );
+    }
     return {
+      kind,
       postType,
-      mode: MODE_GALLERY,
+      site,
+      mode,
       title,
       summary,
       contentHtml: "",
       contentText: normalizeGalleryContentText(contentText),
       coverImg,
-      videoUrl: ""
+      videoUrl: "",
+      videoWidth: null,
+      videoHeight: null
     };
   }
-  if (contentHtml === "" && contentText === "") {
+  if (kind === CONTENT_KIND_LONGFORM) {
+    if (hasImages) {
+      throw new ToolError(
+        "IMAGES_NOT_ALLOWED",
+        "\u5199\u957F\u6587\uFF08--content-kind longform\uFF09\u7684\u9875\u9762\u56FE\u7531 CLI \u81EA\u52A8\u6392\u7248\u751F\u6210\uFF0C\u4E0D\u8981\u4F20 --images\uFF1B\u8981\u53D1\u7EC4\u56FE\u8BF7\u7528 --content-kind image\u3002"
+      );
+    }
+    if (videoUrl !== "") {
+      throw new ToolError(
+        "VIDEO_NOT_ALLOWED",
+        "\u5199\u957F\u6587\u4E0D\u80FD\u5E26 --video\uFF1B\u8981\u53D1\u89C6\u9891\u8BF7\u7528 --content-kind video\u3002"
+      );
+    }
+    if (contentHtml === "" && contentText === "") {
+      throw new ToolError(
+        "MISSING_CONTENT",
+        "\u7F3A\u5C11\u6B63\u6587\uFF1A\u8BF7\u63D0\u4F9B --content / --content-file\uFF08\u63A8\u8350\uFF09\u6216 --content-html\uFF1B\u53EA\u60F3\u53D1\u56FE\u8BF7\u4F20 --images\u3002"
+      );
+    }
+    if (contentHtml !== "" && !hasMeaningfulHtml(contentHtml, { remoteImagesOnly: false })) {
+      throw new ToolError("MISSING_CONTENT", "\u6B63\u6587\u6CA1\u6709\u53EF\u53D1\u5E03\u7684\u5185\u5BB9\uFF08\u53EA\u6709\u7A7A\u6807\u7B7E\uFF09\uFF1A\u8BF7\u8865\u5145\u6587\u5B57\u3002");
+    }
+    if (contentHtml.length > CONTENT_MAX) {
+      throw new ToolError("CONTENT_TOO_LONG", `\u6B63\u6587\u8FC7\u957F\uFF08\u4E0A\u9650 ${CONTENT_MAX} \u4E2A\u5B57\u7B26\uFF09\u3002`);
+    }
+    if (/<img\b/i.test(contentHtml)) {
+      throw new ToolError(
+        "LONG_FORM_IMAGE",
+        "\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\u3001\u6CA1\u6709 --images\uFF09\u65F6\u6B63\u6587\u4E0D\u652F\u6301\u63D2\u56FE\uFF1A\u8BF7\u628A\u56FE\u7247\u7528 --images \u53D1\u7EC4\u56FE\u5E16\uFF0C\u6216\u4ECE\u6B63\u6587\u79FB\u9664\u56FE\u7247\u3002"
+      );
+    }
+    return {
+      kind,
+      postType,
+      site,
+      mode,
+      title,
+      summary,
+      contentHtml,
+      contentText,
+      coverImg,
+      videoUrl: "",
+      videoWidth: null,
+      videoHeight: null
+    };
+  }
+  if (contentHtml !== "") {
+    throw new ToolError(
+      "CONTENT_HTML_NOT_ALLOWED",
+      "\u5E02\u96C6\u5E16\u7684\u8BE6\u7EC6\u8BF4\u660E\u53EA\u652F\u6301\u7EAF\u6587\u672C\uFF1A\u8BF7\u6539\u7528 --content / --content-file\uFF08\u22641000 \u5B57\uFF0C\u53EF\u542B #\u8BDD\u9898\uFF09\u3002"
+    );
+  }
+  const content = normalizeShortContent(
+    contentText,
+    "\u5E02\u96C6\u5E16\u7684\u8BE6\u7EC6\u8BF4\u660E\uFF08content\uFF09",
+    MARKET_CONTENT_MAX,
+    "CONTENT_TOO_LONG"
+  );
+  if (content === "") {
     throw new ToolError(
       "MISSING_CONTENT",
-      "\u7F3A\u5C11\u6B63\u6587\uFF1A\u8BF7\u63D0\u4F9B --content / --content-file\uFF08Markdown\uFF0C\u63A8\u8350\uFF09\u6216 --content-html / --content-html-file\uFF1B\u53EA\u60F3\u53D1\u56FE\u8BF7\u4F20 --images\u3002"
+      "\u5E02\u96C6\u5E16\u5FC5\u987B\u586B\u5199\u8BE6\u7EC6\u8BF4\u660E\uFF08--content / --content-file\uFF0C\u22641000 \u5B57\uFF0C\u53EF\u542B #\u8BDD\u9898\uFF09\u3002"
     );
   }
-  if (contentHtml !== "" && !hasMeaningfulHtml(contentHtml, { remoteImagesOnly: false })) {
-    throw new ToolError("MISSING_CONTENT", "\u6B63\u6587\u6CA1\u6709\u53EF\u53D1\u5E03\u7684\u5185\u5BB9\uFF08\u53EA\u6709\u7A7A\u6807\u7B7E\uFF09\uFF1A\u8BF7\u8865\u5145\u6587\u5B57\u3002");
-  }
-  if (contentHtml.length > CONTENT_MAX) {
-    throw new ToolError("CONTENT_TOO_LONG", `\u6B63\u6587\u8FC7\u957F\uFF08\u4E0A\u9650 ${CONTENT_MAX} \u4E2A\u5B57\u7B26\uFF09\u3002`);
-  }
-  if (/<img\b/i.test(contentHtml)) {
-    throw new ToolError(
-      "LONG_FORM_IMAGE",
-      "\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\u3001\u6CA1\u6709 --images\uFF09\u65F6\u6B63\u6587\u4E0D\u652F\u6301\u63D2\u56FE\uFF1A\u8BF7\u628A\u56FE\u7247\u653E\u8FDB --images \u53D1\u7EC4\u56FE\u5E16\uFF0C\u6216\u4ECE\u6B63\u6587\u79FB\u9664\u56FE\u7247\u3002"
-    );
+  const isVideoMarket = postType === POST_VIDEO;
+  if (isVideoMarket) {
+    if (videoUrl === "") {
+      throw new ToolError(
+        "MISSING_VIDEO",
+        "\u5E26\u89C6\u9891\u7684\u5E02\u96C6\u5E16\u5FC5\u987B\u63D0\u4F9B --video\uFF08http(s) \u5730\u5740\u6216\u672C\u673A MP4 \u7EDD\u5BF9\u8DEF\u5F84\uFF09\u3002"
+      );
+    }
+  } else {
+    if (videoUrl !== "") {
+      throw new ToolError(
+        "CONTENT_KIND_CONFLICT",
+        "\u5E02\u96C6\u5E16\u5E26\u4E86 --video \u65F6\u5C5E\u4E8E\u5E26\u89C6\u9891\u7684\u5E02\u96C6\u5E16\uFF0C\u8BF7\u628A --post-type \u8BBE\u4E3A\u89C6\u9891\uFF08\u6216\u4E0D\u4F20 --content-kind\uFF09\u3002"
+      );
+    }
+    if (!hasImages) {
+      throw new ToolError("MISSING_IMAGES", "\u5E02\u96C6\u56FE\u6587\u5E16\u81F3\u5C11\u9700\u8981\u4E00\u5F20\u56FE\u7247\uFF08--images 1\u201354 \u5F20\uFF09\u3002");
+    }
   }
   return {
+    kind,
     postType,
-    mode: MODE_LONGFORM,
+    site,
+    mode,
     title,
     summary,
-    contentHtml,
-    contentText,
+    contentHtml: "",
+    contentText: content,
     coverImg,
-    videoUrl: ""
+    videoUrl,
+    videoWidth,
+    videoHeight
   };
 }
 function buildSubmitPayload(input) {
   const postType = normalizePostType(input.postType);
   const images = Array.isArray(input.images) ? input.images : [];
+  const isMarket = input.kind === CONTENT_KIND_MARKET;
   const payload = {
     postType: postType === POST_VIDEO ? 2 : 1,
     publishSite: siteToPublishSite(input.site),
@@ -11890,10 +12189,10 @@ function buildSubmitPayload(input) {
       name: demand.name,
       description: demand.description,
       sort: demand.sort
-    })),
-    declareOriginal: input.declareOriginal === true,
-    allowCopy: input.allowCopy !== false
+    }))
   };
+  if (typeof input.declareOriginal === "boolean") payload.declareOriginal = input.declareOriginal;
+  if (typeof input.allowCopy === "boolean") payload.allowCopy = input.allowCopy;
   const coverImg = text(input.coverImg);
   if (coverImg !== "") payload.coverImg = coverImg;
   if (images.length > 0) payload.images = images.map((url) => String(url));
@@ -11901,12 +12200,15 @@ function buildSubmitPayload(input) {
   if (typeof input.publishExt === "string" && input.publishExt !== "") {
     payload.publishExt = input.publishExt;
   }
+  if (!isMarket) payload.collectionId = normalizeCollectionId(input.collectionId);
   if (postType === POST_VIDEO) {
-    Object.assign(payload, {
-      videoUrl: input.videoUrl ?? "",
-      videoWidth: input.videoWidth ?? 0,
-      videoHeight: input.videoHeight ?? 0
-    });
+    payload.videoUrl = input.videoUrl ?? "";
+    if (!isMarket || input.videoWidth !== null && input.videoWidth !== void 0) {
+      payload.videoWidth = input.videoWidth ?? 0;
+    }
+    if (!isMarket || input.videoHeight !== null && input.videoHeight !== void 0) {
+      payload.videoHeight = input.videoHeight ?? 0;
+    }
   }
   if (typeof input.draftId === "number") payload.draftId = input.draftId;
   return payload;
@@ -11929,6 +12231,8 @@ var AUDIT_APPROVED = 2;
 var AUDIT_REJECTED = 3;
 var SUBMISSION_PAGE_SIZE_DEFAULT = 10;
 var SUBMISSION_PAGE_SIZE_MAX = 50;
+var SUBMISSIONS_DEFAULT_PAGE_SIZE = SUBMISSION_PAGE_SIZE_DEFAULT;
+var SUBMISSIONS_MAX_PAGE_SIZE = SUBMISSION_PAGE_SIZE_MAX;
 function invalidArgs(message) {
   return new ToolError("INVALID_ARGS", message);
 }
@@ -11969,7 +12273,7 @@ function normalizeSubmissionQuery(args) {
     else if (raw === POST_VIDEO || raw === "2") postType = 2;
     else {
       throw invalidArgs(
-        `post_type \u53EA\u80FD\u662F\u300C${POST_IMAGE}\u300D\u6216\u300C${POST_VIDEO}\u300D\uFF0C\u6536\u5230\uFF1A${String(input.post_type)}`
+        `--type \u53EA\u80FD\u662F\u300C${POST_IMAGE}\u300D\u6216\u300C${POST_VIDEO}\u300D\uFF0C\u6536\u5230\uFF1A${String(input.post_type)}`
       );
     }
   }
@@ -12134,11 +12438,113 @@ function sniffVideoExtension(bytes) {
   const size = (bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3]) >>> 0;
   return size === 1 || size >= 8 ? "mp4" : null;
 }
+var SUPPORTED_MP4_VIDEO_CODECS = ["avc1", "avc3"];
+function readUint32BE(bytes, offset) {
+  return (bytes[offset] << 24 | bytes[offset + 1] << 16 | bytes[offset + 2] << 8 | bytes[offset + 3]) >>> 0;
+}
+function childBoxes(bytes, start, end) {
+  const boxes = [];
+  let offset = start;
+  while (offset + 8 <= end) {
+    let size = readUint32BE(bytes, offset);
+    const type = ascii(bytes, offset + 4, offset + 8);
+    let header = 8;
+    if (size === 1) {
+      if (offset + 16 > end) break;
+      const high = readUint32BE(bytes, offset + 8);
+      const low = readUint32BE(bytes, offset + 12);
+      size = high * 4294967296 + low;
+      header = 16;
+    } else if (size === 0) {
+      size = end - offset;
+    }
+    if (size < header || offset + size > end) break;
+    boxes.push({ type, dataStart: offset + header, end: offset + size });
+    offset += size;
+  }
+  return boxes;
+}
+function parseMp4Info(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const info = {
+    isMp4: false,
+    container: "other",
+    brand: "",
+    compatibleBrands: [],
+    codecs: [],
+    width: null,
+    height: null
+  };
+  const top = childBoxes(bytes, 0, bytes.length);
+  const ftyp = top.find((box) => box.type === "ftyp");
+  if (ftyp === void 0) return info;
+  info.brand = ascii(bytes, ftyp.dataStart, Math.min(ftyp.dataStart + 4, ftyp.end));
+  for (let cursor = ftyp.dataStart + 8; cursor + 4 <= ftyp.end; cursor += 4) {
+    info.compatibleBrands.push(ascii(bytes, cursor, cursor + 4));
+  }
+  if (info.brand === "qt  ") {
+    info.container = "mov";
+    return info;
+  }
+  info.isMp4 = true;
+  info.container = "mp4";
+  const moov = top.find((box) => box.type === "moov");
+  if (moov === void 0) return info;
+  const codecs = /* @__PURE__ */ new Set();
+  for (const trak of childBoxes(bytes, moov.dataStart, moov.end)) {
+    if (trak.type !== "trak") continue;
+    let width = null;
+    let height = null;
+    let handler = "";
+    const trackCodecs = [];
+    for (const child of childBoxes(bytes, trak.dataStart, trak.end)) {
+      if (child.type === "tkhd") {
+        const version = bytes[child.dataStart];
+        const widthOffset = version === 1 ? 88 : 76;
+        if (child.dataStart + widthOffset + 8 <= child.end) {
+          const w = readUint32BE(bytes, child.dataStart + widthOffset) / 65536;
+          const h = readUint32BE(bytes, child.dataStart + widthOffset + 4) / 65536;
+          if (w >= 1 && h >= 1) {
+            width = Math.round(w);
+            height = Math.round(h);
+          }
+        }
+      } else if (child.type === "mdia") {
+        for (const mdiaChild of childBoxes(bytes, child.dataStart, child.end)) {
+          if (mdiaChild.type === "hdlr" && mdiaChild.dataStart + 12 <= mdiaChild.end) {
+            handler = ascii(bytes, mdiaChild.dataStart + 8, mdiaChild.dataStart + 12);
+          } else if (mdiaChild.type === "minf") {
+            const stbl = childBoxes(bytes, mdiaChild.dataStart, mdiaChild.end).find(
+              (box) => box.type === "stbl"
+            );
+            const stsd = stbl === void 0 ? void 0 : childBoxes(bytes, stbl.dataStart, stbl.end).find((box) => box.type === "stsd");
+            if (stsd === void 0) continue;
+            let cursor = stsd.dataStart + 8;
+            while (cursor + 8 <= stsd.end) {
+              const entrySize = readUint32BE(bytes, cursor);
+              const format = ascii(bytes, cursor + 4, cursor + 8);
+              if (/^[A-Za-z0-9]{4}$/.test(format)) trackCodecs.push(format);
+              if (entrySize < 8) break;
+              cursor += entrySize;
+            }
+          }
+        }
+      }
+    }
+    if (handler === "vide" || width !== null) {
+      for (const codec of trackCodecs) codecs.add(codec);
+      if (info.width === null && width !== null && height !== null) {
+        info.width = width;
+        info.height = height;
+      }
+    }
+  }
+  info.codecs = [...codecs];
+  return info;
+}
 function joinUrl(base, child) {
   return `${text(base).replace(/\/+$/, "")}/${text(child).replace(/^\/+/, "")}`;
 }
-var SUBMISSIONS_DEFAULT_PAGE_SIZE = SUBMISSION_PAGE_SIZE_DEFAULT;
-var SUBMISSIONS_MAX_PAGE_SIZE = SUBMISSION_PAGE_SIZE_MAX;
 
 // <skill>/src/longform.mjs
 var LONGFORM_PAGE_WIDTH = 375;
@@ -12149,7 +12555,7 @@ var LONGFORM_SAFE_CONTENT_HEIGHT = LONGFORM_CONTENT_HEIGHT - 4;
 var LONGFORM_MAX_IMAGES = 54;
 var LONGFORM_MAX_CONTENT_PAGES = LONGFORM_MAX_IMAGES - 1;
 var LONGFORM_SUMMARY_MAX = 500;
-var LONGFORM_PUBLISH_EXT_SOURCE = "desktop-longform";
+var LONGFORM_PUBLISH_EXT_SOURCE2 = "desktop-longform";
 var LONGFORM_TEMPLATE_ID = "clear";
 var LONGFORM_PALETTE_ID = "white";
 var LONGFORM_FONT_ID = "sans";
@@ -12921,13 +13327,21 @@ function serializeLongformPublishExt(state) {
   if (hashes.length > 0) longform.pageHashes = hashes.slice(0, LONGFORM_MAX_IMAGES);
   const full = {
     v: 1,
-    source: LONGFORM_PUBLISH_EXT_SOURCE,
+    source: LONGFORM_PUBLISH_EXT_SOURCE2,
     categoryId: state.categoryId ?? null,
-    declareOriginal: state.declareOriginal === true,
-    allowCopy: state.allowCopy !== false,
+    // 仅在调用方显式给出布尔值时写入：新建投稿恒带（默认 false / true）；重提未传时不写，
+    // 避免用 false / true 覆盖原帖语义（后端只认顶层字段，publishExt 原样落库）。
+    ...typeof state.declareOriginal === "boolean" ? { declareOriginal: state.declareOriginal } : {},
+    ...typeof state.allowCopy === "boolean" ? { allowCopy: state.allowCopy } : {},
     summary: (state.summary ?? "").trim(),
     longform
   };
+  const collectionId = normalizeCollectionId(state.collectionId);
+  if (collectionId !== null) {
+    full.collectionId = String(collectionId);
+    const collectionName = (state.collectionName ?? "").trim();
+    if (collectionName !== "") full.collectionName = collectionName.slice(0, 64);
+  }
   let text2 = JSON.stringify(full);
   if (text2.length <= PUBLISH_EXT_MAX) return text2;
   delete longform.pageHashes;
@@ -12940,27 +13354,46 @@ function serializeLongformPublishExt(state) {
   full.summary = "";
   text2 = JSON.stringify(full);
   if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  const customCoverExt = (
+    /** @type {Record<string, unknown> | undefined} */
+    longform.customCover
+  );
+  if (customCoverExt !== void 0 && customCoverExt.crop !== void 0) {
+    delete customCoverExt.crop;
+    text2 = JSON.stringify(full);
+    if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  }
   if (longform.customCover !== void 0) {
     delete longform.customCover;
     longform.coverMode = "template";
     text2 = JSON.stringify(full);
     if (text2.length <= PUBLISH_EXT_MAX) return text2;
   }
-  return JSON.stringify({ v: 1, source: LONGFORM_PUBLISH_EXT_SOURCE });
+  return JSON.stringify({ v: 1, source: LONGFORM_PUBLISH_EXT_SOURCE2 });
 }
-var GALLERY_PUBLISH_EXT_SOURCE = "desktop-gallery";
+var GALLERY_PUBLISH_EXT_SOURCE2 = "desktop-gallery";
+var VIDEO_PUBLISH_EXT_SOURCE2 = "desktop-video";
+var MARKET_PUBLISH_EXT_SOURCE2 = "desktop-market";
+function applyCollection(full, state) {
+  const collectionId = normalizeCollectionId(state.collectionId);
+  if (collectionId === null) return;
+  full.collectionId = String(collectionId);
+  const collectionName = (state.collectionName ?? "").trim();
+  if (collectionName !== "") full.collectionName = collectionName.slice(0, 64);
+}
 function serializeGalleryPublishExt(state) {
   const full = {
     v: 1,
-    source: GALLERY_PUBLISH_EXT_SOURCE,
+    source: GALLERY_PUBLISH_EXT_SOURCE2,
     activeIndex: 0,
     categoryId: state.categoryId ?? null,
-    declareOriginal: state.declareOriginal === true,
+    ...typeof state.declareOriginal === "boolean" ? { declareOriginal: state.declareOriginal } : {},
     content: state.content
   };
   const summary = (state.summary ?? "").trim();
   if (summary !== "") full.summary = summary;
   if (state.allowCopy === false) full.allowCopy = false;
+  applyCollection(full, state);
   if (state.images.length > 0) full.images = state.images;
   let text2 = JSON.stringify(full);
   if (text2.length <= PUBLISH_EXT_MAX) return text2;
@@ -12973,13 +13406,290 @@ function serializeGalleryPublishExt(state) {
   delete full.summary;
   text2 = JSON.stringify(full);
   if (text2.length <= PUBLISH_EXT_MAX) return text2;
-  return JSON.stringify({ v: 1, source: GALLERY_PUBLISH_EXT_SOURCE });
+  return JSON.stringify({ v: 1, source: GALLERY_PUBLISH_EXT_SOURCE2 });
+}
+function serializeVideoPublishExt(state) {
+  const full = {
+    v: 1,
+    source: VIDEO_PUBLISH_EXT_SOURCE2,
+    categoryId: state.categoryId ?? null,
+    content: state.content
+  };
+  const summary = (state.summary ?? "").trim();
+  if (summary !== "") full.summary = summary;
+  if (state.allowCopy === false) full.allowCopy = false;
+  if (state.declareOriginal === true) full.declareOriginal = true;
+  const coverUrl = (state.coverUrl ?? "").trim();
+  if (/^https?:\/\//i.test(coverUrl)) full.cover = { url: coverUrl };
+  if (Number.isSafeInteger(state.videoWidth) && state.videoWidth > 0) {
+    full.videoWidth = state.videoWidth;
+  }
+  if (Number.isSafeInteger(state.videoHeight) && state.videoHeight > 0) {
+    full.videoHeight = state.videoHeight;
+  }
+  applyCollection(full, state);
+  let text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.content;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.summary;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.cover;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.videoWidth;
+  delete full.videoHeight;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  return JSON.stringify({ v: 1, source: VIDEO_PUBLISH_EXT_SOURCE2 });
+}
+function serializeMarketPublishExt(state) {
+  const full = {
+    v: 1,
+    source: MARKET_PUBLISH_EXT_SOURCE2,
+    activeIndex: 0,
+    categoryId: state.categoryId ?? null,
+    ...typeof state.declareOriginal === "boolean" ? { declareOriginal: state.declareOriginal } : {},
+    content: state.content
+  };
+  const summary = (state.summary ?? "").trim();
+  if (summary !== "") full.summary = summary;
+  if (state.allowCopy === false) full.allowCopy = false;
+  if (Array.isArray(state.images) && state.images.length > 0) full.images = state.images;
+  if (typeof state.demandAmount === "number" && Number.isFinite(state.demandAmount)) {
+    full.demandAmount = state.demandAmount;
+  }
+  const videoUrl = (state.videoUrl ?? "").trim();
+  if (/^https?:\/\//i.test(videoUrl)) full.videoUrl = videoUrl;
+  if (Number.isSafeInteger(state.videoWidth) && state.videoWidth > 0) {
+    full.videoWidth = state.videoWidth;
+  }
+  if (Number.isSafeInteger(state.videoHeight) && state.videoHeight > 0) {
+    full.videoHeight = state.videoHeight;
+  }
+  const coverUrl = (state.coverUrl ?? "").trim();
+  if (/^https?:\/\//i.test(coverUrl)) full.coverUrl = coverUrl;
+  let text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.images;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.content;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.summary;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.coverUrl;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.videoWidth;
+  delete full.videoHeight;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  delete full.videoUrl;
+  text2 = JSON.stringify(full);
+  if (text2.length <= PUBLISH_EXT_MAX) return text2;
+  return JSON.stringify({ v: 1, source: MARKET_PUBLISH_EXT_SOURCE2 });
 }
 function longformTooLongError(totalPages, maxPages = LONGFORM_MAX_IMAGES) {
   return new ToolError(
     "LONG_FORM_TOO_LONG",
-    `\u6B63\u6587\u592A\u957F\uFF1A\u6392\u7248\u540E\u5171 ${totalPages} \u9875\uFF08\u542B\u5C01\u9762\uFF09\uFF0C\u8D85\u8FC7\u5E73\u53F0\u5355\u5E16 ${maxPages} \u5F20\u56FE\u7247\u7684\u4E0A\u9650\u3002\u8BF7\u7CBE\u7B80\u6B63\u6587\u3001\u62C6\u6210\u591A\u7BC7\uFF0C\u6216\u6539\u7528\u7EC4\u56FE\u5E16\uFF08\u4F20 images\uFF09\u5206\u6B21\u53D1\u5E03\u3002`
+    `\u6B63\u6587\u592A\u957F\uFF1A\u6392\u7248\u540E\u5171 ${totalPages} \u9875\uFF08\u542B\u5C01\u9762\uFF09\uFF0C\u8D85\u8FC7\u5E73\u53F0\u5355\u5E16 ${maxPages} \u5F20\u56FE\u7247\u7684\u4E0A\u9650\u3002\u8BF7\u7CBE\u7B80\u6B63\u6587\u3001\u62C6\u6210\u591A\u7BC7\uFF0C\u6216\u6539\u7528\u7EC4\u56FE\u5E16\uFF08\u4F20 --images\uFF09\u5206\u6B21\u53D1\u5E03\u3002`
   );
+}
+
+// <skill>/src/video.mjs
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+var FFMPEG_INSTALL_HINTS = [
+  "macOS\uFF1Abrew install ffmpeg",
+  "Windows\uFF1Awinget install Gyan.FFmpeg",
+  "Linux\uFF1Asudo apt install ffmpeg\uFF08Debian/Ubuntu\uFF09\u6216 sudo dnf install ffmpeg\uFF08Fedora\uFF09"
+];
+function ffmpegCommand() {
+  const override = String(process.env.SHIYANPAI_FFMPEG_BIN ?? "").trim();
+  return override !== "" ? override : "ffmpeg";
+}
+function runProcess(command, args, options) {
+  return new Promise((resolve) => {
+    const captureStdout = options.captureStdout === true;
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+    let timer;
+    let child;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== void 0) clearTimeout(timer);
+      if (options.signal !== void 0) options.signal.removeEventListener("abort", onAbort);
+      resolve({
+        stdout,
+        stderr,
+        code: result.code ?? null,
+        timedOut,
+        aborted,
+        ...result.error === void 0 ? {} : { error: result.error }
+      });
+    };
+    const kill = () => {
+      if (child === void 0 || child.pid === void 0) return;
+      try {
+        if (process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+        }
+      }
+    };
+    const onAbort = () => {
+      aborted = true;
+      kill();
+    };
+    try {
+      child = spawn(command, args, {
+        stdio: ["ignore", captureStdout ? "pipe" : "ignore", "pipe"],
+        windowsHide: true,
+        detached: process.platform !== "win32"
+      });
+    } catch (error) {
+      resolve({
+        stdout,
+        stderr,
+        code: null,
+        timedOut,
+        aborted,
+        error: error instanceof Error ? error : new Error(String(error))
+      });
+      return;
+    }
+    timer = setTimeout(() => {
+      timedOut = true;
+      kill();
+    }, options.timeoutMs);
+    timer.unref?.();
+    if (options.signal !== void 0) {
+      if (options.signal.aborted) onAbort();
+      else options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    child.stdout?.on("data", (chunk) => {
+      if (stdout.length < 8192) stdout += String(chunk);
+    });
+    child.stderr?.on("data", (chunk) => {
+      if (stderr.length < 8192) stderr += String(chunk);
+    });
+    child.on("error", (error) => finish({ code: null, error }));
+    child.on("close", (code) => finish({ code: typeof code === "number" ? code : null }));
+  });
+}
+var probeCache = null;
+async function probeFfmpeg(options = {}) {
+  const command = ffmpegCommand();
+  if (options.fresh !== true && probeCache !== null && probeCache.command === command) {
+    return probeCache.value;
+  }
+  const result = await runProcess(command, ["-version"], {
+    timeoutMs: 3e3,
+    captureStdout: true,
+    signal: options.signal
+  });
+  const available = result.error === void 0 && !result.timedOut && !result.aborted && result.code === 0;
+  const firstLine = available ? String(result.stdout ?? "").split(/\r?\n/)[0]?.trim() ?? "" : "";
+  const value = { available, version: firstLine.slice(0, 120), command };
+  if (!result.aborted) probeCache = { command, value };
+  return value;
+}
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+function transcodeCommand(input) {
+  const source = String(input);
+  const hasExtension = /\.[^./\\]+$/.test(source);
+  const base = hasExtension ? source.replace(/\.[^./\\]+$/, "") : source;
+  const output = /\.mp4$/i.test(source) ? `${base}.converted.mp4` : `${base}.mp4`;
+  return `ffmpeg -i ${shellQuote(source)} -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart ${shellQuote(output)}`;
+}
+async function videoFormatMessage({ input, detail, signal }) {
+  const ffmpeg = await probeFfmpeg({ signal });
+  const lines = [
+    `${detail}`,
+    `\u8BF7\u5148\u628A\u89C6\u9891\u8F6C\u6210 MP4\uFF08H.264 \u89C6\u9891 + AAC \u97F3\u9891\uFF09\u540E\u518D\u6295\u7A3F\uFF0C\u53C2\u8003\u547D\u4EE4\uFF1A`,
+    `  ${transcodeCommand(input)}`
+  ];
+  if (ffmpeg.available) {
+    lines.push("\u672C\u673A\u5DF2\u5B89\u88C5 ffmpeg\uFF0C\u53EF\u76F4\u63A5\u6267\u884C\u4E0A\u9762\u7684\u547D\u4EE4\uFF08CLI \u4E0D\u4F1A\u81EA\u52A8\u8F6C\u7801\u6216\u4FEE\u6539\u539F\u6587\u4EF6\uFF09\u3002");
+  } else {
+    lines.push("\u672C\u673A\u672A\u68C0\u6D4B\u5230 ffmpeg\uFF1B\u9700\u8981\u8F6C\u7801\u8BF7\u5148\u5B89\u88C5\uFF08CLI \u4E0D\u4F1A\u81EA\u52A8\u6267\u884C\u5B89\u88C5\u547D\u4EE4\uFF09\uFF1A");
+    for (const hint of FFMPEG_INSTALL_HINTS) lines.push(`  - ${hint}`);
+  }
+  return lines.join("\n");
+}
+var FRAME_CAPTURE_TIMEOUT_MS = 1e4;
+async function extractVideoFrame(filePath, options = {}) {
+  const signal = options.signal;
+  if (signal?.aborted) return { ok: false, reason: "failed", detail: "\u64CD\u4F5C\u5DF2\u53D6\u6D88" };
+  const ffmpeg = await probeFfmpeg({ signal });
+  if (signal?.aborted) return { ok: false, reason: "failed", detail: "\u64CD\u4F5C\u5DF2\u53D6\u6D88" };
+  if (!ffmpeg.available) return { ok: false, reason: "ffmpeg-missing" };
+  const timeoutMs = options.timeoutMs ?? FRAME_CAPTURE_TIMEOUT_MS;
+  const output = path.join(os.tmpdir(), `kepcup-shiyanpai-frame-${randomUUID()}.png`);
+  try {
+    const result = await runProcess(
+      ffmpeg.command,
+      [
+        "-y",
+        "-v",
+        "error",
+        "-ss",
+        "0",
+        "-i",
+        filePath,
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale='min(1280,iw)':-2",
+        "-f",
+        "image2",
+        output
+      ],
+      { timeoutMs, captureStdout: false, signal }
+    );
+    if (result.aborted) return { ok: false, reason: "failed", detail: "\u64CD\u4F5C\u5DF2\u53D6\u6D88" };
+    if (result.timedOut) return { ok: false, reason: "timeout", detail: `\u8D85\u8FC7 ${timeoutMs}ms` };
+    if (result.error !== void 0) {
+      return { ok: false, reason: "failed", detail: String(result.error.message ?? "") };
+    }
+    if (result.code !== 0) {
+      return { ok: false, reason: "failed", detail: result.stderr.trim().slice(0, 200) };
+    }
+    let png;
+    try {
+      png = await readFile(output);
+    } catch (error) {
+      return {
+        ok: false,
+        reason: "failed",
+        detail: error instanceof Error ? error.message : String(error)
+      };
+    }
+    if (sniffImageExtension(png) !== "png") {
+      return { ok: false, reason: "failed", detail: "\u8F93\u51FA\u4E0D\u662F\u6709\u6548 PNG" };
+    }
+    return { ok: true, png };
+  } finally {
+    await rm(output, { force: true }).catch(() => {
+    });
+  }
 }
 
 // <build>/node_modules/marked/lib/marked.esm.js
@@ -14271,16 +14981,153 @@ function markdownToHtml(markdown) {
   return typeof html === "string" ? html : String(html);
 }
 
+// <skill>/src/remote-guard.mjs
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+function isDisallowedIPv4(address) {
+  const [a, b2] = address.split(".").map(Number);
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b2 === 254) return true;
+  if (a === 172 && b2 >= 16 && b2 <= 31) return true;
+  if (a === 192 && b2 === 168) return true;
+  if (a === 100 && b2 >= 64 && b2 <= 127) return true;
+  return false;
+}
+function expandIpv6(address) {
+  let head = address;
+  const zone = head.indexOf("%");
+  if (zone >= 0) head = head.slice(0, zone);
+  const lastColon = head.lastIndexOf(":");
+  const tail = head.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const parts = tail.split(".");
+    if (parts.length !== 4) return null;
+    if (parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return null;
+    const [v0, v1, v2, v3] = parts.map(Number);
+    head = `${head.slice(0, lastColon + 1)}${(v0 << 8 | v1).toString(16)}:${(v2 << 8 | v3).toString(16)}`;
+  }
+  const doubleIndex = head.indexOf("::");
+  let groups;
+  if (doubleIndex >= 0) {
+    if (head.indexOf("::", doubleIndex + 2) >= 0) return null;
+    const left = head.slice(0, doubleIndex) === "" ? [] : head.slice(0, doubleIndex).split(":");
+    const right = head.slice(doubleIndex + 2) === "" ? [] : head.slice(doubleIndex + 2).split(":");
+    const missing = 8 - left.length - right.length;
+    if (missing < 0) return null;
+    groups = [...left, ...new Array(missing).fill("0"), ...right];
+  } else {
+    groups = head.split(":");
+  }
+  if (groups.length !== 8) return null;
+  const parsed = [];
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+    parsed.push(parseInt(group, 16));
+  }
+  return parsed;
+}
+function isDisallowedAddress(address) {
+  const normalized = address.trim().toLowerCase();
+  const family = isIP(normalized);
+  if (family === 4) return isDisallowedIPv4(normalized);
+  if (family === 6) {
+    const g = expandIpv6(normalized);
+    if (g === null) return true;
+    const embedded = `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`;
+    const firstFourZero = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0;
+    if (firstFourZero && g[4] === 0 && g[5] === 65535) return isDisallowedIPv4(embedded);
+    if (firstFourZero && g[4] === 65535 && g[5] === 0) return isDisallowedIPv4(embedded);
+    if (firstFourZero && g[4] === 0 && g[5] === 0) return isDisallowedIPv4(embedded);
+    if (g[0] === 100 && g[1] === 65435 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      return isDisallowedIPv4(embedded);
+    }
+    if ((g[0] & 65024) === 64512) return true;
+    if ((g[0] & 65472) === 65152) return true;
+    if ((g[0] & 65472) === 65216) return true;
+    return false;
+  }
+  return true;
+}
+async function assertPublicRemoteUrl(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${raw}`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${raw}`);
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host) !== 0) {
+    if (isDisallowedAddress(host)) {
+      throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u4E0D\u80FD\u662F\u672C\u673A\u6216\u5185\u7F51\u5730\u5740\uFF1A${raw}`);
+    }
+    return;
+  }
+  let records;
+  try {
+    records = await lookup(host, { all: true });
+  } catch (error) {
+    throw new ToolError(
+      "COVER_URL",
+      `\u5C01\u9762\u57DF\u540D\u89E3\u6790\u5931\u8D25\uFF1A${host}\uFF08${error instanceof Error ? error.message : String(error)}\uFF09`
+    );
+  }
+  if (records.length === 0 || records.some((record) => isDisallowedAddress(record.address))) {
+    throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u4E0D\u80FD\u662F\u672C\u673A\u6216\u5185\u7F51\u5730\u5740\uFF1A${raw}`);
+  }
+}
+async function readResponseLimited(response, maxBytes, message) {
+  const tooLarge = () => new ToolError("IMAGE_TOO_LARGE", message);
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    try {
+      await response.body?.cancel?.();
+    } catch {
+    }
+    throw tooLarge();
+  }
+  const stream = response.body;
+  if (stream === null || stream === void 0 || typeof stream.getReader !== "function") {
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length > maxBytes) throw tooLarge();
+    return buffer;
+  }
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.from(value);
+      total += chunk.length;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+        }
+        throw tooLarge();
+      }
+      chunks.push(chunk);
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+  return Buffer.concat(chunks, total);
+}
+
 // <skill>/src/render.mjs
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile as readFile2 } from "node:fs/promises";
 import { createServer } from "node:http";
-import os from "node:os";
-import path from "node:path";
+import os2 from "node:os";
+import path2 from "node:path";
 function defaultRenderBridgeFile(env = process.env) {
   const override = String(env.SHIYANPAI_RENDER_BRIDGE_FILE ?? "").trim();
   if (override !== "") return override;
-  return path.join(os.homedir(), ".kepcup", "runtime", "poster-render-bridge.json");
+  return path2.join(os2.homedir(), ".kepcup", "runtime", "poster-render-bridge.json");
 }
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function abortError(signal) {
@@ -14312,7 +15159,7 @@ async function discoverRenderBridge(options = {}) {
   for (; ; ) {
     let raw;
     try {
-      raw = await readFile(bridgeFile, "utf8");
+      raw = await readFile2(bridgeFile, "utf8");
     } catch (error) {
       last = error?.code === "ENOENT" ? "\u6E32\u67D3\u6865\u5C1A\u672A\u5C31\u7EEA" : `\u8BFB\u53D6\u6E32\u67D3\u6865\u5931\u8D25\uFF1A${error.message}`;
       if (Date.now() - started >= timeoutMs) break;
@@ -14555,6 +15402,7 @@ var DEFAULT_BASE_URL = "https://app.shiypai.com/wechat";
 var API_TIMEOUT_MS = 3e4;
 var UPLOAD_TIMEOUT_MS = 6e4;
 var OSS_INFO_TTL_MS = 10 * 6e4;
+var CONFIG_TTL_MS = 10 * 6e4;
 var UPLOAD_CONCURRENCY = 3;
 var LONGFORM_BUDGET_MS = 3e5;
 var AUTH_CODES = /* @__PURE__ */ new Set([401, 403, 40003, 40005]);
@@ -14571,56 +15419,6 @@ function mimeForExt(ext) {
   if (ext === "tif" || ext === "tiff") return "image/tiff";
   if (ext === "mp4") return "video/mp4";
   return `image/${ext}`;
-}
-function isDisallowedAddress(address) {
-  const normalized = address.trim().toLowerCase();
-  if (isIP(normalized) === 4) {
-    const [a, b2] = normalized.split(".").map(Number);
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b2 === 254) return true;
-    if (a === 172 && b2 >= 16 && b2 <= 31) return true;
-    if (a === 192 && b2 === 168) return true;
-    if (a === 100 && b2 >= 64 && b2 <= 127) return true;
-    return false;
-  }
-  if (isIP(normalized) === 6) {
-    if (normalized === "::" || normalized === "::1") return true;
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(normalized);
-    if (mapped !== null) return isDisallowedAddress(mapped[1]);
-    if (/^f[cd]/.test(normalized) || /^fe[89ab]/.test(normalized)) return true;
-    return false;
-  }
-  return true;
-}
-async function assertPublicRemoteUrl(raw) {
-  let url;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${raw}`);
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${raw}`);
-  }
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (isIP(host) !== 0) {
-    if (isDisallowedAddress(host)) {
-      throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u4E0D\u80FD\u662F\u672C\u673A\u6216\u5185\u7F51\u5730\u5740\uFF1A${raw}`);
-    }
-    return;
-  }
-  let records;
-  try {
-    records = await lookup(host, { all: true });
-  } catch (error) {
-    throw new ToolError(
-      "COVER_URL",
-      `\u5C01\u9762\u57DF\u540D\u89E3\u6790\u5931\u8D25\uFF1A${host}\uFF08${error instanceof Error ? error.message : String(error)}\uFF09`
-    );
-  }
-  if (records.length === 0 || records.some((record) => isDisallowedAddress(record.address))) {
-    throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u4E0D\u80FD\u662F\u672C\u673A\u6216\u5185\u7F51\u5730\u5740\uFF1A${raw}`);
-  }
 }
 function authError(detail) {
   return new ToolError(
@@ -14698,6 +15496,10 @@ var ShiyanpaiApi = class {
   #oss = null;
   /** @type {number} */
   #ossUntil = 0;
+  /** @type {number | null} */
+  #videoMaxMb = null;
+  /** @type {number} */
+  #videoMaxUntil = 0;
   /**
    * @param {{ token?: string, baseUrl?: string, fetchImpl?: typeof fetch, log?: (line: string) => void, bridgeFile?: string }} input
    */
@@ -14721,6 +15523,10 @@ var ShiyanpaiApi = class {
     this.#token = text(token);
     this.#oss = null;
     this.#ossUntil = 0;
+  }
+  /** 脱敏：把当前 token 与类 JWT 字符串从错误文案里抹掉（不改变内容本身）。 */
+  #redact(value) {
+    return redactSecrets(value, this.#token === "" ? [] : [this.#token]);
   }
   /**
    * @param {string} pathname
@@ -14767,21 +15573,17 @@ var ShiyanpaiApi = class {
       }
       throw new ToolError(
         "NETWORK",
-        `\u65E0\u6CD5\u8FDE\u63A5\u5B9E\u7814\u6D3E\uFF1A${redactSecrets(
-          error instanceof Error ? error.message : String(error),
-          this.#token === "" ? [] : [this.#token]
-        )}`
+        `\u65E0\u6CD5\u8FDE\u63A5\u5B9E\u7814\u6D3E\uFF1A${this.#redact(error instanceof Error ? error.message : String(error))}`
       );
     } finally {
       guard.dispose();
     }
     if (response.status === 401 || response.status === 403)
-      throw authError(`HTTP ${response.status}`);
-    const secrets = this.#token === "" ? [] : [this.#token];
+      throw authError(this.#redact(`HTTP ${response.status}`));
     if (!response.ok) {
       throw new ToolError(
         "HTTP",
-        `\u5B9E\u7814\u6D3E\u63A5\u53E3\u8FD4\u56DE HTTP ${response.status}\uFF1A${redactSecrets(raw.slice(0, 300), secrets) || "\uFF08\u7A7A\u54CD\u5E94\uFF09"}`
+        `\u5B9E\u7814\u6D3E\u63A5\u53E3\u8FD4\u56DE HTTP ${response.status}\uFF1A${this.#redact(raw.slice(0, 300)) || "\uFF08\u7A7A\u54CD\u5E94\uFF09"}`
       );
     }
     const json = parseJson(raw);
@@ -14789,7 +15591,7 @@ var ShiyanpaiApi = class {
       throw new ToolError("BAD_RESPONSE", "\u5B9E\u7814\u6D3E\u63A5\u53E3\u8FD4\u56DE\u7684\u4E0D\u662F\u53EF\u89E3\u6790\u7684 JSON\u3002");
     }
     if (json.code === 0 || json.code === "0") return json.data;
-    const message = redactSecrets(text(json.msg), secrets) || "\u672A\u77E5\u9519\u8BEF";
+    const message = this.#redact(text(json.msg) || "\u672A\u77E5\u9519\u8BEF");
     const code = Number(json.code);
     if (AUTH_CODES.has(code)) throw authError(`code ${code}\uFF1A${message}`);
     throw new ToolError("PLATFORM", `\u5B9E\u7814\u6D3E\u62D2\u7EDD\u4E86\u8BF7\u6C42\uFF08code ${String(json.code)}\uFF09\uFF1A${message}`);
@@ -14905,26 +15707,27 @@ var ShiyanpaiApi = class {
    * @param {string} filename
    * @param {'image' | 'video'} kind
    * @param {AbortSignal} [signal]
+   * @param {number} [maxBytesOverride] 视频上限（默认上限 bytes，读后台配置后由调用方传入）
    */
-  async #uploadBytes(bytes, filename, kind, signal) {
+  async #uploadBytes(bytes, filename, kind, signal, maxBytesOverride) {
     throwIfAborted(signal);
     const ext = kind === "video" ? sniffVideoExtension(bytes) : sniffImageExtension(bytes);
     if (ext === null) {
       throw new ToolError(
         kind === "video" ? "VIDEO_TYPE" : "IMAGE_TYPE",
-        kind === "video" ? `\u6587\u4EF6\u5185\u5BB9\u4E0D\u662F MP4\uFF1A${filename || "\u672A\u77E5"}\u3002\u89C6\u9891\u5E16\u53EA\u652F\u6301 MP4\u3002` : `\u6587\u4EF6\u5185\u5BB9\u4E0D\u662F\u652F\u6301\u7684\u56FE\u7247\u683C\u5F0F\uFF1A${filename || "\u672A\u77E5"}\uFF08\u652F\u6301 png / jpg / webp / gif / bmp / tiff\uFF09\u3002`
+        kind === "video" ? `\u6587\u4EF6\u5185\u5BB9\u4E0D\u662F MP4\uFF1A${filename || "\u672A\u77E5"}\u3002\u89C6\u9891\u5E16\u53EA\u652F\u6301 MP4\uFF08\u8BF7\u5148\u8F6C\u7801\u4E3A H.264 + AAC \u7684 MP4\uFF09\u3002` : `\u6587\u4EF6\u5185\u5BB9\u4E0D\u662F\u652F\u6301\u7684\u56FE\u7247\u683C\u5F0F\uFF1A${filename || "\u672A\u77E5"}\uFF08\u652F\u6301 png / jpg / webp / gif / bmp / tiff\uFF09\u3002`
       );
     }
-    const maxBytes = kind === "video" ? VIDEO_MAX_BYTES : IMAGE_MAX_BYTES;
+    const maxBytes = maxBytesOverride ?? (kind === "video" ? DEFAULT_VIDEO_MAX_BYTES : IMAGE_MAX_BYTES);
     if (bytes.length > maxBytes) {
       throw new ToolError(
         kind === "video" ? "VIDEO_TOO_LARGE" : "IMAGE_TOO_LARGE",
-        `${kind === "video" ? "\u89C6\u9891" : "\u56FE\u7247"}\u8D85\u8FC7 ${Math.round(maxBytes / 1024 / 1024)}MB \u4E0A\u9650\u3002`
+        kind === "video" ? `\u89C6\u9891\u8D85\u8FC7 ${Math.round(maxBytes / 1024 / 1024)}MB \u4E0A\u9650\uFF08\u540E\u53F0\u914D\u7F6E app_video_max_size_mb\uFF09\u3002` : `\u56FE\u7247\u8D85\u8FC7 ${Math.round(maxBytes / 1024 / 1024)}MB \u4E0A\u9650\u3002`
       );
     }
     const info = await this.ossInfo(signal);
     const dir = info.dir === "" ? "" : info.dir.endsWith("/") ? info.dir : `${info.dir}/`;
-    const key = `${dir}${randomUUID()}.${ext}`;
+    const key = `${dir}${randomUUID2()}.${ext}`;
     const mime = mimeForExt(ext);
     const form = new FormData();
     form.append("name", "file");
@@ -14947,10 +15750,7 @@ var ShiyanpaiApi = class {
       }
       throw new ToolError(
         "UPLOAD",
-        `\u6587\u4EF6\u4E0A\u4F20\u5931\u8D25\uFF1A${redactSecrets(
-          error instanceof Error ? error.message : String(error),
-          this.#token === "" ? [] : [this.#token]
-        )}`
+        `\u6587\u4EF6\u4E0A\u4F20\u5931\u8D25\uFF1A${this.#redact(error instanceof Error ? error.message : String(error))}`
       );
     } finally {
       guard.dispose();
@@ -14980,64 +15780,218 @@ var ShiyanpaiApi = class {
       const bytes = match[2] !== void 0 ? Buffer.from(match[3] ?? "", "base64") : Buffer.from(decodeURIComponent(match[3] ?? ""), "utf8");
       return this.#uploadBytes(bytes, "", "image", signal);
     }
-    const absolute = localPathFromSrc(src) ?? (path2.isAbsolute(src) ? src : null);
+    const absolute = localPathFromSrc(src) ?? (path3.isAbsolute(src) ? src : null);
     if (absolute === null) {
       throw new ToolError(
         "IMAGE_PATH",
         `\u56FE\u7247\u5FC5\u987B\u662F http(s) URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF1B\u6536\u5230\u76F8\u5BF9\u8DEF\u5F84\uFF1A${src}\u3002\u8BF7\u4F7F\u7528\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\u3002`
       );
     }
-    return this.#uploadLocalFile(absolute, "image", signal);
+    return this.#uploadLocalFile(absolute, signal);
   }
   /**
-   * 视频：http(s) 地址原样提交；本机绝对路径读取后校验 MP4 文件头再上传。
-   * 视频不支持 data URI（动辄几十 MB，命令参数里传不现实）。
-   * @param {string} source
+   * 视频上传上限（MB）：`GET /mall/config/queryByKey?key=app_video_max_size_mb`。
+   * 归一为 1–200 的整数；读取失败或非法值回退默认 200MB（本地兜底口径）。
+   * 读取成功才缓存 10 分钟；失败（含 TIMEOUT / 网络错误，CANCELLED 直接重抛）不缓存，
+   * 下次调用重新读，避免一次瞬时故障把 200MB 兜底锁死 10 分钟。
    * @param {AbortSignal} [signal]
+   * @returns {Promise<number>}
    */
-  async uploadVideo(source, signal) {
+  async videoMaxMb(signal) {
+    const now = Date.now();
+    if (this.#videoMaxMb !== null && this.#videoMaxUntil > now) return this.#videoMaxMb;
+    let value = normalizeVideoMaxMb(null);
+    try {
+      const data = await this.#call("/mall/config/queryByKey", {
+        query: { key: "app_video_max_size_mb" },
+        auth: false,
+        signal
+      });
+      value = normalizeVideoMaxMb(typeof data === "number" ? String(data) : text(data));
+    } catch (error) {
+      if (error instanceof ToolError && error.code === "CANCELLED") throw error;
+      this.#log(
+        `video max size config failed, fallback ${value}MB: ${error instanceof Error ? error.message : String(error)}`
+      );
+      return value;
+    }
+    this.#videoMaxMb = value;
+    this.#videoMaxUntil = now + CONFIG_TTL_MS;
+    return value;
+  }
+  /**
+   * 校验并准备视频（不取 OSS 签名、不上传）：
+   * - http(s) 地址原样提交（不下载、无法解析宽高，需调用方显式传 video_width/height）；
+   * - 本机文件：先读文件头确认 MP4（ftyp 且 major brand 不是 QuickTime `qt  `），
+   *   再读后台大小上限校验大小，读全文用纯 JS 解析 MP4（tkhd 宽高、stsd 编码）。
+   *   非 MP4 / MOV 直接报 VIDEO_TYPE，给出转码命令与 ffmpeg 安装指引。
+   * @param {string} source
+   * @param {{ width?: number | null, height?: number | null }} [options] 显式宽高（传了以传入为准）
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ local: boolean, url: string, filePath?: string, bytes?: Buffer, width: number | null, height: number | null, codec: string }>}
+   */
+  async prepareVideo(source, options = {}, signal) {
     throwIfAborted(signal);
     const src = text(source);
     if (src === "") throw new ToolError("MISSING_VIDEO", "\u7F3A\u5C11\u89C6\u9891\u5730\u5740\u3002");
-    if (isRemoteUrl(src)) return src;
+    const explicitWidth = isPositiveInteger(options.width) ? options.width : null;
+    const explicitHeight = isPositiveInteger(options.height) ? options.height : null;
+    if (isRemoteUrl(src)) {
+      return {
+        local: false,
+        url: src,
+        width: explicitWidth,
+        height: explicitHeight,
+        codec: "",
+        codecs: []
+      };
+    }
     if (/^data:/i.test(src)) {
       throw new ToolError(
         "VIDEO_PATH",
         "\u89C6\u9891\u4E0D\u652F\u6301 data URI\uFF1A\u8BF7\u4F20 http(s) \u5730\u5740\u6216\u672C\u673A MP4 \u7EDD\u5BF9\u8DEF\u5F84\u3002"
       );
     }
-    const absolute = localPathFromSrc(src) ?? (path2.isAbsolute(src) ? src : null);
+    const absolute = localPathFromSrc(src) ?? (path3.isAbsolute(src) ? src : null);
     if (absolute === null) {
       throw new ToolError(
         "VIDEO_PATH",
         `\u89C6\u9891\u5FC5\u987B\u662F http(s) \u5730\u5740\u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF1B\u6536\u5230\u76F8\u5BF9\u8DEF\u5F84\uFF1A${src}\u3002`
       );
     }
-    return this.#uploadLocalFile(absolute, "video", signal);
-  }
-  /**
-   * @param {string} absolute
-   * @param {'image' | 'video'} kind
-   * @param {AbortSignal} [signal]
-   */
-  async #uploadLocalFile(absolute, kind, signal) {
     const info = await stat(absolute).catch(() => null);
     if (info === null || !info.isFile()) {
+      throw new ToolError("VIDEO_PATH", `\u672C\u673A\u89C6\u9891\u4E0D\u5B58\u5728\u6216\u4E0D\u662F\u6587\u4EF6\uFF1A${absolute}`);
+    }
+    const handle = await open(absolute, "r").catch(() => null);
+    let head = Buffer.alloc(0);
+    if (handle !== null) {
+      try {
+        const buffer = Buffer.alloc(64);
+        const { bytesRead } = await handle.read(buffer, 0, 64, 0);
+        head = buffer.subarray(0, bytesRead);
+      } finally {
+        await handle.close();
+      }
+    }
+    if (head.length < 8 || head.subarray(4, 8).toString("latin1") !== "ftyp") {
+      const ebml = head.length >= 4 && head.subarray(0, 4).toString("hex") === "1a45dfa3";
+      const detail = ebml ? "\u89C6\u9891\u6587\u4EF6\u4E0D\u662F MP4\uFF1A\u68C0\u6D4B\u5230 EBML \u5BB9\u5668\uFF08Matroska / WebM\uFF09\uFF0C\u5E73\u53F0\u53EA\u63A5\u53D7 MP4\u3002" : "\u89C6\u9891\u6587\u4EF6\u4E0D\u662F MP4\uFF1A\u6587\u4EF6\u5934\u7F3A\u5C11 ftyp \u6807\u8BB0\uFF08\u4EC5\u652F\u6301 MP4 \u5C01\u88C5\uFF09\u3002";
       throw new ToolError(
-        kind === "video" ? "VIDEO_PATH" : "IMAGE_PATH",
-        `\u672C\u673A${kind === "video" ? "\u89C6\u9891" : "\u56FE\u7247"}\u4E0D\u5B58\u5728\u6216\u4E0D\u662F\u6587\u4EF6\uFF1A${absolute}`
+        "VIDEO_TYPE",
+        await videoFormatMessage({ input: absolute, detail, signal })
       );
     }
-    const maxBytes = kind === "video" ? VIDEO_MAX_BYTES : IMAGE_MAX_BYTES;
-    if (info.size > maxBytes) {
+    const brand = head.subarray(8, 12).toString("latin1");
+    const firstBoxSize = head.readUInt32BE(0);
+    if (brand === "qt  " || !(firstBoxSize === 1 || firstBoxSize >= 8)) {
       throw new ToolError(
-        kind === "video" ? "VIDEO_TOO_LARGE" : "IMAGE_TOO_LARGE",
-        `${kind === "video" ? "\u89C6\u9891" : "\u56FE\u7247"}\u8D85\u8FC7 ${Math.round(maxBytes / 1024 / 1024)}MB \u4E0A\u9650\uFF1A${absolute}`
+        "VIDEO_TYPE",
+        await videoFormatMessage({
+          input: absolute,
+          detail: brand === "qt  " ? `\u89C6\u9891\u6587\u4EF6\u662F QuickTime MOV \u5BB9\u5668\uFF08major brand 'qt  '\uFF09\uFF0C\u5E73\u53F0\u53EA\u63A5\u53D7 MP4\u3002` : "\u89C6\u9891\u6587\u4EF6\u4E0D\u662F\u6709\u6548\u7684 MP4\uFF08ftyp box \u957F\u5EA6\u975E\u6CD5\uFF09\u3002",
+          signal
+        })
+      );
+    }
+    const maxMb = await this.videoMaxMb(signal);
+    const maxBytes = maxMb * 1024 * 1024;
+    if (info.size > maxBytes) {
+      const sizeMb = (info.size / 1024 / 1024).toFixed(1);
+      throw new ToolError(
+        "VIDEO_TOO_LARGE",
+        `\u89C6\u9891\u5927\u5C0F ${sizeMb}MB \u8D85\u8FC7\u5F53\u524D\u4E0A\u9650 ${maxMb}MB\uFF08\u540E\u53F0\u914D\u7F6E app_video_max_size_mb\uFF1B\u53EF\u5728\u5B9E\u7814\u6D3E\u540E\u53F0\u8C03\u6574\uFF09\u3002`
       );
     }
     throwIfAborted(signal);
-    const bytes = await readFile2(absolute);
-    return this.#uploadBytes(bytes, path2.basename(absolute), kind, signal);
+    const bytes = await readFile3(absolute);
+    const parsed = parseMp4Info(bytes);
+    if (!parsed.isMp4) {
+      throw new ToolError(
+        "VIDEO_TYPE",
+        await videoFormatMessage({
+          input: absolute,
+          detail: "\u89C6\u9891\u6587\u4EF6\u4E0D\u662F\u6709\u6548\u7684 MP4\uFF08\u672A\u89E3\u6790\u5230 ftyp / moov \u7ED3\u6784\uFF09\u3002",
+          signal
+        })
+      );
+    }
+    return {
+      local: true,
+      url: "",
+      filePath: absolute,
+      bytes,
+      width: explicitWidth ?? parsed.width,
+      height: explicitHeight ?? parsed.height,
+      codec: parsed.codecs[0] ?? "",
+      codecs: parsed.codecs
+    };
+  }
+  /**
+   * 上传已通过 prepareVideo 的本机视频字节（http(s) 地址直接返回原 URL）。
+   * @param {{ local: boolean, url: string, filePath?: string, bytes?: Buffer }} asset
+   * @param {AbortSignal} [signal]
+   */
+  async #uploadPreparedVideo(asset, signal) {
+    if (!asset.local) return asset.url;
+    const maxBytes = await this.videoMaxMb(signal) * 1024 * 1024;
+    return this.#uploadBytes(
+      asset.bytes ?? Buffer.alloc(0),
+      path3.basename(asset.filePath ?? "video.mp4"),
+      "video",
+      signal,
+      maxBytes
+    );
+  }
+  /**
+   * 尝试用本机 ffmpeg 截帧并上传为图片（封面 fallback / 市集截帧）。
+   * 不是本机文件、未安装 ffmpeg、超时或失败都返回 ok=false（调用方降级，不阻塞主流程）。
+   * @param {{ local: boolean, filePath?: string } | null} asset
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ ok: true, url: string } | { ok: false, reason: string }>}
+   */
+  async captureVideoFrame(asset, signal) {
+    throwIfAborted(signal);
+    if (asset === null || !asset.local || asset.filePath === void 0) {
+      return { ok: false, reason: "remote" };
+    }
+    const frame = await extractVideoFrame(asset.filePath, { signal });
+    throwIfAborted(signal);
+    if (!frame.ok) {
+      this.#log(`video frame capture skipped: ${frame.reason}`);
+      return { ok: false, reason: frame.reason };
+    }
+    throwIfAborted(signal);
+    try {
+      const url = await this.#uploadBytes(frame.png, "video-frame.png", "image", signal);
+      return { ok: true, url };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      this.#log(
+        `video frame upload failed: ${error instanceof Error ? error.message : String(error)}`
+      );
+      return { ok: false, reason: "upload-failed" };
+    }
+  }
+  /**
+   * 本机图片：stat 校验存在 / 是文件 / ≤20MB，再读字节交给 #uploadBytes。
+   * @param {string} absolute
+   * @param {AbortSignal} [signal]
+   */
+  async #uploadLocalFile(absolute, signal) {
+    const info = await stat(absolute).catch(() => null);
+    if (info === null || !info.isFile()) {
+      throw new ToolError("IMAGE_PATH", `\u672C\u673A\u56FE\u7247\u4E0D\u5B58\u5728\u6216\u4E0D\u662F\u6587\u4EF6\uFF1A${absolute}`);
+    }
+    if (info.size > IMAGE_MAX_BYTES) {
+      throw new ToolError(
+        "IMAGE_TOO_LARGE",
+        `\u56FE\u7247\u8D85\u8FC7 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB \u4E0A\u9650\uFF1A${absolute}`
+      );
+    }
+    throwIfAborted(signal);
+    const bytes = await readFile3(absolute);
+    return this.#uploadBytes(bytes, path3.basename(absolute), "image", signal);
   }
   /**
    * 自定义封面：把封面来源读成 data URI（只用于渲染自定义封面页，不外传）。
@@ -15050,7 +16004,7 @@ var ShiyanpaiApi = class {
     const src = text(source);
     if (/^data:/i.test(src)) return src;
     let bytes;
-    const absolute = isRemoteUrl(src) ? null : localPathFromSrc(src) ?? (path2.isAbsolute(src) ? src : null);
+    const absolute = isRemoteUrl(src) ? null : localPathFromSrc(src) ?? (path3.isAbsolute(src) ? src : null);
     if (absolute !== null) {
       const info = await stat(absolute).catch(() => null);
       if (info === null || !info.isFile()) {
@@ -15059,7 +16013,7 @@ var ShiyanpaiApi = class {
       if (info.size > IMAGE_MAX_BYTES) {
         throw new ToolError("IMAGE_TOO_LARGE", "\u5C01\u9762\u56FE\u8D85\u8FC7 20MB \u4E0A\u9650\u3002");
       }
-      bytes = await readFile2(absolute);
+      bytes = await readFile3(absolute);
     } else if (isRemoteUrl(src)) {
       await assertPublicRemoteUrl(src);
       const guard = withTimeout(signal, 2e4, "\u4E0B\u8F7D\u5C01\u9762\u56FE\u8D85\u65F6\u3002");
@@ -15067,7 +16021,7 @@ var ShiyanpaiApi = class {
         const response = await this.#fetch(src, { signal: guard.signal, redirect: "error" });
         if (!response.ok)
           throw new ToolError("COVER_URL", `\u4E0B\u8F7D\u5C01\u9762\u56FE\u5931\u8D25\uFF08HTTP ${response.status}\uFF09\u3002`);
-        bytes = Buffer.from(await response.arrayBuffer());
+        bytes = await readResponseLimited(response, IMAGE_MAX_BYTES, "\u5C01\u9762\u56FE\u8D85\u8FC7 20MB \u4E0A\u9650\u3002");
       } catch (error) {
         if (error instanceof ToolError) throw error;
         if (guard.signal.aborted) {
@@ -15076,10 +16030,7 @@ var ShiyanpaiApi = class {
         }
         throw new ToolError(
           "COVER_URL",
-          `\u4E0B\u8F7D\u5C01\u9762\u56FE\u5931\u8D25\uFF1A${redactSecrets(
-            error instanceof Error ? error.message : String(error),
-            this.#token === "" ? [] : [this.#token]
-          )}`
+          `\u4E0B\u8F7D\u5C01\u9762\u56FE\u5931\u8D25\uFF1A${this.#redact(error instanceof Error ? error.message : String(error))}`
         );
       } finally {
         guard.dispose();
@@ -15143,7 +16094,7 @@ var ShiyanpaiApi = class {
         const list2 = await this.categories(site, signal).catch(() => []);
         throw new ToolError(
           "CATEGORY_REQUIRED",
-          `\u5E73\u53F0\u8981\u6C42\u6295\u7A3F\u5FC5\u987B\u9009\u62E9\u7C7B\u522B\uFF1A\u8BF7\u5728 category_id \u4F20\u5165\u6240\u5C5E\u7C7B\u522B id\uFF08${site}\u53EF\u7528\u7C7B\u522B\uFF1A${formatCategoryChoices(list2)}\uFF09\u3002\u53EF\u5148\u8C03\u7528 list_categories \u67E5\u770B\u3002`
+          `\u5E73\u53F0\u8981\u6C42\u6295\u7A3F\u5FC5\u987B\u9009\u62E9\u7C7B\u522B\uFF1A\u8BF7\u7528 --category-id \u4F20\u5165\u6240\u5C5E\u7C7B\u522B id\uFF08${site}\u53EF\u7528\u7C7B\u522B\uFF1A${formatCategoryChoices(list2)}\uFF09\u3002\u53EF\u5148\u8FD0\u884C categories \u547D\u4EE4\u67E5\u770B\u3002`
         );
       }
       return null;
@@ -15162,7 +16113,7 @@ var ShiyanpaiApi = class {
       if (hit === void 0) {
         throw new ToolError(
           "CATEGORY_INVALID",
-          `category_id ${categoryId} \u4E0D\u662F${site}\u7684\u53EF\u7528\u7C7B\u522B\u3002${site}\u53EF\u7528\u7C7B\u522B\uFF1A${formatCategoryChoices(list)}\u3002`
+          `--category-id ${categoryId} \u4E0D\u662F${site}\u7684\u53EF\u7528\u7C7B\u522B\u3002${site}\u53EF\u7528\u7C7B\u522B\uFF1A${formatCategoryChoices(list)}\u3002`
         );
       }
       return { id: hit.id, name: hit.name };
@@ -15170,9 +16121,10 @@ var ShiyanpaiApi = class {
     return { id: categoryId, name: "" };
   }
   /**
-   * 完整投稿：视频 / 组图 / 写长文三种形态，见文件头。
+   * 完整投稿：四种类型（image / video / longform / market），见文件头。
    * 发布者恒为当前登录用户，payload 里没有 `userId`。
    * @param {{
+   *   contentKind?: unknown,
    *   postType?: unknown,
    *   site?: unknown,
    *   title?: unknown,
@@ -15188,180 +16140,412 @@ var ShiyanpaiApi = class {
    *   videoWidth?: unknown,
    *   videoHeight?: unknown,
    *   demands?: unknown,
+   *   demandAmount?: unknown,
+   *   collectionId?: unknown,
    *   draftId?: unknown,
    *   author?: string,
    * }} input
    * @param {AbortSignal} [signal]
    */
   async submit(input, signal) {
+    return this.#submit(input, { resubmit: false, postId: null }, signal);
+  }
+  /**
+   * 审核拒绝帖重提：`POST /post/resubmit/{id}`，body 同 submit、不带 draftId；
+   * `collectionId` / `allowCopy` / `declareOriginal` 未显式传时不写（null 或缺失），
+   * 后端均保留原帖原值。返回同一个 postId。
+   * @param {number} postId
+   * @param {Record<string, unknown>} input
+   * @param {AbortSignal} [signal]
+   */
+  async resubmit(postId, input, signal) {
+    return this.#submit(input, { resubmit: true, postId }, signal);
+  }
+  /**
+   * @param {Record<string, unknown>} input
+   * @param {{ resubmit: boolean, postId: number | null }} options
+   * @param {AbortSignal} [signal]
+   */
+  async #submit(input, options, signal) {
     throwIfAborted(signal);
-    const site = normalizeSite(input.site);
-    const demands = normalizeDemands(input.demands);
-    if (demands.length > 0 && site !== SITE_MARKET) {
-      throw new ToolError(
-        "DEMANDS_NOT_ALLOWED",
-        "\u53EA\u6709\u5E02\u96C6\u5E16\u53EF\u4EE5\u63D0\u4EA4\u300C\u9700\u6C42\u300D\uFF08demands\uFF09\uFF1B\u9996\u9875\u5E16\u8BF7\u7559\u7A7A\u3002"
-      );
-    }
+    const contentKindInput = normalizeContentKind(input.contentKind);
     const contentMarkdown = text(input.contentMarkdown);
     const contentHtmlInput = text(input.contentHtml);
     if (contentMarkdown !== "" && contentHtmlInput !== "") {
-      throw new ToolError("CONTENT_CONFLICT", "content_markdown \u4E0E content_html \u53EA\u80FD\u4F20\u4E00\u4E2A\u3002");
-    }
-    const rawImages = normalizeImagesInput(input.images);
-    const postType = normalizePostType(input.postType);
-    const mode = resolvePostMode(postType, rawImages);
-    const categoryId = normalizeCategoryId(input.categoryId);
-    const allowCopy = normalizeAllowCopy(input.allowCopy);
-    const declareOriginal = normalizeDeclareOriginal(input.declareOriginal);
-    const draftId = normalizeDraftId(input.draftId) ?? void 0;
-    if (mode === MODE_LONGFORM && site !== SITE_HOME) {
       throw new ToolError(
-        "LONG_FORM_SITE",
-        "\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\u3001\u6CA1\u6709 images\uFF09\u53EA\u652F\u6301\u53D1\u5E03\u5230\u9996\u9875\uFF1B\u8981\u53D1\u5E02\u96C6\u8BF7\u4F20 images \u7EC4\u56FE\u3002"
+        "CONTENT_CONFLICT",
+        "--content / --content-file \u4E0E --content-html \u53EA\u80FD\u4E8C\u9009\u4E00\u3002"
       );
     }
-    const htmlForCheck = mode === MODE_LONGFORM && contentHtmlInput === "" ? markdownToHtml(contentMarkdown) : contentHtmlInput;
+    const rawImages = normalizeImagesInput(input.images);
+    const categoryId = normalizeCategoryId(input.categoryId);
+    const allowCopyExplicit = input.allowCopy !== void 0 && input.allowCopy !== null && input.allowCopy !== "";
+    const declareOriginalExplicit = input.declareOriginal !== void 0 && input.declareOriginal !== null && input.declareOriginal !== "";
+    const allowCopy = normalizeAllowCopy(input.allowCopy);
+    const declareOriginal = normalizeDeclareOriginal(input.declareOriginal);
+    const payloadAllowCopy = options.resubmit && !allowCopyExplicit ? void 0 : allowCopy;
+    const payloadDeclareOriginal = options.resubmit && !declareOriginalExplicit ? void 0 : declareOriginal;
+    const reportedAllowCopy = payloadAllowCopy === void 0 ? null : payloadAllowCopy;
+    const reportedDeclareOriginal = payloadDeclareOriginal === void 0 ? null : payloadDeclareOriginal;
+    const collectionId = normalizeCollectionId(input.collectionId);
+    const demandAmount = normalizeDemandAmount(input.demandAmount);
+    const demands = normalizeDemands(input.demands);
+    if (demandAmount !== null && demands.length > 0) {
+      throw new ToolError(
+        "DEMAND_CONFLICT",
+        "--demand-amount \u4E0E --demands \u53EA\u80FD\u4E8C\u9009\u4E00\uFF1A\u5E02\u96C6\u91D1\u989D\u53EF\u7528 --demand-amount\uFF08\u81EA\u52A8\u7528\u7B80\u8981\u8BF4\u660E / \u5C01\u9762\u751F\u6210\u4E00\u6761\u9700\u6C42\uFF09\uFF0C\u6216\u7528 --demands / --demands-file \u4F20\u5B8C\u6574\u9700\u6C42 JSON\u3002"
+      );
+    }
+    const draftId = normalizeDraftId(input.draftId) ?? void 0;
+    if (options.resubmit && draftId !== void 0) {
+      throw new ToolError("DRAFT_NOT_ALLOWED", "\u91CD\u65B0\u63D0\u4EA4\uFF08resubmit\uFF09\u4E0D\u652F\u6301 --draft-id\u3002");
+    }
+    if (options.resubmit) {
+      const id = Number(options.postId);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        throw new ToolError(
+          "POST_ID_INVALID",
+          `--post-id \u5FC5\u987B\u662F\u6B63\u6574\u6570\uFF0C\u6536\u5230\uFF1A${String(options.postId)}`
+        );
+      }
+    }
+    const videoInput = text(input.video);
+    const resolved = resolveContentKind({
+      contentKind: contentKindInput,
+      postType: input.postType,
+      site: input.site,
+      hasImages: rawImages.length > 0,
+      videoUrl: videoInput
+    });
+    if (demandAmount !== null && resolved.kind !== CONTENT_KIND_MARKET) {
+      throw new ToolError(
+        "DEMAND_AMOUNT_NOT_ALLOWED",
+        "--demand-amount \u53EA\u7528\u4E8E\u5E02\u96C6\u5E16\uFF08content_kind=market\uFF0C\u81EA\u52A8\u751F\u6210\u4E00\u6761\u9700\u6C42\uFF09\uFF1B\u5176\u4ED6\u7C7B\u578B\u8BF7\u7528 --demands\uFF08\u6700\u591A 1 \u6761\uFF09\u3002"
+      );
+    }
+    if (collectionId !== null && resolved.kind === CONTENT_KIND_MARKET) {
+      throw new ToolError(
+        "COLLECTION_NOT_ALLOWED",
+        "\u5E02\u96C6\u5E16\u4E0D\u652F\u6301\u5408\u96C6\uFF08--collection-id\uFF09\uFF1B\u5408\u96C6\u53EA\u9002\u7528\u4E8E image / video / longform\u3002"
+      );
+    }
+    const htmlForCheck = resolved.kind === CONTENT_KIND_LONGFORM && contentHtmlInput === "" ? markdownToHtml(contentMarkdown) : contentHtmlInput;
     const fields = validatePostInput({
-      postType,
+      contentKind: contentKindInput,
+      postType: input.postType,
+      site: input.site,
       title: input.title,
       summary: input.summary,
       contentHtml: htmlForCheck,
       contentText: contentMarkdown,
       hasImages: rawImages.length > 0,
       coverImg: text(input.cover),
-      videoUrl: text(input.video),
+      videoUrl: videoInput,
       videoWidth: input.videoWidth,
       videoHeight: input.videoHeight
     });
-    const category = await this.#resolveCategory(site, categoryId, signal);
-    if (fields.mode === MODE_VIDEO) {
-      const coverUrl = await this.uploadImage(fields.coverImg, signal);
-      if (!isRemoteUrl(coverUrl)) {
-        throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${fields.coverImg}`);
+    const needsVideo = fields.kind === CONTENT_KIND_VIDEO || fields.kind === CONTENT_KIND_MARKET && fields.postType === POST_VIDEO;
+    const videoAsset = needsVideo ? await this.prepareVideo(
+      fields.videoUrl,
+      { width: fields.videoWidth, height: fields.videoHeight },
+      signal
+    ) : null;
+    const category = await this.#resolveCategory(fields.site, categoryId, signal);
+    const warnings = [];
+    if (videoAsset !== null) {
+      const unsupported = (videoAsset.codecs ?? []).filter(
+        (codec) => !SUPPORTED_MP4_VIDEO_CODECS.includes(codec)
+      );
+      if (unsupported.length > 0) {
+        warnings.push(
+          `\u89C6\u9891\u7F16\u7801 ${unsupported.join(" / ")} \u4E0D\u662F\u5E73\u53F0\u6807\u51C6\u7684 H.264\uFF08avc1\uFF09\uFF1B\u672C\u6B21\u4ECD\u4F1A\u5C1D\u8BD5\u4E0A\u4F20\uFF0C\u82E5\u5E73\u53F0\u65E0\u6CD5\u64AD\u653E\u8BF7\u5148\u8F6C\u7801\u540E\u91CD\u6295\uFF1A
+  ${transcodeCommand(fields.videoUrl)}`
+        );
       }
-      const videoUrl = await this.uploadVideo(fields.videoUrl, signal);
+    }
+    const uploadedImages = [];
+    const uploadImagesList = (sources) => mapWithConcurrency(sources, UPLOAD_CONCURRENCY, async (src) => {
+      throwIfAborted(signal);
+      const url = await this.uploadImage(src, signal);
+      if (!isRemoteUrl(url)) throw new ToolError("IMAGE_PATH", `\u56FE\u7247\u5730\u5740\u65E0\u6548\uFF1A${src}`);
+      if (url.length > IMAGE_URL_MAX) {
+        throw new ToolError(
+          "IMAGES_INVALID",
+          `\u4E0A\u4F20\u540E\u7684\u56FE\u7247\u5730\u5740\u8D85\u8FC7 ${IMAGE_URL_MAX} \u4E2A\u5B57\u7B26\uFF08\u5E73\u53F0\u4E0A\u9650\uFF09\u3002`
+        );
+      }
+      return url;
+    });
+    const uploadDemands = async () => {
+      const uploaded = [];
+      for (const demand of demands) {
+        throwIfAborted(signal);
+        uploaded.push({
+          ...demand,
+          img: demand.img === "" ? "" : await this.uploadImage(demand.img, signal)
+        });
+      }
+      return uploaded;
+    };
+    if (fields.kind === CONTENT_KIND_VIDEO) {
+      let coverUrl;
+      let coverSource = "provided";
+      if (fields.coverImg !== "") {
+        coverUrl = await this.uploadImage(fields.coverImg, signal);
+        if (!isRemoteUrl(coverUrl)) {
+          throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${fields.coverImg}`);
+        }
+      } else {
+        const frame = await this.captureVideoFrame(videoAsset, signal);
+        if (frame.ok) {
+          coverUrl = frame.url;
+          coverSource = "video-frame";
+        } else {
+          const why = frame.reason === "ffmpeg-missing" ? "\u672C\u673A\u672A\u68C0\u6D4B\u5230 ffmpeg\uFF0C\u672A\u81EA\u52A8\u622A\u5E27" : `\u81EA\u52A8\u622A\u5E27\u5931\u8D25\uFF08${frame.reason}\uFF09`;
+          throw new ToolError(
+            "MISSING_COVER",
+            `\u89C6\u9891\u5E16\u7F3A\u5C11\u5C01\u9762\u56FE\uFF1A${why}\u3002\u8BF7\u4F20 --cover\uFF08\u5C01\u9762\u56FE\uFF09\uFF0C\u6216\u5B89\u88C5 ffmpeg \u540E\u91CD\u8BD5\u81EA\u52A8\u622A\u5E27\uFF1A
+` + FFMPEG_INSTALL_HINTS.map((hint) => `  - ${hint}`).join("\n")
+          );
+        }
+      }
+      if (!videoAsset.width || !videoAsset.height) {
+        throw new ToolError(
+          "MISSING_VIDEO_SIZE",
+          videoAsset.local ? "\u65E0\u6CD5\u4ECE\u89C6\u9891\u6587\u4EF6\u89E3\u6790\u51FA\u5BBD\u9AD8\uFF08MP4 \u7F3A\u5C11\u6709\u6548\u7684 tkhd \u8F68\u9053\u5BBD\u9AD8\uFF09\uFF1A\u8BF7\u663E\u5F0F\u4F20 --video-width / --video-height\uFF08\u6B63\u6574\u6570\u50CF\u7D20\uFF09\u3002" : "\u8FDC\u7A0B\u89C6\u9891\u5730\u5740\u65E0\u6CD5\u81EA\u52A8\u8BFB\u53D6\u5BBD\u9AD8\uFF1A\u8BF7\u663E\u5F0F\u4F20 --video-width / --video-height\uFF08\u6B63\u6574\u6570\u50CF\u7D20\uFF09\u3002"
+        );
+      }
+      const videoUrl = await this.#uploadPreparedVideo(videoAsset, signal);
       if (!isRemoteUrl(videoUrl)) {
         throw new ToolError("VIDEO_URL", `\u89C6\u9891\u5730\u5740\u65E0\u6548\uFF1A${fields.videoUrl}`);
       }
-      const uploadedDemands = [];
-      for (const demand of demands) {
-        throwIfAborted(signal);
-        uploadedDemands.push({
-          ...demand,
-          img: demand.img === "" ? "" : await this.uploadImage(demand.img, signal)
-        });
-      }
+      const uploadedDemands2 = await uploadDemands();
+      const publishExt2 = serializeVideoPublishExt({
+        categoryId: category?.id ?? null,
+        content: fields.contentText,
+        summary: fields.summary,
+        allowCopy: payloadAllowCopy,
+        declareOriginal: payloadDeclareOriginal,
+        coverUrl,
+        videoWidth: videoAsset.width,
+        videoHeight: videoAsset.height,
+        collectionId
+      });
       throwIfAborted(signal);
-      const payload = buildSubmitPayload({
-        postType,
-        site,
+      const payload2 = buildSubmitPayload({
+        kind: fields.kind,
+        postType: POST_VIDEO,
+        site: fields.site,
         title: fields.title,
         summary: fields.summary,
         coverImg: coverUrl,
-        content: "",
+        content: fields.contentText,
         categoryId: category?.id ?? null,
-        declareOriginal,
-        allowCopy,
+        declareOriginal: payloadDeclareOriginal,
+        allowCopy: payloadAllowCopy,
         videoUrl,
-        videoWidth: fields.videoWidth,
-        videoHeight: fields.videoHeight,
-        demands: uploadedDemands,
-        draftId
+        videoWidth: videoAsset.width,
+        videoHeight: videoAsset.height,
+        publishExt: publishExt2,
+        demands: uploadedDemands2,
+        collectionId,
+        draftId: options.resubmit ? void 0 : draftId
       });
-      const postId = await this.#submitPayload(payload, signal);
+      const postId2 = await this.#submitPayload(payload2, signal, options);
       return {
-        postId,
-        postType,
+        postId: postId2,
+        postType: POST_VIDEO,
+        kind: fields.kind,
         mode: MODE_VIDEO,
-        site,
-        publishSite: siteToPublishSite(site),
+        site: fields.site,
+        publishSite: siteToPublishSite(fields.site),
         title: fields.title,
         summary: fields.summary,
+        content: fields.contentText,
         images: [],
+        imageCount: 0,
         coverUrl,
+        coverSource,
         videoUrl,
-        content: "",
+        video: { width: videoAsset.width, height: videoAsset.height, codec: videoAsset.codec },
         category,
-        allowCopy,
-        declareOriginal,
-        demands: uploadedDemands.length
+        allowCopy: reportedAllowCopy,
+        declareOriginal: reportedDeclareOriginal,
+        demands: uploadedDemands2.length,
+        collectionId,
+        publishExtSource: VIDEO_PUBLISH_EXT_SOURCE,
+        resubmitted: options.resubmit,
+        ...warnings.length > 0 ? { warnings } : {}
       };
     }
-    if (fields.mode === MODE_GALLERY) {
-      const content = fields.contentText;
-      const uploadedImages = await mapWithConcurrency(
-        rawImages,
-        UPLOAD_CONCURRENCY,
-        async (src) => {
-          throwIfAborted(signal);
-          const url = await this.uploadImage(src, signal);
-          if (!isRemoteUrl(url)) throw new ToolError("IMAGE_PATH", `\u56FE\u7247\u5730\u5740\u65E0\u6548\uFF1A${src}`);
-          if (url.length > IMAGE_URL_MAX) {
-            throw new ToolError(
-              "IMAGES_INVALID",
-              `\u4E0A\u4F20\u540E\u7684\u56FE\u7247\u5730\u5740\u8D85\u8FC7 ${IMAGE_URL_MAX} \u4E2A\u5B57\u7B26\uFF08\u5E73\u53F0\u4E0A\u9650\uFF09\u3002`
-            );
-          }
-          return url;
-        }
-      );
+    if (fields.kind === CONTENT_KIND_IMAGE) {
+      uploadedImages.push(...await uploadImagesList(rawImages));
       let coverUrl = "";
       if (fields.coverImg !== "") {
         coverUrl = await this.uploadImage(fields.coverImg, signal);
-        if (!isRemoteUrl(coverUrl))
+        if (!isRemoteUrl(coverUrl)) {
           throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${fields.coverImg}`);
+        }
       }
-      const uploadedDemands = [];
-      for (const demand of demands) {
-        throwIfAborted(signal);
-        uploadedDemands.push({
-          ...demand,
-          img: demand.img === "" ? "" : await this.uploadImage(demand.img, signal)
-        });
-      }
-      const publishExt = serializeGalleryPublishExt({
+      const uploadedDemands2 = await uploadDemands();
+      const publishExt2 = serializeGalleryPublishExt({
         categoryId: category?.id ?? null,
-        declareOriginal,
-        allowCopy,
-        content,
+        declareOriginal: payloadDeclareOriginal,
+        allowCopy: payloadAllowCopy,
+        content: fields.contentText,
         summary: fields.summary,
-        images: uploadedImages
+        images: uploadedImages,
+        collectionId
       });
       throwIfAborted(signal);
-      const payload = buildSubmitPayload({
+      const finalCover = coverUrl === "" ? uploadedImages[0] : coverUrl;
+      const payload2 = buildSubmitPayload({
+        kind: fields.kind,
         postType: POST_IMAGE,
-        site,
+        site: fields.site,
         title: fields.title,
         summary: fields.summary,
         // 封面：coverImg 非空优先，为空回退 images[0]（官方客户端直接传 images[0]）。
-        coverImg: coverUrl === "" ? uploadedImages[0] : coverUrl,
-        content,
+        coverImg: finalCover,
+        content: fields.contentText,
         images: uploadedImages,
         categoryId: category?.id ?? null,
-        declareOriginal,
-        allowCopy,
-        publishExt,
-        demands: uploadedDemands,
-        draftId
+        declareOriginal: payloadDeclareOriginal,
+        allowCopy: payloadAllowCopy,
+        publishExt: publishExt2,
+        demands: uploadedDemands2,
+        collectionId,
+        draftId: options.resubmit ? void 0 : draftId
       });
-      const postId = await this.#submitPayload(payload, signal);
+      const postId2 = await this.#submitPayload(payload2, signal, options);
       return {
-        postId,
+        postId: postId2,
         postType: POST_IMAGE,
+        kind: fields.kind,
         mode: MODE_GALLERY,
-        site,
-        publishSite: siteToPublishSite(site),
+        site: fields.site,
+        publishSite: siteToPublishSite(fields.site),
         title: fields.title,
         summary: fields.summary,
+        content: fields.contentText,
         images: uploadedImages,
-        coverUrl: coverUrl === "" ? uploadedImages[0] : coverUrl,
+        imageCount: uploadedImages.length,
+        coverUrl: finalCover,
         videoUrl: "",
-        content,
         category,
-        allowCopy,
-        declareOriginal,
-        demands: uploadedDemands.length
+        allowCopy: reportedAllowCopy,
+        declareOriginal: reportedDeclareOriginal,
+        demands: uploadedDemands2.length,
+        collectionId,
+        publishExtSource: GALLERY_PUBLISH_EXT_SOURCE,
+        resubmitted: options.resubmit,
+        ...warnings.length > 0 ? { warnings } : {}
+      };
+    }
+    if (fields.kind === CONTENT_KIND_MARKET) {
+      const isVideoMarket = fields.postType === POST_VIDEO;
+      uploadedImages.push(...await uploadImagesList(rawImages));
+      let coverUrl = "";
+      if (fields.coverImg !== "") {
+        coverUrl = await this.uploadImage(fields.coverImg, signal);
+        if (!isRemoteUrl(coverUrl)) {
+          throw new ToolError("COVER_URL", `\u5C01\u9762\u5730\u5740\u65E0\u6548\uFF1A${fields.coverImg}`);
+        }
+      } else if (uploadedImages.length > 0) {
+        coverUrl = uploadedImages[0];
+      } else if (isVideoMarket) {
+        const frame = await this.captureVideoFrame(videoAsset, signal);
+        if (frame.ok) {
+          uploadedImages.push(frame.url);
+          coverUrl = frame.url;
+        } else {
+          warnings.push(
+            `\u672A\u81EA\u52A8\u622A\u53D6\u89C6\u9891\u5C01\u9762\uFF08${frame.reason === "ffmpeg-missing" ? "\u672C\u673A\u672A\u5B89\u88C5 ffmpeg" : "\u622A\u5E27\u5931\u8D25"}\uFF09\uFF1A\u53EF\u4F20 --cover \u6216 --images\uFF08\u89C6\u9891\u622A\u5E27\uFF09\u4F5C\u4E3A\u5C01\u9762\uFF1B\u5B89\u88C5 ffmpeg \u540E\u53EF\u81EA\u52A8\u622A\u5E27\uFF1A${FFMPEG_INSTALL_HINTS.join("\uFF1B")}`
+          );
+        }
+      }
+      let videoUrl = "";
+      let videoWidth = null;
+      let videoHeight = null;
+      if (isVideoMarket) {
+        videoUrl = await this.#uploadPreparedVideo(videoAsset, signal);
+        if (!isRemoteUrl(videoUrl)) {
+          throw new ToolError("VIDEO_URL", `\u89C6\u9891\u5730\u5740\u65E0\u6548\uFF1A${fields.videoUrl}`);
+        }
+        videoWidth = videoAsset.width;
+        videoHeight = videoAsset.height;
+      }
+      let uploadedDemands2;
+      if (demandAmount !== null) {
+        uploadedDemands2 = [
+          {
+            name: fields.summary,
+            description: fields.summary,
+            amount: demandAmount,
+            img: coverUrl,
+            sort: 0
+          }
+        ];
+      } else {
+        uploadedDemands2 = await uploadDemands();
+      }
+      const publishExt2 = serializeMarketPublishExt({
+        categoryId: category?.id ?? null,
+        declareOriginal: payloadDeclareOriginal,
+        allowCopy: payloadAllowCopy,
+        content: fields.contentText,
+        summary: fields.summary,
+        images: uploadedImages,
+        demandAmount,
+        videoUrl,
+        videoWidth,
+        videoHeight,
+        coverUrl
+      });
+      throwIfAborted(signal);
+      const payload2 = buildSubmitPayload({
+        kind: fields.kind,
+        postType: fields.postType,
+        site: SITE_MARKET,
+        title: fields.title,
+        summary: fields.summary,
+        coverImg: coverUrl,
+        content: fields.contentText,
+        images: uploadedImages,
+        categoryId: category?.id ?? null,
+        declareOriginal: payloadDeclareOriginal,
+        allowCopy: payloadAllowCopy,
+        publishExt: publishExt2,
+        videoUrl,
+        videoWidth,
+        videoHeight,
+        demands: uploadedDemands2,
+        draftId: options.resubmit ? void 0 : draftId
+      });
+      const postId2 = await this.#submitPayload(payload2, signal, options);
+      return {
+        postId: postId2,
+        postType: fields.postType,
+        kind: fields.kind,
+        mode: MODE_MARKET,
+        site: SITE_MARKET,
+        publishSite: 2,
+        title: fields.title,
+        summary: fields.summary,
+        content: fields.contentText,
+        images: uploadedImages,
+        imageCount: uploadedImages.length,
+        coverUrl,
+        videoUrl,
+        video: isVideoMarket ? { width: videoWidth, height: videoHeight, codec: videoAsset?.codec ?? "" } : void 0,
+        category,
+        allowCopy: reportedAllowCopy,
+        declareOriginal: reportedDeclareOriginal,
+        demands: uploadedDemands2.length,
+        demandAmount,
+        publishExtSource: MARKET_PUBLISH_EXT_SOURCE,
+        resubmitted: options.resubmit,
+        ...warnings.length > 0 ? { warnings } : {}
       };
     }
     const sanitized = sanitizeHtml(fields.contentHtml);
@@ -15371,7 +16555,7 @@ var ShiyanpaiApi = class {
     if (/<img\b/i.test(sanitized)) {
       throw new ToolError(
         "LONG_FORM_IMAGE",
-        "\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\u3001\u6CA1\u6709 images\uFF09\u65F6\u6B63\u6587\u4E0D\u652F\u6301\u63D2\u56FE\uFF1A\u8BF7\u628A\u56FE\u7247\u653E\u8FDB images \u53C2\u6570\u53D1\u7EC4\u56FE\u5E16\uFF0C\u6216\u4ECE\u6B63\u6587\u79FB\u9664\u56FE\u7247\u3002"
+        "\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\u3001\u6CA1\u6709 --images\uFF09\u65F6\u6B63\u6587\u4E0D\u652F\u6301\u63D2\u56FE\uFF1A\u8BF7\u628A\u56FE\u7247\u7528 --images \u53D1\u7EC4\u56FE\u5E16\uFF0C\u6216\u4ECE\u6B63\u6587\u79FB\u9664\u56FE\u7247\u3002"
       );
     }
     const plainText = htmlToPlainText(sanitized);
@@ -15434,7 +16618,8 @@ var ShiyanpaiApi = class {
     );
     budgetTimer.unref?.();
     const longformSignal = budgetController.signal;
-    const tempDir = await mkdtemp(path2.join(os2.tmpdir(), "shiyanpai-longform-"));
+    const tempDir = await mkdtemp(path3.join(os3.tmpdir(), "shiyanpai-longform-"));
+    let pageUrls;
     try {
       const pageFiles = [];
       for (const page of layout.pages) {
@@ -15449,94 +16634,109 @@ var ShiyanpaiApi = class {
           signal: longformSignal
         });
         for (const warning of rendered.warnings) this.#log(`page ${page.pageNumber}: ${warning}`);
-        const file = path2.join(tempDir, `page-${String(page.pageNumber).padStart(2, "0")}.png`);
+        const file = path3.join(tempDir, `page-${String(page.pageNumber).padStart(2, "0")}.png`);
         await writeFile(file, rendered.png);
         pageFiles.push(file);
         renderedPages += 1;
       }
-      const uploadedImages = await mapWithConcurrency(
-        pageFiles,
-        UPLOAD_CONCURRENCY,
-        async (file, index) => {
-          throwIfAborted(longformSignal);
-          const url = await this.uploadImage(file, longformSignal);
-          if (!isRemoteUrl(url)) {
-            throw new ToolError("IMAGE_PATH", `\u7B2C ${index + 1} \u9875\u9875\u9762\u56FE\u4E0A\u4F20\u5931\u8D25\u3002`);
-          }
-          if (url.length > IMAGE_URL_MAX) {
-            throw new ToolError(
-              "IMAGES_INVALID",
-              `\u4E0A\u4F20\u540E\u7684\u9875\u9762\u56FE\u5730\u5740\u8D85\u8FC7 ${IMAGE_URL_MAX} \u4E2A\u5B57\u7B26\uFF08\u5E73\u53F0\u4E0A\u9650\uFF09\u3002`
-            );
-          }
-          uploadedPages += 1;
-          return url;
+      pageUrls = await mapWithConcurrency(pageFiles, UPLOAD_CONCURRENCY, async (file, index) => {
+        throwIfAborted(longformSignal);
+        const url = await this.uploadImage(file, longformSignal);
+        if (!isRemoteUrl(url)) {
+          throw new ToolError("IMAGE_PATH", `\u7B2C ${index + 1} \u9875\u9875\u9762\u56FE\u4E0A\u4F20\u5931\u8D25\u3002`);
         }
-      );
-      const publishExt = serializeLongformPublishExt({
-        categoryId: category?.id ?? null,
-        declareOriginal,
-        allowCopy,
-        summary,
-        rawText: sanitized,
-        coverMode: (
-          /** @type {'template' | 'custom'} */
-          coverMode
-        ),
-        customCover: (
-          /** @type {any} */
-          customCover
-        )
+        if (url.length > IMAGE_URL_MAX) {
+          throw new ToolError(
+            "IMAGES_INVALID",
+            `\u4E0A\u4F20\u540E\u7684\u9875\u9762\u56FE\u5730\u5740\u8D85\u8FC7 ${IMAGE_URL_MAX} \u4E2A\u5B57\u7B26\uFF08\u5E73\u53F0\u4E0A\u9650\uFF09\u3002`
+          );
+        }
+        uploadedPages += 1;
+        return url;
       });
-      throwIfAborted(longformSignal);
-      const payload = buildSubmitPayload({
-        postType: POST_IMAGE,
-        site: SITE_HOME,
-        title: fields.title,
-        summary,
-        coverImg: uploadedImages[0],
-        content: plainText,
-        images: uploadedImages,
-        categoryId: category?.id ?? null,
-        declareOriginal,
-        allowCopy,
-        publishExt,
-        demands: [],
-        draftId
-      });
-      const postId = await this.#submitPayload(payload, longformSignal);
-      return {
-        postId,
-        postType: POST_IMAGE,
-        mode: MODE_LONGFORM,
-        site: SITE_HOME,
-        publishSite: siteToPublishSite(SITE_HOME),
-        title: fields.title,
-        summary,
-        images: uploadedImages,
-        coverUrl: uploadedImages[0],
-        videoUrl: "",
-        content: plainText,
-        category,
-        allowCopy,
-        declareOriginal,
-        demands: 0,
-        pages: { total: layout.totalPages, cover: 1, content: layout.contentPages }
-      };
     } finally {
       clearTimeout(budgetTimer);
       if (signal !== void 0) signal.removeEventListener("abort", forwardAbort);
-      await rm(tempDir, { recursive: true, force: true }).catch(() => {
+      await rm2(tempDir, { recursive: true, force: true }).catch(() => {
       });
     }
+    const uploadedDemands = [];
+    for (const demand of demands) {
+      throwIfAborted(signal);
+      uploadedDemands.push({
+        ...demand,
+        img: demand.img === "" ? "" : await this.uploadImage(demand.img, signal)
+      });
+    }
+    const publishExt = serializeLongformPublishExt({
+      categoryId: category?.id ?? null,
+      declareOriginal: payloadDeclareOriginal,
+      allowCopy: payloadAllowCopy,
+      summary,
+      rawText: sanitized,
+      coverMode: (
+        /** @type {'template' | 'custom'} */
+        coverMode
+      ),
+      customCover: (
+        /** @type {any} */
+        customCover
+      ),
+      collectionId
+    });
+    throwIfAborted(signal);
+    const payload = buildSubmitPayload({
+      kind: fields.kind,
+      postType: POST_IMAGE,
+      site: SITE_HOME,
+      title: fields.title,
+      summary,
+      coverImg: pageUrls[0],
+      content: plainText,
+      images: pageUrls,
+      categoryId: category?.id ?? null,
+      declareOriginal: payloadDeclareOriginal,
+      allowCopy: payloadAllowCopy,
+      publishExt,
+      demands: uploadedDemands,
+      collectionId,
+      draftId: options.resubmit ? void 0 : draftId
+    });
+    const postId = await this.#submitPayload(payload, signal, options);
+    return {
+      postId,
+      postType: POST_IMAGE,
+      kind: fields.kind,
+      mode: MODE_LONGFORM,
+      site: SITE_HOME,
+      publishSite: siteToPublishSite(SITE_HOME),
+      title: fields.title,
+      summary,
+      content: plainText,
+      images: pageUrls,
+      imageCount: pageUrls.length,
+      coverUrl: pageUrls[0],
+      videoUrl: "",
+      category,
+      allowCopy: reportedAllowCopy,
+      declareOriginal: reportedDeclareOriginal,
+      demands: uploadedDemands.length,
+      collectionId,
+      publishExtSource: LONGFORM_PUBLISH_EXT_SOURCE,
+      resubmitted: options.resubmit,
+      pages: { total: layout.totalPages, cover: 1, content: layout.contentPages },
+      ...warnings.length > 0 ? { warnings } : {}
+    };
   }
   /**
    * @param {Record<string, unknown>} payload
    * @param {AbortSignal} [signal]
+   * @param {{ resubmit?: boolean, postId?: number | null }} [options]
    */
-  async #submitPayload(payload, signal) {
+  async #submitPayload(payload, signal, options = {}) {
     throwIfAborted(signal);
-    const data = await this.#call("/post/submit", { method: "POST", body: payload, signal });
+    const pathname = options.resubmit ? `/post/resubmit/${options.postId}` : "/post/submit";
+    const data = await this.#call(pathname, { method: "POST", body: payload, signal });
     const postId = Number(data);
     return Number.isInteger(postId) && postId > 0 ? postId : null;
   }
@@ -15544,21 +16744,21 @@ var ShiyanpaiApi = class {
 
 // <skill>/src/credentials.mjs
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { chmod, mkdir, readFile as readFile3, rename, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
-import os3 from "node:os";
-import path3 from "node:path";
+import { chmod, mkdir, readFile as readFile4, rename, rm as rm3, writeFile as writeFile2 } from "node:fs/promises";
+import os4 from "node:os";
+import path4 from "node:path";
 var CONFIG_DIR_NAME = "shiyanpai-post";
 var CREDENTIALS_FILE = "credentials.json";
 var PENDING_FILE = "pending-login.json";
 var PENDING_TTL_MS = 15 * 6e4;
 function defaultConfigDir() {
-  return path3.join(os3.homedir(), ".config", CONFIG_DIR_NAME);
+  return path4.join(os4.homedir(), ".config", CONFIG_DIR_NAME);
 }
 async function writePrivateJson(dir, filename, value) {
   await mkdir(dir, { recursive: true, mode: 448 });
   await chmod(dir, 448).catch(() => {
   });
-  const target = path3.join(dir, filename);
+  const target = path4.join(dir, filename);
   const temporary = `${target}.${randomBytes2(6).toString("hex")}.tmp`;
   try {
     await writeFile2(temporary, `${JSON.stringify(value, null, 2)}
@@ -15569,7 +16769,7 @@ async function writePrivateJson(dir, filename, value) {
     await chmod(target, 384).catch(() => {
     });
   } catch (error) {
-    await rm2(temporary, { force: true }).catch(() => {
+    await rm3(temporary, { force: true }).catch(() => {
     });
     throw error;
   }
@@ -15577,7 +16777,7 @@ async function writePrivateJson(dir, filename, value) {
 async function readJson(dir, filename) {
   let raw;
   try {
-    raw = await readFile3(path3.join(dir, filename), "utf8");
+    raw = await readFile4(path4.join(dir, filename), "utf8");
   } catch (error) {
     if (error?.code === "ENOENT") return { status: "missing" };
     return { status: "unreadable" };
@@ -15595,13 +16795,13 @@ async function readJson(dir, filename) {
 var CredentialStore = class {
   /** @param {{ dir: string }} input */
   constructor(input) {
-    this.dir = path3.resolve(input.dir);
+    this.dir = path4.resolve(input.dir);
   }
   get credentialsPath() {
-    return path3.join(this.dir, CREDENTIALS_FILE);
+    return path4.join(this.dir, CREDENTIALS_FILE);
   }
   get pendingPath() {
-    return path3.join(this.dir, PENDING_FILE);
+    return path4.join(this.dir, PENDING_FILE);
   }
   /**
    * 读取本机保存的凭据。
@@ -15657,7 +16857,7 @@ var CredentialStore = class {
   /** 删除凭据文件；返回是否真的删掉了文件。 */
   async clear() {
     try {
-      await rm2(this.credentialsPath);
+      await rm3(this.credentialsPath);
       return true;
     } catch (error) {
       if (error?.code === "ENOENT") return false;
@@ -15693,7 +16893,7 @@ var CredentialStore = class {
   }
   async clearPending() {
     try {
-      await rm2(this.pendingPath);
+      await rm3(this.pendingPath);
       return true;
     } catch (error) {
       if (error?.code === "ENOENT") return false;
@@ -15704,26 +16904,35 @@ var CredentialStore = class {
 
 // <skill>/src/cli.mjs
 var CLI_NAME = "shiyanpai-post";
-var CLI_VERSION = "1.1.0";
+var CLI_VERSION = "1.2.0";
 var LOGIN_GUIDE = `\u8FD0\u884C \`${CLI_NAME} login\`\uFF08\u4EA4\u4E92\u5F0F\uFF0C\u63A8\u8350\u8BA9\u7528\u6237\u5728\u81EA\u5DF1\u7684\u7EC8\u7AEF\u6267\u884C\uFF09\uFF0C\u6216 \`${CLI_NAME} login --phone <11\u4F4D\u624B\u673A\u53F7>\` \u53D1\u9001\u9A8C\u8BC1\u7801\u540E\u518D\u8FD0\u884C \`${CLI_NAME} login --verify <\u9A8C\u8BC1\u7801>\`\uFF08Agent \u4EE3\u8DD1\u4E24\u6BB5\u5F0F\uFF09`;
 var FIELD_GUIDE = [
   {
+    key: "content_kind",
+    flag: "--content-kind",
+    title: "\u6295\u7A3F\u7C7B\u578B\uFF08\u63A8\u8350\u663E\u5F0F\u6307\u5B9A\uFF09",
+    required: false,
+    type: "string",
+    enum: CONTENT_KINDS,
+    description: "\u56DB\u79CD\u6295\u7A3F\u7C7B\u578B\uFF1Aimage\uFF08\u56FE\u6587\u7EC4\u56FE\uFF09/ video\uFF08\u89C6\u9891\uFF09/ longform\uFF08\u5199\u957F\u6587\uFF09/ market\uFF08\u5E02\u96C6\uFF09\u3002\u7531\u5B83\u63A8\u5BFC postType\u3001publishSite \u4E0E publishExt.source\uFF1B\u4E0D\u4F20\u65F6\u6309\u65E7\u53C2\u6570\uFF08--post-type + --site + \u662F\u5426\u6709 --images\uFF09\u63A8\u65AD\u3002image\uFF1A--images 1\u201354 \u5F20 + \u7EAF\u6587\u672C\u63CF\u8FF0\uFF1Bvideo\uFF1A--video + \u5BBD\u9AD8 + \u5C01\u9762\uFF1Blongform\uFF1A\u53EA\u6709\u6587\u5B57\uFF0CCLI \u6392\u7248\u6210\u9875\u9762\u56FE\uFF1Bmarket\uFF1A\u5E02\u96C6\uFF08\u7EAF\u56FE\u6216\u5E26\u89C6\u9891\uFF09\u3002"
+  },
+  {
     key: "post_type",
     flag: "--post-type",
-    title: "\u5E16\u5B50\u7C7B\u578B",
+    title: "\u5E16\u5B50\u7C7B\u578B\uFF08\u65E7\u53C2\u6570\uFF0C\u517C\u5BB9\uFF09",
     required: false,
     type: "string",
     enum: [POST_IMAGE, POST_VIDEO],
-    description: `\u9ED8\u8BA4\u300C${POST_IMAGE}\u300D\u3002\u89C6\u9891\u5E16\u4E0D\u9700\u8981\u6B63\u6587\uFF0C\u4F46\u5FC5\u987B\u63D0\u4F9B --video / --video-width / --video-height / --cover\u3002`
+    description: `\u65E7\u53C2\u6570\uFF0C\u5EFA\u8BAE\u6539\u7528 --content-kind\u3002\u9ED8\u8BA4\u300C${POST_IMAGE}\u300D\u3002\u89C6\u9891\u9700\u8981 --video \u4E0E\u5C01\u9762\uFF1B\u672C\u673A MP4 \u4F1A\u81EA\u52A8\u89E3\u6790\u5BBD\u9AD8\u3002`
   },
   {
     key: "publish_site",
     flag: "--site",
-    title: "\u53D1\u5E03\u7AD9\u70B9",
+    title: "\u53D1\u5E03\u7AD9\u70B9\uFF08\u65E7\u53C2\u6570\uFF0C\u517C\u5BB9\uFF09",
     required: false,
     type: "string",
     enum: [SITE_HOME, SITE_MARKET],
-    description: `\u9ED8\u8BA4\u300C${SITE_HOME}\u300D\u3002\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\uFF09\u53EA\u80FD\u53D1\u9996\u9875\uFF1B\u5E02\u96C6\u8BF7\u7528 --images \u7EC4\u56FE\u3002\u53EA\u6709\u5E02\u96C6\u5E16\u80FD\u63D0\u4EA4 --demands\u3002`
+    description: `\u65E7\u53C2\u6570\uFF0C\u5EFA\u8BAE\u6539\u7528 --content-kind\u3002\u9ED8\u8BA4\u300C${SITE_HOME}\u300D\uFF1B\u53D1\u5E02\u96C6\u8BF7\u7528 --content-kind market\uFF08--site \u5E02\u96C6 \u7B49\u4EF7\u4E8E market\uFF09\u3002`
   },
   {
     key: "title",
@@ -15740,24 +16949,16 @@ var FIELD_GUIDE = [
     title: "\u6458\u8981 / \u7B80\u4ECB",
     required: false,
     type: "string",
-    maxLength: SUMMARY_MAX,
-    description: "\u4E0D\u8D85\u8FC7 500 \u5B57\uFF1B\u53EF\u7559\u7A7A\uFF08\u5199\u957F\u6587\u65F6\u7559\u7A7A\u4F1A\u81EA\u52A8\u53D6\u6B63\u6587\u524D 120 \u5B57\u4F5C\u6458\u8981\uFF09\u3002\u89C6\u9891\u5E16\u7684\u8BF4\u660E\u5199\u5728\u8FD9\u91CC\u3002"
-  },
-  {
-    key: "images",
-    flag: "--images\uFF08\u53EF\u91CD\u590D\uFF09",
-    title: "\u7EC4\u56FE\uFF08\u56FE\u6587\u591A\u56FE\uFF09",
-    required: false,
-    type: "array",
-    description: `\u6709\u5E8F\u56FE\u7247\u6570\u7EC4\uFF08\u6700\u591A ${IMAGES_MAX} \u5F20\uFF0C\u987A\u5E8F\u5373\u5C55\u793A\u987A\u5E8F\uFF0C\u9996\u5F20\u5C01\u9762\uFF09\uFF1A\u6BCF\u9879\u662F http(s) \u56FE\u7247 URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF08png / jpg / webp / gif / bmp / tiff\uFF0C\u226420MB\uFF09\uFF0C\u672C\u673A\u6587\u4EF6\u4F1A\u81EA\u52A8\u4E0A\u4F20\u3002\u4F20\u4E86 --images \u5C31\u662F\u7EC4\u56FE\u5E16\uFF1A--content \u6309\u7EAF\u6587\u672C\u63CF\u8FF0\u63D0\u4EA4\uFF08\u22641000 \u5B57\uFF09\uFF0C--cover \u53EF\u7701\u7565\uFF08\u9ED8\u8BA4\u7528\u7B2C\u4E00\u5F20\uFF09\u3002\u6807\u7B7E\u5DF2\u5E9F\u5F03\uFF0C\u6295\u7A3F\u4E0D\u518D\u4F7F\u7528\u6807\u7B7E\u3002`
+    maxLength: MARKET_SUMMARY_MAX,
+    description: `\u9996\u9875\u5E16\uFF08\u56FE\u6587 / \u89C6\u9891 / \u957F\u6587\uFF09\u6700\u591A ${SUMMARY_MAX} \u5B57\uFF1B\u5E02\u96C6\u5E16\u7684\u300C\u7B80\u8981\u8BF4\u660E\u300D\u6700\u591A ${MARKET_SUMMARY_MAX} \u5B57\u3002\u5199\u957F\u6587\u7559\u7A7A\u4F1A\u81EA\u52A8\u53D6\u6B63\u6587\u524D 120 \u5B57\u4F5C\u6458\u8981\uFF1B\u89C6\u9891\u5E16\u7684\u7B80\u4ECB\u4E5F\u5199\u5728\u8FD9\u91CC\u3002`
   },
   {
     key: "content_markdown",
     flag: "--content / --content-file",
-    title: "\u6B63\u6587\uFF08\u6587\u5B57\u7A3F\u4EF6\uFF09",
+    title: "\u6B63\u6587 / \u63CF\u8FF0",
     required: false,
     type: "string",
-    description: `\u4E24\u79CD\u7528\u6CD5\uFF1A\u2460 \u4F20\u4E86 --images\uFF08\u7EC4\u56FE\u5E16\uFF09\uFF1A\u539F\u6837\u6309\u7EAF\u6587\u672C\u63CF\u8FF0\u63D0\u4EA4\uFF08\u2264${GALLERY_CONTENT_MAX} \u5B57\uFF0C\u53EF\u542B #\u8BDD\u9898\uFF0C\u4E0D\u63A5\u53D7 --content-html\uFF09\uFF1B\u2461 \u6CA1\u4F20 --images\uFF08\u5199\u957F\u6587\uFF09\uFF1ACLI \u6309\u5B9E\u7814\u6D3E\u5B98\u65B9\u957F\u6587\u7248\u5F0F\u628A\u6B63\u6587\u6392\u7248\u6210\u9875\u9762\u56FE\uFF08\u5C01\u9762 + \u6B63\u6587\u9875\uFF0C\u6700\u591A 54 \u9875\uFF09\u4E0A\u4F20\u540E\u6295\u7A3F\uFF0C\u6B63\u6587\u539F\u6587\u7EAF\u6587\u672C\u4ECD\u968F\u5E16\u4FDD\u5B58\u3002\u957F\u6587\u6B63\u6587\u4E0D\u652F\u6301\u63D2\u56FE\u3002--content-file <\u8DEF\u5F84> \u4ECE\u6587\u4EF6\u8BFB\u53D6\uFF0C\u4F20 - \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6\uFF1B\u4E0E --content-html \u4E8C\u9009\u4E00\uFF0C\u89C6\u9891\u5E16\u4E0D\u8981\u4F20\u3002`
+    description: `\u6309\u7C7B\u578B\uFF1Aimage\uFF08\u56FE\u6587\u7EC4\u56FE\uFF09\u2192 \u7EAF\u6587\u672C\u63CF\u8FF0\uFF08\u2264${GALLERY_CONTENT_MAX} \u5B57\uFF0C\u53EF\u542B #\u8BDD\u9898\uFF09\uFF1Bvideo\uFF08\u89C6\u9891\uFF09\u2192 \u6B63\u6587\u63CF\u8FF0\uFF08\u2264${VIDEO_CONTENT_MAX} \u5B57\uFF0C\u53EF\u7559\u7A7A\uFF09\uFF1Blongform\uFF08\u5199\u957F\u6587\uFF09\u2192 Markdown \u6392\u7248\u6E90\uFF08CLI \u6392\u7248\u6210\u9875\u9762\u56FE\uFF0C\u6B63\u6587\u539F\u6587\u968F\u5E16\u4FDD\u5B58\uFF09\uFF1Bmarket\uFF08\u5E02\u96C6\uFF09\u2192 \u8BE6\u7EC6\u8BF4\u660E\uFF08\u5FC5\u586B\uFF0C\u2264${MARKET_CONTENT_MAX} \u5B57\uFF0C\u53EF\u542B #\u8BDD\u9898\uFF09\u3002--content-file <\u8DEF\u5F84> \u4ECE\u6587\u4EF6\u8BFB\u53D6\uFF0C\u4F20 - \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6\uFF1B\u4E0E --content-html \u4E8C\u9009\u4E00\u3002`
   },
   {
     key: "content_html",
@@ -15765,7 +16966,15 @@ var FIELD_GUIDE = [
     title: "\u6B63\u6587\uFF08HTML\uFF0C\u8FDB\u9636\uFF0C\u4EC5\u5199\u957F\u6587\uFF09",
     required: false,
     type: "string",
-    description: "\u5DF2\u7ECF\u6392\u7248\u597D\u7684 HTML\uFF1B\u4E0E --content \u7CFB\u5217\u4E8C\u9009\u4E00\u3002\u53EA\u7528\u4E8E\u5199\u957F\u6587\u65F6\u4F5C\u4E3A\u6392\u7248\u6E90\uFF08\u4E0D\u652F\u6301 <img>\uFF09\uFF1B\u7EC4\u56FE\u5E16\u6B63\u6587\u53EA\u652F\u6301\u7EAF\u6587\u672C\uFF0C\u4F20 --images \u65F6\u4E0D\u8981\u4F20 --content-html\u3002"
+    description: "\u5DF2\u7ECF\u6392\u7248\u597D\u7684 HTML\uFF1B\u4E0E --content \u7CFB\u5217\u4E8C\u9009\u4E00\u3002\u53EA\u7528\u4E8E\u5199\u957F\u6587\uFF08--content-kind longform\uFF09\u4F5C\u4E3A\u6392\u7248\u6E90\uFF08\u4E0D\u652F\u6301 <img>\uFF09\uFF1B\u5176\u4ED6\u7C7B\u578B\u53EA\u652F\u6301\u7EAF\u6587\u672C\u3002"
+  },
+  {
+    key: "images",
+    flag: "--images\uFF08\u53EF\u91CD\u590D\uFF09",
+    title: "\u56FE\u7247\uFF08\u7EC4\u56FE / \u5E02\u96C6\u622A\u5E27\uFF09",
+    required: false,
+    type: "array",
+    description: `\u6709\u5E8F\u56FE\u7247\u6570\u7EC4\uFF08\u6700\u591A ${IMAGES_MAX} \u5F20\uFF0C\u987A\u5E8F\u5373\u5C55\u793A\u987A\u5E8F\uFF1B\u6BCF\u9879 http(s) URL / data URI / \u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF0Cpng/jpg/webp/gif/bmp/tiff\uFF0C\u226420MB\uFF0C\u672C\u673A\u6587\u4EF6\u81EA\u52A8\u4E0A\u4F20\uFF09\u3002image\uFF08\u56FE\u6587\u7EC4\u56FE\uFF09\u5FC5\u586B 1\u201354 \u5F20\u3001\u9996\u5F20\u9ED8\u8BA4\u5C01\u9762\uFF1Bmarket\uFF08\u5E02\u96C6\uFF09\u7EAF\u56FE\u5FC5\u586B \u22651 \u5F20\u3001\u5E26\u89C6\u9891\u65F6\u662F\u53EF\u9009\u622A\u5E27\uFF1Bvideo / longform \u4E0D\u8981\u4F20\u3002`
   },
   {
     key: "category_id",
@@ -15773,7 +16982,7 @@ var FIELD_GUIDE = [
     title: "\u7C7B\u522B ID",
     required: false,
     type: "number",
-    description: "\u6240\u5C5E\u7C7B\u522B id\uFF08\u5148\u8FD0\u884C categories \u547D\u4EE4\u770B\u5F53\u524D\u7AD9\u70B9\u53EF\u7528\u7C7B\u522B\uFF09\u3002\u5E73\u53F0\u5F00\u542F\u300C\u7C7B\u522B\u5FC5\u586B\u300D\u65F6\u7F3A\u5931\u4F1A\u88AB\u62D2\u7EDD\uFF08CLI \u4E5F\u4F1A\u63D0\u524D\u62A5\u9519\u5E76\u5217\u53EF\u7528\u7C7B\u522B\uFF09\uFF1B\u7C7B\u522B\u5FC5\u987B\u5C5E\u4E8E\u6240\u9009\u7AD9\u70B9\u3002"
+    description: "\u6240\u5C5E\u7C7B\u522B id\uFF08\u5148\u8FD0\u884C categories \u547D\u4EE4\u770B\u5F53\u524D\u7AD9\u70B9\u53EF\u7528\u7C7B\u522B\uFF1A\u9996\u9875\u4F9B image / video / longform\uFF0C\u5E02\u96C6\u4F9B market\uFF09\u3002\u5E73\u53F0\u8981\u6C42\u7C7B\u522B\u5FC5\u586B\u65F6\u7F3A\u5931\u4F1A\u5728\u672C\u5730\u62A5\u9519\u5E76\u5217\u51FA\u53EF\u7528\u7C7B\u522B\uFF1B\u7C7B\u522B\u5FC5\u987B\u5C5E\u4E8E\u6240\u9009\u7AD9\u70B9\u3002"
   },
   {
     key: "cover",
@@ -15781,7 +16990,7 @@ var FIELD_GUIDE = [
     title: "\u5C01\u9762\u56FE",
     required: false,
     type: "string",
-    description: "http(s) \u56FE\u7247 URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF08png / jpg / webp / gif / bmp / tiff\uFF0C\u226420MB\uFF09\u3002\u89C6\u9891\u5E16\u5FC5\u586B\uFF1B\u7EC4\u56FE\u53EF\u7701\u7565\uFF08\u9ED8\u8BA4\u7528\u7B2C\u4E00\u5F20\u56FE\uFF09\uFF1B\u5199\u957F\u6587\u65F6\u4F20\u4E86\u5C31\u7528\u5B83\u6E32\u67D3\u81EA\u5B9A\u4E49\u5C01\u9762\u9875\u3002"
+    description: "http(s) \u56FE\u7247 URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF08\u226420MB\uFF09\u3002video\uFF1A\u53EF\u7559\u7A7A\uFF08\u672C\u673A\u88C5\u4E86 ffmpeg \u65F6\u81EA\u52A8\u622A\u5E27\uFF09\uFF1Bimage\uFF1A\u53EF\u7559\u7A7A\uFF08\u9ED8\u8BA4\u9996\u56FE\uFF09\uFF1Blongform\uFF1A\u4F20\u4E86\u5C31\u6E32\u67D3\u81EA\u5B9A\u4E49\u5C01\u9762\u9875\uFF1Bmarket\uFF1A\u53EF\u7559\u7A7A\uFF08\u9ED8\u8BA4\u9996\u5F20\u622A\u5E27 / \u9996\u5F20\u56FE\uFF09\u3002"
   },
   {
     key: "allow_copy",
@@ -15789,7 +16998,7 @@ var FIELD_GUIDE = [
     title: "\u5141\u8BB8\u590D\u5236\u5168\u6587",
     required: false,
     type: "boolean",
-    description: "\u9ED8\u8BA4 true\u3002\u957F\u6587\u5E16\uFF1Afalse \u65F6\u8BFB\u8005\u4E0D\u80FD\u590D\u5236\u5168\u6587\uFF08\u6B63\u6587\u539F\u6587\u4ECD\u968F\u5E16\u4FDD\u5B58\uFF09\u3002"
+    description: "\u9ED8\u8BA4 true\u3002false \u65F6\u8BFB\u8005\u4E0D\u80FD\u590D\u5236\u5168\u6587\uFF08\u957F\u6587\u6B63\u6587\u539F\u6587\u4ECD\u968F\u5E16\u4FDD\u5B58\uFF09\uFF1Bresubmit \u4E0D\u4F20\u5219\u4FDD\u7559\u539F\u5E16\u539F\u503C\u3002"
   },
   {
     key: "declare_original",
@@ -15797,7 +17006,7 @@ var FIELD_GUIDE = [
     title: "\u58F0\u660E\u539F\u521B",
     required: false,
     type: "boolean",
-    description: "\u9ED8\u8BA4 false\uFF1B\u52A0 --declare-original \u8868\u793A\u58F0\u660E\u539F\u521B\u3002"
+    description: "\u9ED8\u8BA4 false\uFF1B\u52A0 --declare-original \u8868\u793A\u58F0\u660E\u539F\u521B\uFF1Bresubmit \u4E0D\u4F20\u5219\u4FDD\u7559\u539F\u5E16\u539F\u503C\u3002"
   },
   {
     key: "video_url",
@@ -15805,7 +17014,7 @@ var FIELD_GUIDE = [
     title: "\u89C6\u9891\u5730\u5740",
     required: false,
     type: "string",
-    description: "\u4EC5\u89C6\u9891\u5E16\uFF1Ahttp(s) MP4 \u5730\u5740\u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF08\u226420MB\uFF0C\u4EC5 MP4\uFF09\u3002"
+    description: `video\uFF08\u89C6\u9891\uFF09\u5FC5\u586B\uFF1Bmarket \u5E26\u89C6\u9891\u65F6\u4E5F\u662F\u5FC5\u586B\u3002http(s) MP4 \u5730\u5740\u6216\u672C\u673A MP4 \u7EDD\u5BF9\u8DEF\u5F84\u3002\u4EC5\u652F\u6301 MP4\uFF08H.264 \u89C6\u9891\uFF09\uFF1B\u975E MP4 / MOV \u4F1A\u5728\u672C\u5730\u76F4\u63A5\u62A5\u9519\u5E76\u7ED9\u51FA\u8F6C\u7801\u547D\u4EE4\u4E0E ffmpeg \u5B89\u88C5\u6307\u5F15\u3002\u5927\u5C0F\u4E0A\u9650\u8BFB\u540E\u53F0\u914D\u7F6E app_video_max_size_mb\uFF08\u9ED8\u8BA4 ${DEFAULT_VIDEO_MAX_MB}MB\uFF0C\u4EE5\u540E\u53F0\u4E3A\u51C6\uFF09\u3002`
   },
   {
     key: "video_width",
@@ -15813,7 +17022,7 @@ var FIELD_GUIDE = [
     title: "\u89C6\u9891\u5BBD",
     required: false,
     type: "number",
-    description: "\u4EC5\u89C6\u9891\u5E16\uFF1A\u6B63\u6574\u6570\u50CF\u7D20\uFF0CApp \u7528\u5B83\u8BA1\u7B97\u663E\u793A\u6BD4\u4F8B\u3002"
+    description: "\u6B63\u6574\u6570\u50CF\u7D20\u3002\u672C\u673A MP4 \u4F1A\u81EA\u52A8\u89E3\u6790\u5BBD\u9AD8\uFF08\u53EF\u7701\u7565\uFF09\uFF1B\u8FDC\u7A0B URL \u65E0\u6CD5\u63A2\u6D4B\uFF0C\u5FC5\u987B\u663E\u5F0F\u4F20\uFF1B\u4F20\u4E86\u4EE5\u4F20\u5165\u4E3A\u51C6\u3002"
   },
   {
     key: "video_height",
@@ -15821,15 +17030,31 @@ var FIELD_GUIDE = [
     title: "\u89C6\u9891\u9AD8",
     required: false,
     type: "number",
-    description: "\u4EC5\u89C6\u9891\u5E16\uFF1A\u6B63\u6574\u6570\u50CF\u7D20\u3002"
+    description: "\u6B63\u6574\u6570\u50CF\u7D20\u3002\u672C\u673A MP4 \u81EA\u52A8\u89E3\u6790\uFF1B\u8FDC\u7A0B URL \u5FC5\u987B\u663E\u5F0F\u4F20\u3002"
   },
   {
     key: "demands",
     flag: "--demands / --demands-file",
-    title: "\u9700\u6C42\uFF08\u4EC5\u5E02\u96C6\uFF09",
+    title: "\u9700\u6C42\uFF08\u53EF\u9009\uFF0C\u6240\u6709\u7C7B\u578B\u6700\u591A 1 \u6761\uFF09",
     required: false,
     type: "array",
-    description: `\u5E02\u96C6\u5E16\u53EF\u9009\u7684\u9700\u6C42\u5361\u7247\uFF0C\u6700\u591A ${DEMAND_MAX_COUNT} \u6761\uFF1B\u6BCF\u9879 { name?, description?, amount?, img?, sort? }\uFF0C\u8BF4\u660E \u2264${DEMAND_DESCRIPTION_MAX} \u5B57\uFF0C\u91D1\u989D\u4E3A ${DEMAND_AMOUNT_MAX} \u4EE5\u5185\u7684\u6574\u6570\u3002--demands '<JSON \u6570\u7EC4>' \u6216 --demands-file <\u8DEF\u5F84>\u3002`
+    description: `\u9700\u6C42\u5361\u7247\uFF0C\u5168\u5E16\u6700\u591A ${DEMAND_MAX_COUNT} \u6761\uFF08\u5E73\u53F0\u9650\u5236\uFF1A\u53EA\u80FD\u6DFB\u52A0\u4E00\u6761\u9700\u6C42\uFF09\uFF0C\u6240\u6709\u7C7B\u578B\u90FD\u5141\u8BB8\u63D0\u4EA4\u3002\u6BCF\u9879 { name?, description?, amount?, img?, sort? }\uFF0Camount \u4E3A 0\u2013${DEMAND_AMOUNT_MAX} \u7684\u6574\u6570\uFF0Cdescription \u65E0\u957F\u5EA6\u9650\u5236\u3002--demands '<JSON \u6570\u7EC4>' \u6216 --demands-file <\u8DEF\u5F84>\u3002`
+  },
+  {
+    key: "demand_amount",
+    flag: "--demand-amount",
+    title: "\u5E02\u96C6\u9700\u6C42\u91D1\u989D\uFF08\u4EC5\u5E02\u96C6\uFF0C\u663E\u5F0F\u91D1\u989D\uFF09",
+    required: false,
+    type: "number",
+    description: `\u4EC5 --content-kind market\uFF1A\u586B\u4E00\u4E2A 0\u2013${DEMAND_AMOUNT_MAX} \u7684\u6574\u6570\uFF0CCLI \u81EA\u52A8\u751F\u6210\u4E00\u6761\u9700\u6C42\uFF08\u540D\u79F0 / \u8BF4\u660E\u53D6 --summary\uFF0C\u56FE\u7247\u53D6\u5C01\u9762\uFF0Csort=0\uFF09\u3002\u4E0E --demands \u4E8C\u9009\u4E00\uFF1B\u4E0D\u4F20\u5219\u4E0D\u5E26\u9700\u6C42\u3002`
+  },
+  {
+    key: "collection_id",
+    flag: "--collection-id",
+    title: "\u5408\u96C6 ID\uFF08image / video / longform\uFF09",
+    required: false,
+    type: "number",
+    description: "\u6B63\u6574\u6570\u5408\u96C6 id\uFF1Bimage / video / longform \u53EF\u9009\uFF0C\u4F1A\u540C\u65F6\u5199\u8FDB payload.collectionId \u4E0E publishExt.collectionId\u3002\u5E02\u96C6\uFF08market\uFF09\u4E0D\u652F\u6301\u5408\u96C6\u3002"
   },
   {
     key: "draft_id",
@@ -15837,7 +17062,7 @@ var FIELD_GUIDE = [
     title: "\u8349\u7A3F ID",
     required: false,
     type: "number",
-    description: "\u4ECE\u8349\u7A3F\u53D1\u5E03\u65F6\u5E26\u4E0A\uFF1B\u53D1\u5E03\u6210\u529F\u540E\u540E\u7AEF\u4F1A\u5220\u9664\u8BE5\u8349\u7A3F\u3002"
+    description: "\u4ECE\u8349\u7A3F\u53D1\u5E03\u65F6\u5E26\u4E0A\uFF1B\u53D1\u5E03\u6210\u529F\u540E\u540E\u7AEF\u4F1A\u5220\u9664\u8BE5\u8349\u7A3F\u3002\u4EC5 submit \u652F\u6301\uFF08resubmit \u4E0D\u63A5\u53D7\uFF09\u3002"
   }
 ];
 var HELP_TEXT = `\u5B9E\u7814\u6D3E\u6295\u7A3F CLI ${CLI_VERSION}\uFF08\u6807\u51C6 Agent Skill \u968F\u9644\uFF1BNode.js >= 20\uFF0C\u65E0\u5916\u90E8\u8FD0\u884C\u65F6\u4F9D\u8D56\uFF09
@@ -15855,6 +17080,16 @@ var HELP_TEXT = `\u5B9E\u7814\u6D3E\u6295\u7A3F CLI ${CLI_VERSION}\uFF08\u6807\u
   categories [--site \u9996\u9875|\u5E02\u96C6]      \u62C9\u53D6\u53EF\u7528\u7C7B\u522B\u4E0E\u662F\u5426\u5FC5\u987B\u9009\u7C7B\u522B\uFF08category_id \u53EA\u80FD\u4ECE\u8FD9\u91CC\u9009\uFF09
   submissions [\u9009\u9879]                \u67E5\u770B\u6211\u7684\u6295\u7A3F\u5BA1\u6838\u72B6\u6001\u3001\u9A73\u56DE\u539F\u56E0\u4E0E\u80FD\u5426\u91CD\u6295\uFF08\u53EA\u8BFB\uFF09
   submit <\u9009\u9879> --confirm           \u63D0\u4EA4\u6295\u7A3F\uFF1B\u5FC5\u987B\u5E26 --confirm\uFF0C\u5426\u5219\u62D2\u7EDD\u4E14\u4E0D\u53D1\u4EFB\u4F55\u8BF7\u6C42
+  resubmit --post-id <id> <\u9009\u9879> --confirm
+                                    \u5BA1\u6838\u62D2\u7EDD\u5E16\u91CD\u65B0\u63D0\u4EA4\uFF08POST /post/resubmit/{id}\uFF0C\u53C2\u6570\u540C submit\uFF0C\u4E0D\u652F\u6301 --draft-id\uFF1B
+                                    --allow-copy / --declare-original \u4E0D\u4F20\u5219\u4FDD\u7559\u539F\u5E16\u539F\u503C\uFF09
+
+\u56DB\u79CD\u6295\u7A3F\u7C7B\u578B\u7528 --content-kind \u6307\u5B9A\uFF08\u4E5F\u517C\u5BB9 --post-type + --site + \u662F\u5426\u4F20 --images \u7684\u65E7\u7EC4\u5408\uFF09\uFF1A
+  image     \u56FE\u6587\u7EC4\u56FE\uFF1A--images 1\u201354 \u5F20 + \u7EAF\u6587\u672C\u63CF\u8FF0\uFF08--content \u22641000 \u5B57\uFF09
+  video     \u89C6\u9891\uFF1A--video\uFF08MP4\uFF09+ \u5C01\u9762 + \u5BBD\u9AD8\uFF08\u672C\u673A MP4 \u81EA\u52A8\u89E3\u6790\uFF09+ \u6B63\u6587\u63CF\u8FF0\uFF08\u22641000 \u5B57\uFF09
+  longform  \u5199\u957F\u6587\uFF1A\u53EA\u6709\u6587\u5B57\uFF0C\u81EA\u52A8\u6392\u7248\u6210\u9875\u9762\u56FE\u6295\u7A3F\uFF08\u6B63\u6587\u539F\u6587\u968F\u5E16\u4FDD\u5B58\uFF09
+  market    \u5E02\u96C6\uFF1A--title + --summary\uFF08\u2264100 \u5B57\uFF09+ --content\uFF08\u8BE6\u7EC6\u8BF4\u660E\u5FC5\u586B \u22641000 \u5B57\uFF09+ \u7EAF\u56FE --images \u6216 --video\uFF1B
+            \u53EF\u4F20 --demand-amount\uFF08\u663E\u5F0F\u91D1\u989D\uFF09\u6216 --demands\uFF08\u6700\u591A 1 \u6761\uFF09\uFF1B\u4E0D\u652F\u6301 --collection-id
 
 submissions \u9009\u9879\uFF08\u9ED8\u8BA4\u8F93\u51FA\u6587\u672C\uFF0C\u52A0 --json \u8F93\u51FA JSON\uFF09\uFF1A
   --status <reviewing|published|failed>  \u6309\u5BA1\u6838\u72B6\u6001\u7B5B\u9009\uFF08\u4E0D\u4F20\u6216 all \u4E3A\u5168\u90E8\uFF09
@@ -15865,26 +17100,34 @@ submissions \u9009\u9879\uFF08\u9ED8\u8BA4\u8F93\u51FA\u6587\u672C\uFF0C\u52A0 -
   --page-size <1-${SUBMISSIONS_MAX_PAGE_SIZE}>               \u6BCF\u9875\u6761\u6570\uFF0C\u9ED8\u8BA4 ${SUBMISSIONS_DEFAULT_PAGE_SIZE}
   --json                            \u8F93\u51FA JSON\uFF08\u4F9B\u7A0B\u5E8F\u89E3\u6790\uFF09
 
-submit \u9009\u9879\uFF1A
-  --post-type <\u56FE\u6587|\u89C6\u9891>            \u9ED8\u8BA4 \u56FE\u6587
-  --site <\u9996\u9875|\u5E02\u96C6>                 \u9ED8\u8BA4 \u9996\u9875\uFF1B\u5199\u957F\u6587\uFF08\u53EA\u7ED9\u6587\u5B57\uFF09\u53EA\u80FD\u53D1\u9996\u9875
+submit / resubmit \u9009\u9879\uFF1A
+  --content-kind <image|video|longform|market>  \u6295\u7A3F\u7C7B\u578B\uFF08\u63A8\u8350\u663E\u5F0F\u4F20\uFF1B\u4E0D\u4F20\u6309\u65E7\u53C2\u6570\u63A8\u65AD\uFF09
+  --post-type <\u56FE\u6587|\u89C6\u9891>            \u65E7\u53C2\u6570\uFF08\u517C\u5BB9\uFF09\uFF0C\u5EFA\u8BAE\u6539\u7528 --content-kind\uFF1B\u9ED8\u8BA4 \u56FE\u6587
+  --site <\u9996\u9875|\u5E02\u96C6>                 \u65E7\u53C2\u6570\uFF08\u517C\u5BB9\uFF09\uFF0C\u9ED8\u8BA4 \u9996\u9875\uFF1B\u5E02\u96C6\u8BF7\u7528 --content-kind market
   --title <\u6587\u672C>                     \u5FC5\u586B\uFF0C\u2264${TITLE_MAX} \u5B57
-  --summary <\u6587\u672C>                   \u2264${SUMMARY_MAX} \u5B57\uFF1B\u957F\u6587\u7559\u7A7A\u81EA\u52A8\u53D6\u6B63\u6587\u524D 120 \u5B57
-  --content <Markdown>               \u7EC4\u56FE\u5E16\uFF1A\u7EAF\u6587\u672C\u63CF\u8FF0\uFF08\u2264${GALLERY_CONTENT_MAX} \u5B57\uFF09\uFF1B\u5199\u957F\u6587\uFF1AMarkdown \u6392\u7248\u6E90\uFF08\u4E0D\u652F\u6301\u56FE\u7247\uFF09
+  --summary <\u6587\u672C>                   \u9996\u9875\u5E16 \u2264${SUMMARY_MAX} \u5B57\uFF1B\u5E02\u96C6\u5E16\u7B80\u8981\u8BF4\u660E \u2264${MARKET_SUMMARY_MAX} \u5B57
+  --content <\u6587\u672C>                   \u6309\u7C7B\u578B\uFF1A\u7EC4\u56FE\u63CF\u8FF0 / \u89C6\u9891\u63CF\u8FF0 / \u957F\u6587 Markdown \u6E90 / \u5E02\u96C6\u8BE6\u7EC6\u8BF4\u660E
   --content-file <\u8DEF\u5F84>              \u4ECE\u6587\u4EF6\u8BFB\u53D6\u6B63\u6587\uFF1B\u4F20 - \u8868\u793A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6
   --content-html <HTML>              \u5DF2\u6392\u7248 HTML \u6B63\u6587\uFF08\u8FDB\u9636\uFF0C\u4EC5\u5199\u957F\u6587\uFF1B\u4E0E --content \u4E8C\u9009\u4E00\uFF09
   --content-html-file <\u8DEF\u5F84>         \u4ECE\u6587\u4EF6\u8BFB\u53D6 HTML \u6B63\u6587
-  --images <\u56FE\u7247>                    \u7EC4\u56FE\u56FE\u7247\uFF0C\u53EF\u91CD\u590D\u4F20 --images\uFF1Bhttp(s) URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF08\u2264${IMAGES_MAX} \u5F20\uFF0C\u9996\u5F20\u5C01\u9762\uFF09
-  --cover <\u5730\u5740|\u672C\u673A\u8DEF\u5F84>            \u5C01\u9762\uFF08\u89C6\u9891\u5E16\u5FC5\u586B\uFF1B\u7EC4\u56FE\u53EF\u7701\u7565\uFF1B\u5199\u957F\u6587\u65F6\u4F20\u4E86\u5C31\u7528\u5B83\u505A\u81EA\u5B9A\u4E49\u5C01\u9762\u9875\uFF09
+  --images <\u56FE\u7247>                    \u56FE\u7247\uFF0C\u53EF\u91CD\u590D\u4F20 --images\uFF1Bhttp(s) URL\u3001data URI \u6216\u672C\u673A\u7EDD\u5BF9\u8DEF\u5F84\uFF08\u2264${IMAGES_MAX} \u5F20\uFF09
+  --cover <\u5730\u5740|\u672C\u673A\u8DEF\u5F84>            \u5C01\u9762\uFF08\u89C6\u9891\u7559\u7A7A\u53EF\u81EA\u52A8\u622A\u5E27\uFF1B\u7EC4\u56FE\u9ED8\u8BA4\u9996\u56FE\uFF1B\u957F\u6587\u53EF\u81EA\u5B9A\u4E49\u5C01\u9762\u9875\uFF09
   --category-id <\u6B63\u6574\u6570>             \u7C7B\u522B id\uFF08\u5148\u8FD0\u884C categories\uFF1B\u5E73\u53F0\u8981\u6C42\u5FC5\u586B\u65F6\u5FC5\u987B\u4F20\uFF09
-  --allow-copy <true|false>          \u662F\u5426\u5141\u8BB8\u590D\u5236\u5168\u6587\uFF0C\u9ED8\u8BA4 true
-  --declare-original                 \u58F0\u660E\u539F\u521B\uFF08\u9ED8\u8BA4\u4E0D\u58F0\u660E\uFF09
-  --video <\u5730\u5740|\u672C\u673A\u8DEF\u5F84>            \u89C6\u9891\u5E16\u5FC5\u586B\uFF1BMP4\uFF0C\u2264${Math.round(VIDEO_MAX_BYTES / 1024 / 1024)}MB
-  --video-width <\u6B63\u6574\u6570>             \u89C6\u9891\u5E16\u5FC5\u586B
-  --video-height <\u6B63\u6574\u6570>            \u89C6\u9891\u5E16\u5FC5\u586B
-  --demands <JSON\u6570\u7EC4>               \u4EC5\u5E02\u96C6\u5E16\uFF1A\u9700\u6C42\u5361\u7247\u6570\u7EC4\uFF08\u6216\u6539\u7528 --demands-file <\u8DEF\u5F84>\uFF09
-  --draft-id <\u6B63\u6574\u6570>                \u4ECE\u8349\u7A3F\u53D1\u5E03\u65F6\u5E26\u4E0A
+  --allow-copy <true|false>          \u662F\u5426\u5141\u8BB8\u590D\u5236\u5168\u6587\uFF0C\u9ED8\u8BA4 true\uFF08resubmit \u4E0D\u4F20\u5219\u4FDD\u7559\u539F\u5E16\u539F\u503C\uFF09
+  --declare-original                 \u58F0\u660E\u539F\u521B\uFF08\u9ED8\u8BA4\u4E0D\u58F0\u660E\uFF1Bresubmit \u4E0D\u4F20\u5219\u4FDD\u7559\u539F\u5E16\u539F\u503C\uFF09
+  --video <\u5730\u5740|\u672C\u673A\u8DEF\u5F84>            \u89C6\u9891\u5730\u5740\u6216\u672C\u673A MP4 \u8DEF\u5F84\uFF08\u4EC5 MP4\uFF1B\u9ED8\u8BA4\u4E0A\u9650 ${DEFAULT_VIDEO_MAX_MB}MB\uFF0C\u4EE5\u540E\u53F0\u914D\u7F6E\u4E3A\u51C6\uFF09
+  --video-width <\u6B63\u6574\u6570>             \u89C6\u9891\u5BBD\uFF08\u672C\u673A MP4 \u81EA\u52A8\u89E3\u6790\uFF1B\u8FDC\u7A0B URL \u5FC5\u987B\u663E\u5F0F\u4F20\uFF09
+  --video-height <\u6B63\u6574\u6570>            \u89C6\u9891\u9AD8\uFF08\u540C\u4E0A\uFF09
+  --demands <JSON\u6570\u7EC4>               \u9700\u6C42\u5361\u7247\uFF08\u6700\u591A 1 \u6761\uFF0C\u6240\u6709\u7C7B\u578B\u53EF\u7528\uFF1B\u6216\u6539\u7528 --demands-file <\u8DEF\u5F84>\uFF09
+  --demand-amount <\u6574\u6570>             \u4EC5\u5E02\u96C6\uFF1A\u663E\u5F0F\u9700\u6C42\u91D1\u989D\uFF080\u2013${DEMAND_AMOUNT_MAX}\uFF09\uFF0C\u4E0E --demands \u4E8C\u9009\u4E00
+  --collection-id <\u6B63\u6574\u6570>           \u5408\u96C6 id\uFF08image / video / longform\uFF1B\u5E02\u96C6\u4E0D\u652F\u6301\uFF09
+  --draft-id <\u6B63\u6574\u6570>                \u4ECE\u8349\u7A3F\u53D1\u5E03\u65F6\u5E26\u4E0A\uFF08\u4EC5 submit\uFF09
+  --post-id <\u6B63\u6574\u6570>                 \u4EC5 resubmit\uFF1A\u8981\u91CD\u63D0\u7684\u5E16\u5B50 id
   --confirm                          \u786E\u8BA4\u63D0\u4EA4\uFF08\u7528\u6237\u660E\u786E\u786E\u8BA4\u540E\u624D\u80FD\u52A0\uFF09
+
+\u89C6\u9891\u8BF4\u660E\uFF1A\u5E73\u53F0\u4E0D\u652F\u6301\u8F6C\u7801\uFF1B\u975E MP4 / MOV \u4F1A\u88AB\u672C\u5730\u62D2\u7EDD\u5E76\u7ED9\u51FA ffmpeg \u8F6C\u7801\u547D\u4EE4\u4E0E\u5404\u5E73\u53F0\u5B89\u88C5\u6307\u5F15
+\uFF08macOS\uFF1Abrew install ffmpeg\uFF1BWindows\uFF1Awinget install Gyan.FFmpeg\uFF1BLinux\uFF1A\u5305\u7BA1\u7406\u5668\uFF09\u3002
+\u672C\u673A\u88C5\u4E86 ffmpeg \u65F6\uFF0C\u89C6\u9891\u672A\u4F20 --cover \u4F1A\u81EA\u52A8\u622A\u5E27\uFF08\u56FA\u5B9A\u8D85\u65F6\uFF0C\u5931\u8D25\u964D\u7EA7\uFF09\uFF1BCLI \u4E0D\u4F1A\u81EA\u52A8\u6267\u884C\u5B89\u88C5\u6216\u8F6C\u7801\u547D\u4EE4\u3002
 
 \u8F93\u51FA\u7EA6\u5B9A\uFF1A
   - \u6210\u529F\u65F6\u6807\u51C6\u8F93\u51FA\u662F\u4E00\u4EFD JSON\uFF1B\u9519\u8BEF\u65F6\u6807\u51C6\u9519\u8BEF\u662F\u53EF\u8BFB\u4FE1\u606F\uFF0C\u9000\u51FA\u7801\u975E 0\u3002
@@ -15895,10 +17138,16 @@ submit \u9009\u9879\uFF1A
   node scripts/${CLI_NAME}.mjs login
   node scripts/${CLI_NAME}.mjs login --phone 13800000000
   node scripts/${CLI_NAME}.mjs login --verify 123456
-  node scripts/${CLI_NAME}.mjs submit --confirm --title "\u6807\u9898" --summary "\u7B80\u4ECB" \\
-    --content-file ./post.md --images ./1.png --images ./2.png --category-id 11 --site \u9996\u9875
-  node scripts/${CLI_NAME}.mjs submit --confirm --title "\u957F\u6587\u6807\u9898" --content-file ./article.md \\
-    --category-id 11
+  node scripts/${CLI_NAME}.mjs submit --confirm --content-kind image --title "\u6807\u9898" --summary "\u7B80\u4ECB" \\
+    --content-file ./post.md --images ./1.png --images ./2.png --category-id 11 --collection-id 5
+  node scripts/${CLI_NAME}.mjs submit --confirm --content-kind video --title "\u89C6\u9891\u6807\u9898" \\
+    --video ./clip.mp4 --content "\u89C6\u9891\u63CF\u8FF0" --category-id 11
+  node scripts/${CLI_NAME}.mjs submit --confirm --content-kind longform --title "\u957F\u6587\u6807\u9898" \\
+    --content-file ./article.md --category-id 11
+  node scripts/${CLI_NAME}.mjs submit --confirm --content-kind market --title "\u6C42\u8D2D\u6297\u4F53" \\
+    --summary "\u6C42\u8D2D\u6297\u4F53" --content "\u8BE6\u7EC6\u8BF4\u660E" --images ./a.png --category-id 21 --demand-amount 1200
+  node scripts/${CLI_NAME}.mjs resubmit --post-id 4321 --confirm --content-kind image --title "\u6539\u540E\u6807\u9898" \\
+    --content "\u4FEE\u6539\u540E\u7684\u63CF\u8FF0" --images ./new.png
   node scripts/${CLI_NAME}.mjs submissions --post-id 4321
   node scripts/${CLI_NAME}.mjs submissions --status failed --json
 `;
@@ -16015,7 +17264,7 @@ async function readStreamText(stream) {
 }
 async function readTextFile(filePath, label) {
   try {
-    return await readFile4(filePath, "utf8");
+    return await readFile5(filePath, "utf8");
   } catch (error) {
     const detail = error !== null && typeof error === "object" && "code" in error ? String(error.code) : errorText(error);
     throw new ToolError("FILE_READ", `\u65E0\u6CD5\u8BFB\u53D6${label}\uFF1A${filePath}\uFF08${detail}\uFF09\u3002`);
@@ -16427,10 +17676,17 @@ async function resolveContentInput(ctx, flags, inlineKey, fileKey) {
   }
   return "";
 }
-async function submitCommand(ctx, argv) {
+function preservedResubmitFields(result) {
+  const fields = [];
+  if (result.allowCopy === null) fields.push("allow_copy");
+  if (result.declareOriginal === null) fields.push("declare_original");
+  return fields;
+}
+async function submitOrResubmit(ctx, argv, resubmit) {
   const flags = parseFlags(argv, {
     booleans: ["confirm", "declare-original"],
     values: [
+      "content-kind",
       "post-type",
       "site",
       "title",
@@ -16447,7 +17703,10 @@ async function submitCommand(ctx, argv) {
       "video-height",
       "demands",
       "demands-file",
-      "draft-id"
+      "demand-amount",
+      "collection-id",
+      "draft-id",
+      "post-id"
     ],
     multi: ["images"]
   });
@@ -16456,6 +17715,23 @@ async function submitCommand(ctx, argv) {
       "CONFIRM_REQUIRED",
       `\u63D0\u4EA4\u524D\u5FC5\u987B\u5148\u5411\u7528\u6237\u5C55\u793A\u8981\u63D0\u4EA4\u7684\u6807\u9898\u3001\u6458\u8981\u3001\u7C7B\u522B\u3001\u5C01\u9762 / \u7EC4\u56FE\u4E0E\u6B63\u6587\u8981\u70B9\u7B49\u5185\u5BB9\uFF0C\u5E76\u5F97\u5230\u7528\u6237\u660E\u786E\u786E\u8BA4\uFF1B\u786E\u8BA4\u540E\u8BF7\u5728\u547D\u4EE4\u672B\u5C3E\u52A0\u4E0A --confirm \u91CD\u65B0\u8FD0\u884C\u3002\u672A\u5E26 --confirm \u65F6\u4E0D\u4F1A\u53D1\u9001\u4EFB\u4F55\u8BF7\u6C42\u3002`
     );
+  }
+  let postId = null;
+  if (resubmit) {
+    const rawId = flags.get("post-id");
+    const id = Number(rawId);
+    if (rawId === void 0 || !Number.isSafeInteger(id) || id <= 0) {
+      throw new ToolError(
+        "INVALID_ARGS",
+        "resubmit \u5FC5\u987B\u7528 --post-id <\u6B63\u6574\u6570> \u6307\u5B9A\u8981\u91CD\u65B0\u63D0\u4EA4\u7684\u5E16\u5B50 id\uFF08\u6765\u81EA submissions \u547D\u4EE4\uFF09\u3002"
+      );
+    }
+    if (flags.has("draft-id")) {
+      throw new ToolError("DRAFT_NOT_ALLOWED", "\u91CD\u65B0\u63D0\u4EA4\uFF08resubmit\uFF09\u4E0D\u652F\u6301 --draft-id\u3002");
+    }
+    postId = id;
+  } else if (flags.has("post-id")) {
+    throw new ToolError("INVALID_ARGS", "--post-id \u53EA\u7528\u4E8E resubmit \u547D\u4EE4\u3002");
   }
   const hasMarkdown = flags.has("content") || flags.has("content-file");
   const hasHtml = flags.has("content-html") || flags.has("content-html-file");
@@ -16493,48 +17769,73 @@ async function submitCommand(ctx, argv) {
   }
   const rawImages = flags.get("images");
   const images = Array.isArray(rawImages) ? rawImages : void 0;
+  const input = {
+    contentKind: flags.get("content-kind"),
+    postType: flags.get("post-type"),
+    site: flags.get("site"),
+    title: flags.get("title"),
+    summary: flags.get("summary"),
+    contentMarkdown,
+    contentHtml,
+    images,
+    cover: flags.get("cover"),
+    categoryId: flags.get("category-id"),
+    allowCopy: flags.get("allow-copy"),
+    declareOriginal: flags.get("declare-original") === true ? true : void 0,
+    video: flags.get("video"),
+    videoWidth: flags.get("video-width"),
+    videoHeight: flags.get("video-height"),
+    demands,
+    demandAmount: flags.get("demand-amount"),
+    collectionId: flags.get("collection-id"),
+    draftId: flags.get("draft-id"),
+    author: text(credentials.account?.nickName)
+  };
   const result = await callAuthed(
     ctx,
-    () => ctx.api.submit({
-      postType: flags.get("post-type"),
-      site: flags.get("site"),
-      title: flags.get("title"),
-      summary: flags.get("summary"),
-      contentMarkdown,
-      contentHtml,
-      images,
-      cover: flags.get("cover"),
-      categoryId: flags.get("category-id"),
-      allowCopy: flags.get("allow-copy"),
-      declareOriginal: flags.get("declare-original") === true ? true : void 0,
-      video: flags.get("video"),
-      videoWidth: flags.get("video-width"),
-      videoHeight: flags.get("video-height"),
-      demands,
-      draftId: flags.get("draft-id"),
-      author: text(credentials.account?.nickName)
-    })
+    () => resubmit ? ctx.api.resubmit(
+      /** @type {number} */
+      postId,
+      input
+    ) : ctx.api.submit(input)
   );
-  const modeLabel = result.mode === MODE_LONGFORM ? "\u5199\u957F\u6587" : result.mode === MODE_GALLERY ? "\u7EC4\u56FE" : "\u89C6\u9891";
+  const modeLabel = result.mode === MODE_LONGFORM ? "\u5199\u957F\u6587" : result.mode === MODE_GALLERY ? "\u7EC4\u56FE" : result.mode === MODE_MARKET ? "\u5E02\u96C6" : "\u89C6\u9891";
   writeJson(ctx, {
     ok: true,
     postId: result.postId,
+    kind: result.kind,
     mode: modeLabel,
     postType: result.postType,
     site: result.site,
     title: result.title,
     summary: result.summary,
+    content: result.content,
     category: result.category,
-    imageCount: result.images.length,
+    imageCount: result.imageCount ?? (Array.isArray(result.images) ? result.images.length : 0),
     coverUrl: result.coverUrl,
+    ...result.coverSource === void 0 ? {} : { coverSource: result.coverSource },
     videoUrl: result.videoUrl || null,
+    ...result.video === void 0 ? {} : { video: result.video },
     allowCopy: result.allowCopy,
     declareOriginal: result.declareOriginal,
+    ...resubmit && (result.allowCopy === null || result.declareOriginal === null) ? { preserved: preservedResubmitFields(result) } : {},
+    demands: result.demands ?? 0,
+    ...result.demandAmount === void 0 ? {} : { demandAmount: result.demandAmount },
+    collectionId: result.collectionId ?? null,
+    publishExtSource: result.publishExtSource,
+    resubmitted: resubmit,
     ...result.pages === void 0 ? {} : { pages: result.pages },
+    ...Array.isArray(result.warnings) && result.warnings.length > 0 ? { warnings: result.warnings } : {},
     account: { mobile: credentials.mobileMasked },
-    message: "\u5DF2\u63D0\u4EA4\u6295\u7A3F\uFF0C\u5E73\u53F0\u4F1A\u5148\u505A\u654F\u611F\u8BCD\u4E0E\u4EBA\u5DE5\u5BA1\u6838\uFF1B\u5BA1\u6838\u901A\u8FC7\u524D\u4E0D\u4F1A\u5728 App \u5C55\u793A\u3002" + (result.postId === null ? "\u53EF\u7528 submissions \u547D\u4EE4\u67E5\u8BE2\u5BA1\u6838\u72B6\u6001\u3002" : `\u53EF\u7528 submissions --post-id ${result.postId} \u67E5\u8BE2\u5BA1\u6838\u72B6\u6001\u3002`)
+    message: resubmit ? "\u5DF2\u63D0\u4EA4\u91CD\u65B0\u5BA1\u6838\uFF08resubmit\uFF09\uFF0C\u5E73\u53F0\u4F1A\u91CD\u65B0\u5BA1\u6838\u8BE5\u5E16\u3002" + (result.allowCopy === null || result.declareOriginal === null ? "\u672A\u4F20\u7684 --allow-copy / --declare-original \u4FDD\u7559\u539F\u5E16\u539F\u503C\uFF08\u7ED3\u679C\u91CC\u4E3A null\uFF09\u3002" : "") + (result.postId === null ? "\u53EF\u7528 submissions \u547D\u4EE4\u67E5\u8BE2\u5BA1\u6838\u72B6\u6001\u3002" : `\u53EF\u7528 submissions --post-id ${result.postId} \u67E5\u8BE2\u5BA1\u6838\u72B6\u6001\u3002`) : "\u5DF2\u63D0\u4EA4\u6295\u7A3F\uFF0C\u5E73\u53F0\u4F1A\u5148\u505A\u654F\u611F\u8BCD\u4E0E\u4EBA\u5DE5\u5BA1\u6838\uFF1B\u5BA1\u6838\u901A\u8FC7\u524D\u4E0D\u4F1A\u5728 App \u5C55\u793A\u3002" + (result.postId === null ? "\u53EF\u7528 submissions \u547D\u4EE4\u67E5\u8BE2\u5BA1\u6838\u72B6\u6001\u3002" : `\u53EF\u7528 submissions --post-id ${result.postId} \u67E5\u8BE2\u5BA1\u6838\u72B6\u6001\u3002`)
   });
   return 0;
+}
+function submitCommand(ctx, argv) {
+  return submitOrResubmit(ctx, argv, false);
+}
+function resubmitCommand(ctx, argv) {
+  return submitOrResubmit(ctx, argv, true);
 }
 function submissionStatusLabel(row) {
   if (row.statusText !== "") return row.statusText;
@@ -16705,10 +18006,12 @@ async function run(argv, ctx) {
       return submissionsCommand(ctx, rest);
     case "submit":
       return submitCommand(ctx, rest);
+    case "resubmit":
+      return resubmitCommand(ctx, rest);
     default:
       throw new ToolError(
         "UNKNOWN_COMMAND",
-        `\u672A\u77E5\u547D\u4EE4\uFF1A${command}\u3002\u53EF\u7528\u547D\u4EE4\uFF1Alogin\u3001logout\u3001status\u3001whoami\u3001context\u3001categories\u3001submissions\u3001submit\u3002\u8FD0\u884C --help \u67E5\u770B\u7528\u6CD5\u3002`
+        `\u672A\u77E5\u547D\u4EE4\uFF1A${command}\u3002\u53EF\u7528\u547D\u4EE4\uFF1Alogin\u3001logout\u3001status\u3001whoami\u3001context\u3001categories\u3001submissions\u3001submit\u3001resubmit\u3002\u8FD0\u884C --help \u67E5\u770B\u7528\u6CD5\u3002`
       );
   }
 }
@@ -16726,7 +18029,7 @@ function isMainModule() {
   const entry = process.argv[1];
   if (typeof entry !== "string" || entry === "") return false;
   try {
-    return realpathSync(path4.resolve(entry)) === realpathSync(fileURLToPath(import.meta.url));
+    return realpathSync(path5.resolve(entry)) === realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
   }

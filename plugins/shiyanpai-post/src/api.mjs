@@ -9,44 +9,65 @@
  * CORS 问题。每次请求都同时受「宿主取消」（notifications/cancelled）与本地超时
  * 约束：取消后不会继续上传或提交，避免用户已经看到失败却仍然发出帖子。
  *
- * 投稿三种形态（契约见实研派 `docs/api/app-api.md` §3.3.12）：
- * - 视频：`post_type=视频` → videoUrl / 宽高 / cover；
- * - 组图：图文 + `images`（有序，≤54）→ `content` 纯文本描述（≤1000 字），`coverImg` 可选；
- * - 写长文：图文 + 只有文字（无 `images`）→ 正文排版成页面图（≤54 页，含封面）经渲染桥出 PNG、
- *   上传 OSS 作为 `images`，`content` 存原文纯文本，`publishExt.source='desktop-longform'`。
+ * 投稿四种类型（contract 见实研派 `docs/api/app-api.md` §3.3.12，全部走 POST /post/submit；
+ * 审核拒绝的帖子重提走 POST /post/resubmit/{id}，body 同 submit 但不带 draftId）：
+ * - 图文组图（content_kind=image）：postType=1、publishSite=1、source=desktop-gallery，
+ *   images 1–54 张，content 纯文本描述 ≤1000，cover 可选（默认 images[0]）；
+ * - 视频（content_kind=video）：postType=2、publishSite=1、source=desktop-video，
+ *   videoUrl + 宽高 + cover，content 正文描述纯文本 ≤1000（可空）；
+ * - 写长文（content_kind=longform）：postType=1、publishSite=1、source=desktop-longform，
+ *   正文排版成页面图（≤54 页，含封面）经渲染桥出 PNG 上传 OSS，content 存原文纯文本；
+ * - 市集（content_kind=market）：publishSite=2、source=desktop-market，纯图（postType=1，images≥1）
+ *   或带视频（postType=2，videoUrl 必填，images 为截帧可空），summary 简要说明 ≤100、
+ *   content 详细说明 ≤1000 必填、demands 0/1 条；市集不带 collectionId。
+ * 视频本机文件在取 OSS 签名前做文件头（ftyp / 非 MOV）与大小校验；平台无转码接口，
+ * 非 MP4 直接报错并给出转码 / ffmpeg 安装指引；本机有 ffmpeg 时可截帧作为封面 fallback。
  */
 import { randomUUID } from 'node:crypto';
-import { lookup } from 'node:dns/promises';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { isIP } from 'node:net';
+import { mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  CONTENT_KIND_IMAGE,
+  CONTENT_KIND_LONGFORM,
+  CONTENT_KIND_MARKET,
+  CONTENT_KIND_VIDEO,
+  DEFAULT_VIDEO_MAX_BYTES,
   IMAGE_MAX_BYTES,
   IMAGE_URL_MAX,
   MODE_GALLERY,
   MODE_LONGFORM,
+  MODE_MARKET,
   MODE_VIDEO,
+  GALLERY_PUBLISH_EXT_SOURCE,
+  LONGFORM_PUBLISH_EXT_SOURCE,
+  MARKET_PUBLISH_EXT_SOURCE,
+  VIDEO_PUBLISH_EXT_SOURCE,
   POST_IMAGE,
+  POST_VIDEO,
   SITE_HOME,
   SITE_MARKET,
+  SUPPORTED_MP4_VIDEO_CODECS,
   ToolError,
-  VIDEO_MAX_BYTES,
   buildSubmitPayload,
   hasMeaningfulHtml,
+  isPositiveInteger,
   isRemoteUrl,
   joinUrl,
   localPathFromSrc,
   normalizeAllowCopy,
   normalizeCategoryId,
+  normalizeCollectionId,
+  normalizeContentKind,
   normalizeDeclareOriginal,
+  normalizeDemandAmount,
   normalizeDemands,
   normalizeDraftId,
   normalizeImagesInput,
-  normalizePostType,
-  normalizeSite,
+  normalizeVideoMaxMb,
+  parseMp4Info,
   redactSecrets,
-  resolvePostMode,
+  resolveContentKind,
   siteToPublishSite,
   sniffImageExtension,
   sniffVideoExtension,
@@ -66,8 +87,17 @@ import {
   longformTooLongError,
   serializeGalleryPublishExt,
   serializeLongformPublishExt,
+  serializeMarketPublishExt,
+  serializeVideoPublishExt,
 } from './longform.mjs';
+import {
+  FFMPEG_INSTALL_HINTS,
+  extractVideoFrame,
+  transcodeCommand,
+  videoFormatMessage,
+} from './video.mjs';
 import { markdownToHtml } from './markdown.mjs';
+import { assertPublicRemoteUrl, readResponseLimited } from './remote-guard.mjs';
 import { renderHtmlToPng } from './render.mjs';
 import { sanitizeHtml } from './sanitize.mjs';
 
@@ -78,6 +108,8 @@ const API_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 60_000;
 /** `/oss/info` 不返回 expire：按 10 分钟缓存签名，够传完一篇文的图片。 */
 const OSS_INFO_TTL_MS = 10 * 60_000;
+/** 后台配置（视频大小上限等）缓存 10 分钟。 */
+const CONFIG_TTL_MS = 10 * 60_000;
 /** 组图 / 页面图上传并发（MCP 工具 60s 超时：并发 3 稳且快）。 */
 const UPLOAD_CONCURRENCY = 3;
 /**
@@ -106,67 +138,6 @@ function mimeForExt(ext) {
   if (ext === 'tif' || ext === 'tiff') return 'image/tiff';
   if (ext === 'mp4') return 'video/mp4';
   return `image/${ext}`;
-}
-
-/**
- * 远程封面下载前的 SSRF 防护：只允许解析到公网地址的 http(s) 主机。
- * 拒绝 loopback / 私网 / 链路本地 / CGNAT / 未指定地址（IPv4 与 IPv6）。
- * @param {string} address
- */
-function isDisallowedAddress(address) {
-  const normalized = address.trim().toLowerCase();
-  if (isIP(normalized) === 4) {
-    const [a, b] = normalized.split('.').map(Number);
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
-  if (isIP(normalized) === 6) {
-    if (normalized === '::' || normalized === '::1') return true;
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(normalized);
-    if (mapped !== null) return isDisallowedAddress(mapped[1]);
-    if (/^f[cd]/.test(normalized) || /^fe[89ab]/.test(normalized)) return true;
-    return false;
-  }
-  return true;
-}
-
-/**
- * 校验远程封面地址：http(s) 且解析出的所有 IP 都不是本机 / 内网 / 链路本地地址。
- * @param {string} raw
- */
-async function assertPublicRemoteUrl(raw) {
-  let url;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new ToolError('COVER_URL', `封面地址无效：${raw}`);
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new ToolError('COVER_URL', `封面地址无效：${raw}`);
-  }
-  const host = url.hostname.replace(/^\[|\]$/g, '');
-  if (isIP(host) !== 0) {
-    if (isDisallowedAddress(host)) {
-      throw new ToolError('COVER_URL', `封面地址不能是本机或内网地址：${raw}`);
-    }
-    return;
-  }
-  let records;
-  try {
-    records = await lookup(host, { all: true });
-  } catch (error) {
-    throw new ToolError(
-      'COVER_URL',
-      `封面域名解析失败：${host}（${error instanceof Error ? error.message : String(error)}）`,
-    );
-  }
-  if (records.length === 0 || records.some((record) => isDisallowedAddress(record.address))) {
-    throw new ToolError('COVER_URL', `封面地址不能是本机或内网地址：${raw}`);
-  }
 }
 
 /** 登录态失效的可操作提示（模型会把它转述给用户）。 */
@@ -272,6 +243,10 @@ export class ShiyanpaiApi {
   #oss = null;
   /** @type {number} */
   #ossUntil = 0;
+  /** @type {number | null} */
+  #videoMaxMb = null;
+  /** @type {number} */
+  #videoMaxUntil = 0;
 
   /**
    * @param {{ token?: string, baseUrl?: string, fetchImpl?: typeof fetch, log?: (line: string) => void, bridgeFile?: string }} input
@@ -504,8 +479,9 @@ export class ShiyanpaiApi {
    * @param {string} filename
    * @param {'image' | 'video'} kind
    * @param {AbortSignal} [signal]
+   * @param {number} [maxBytesOverride] 视频上限（默认上限 bytes，读后台配置后由调用方传入）
    */
-  async #uploadBytes(bytes, filename, kind, signal) {
+  async #uploadBytes(bytes, filename, kind, signal, maxBytesOverride) {
     throwIfAborted(signal);
     // 以真实文件头为准，不信任扩展名 / Content-Type：避免把改了扩展名的任意本机
     // 文件上传到公开图床，也避免声明类型与内容不一致被 OSS 拒绝。文件头与大小
@@ -515,15 +491,18 @@ export class ShiyanpaiApi {
       throw new ToolError(
         kind === 'video' ? 'VIDEO_TYPE' : 'IMAGE_TYPE',
         kind === 'video'
-          ? `文件内容不是 MP4：${filename || '未知'}。视频帖只支持 MP4。`
+          ? `文件内容不是 MP4：${filename || '未知'}。视频帖只支持 MP4（请先转码为 H.264 + AAC 的 MP4）。`
           : `文件内容不是支持的图片格式：${filename || '未知'}（支持 png / jpg / webp / gif / bmp / tiff）。`,
       );
     }
-    const maxBytes = kind === 'video' ? VIDEO_MAX_BYTES : IMAGE_MAX_BYTES;
+    const maxBytes =
+      maxBytesOverride ?? (kind === 'video' ? DEFAULT_VIDEO_MAX_BYTES : IMAGE_MAX_BYTES);
     if (bytes.length > maxBytes) {
       throw new ToolError(
         kind === 'video' ? 'VIDEO_TOO_LARGE' : 'IMAGE_TOO_LARGE',
-        `${kind === 'video' ? '视频' : '图片'}超过 ${Math.round(maxBytes / 1024 / 1024)}MB 上限。`,
+        kind === 'video'
+          ? `视频超过 ${Math.round(maxBytes / 1024 / 1024)}MB 上限（后台配置 app_video_max_size_mb）。`
+          : `图片超过 ${Math.round(maxBytes / 1024 / 1024)}MB 上限。`,
       );
     }
     const info = await this.ossInfo(signal);
@@ -597,20 +576,70 @@ export class ShiyanpaiApi {
         `图片必须是 http(s) URL、data URI 或本机绝对路径；收到相对路径：${src}。请让 Bot 使用工作区里的绝对路径。`,
       );
     }
-    return this.#uploadLocalFile(absolute, 'image', signal);
+    return this.#uploadLocalFile(absolute, signal);
   }
 
   /**
-   * 视频：http(s) 地址原样提交；本机绝对路径读取后校验 MP4 文件头再上传。
-   * 视频不支持 data URI（动辄几十 MB，工具参数里传不现实）。
-   * @param {string} source
+   * 视频上传上限（MB）：`GET /mall/config/queryByKey?key=app_video_max_size_mb`。
+   * 归一为 1–200 的整数；读取失败或非法值回退默认 200MB（本地兜底口径）。
+   * 读取成功才缓存 10 分钟；失败（含 TIMEOUT / 网络错误，CANCELLED 直接重抛）不缓存，
+   * 下次调用重新读，避免一次瞬时故障把 200MB 兜底锁死 10 分钟。
    * @param {AbortSignal} [signal]
+   * @returns {Promise<number>}
    */
-  async uploadVideo(source, signal) {
+  async videoMaxMb(signal) {
+    const now = Date.now();
+    if (this.#videoMaxMb !== null && this.#videoMaxUntil > now) return this.#videoMaxMb;
+    let value = normalizeVideoMaxMb(null);
+    try {
+      const data = await this.#call('/mall/config/queryByKey', {
+        query: { key: 'app_video_max_size_mb' },
+        auth: false,
+        signal,
+      });
+      // 接口是 JsonResult<String>，但 data 是 JSON number 时同样按数字解析。
+      value = normalizeVideoMaxMb(typeof data === 'number' ? String(data) : text(data));
+    } catch (error) {
+      if (error instanceof ToolError && error.code === 'CANCELLED') throw error;
+      this.#log(
+        `video max size config failed, fallback ${value}MB: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return value;
+    }
+    this.#videoMaxMb = value;
+    this.#videoMaxUntil = now + CONFIG_TTL_MS;
+    return value;
+  }
+
+  /**
+   * 校验并准备视频（不取 OSS 签名、不上传）：
+   * - http(s) 地址原样提交（不下载、无法解析宽高，需调用方显式传 video_width/height）；
+   * - 本机文件：先读文件头确认 MP4（ftyp 且 major brand 不是 QuickTime `qt  `），
+   *   再读后台大小上限校验大小，读全文用纯 JS 解析 MP4（tkhd 宽高、stsd 编码）。
+   *   非 MP4 / MOV 直接报 VIDEO_TYPE，给出转码命令与 ffmpeg 安装指引。
+   * @param {string} source
+   * @param {{ width?: number | null, height?: number | null }} [options] 显式宽高（传了以传入为准）
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ local: boolean, url: string, filePath?: string, bytes?: Buffer, width: number | null, height: number | null, codec: string }>}
+   */
+  async prepareVideo(source, options = {}, signal) {
     throwIfAborted(signal);
     const src = text(source);
     if (src === '') throw new ToolError('MISSING_VIDEO', '缺少视频地址。');
-    if (isRemoteUrl(src)) return src;
+    const explicitWidth = isPositiveInteger(options.width) ? options.width : null;
+    const explicitHeight = isPositiveInteger(options.height) ? options.height : null;
+    if (isRemoteUrl(src)) {
+      return {
+        local: false,
+        url: src,
+        width: explicitWidth,
+        height: explicitHeight,
+        codec: '',
+        codecs: [],
+      };
+    }
     if (/^data:/i.test(src)) {
       throw new ToolError(
         'VIDEO_PATH',
@@ -624,32 +653,151 @@ export class ShiyanpaiApi {
         `视频必须是 http(s) 地址或本机绝对路径；收到相对路径：${src}。`,
       );
     }
-    return this.#uploadLocalFile(absolute, 'video', signal);
-  }
-
-  /**
-   * @param {string} absolute
-   * @param {'image' | 'video'} kind
-   * @param {AbortSignal} [signal]
-   */
-  async #uploadLocalFile(absolute, kind, signal) {
     const info = await stat(absolute).catch(() => null);
     if (info === null || !info.isFile()) {
+      throw new ToolError('VIDEO_PATH', `本机视频不存在或不是文件：${absolute}`);
+    }
+    // 1) 先只读文件头确认容器（不联网、不取 OSS 签名）：非 MP4 / MOV 直接报错给出指引。
+    const handle = await open(absolute, 'r').catch(() => null);
+    let head = Buffer.alloc(0);
+    if (handle !== null) {
+      try {
+        const buffer = Buffer.alloc(64);
+        const { bytesRead } = await handle.read(buffer, 0, 64, 0);
+        head = buffer.subarray(0, bytesRead);
+      } finally {
+        await handle.close();
+      }
+    }
+    if (head.length < 8 || head.subarray(4, 8).toString('latin1') !== 'ftyp') {
+      const ebml = head.length >= 4 && head.subarray(0, 4).toString('hex') === '1a45dfa3';
+      const detail = ebml
+        ? '视频文件不是 MP4：检测到 EBML 容器（Matroska / WebM），平台只接受 MP4。'
+        : '视频文件不是 MP4：文件头缺少 ftyp 标记（仅支持 MP4 封装）。';
       throw new ToolError(
-        kind === 'video' ? 'VIDEO_PATH' : 'IMAGE_PATH',
-        `本机${kind === 'video' ? '视频' : '图片'}不存在或不是文件：${absolute}`,
+        'VIDEO_TYPE',
+        await videoFormatMessage({ input: absolute, detail, signal }),
       );
     }
-    const maxBytes = kind === 'video' ? VIDEO_MAX_BYTES : IMAGE_MAX_BYTES;
-    if (info.size > maxBytes) {
+    const brand = head.subarray(8, 12).toString('latin1');
+    const firstBoxSize = head.readUInt32BE(0);
+    if (brand === 'qt  ' || !(firstBoxSize === 1 || firstBoxSize >= 8)) {
       throw new ToolError(
-        kind === 'video' ? 'VIDEO_TOO_LARGE' : 'IMAGE_TOO_LARGE',
-        `${kind === 'video' ? '视频' : '图片'}超过 ${Math.round(maxBytes / 1024 / 1024)}MB 上限：${absolute}`,
+        'VIDEO_TYPE',
+        await videoFormatMessage({
+          input: absolute,
+          detail:
+            brand === 'qt  '
+              ? `视频文件是 QuickTime MOV 容器（major brand 'qt  '），平台只接受 MP4。`
+              : '视频文件不是有效的 MP4（ftyp box 长度非法）。',
+          signal,
+        }),
+      );
+    }
+    // 2) 大小上限：读后台配置 app_video_max_size_mb（默认 200MB，归一 1–200）。
+    const maxMb = await this.videoMaxMb(signal);
+    const maxBytes = maxMb * 1024 * 1024;
+    if (info.size > maxBytes) {
+      const sizeMb = (info.size / 1024 / 1024).toFixed(1);
+      throw new ToolError(
+        'VIDEO_TOO_LARGE',
+        `视频大小 ${sizeMb}MB 超过当前上限 ${maxMb}MB（后台配置 app_video_max_size_mb；可在实研派后台调整）。`,
       );
     }
     throwIfAborted(signal);
     const bytes = await readFile(absolute);
-    return this.#uploadBytes(bytes, path.basename(absolute), kind, signal);
+    // 3) 完整解析 MP4：tkhd 宽高（16.16 定点）；编码 fourcc 仅记录（平台侧无转码接口，不据此拦截）。
+    const parsed = parseMp4Info(bytes);
+    if (!parsed.isMp4) {
+      throw new ToolError(
+        'VIDEO_TYPE',
+        await videoFormatMessage({
+          input: absolute,
+          detail: '视频文件不是有效的 MP4（未解析到 ftyp / moov 结构）。',
+          signal,
+        }),
+      );
+    }
+    return {
+      local: true,
+      url: '',
+      filePath: absolute,
+      bytes,
+      width: explicitWidth ?? parsed.width,
+      height: explicitHeight ?? parsed.height,
+      codec: parsed.codecs[0] ?? '',
+      codecs: parsed.codecs,
+    };
+  }
+
+  /**
+   * 上传已通过 prepareVideo 的本机视频字节（http(s) 地址直接返回原 URL）。
+   * @param {{ local: boolean, url: string, filePath?: string, bytes?: Buffer }} asset
+   * @param {AbortSignal} [signal]
+   */
+  async #uploadPreparedVideo(asset, signal) {
+    if (!asset.local) return asset.url;
+    const maxBytes = (await this.videoMaxMb(signal)) * 1024 * 1024;
+    return this.#uploadBytes(
+      asset.bytes ?? Buffer.alloc(0),
+      path.basename(asset.filePath ?? 'video.mp4'),
+      'video',
+      signal,
+      maxBytes,
+    );
+  }
+
+  /**
+   * 尝试用本机 ffmpeg 截帧并上传为图片（封面 fallback / 市集截帧）。
+   * 不是本机文件、未安装 ffmpeg、超时或失败都返回 ok=false（调用方降级，不阻塞主流程）。
+   * @param {{ local: boolean, filePath?: string } | null} asset
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ ok: true, url: string } | { ok: false, reason: string }>}
+   */
+  async captureVideoFrame(asset, signal) {
+    throwIfAborted(signal);
+    if (asset === null || !asset.local || asset.filePath === undefined) {
+      return { ok: false, reason: 'remote' };
+    }
+    // 传调用 signal：取消时 SIGKILL ffmpeg 并很快返回，不会拖到 10 秒超时。
+    const frame = await extractVideoFrame(asset.filePath, { signal });
+    throwIfAborted(signal);
+    if (!frame.ok) {
+      this.#log(`video frame capture skipped: ${frame.reason}`);
+      return { ok: false, reason: frame.reason };
+    }
+    throwIfAborted(signal);
+    try {
+      const url = await this.#uploadBytes(frame.png, 'video-frame.png', 'image', signal);
+      return { ok: true, url };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      this.#log(
+        `video frame upload failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return { ok: false, reason: 'upload-failed' };
+    }
+  }
+
+  /**
+   * 本机图片：stat 校验存在 / 是文件 / ≤20MB，再读字节交给 #uploadBytes。
+   * @param {string} absolute
+   * @param {AbortSignal} [signal]
+   */
+  async #uploadLocalFile(absolute, signal) {
+    const info = await stat(absolute).catch(() => null);
+    if (info === null || !info.isFile()) {
+      throw new ToolError('IMAGE_PATH', `本机图片不存在或不是文件：${absolute}`);
+    }
+    if (info.size > IMAGE_MAX_BYTES) {
+      throw new ToolError(
+        'IMAGE_TOO_LARGE',
+        `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB 上限：${absolute}`,
+      );
+    }
+    throwIfAborted(signal);
+    const bytes = await readFile(absolute);
+    return this.#uploadBytes(bytes, path.basename(absolute), 'image', signal);
   }
 
   /**
@@ -678,14 +826,15 @@ export class ShiyanpaiApi {
       }
       bytes = await readFile(absolute);
     } else if (isRemoteUrl(src)) {
-      // 远程封面：拒绝回环 / 私网 / 链路本地地址，禁止跟随重定向（防 SSRF）。
+      // 远程封面：拒绝回环 / 私网 / 链路本地（含 IPv4-mapped IPv6），禁止跟随重定向（防 SSRF）。
       await assertPublicRemoteUrl(src);
       const guard = withTimeout(signal, 20_000, '下载封面图超时。');
       try {
         const response = await this.#fetch(src, { signal: guard.signal, redirect: 'error' });
         if (!response.ok)
           throw new ToolError('COVER_URL', `下载封面图失败（HTTP ${response.status}）。`);
-        bytes = Buffer.from(await response.arrayBuffer());
+        // 先看 content-length，再流式读取累加计数；超 20MB 立即中止。
+        bytes = await readResponseLimited(response, IMAGE_MAX_BYTES, '封面图超过 20MB 上限。');
       } catch (error) {
         if (error instanceof ToolError) throw error;
         if (guard.signal.aborted) {
@@ -794,9 +943,10 @@ export class ShiyanpaiApi {
   }
 
   /**
-   * 完整投稿：视频 / 组图 / 写长文三种形态，见文件头。
+   * 完整投稿：四种类型（image / video / longform / market），见文件头。
    * 发布者恒为当前登录用户，payload 里没有 `userId`。
    * @param {{
+   *   contentKind?: unknown,
    *   postType?: unknown,
    *   site?: unknown,
    *   title?: unknown,
@@ -812,192 +962,458 @@ export class ShiyanpaiApi {
    *   videoWidth?: unknown,
    *   videoHeight?: unknown,
    *   demands?: unknown,
+   *   demandAmount?: unknown,
+   *   collectionId?: unknown,
    *   draftId?: unknown,
    *   author?: string,
    * }} input
    * @param {AbortSignal} [signal]
    */
   async submit(input, signal) {
+    return this.#submit(input, { resubmit: false, postId: null }, signal);
+  }
+
+  /**
+   * 审核拒绝帖重提：`POST /post/resubmit/{id}`，body 同 submit、不带 draftId；
+   * `collectionId` / `allowCopy` / `declareOriginal` 未显式传时不写（null 或缺失），
+   * 后端均保留原帖原值。返回同一个 postId。
+   * @param {number} postId
+   * @param {Record<string, unknown>} input
+   * @param {AbortSignal} [signal]
+   */
+  async resubmit(postId, input, signal) {
+    return this.#submit(input, { resubmit: true, postId }, signal);
+  }
+
+  /**
+   * @param {Record<string, unknown>} input
+   * @param {{ resubmit: boolean, postId: number | null }} options
+   * @param {AbortSignal} [signal]
+   */
+  async #submit(input, options, signal) {
     throwIfAborted(signal);
-    const site = normalizeSite(input.site);
-    const demands = normalizeDemands(input.demands);
-    if (demands.length > 0 && site !== SITE_MARKET) {
-      throw new ToolError(
-        'DEMANDS_NOT_ALLOWED',
-        '只有市集帖可以提交「需求」（demands）；首页帖请留空。',
-      );
-    }
+    const contentKindInput = normalizeContentKind(input.contentKind);
     const contentMarkdown = text(input.contentMarkdown);
     const contentHtmlInput = text(input.contentHtml);
     if (contentMarkdown !== '' && contentHtmlInput !== '') {
       throw new ToolError('CONTENT_CONFLICT', 'content_markdown 与 content_html 只能传一个。');
     }
     const rawImages = normalizeImagesInput(input.images);
-    const postType = normalizePostType(input.postType);
-    const mode = resolvePostMode(postType, rawImages);
     const categoryId = normalizeCategoryId(input.categoryId);
+    const allowCopyExplicit =
+      input.allowCopy !== undefined && input.allowCopy !== null && input.allowCopy !== '';
+    const declareOriginalExplicit =
+      input.declareOriginal !== undefined &&
+      input.declareOriginal !== null &&
+      input.declareOriginal !== '';
     const allowCopy = normalizeAllowCopy(input.allowCopy);
     const declareOriginal = normalizeDeclareOriginal(input.declareOriginal);
-    const draftId = normalizeDraftId(input.draftId) ?? undefined;
-    // 长文固定发首页（官方长文流程 publishSite=1）。
-    if (mode === MODE_LONGFORM && site !== SITE_HOME) {
+    // 重提（resubmit）：未显式传 allow_copy / declare_original 时不写这两个键 —— 后端对
+    // allowCopy=null 保留原值、对 declareOriginal 只有 true 才声明（false 会清回未声明），
+    // 因此未传就保持「不出现」，避免静默改写原帖（与 collectionId 未传不覆盖原值口径一致）。
+    // 新建投稿（submit）保持默认：allowCopy=true、declareOriginal=false。
+    const payloadAllowCopy = options.resubmit && !allowCopyExplicit ? undefined : allowCopy;
+    const payloadDeclareOriginal =
+      options.resubmit && !declareOriginalExplicit ? undefined : declareOriginal;
+    const reportedAllowCopy = payloadAllowCopy === undefined ? null : payloadAllowCopy;
+    const reportedDeclareOriginal =
+      payloadDeclareOriginal === undefined ? null : payloadDeclareOriginal;
+    const collectionId = normalizeCollectionId(input.collectionId);
+    const demandAmount = normalizeDemandAmount(input.demandAmount);
+    const demands = normalizeDemands(input.demands);
+    if (demandAmount !== null && demands.length > 0) {
       throw new ToolError(
-        'LONG_FORM_SITE',
-        '写长文（只给文字、没有 images）只支持发布到首页；要发市集请传 images 组图。',
+        'DEMAND_CONFLICT',
+        'demand_amount 与 demands 只能二选一：市集金额可用 demand_amount（自动用简要说明 / 封面生成一条需求），或用 demands 传完整需求数组。',
       );
     }
-    // 长文先用 Markdown → HTML 做排版输入；组图帖的 content_markdown 走纯文本，不转换。
+    const draftId = normalizeDraftId(input.draftId) ?? undefined;
+    if (options.resubmit && draftId !== undefined) {
+      throw new ToolError('DRAFT_NOT_ALLOWED', '重新提交（resubmit）不支持 draft_id。');
+    }
+    if (options.resubmit) {
+      const id = Number(options.postId);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        throw new ToolError(
+          'POST_ID_INVALID',
+          `post_id 必须是正整数，收到：${String(options.postId)}`,
+        );
+      }
+    }
+
+    const videoInput = text(input.video);
+    const resolved = resolveContentKind({
+      contentKind: contentKindInput,
+      postType: input.postType,
+      site: input.site,
+      hasImages: rawImages.length > 0,
+      videoUrl: videoInput,
+    });
+    if (demandAmount !== null && resolved.kind !== CONTENT_KIND_MARKET) {
+      throw new ToolError(
+        'DEMAND_AMOUNT_NOT_ALLOWED',
+        'demand_amount 只用于市集帖（content_kind=market，自动生成一条需求）；其他类型请用 demands（最多 1 条）。',
+      );
+    }
+    if (collectionId !== null && resolved.kind === CONTENT_KIND_MARKET) {
+      throw new ToolError(
+        'COLLECTION_NOT_ALLOWED',
+        '市集帖不支持合集（collection_id）；合集只适用于 image / video / longform。',
+      );
+    }
     const htmlForCheck =
-      mode === MODE_LONGFORM && contentHtmlInput === ''
+      resolved.kind === CONTENT_KIND_LONGFORM && contentHtmlInput === ''
         ? markdownToHtml(contentMarkdown)
         : contentHtmlInput;
 
     // 先做不联网的字段校验，避免缺标题却先上传了封面。
     const fields = validatePostInput({
-      postType,
+      contentKind: contentKindInput,
+      postType: input.postType,
+      site: input.site,
       title: input.title,
       summary: input.summary,
       contentHtml: htmlForCheck,
       contentText: contentMarkdown,
       hasImages: rawImages.length > 0,
       coverImg: text(input.cover),
-      videoUrl: text(input.video),
+      videoUrl: videoInput,
       videoWidth: input.videoWidth,
       videoHeight: input.videoHeight,
     });
 
-    const category = await this.#resolveCategory(site, categoryId, signal);
+    // 视频先在本机做容器 / 大小 / 宽高解析（非 MP4 直接给转码与安装指引，不联网、不取 OSS 签名）。
+    const needsVideo =
+      fields.kind === CONTENT_KIND_VIDEO ||
+      (fields.kind === CONTENT_KIND_MARKET && fields.postType === POST_VIDEO);
+    const videoAsset = needsVideo
+      ? await this.prepareVideo(
+          fields.videoUrl,
+          { width: fields.videoWidth, height: fields.videoHeight },
+          signal,
+        )
+      : null;
 
-    if (fields.mode === MODE_VIDEO) {
-      const coverUrl = await this.uploadImage(fields.coverImg, signal);
-      if (!isRemoteUrl(coverUrl)) {
-        throw new ToolError('COVER_URL', `封面地址无效：${fields.coverImg}`);
+    const category = await this.#resolveCategory(fields.site, categoryId, signal);
+    /** @type {string[]} */
+    const warnings = [];
+    if (videoAsset !== null) {
+      const unsupported = (videoAsset.codecs ?? []).filter(
+        (codec) => !SUPPORTED_MP4_VIDEO_CODECS.includes(codec),
+      );
+      if (unsupported.length > 0) {
+        warnings.push(
+          `视频编码 ${unsupported.join(' / ')} 不是平台标准的 H.264（avc1）；本次仍会尝试上传，若平台无法播放请先转码后重投：\n  ${transcodeCommand(fields.videoUrl)}`,
+        );
       }
-      const videoUrl = await this.uploadVideo(fields.videoUrl, signal);
+    }
+    /** @type {string[]} */
+    const uploadedImages = [];
+
+    /**
+     * 保序并发上传组图 / 页面图地址（地址长度也在这里校验）。
+     * @param {string[]} sources
+     */
+    const uploadImagesList = (sources) =>
+      mapWithConcurrency(sources, UPLOAD_CONCURRENCY, async (src) => {
+        throwIfAborted(signal);
+        const url = await this.uploadImage(src, signal);
+        if (!isRemoteUrl(url)) throw new ToolError('IMAGE_PATH', `图片地址无效：${src}`);
+        if (url.length > IMAGE_URL_MAX) {
+          throw new ToolError(
+            'IMAGES_INVALID',
+            `上传后的图片地址超过 ${IMAGE_URL_MAX} 个字符（平台上限）。`,
+          );
+        }
+        return url;
+      });
+
+    /** 上传 demands 里的需求图（数组已归一，最多 1 条）。 */
+    const uploadDemands = async () => {
+      const uploaded = [];
+      for (const demand of demands) {
+        throwIfAborted(signal);
+        uploaded.push({
+          ...demand,
+          img: demand.img === '' ? '' : await this.uploadImage(demand.img, signal),
+        });
+      }
+      return uploaded;
+    };
+
+    if (fields.kind === CONTENT_KIND_VIDEO) {
+      /** @type {string} */
+      let coverUrl;
+      let coverSource = 'provided';
+      if (fields.coverImg !== '') {
+        coverUrl = await this.uploadImage(fields.coverImg, signal);
+        if (!isRemoteUrl(coverUrl)) {
+          throw new ToolError('COVER_URL', `封面地址无效：${fields.coverImg}`);
+        }
+      } else {
+        const frame = await this.captureVideoFrame(videoAsset, signal);
+        if (frame.ok) {
+          coverUrl = frame.url;
+          coverSource = 'video-frame';
+        } else {
+          const why =
+            frame.reason === 'ffmpeg-missing'
+              ? '本机未检测到 ffmpeg，未自动截帧'
+              : `自动截帧失败（${frame.reason}）`;
+          throw new ToolError(
+            'MISSING_COVER',
+            `视频帖缺少封面图（cover）：${why}。请传 cover（封面图），或安装 ffmpeg 后重试自动截帧：\n` +
+              FFMPEG_INSTALL_HINTS.map((hint) => `  - ${hint}`).join('\n'),
+          );
+        }
+      }
+      if (!videoAsset.width || !videoAsset.height) {
+        throw new ToolError(
+          'MISSING_VIDEO_SIZE',
+          videoAsset.local
+            ? '无法从视频文件解析出宽高（MP4 缺少有效的 tkhd 轨道宽高）：请显式传 video_width / video_height（正整数像素）。'
+            : '远程视频地址无法自动读取宽高：请显式传 video_width / video_height（正整数像素）。',
+        );
+      }
+      const videoUrl = await this.#uploadPreparedVideo(videoAsset, signal);
       if (!isRemoteUrl(videoUrl)) {
         throw new ToolError('VIDEO_URL', `视频地址无效：${fields.videoUrl}`);
       }
-      const uploadedDemands = [];
-      for (const demand of demands) {
-        throwIfAborted(signal);
-        uploadedDemands.push({
-          ...demand,
-          img: demand.img === '' ? '' : await this.uploadImage(demand.img, signal),
-        });
-      }
+      const uploadedDemands = await uploadDemands();
+      const publishExt = serializeVideoPublishExt({
+        categoryId: category?.id ?? null,
+        content: fields.contentText,
+        summary: fields.summary,
+        allowCopy: payloadAllowCopy,
+        declareOriginal: payloadDeclareOriginal,
+        coverUrl,
+        videoWidth: videoAsset.width,
+        videoHeight: videoAsset.height,
+        collectionId,
+      });
       throwIfAborted(signal);
       const payload = buildSubmitPayload({
-        postType,
-        site,
+        kind: fields.kind,
+        postType: POST_VIDEO,
+        site: fields.site,
         title: fields.title,
         summary: fields.summary,
         coverImg: coverUrl,
-        content: '',
+        content: fields.contentText,
         categoryId: category?.id ?? null,
-        declareOriginal,
-        allowCopy,
+        declareOriginal: payloadDeclareOriginal,
+        allowCopy: payloadAllowCopy,
         videoUrl,
-        videoWidth: fields.videoWidth,
-        videoHeight: fields.videoHeight,
+        videoWidth: videoAsset.width,
+        videoHeight: videoAsset.height,
+        publishExt,
         demands: uploadedDemands,
-        draftId,
+        collectionId,
+        draftId: options.resubmit ? undefined : draftId,
       });
-      const postId = await this.#submitPayload(payload, signal);
+      const postId = await this.#submitPayload(payload, signal, options);
       return {
         postId,
-        postType,
+        postType: POST_VIDEO,
+        kind: fields.kind,
         mode: MODE_VIDEO,
-        site,
-        publishSite: siteToPublishSite(site),
+        site: fields.site,
+        publishSite: siteToPublishSite(fields.site),
         title: fields.title,
         summary: fields.summary,
+        content: fields.contentText,
         images: [],
+        imageCount: 0,
         coverUrl,
+        coverSource,
         videoUrl,
-        content: '',
+        video: { width: videoAsset.width, height: videoAsset.height, codec: videoAsset.codec },
         category,
-        allowCopy,
-        declareOriginal,
+        allowCopy: reportedAllowCopy,
+        declareOriginal: reportedDeclareOriginal,
         demands: uploadedDemands.length,
+        collectionId,
+        publishExtSource: VIDEO_PUBLISH_EXT_SOURCE,
+        resubmitted: options.resubmit,
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     }
 
-    if (fields.mode === MODE_GALLERY) {
-      // 组图正文只支持纯文本描述（validatePostInput 已拒绝 content_html）。
-      const content = fields.contentText;
-      // 组图：有序上传，保持传入顺序（首张即封面）。
-      const uploadedImages = await mapWithConcurrency(
-        rawImages,
-        UPLOAD_CONCURRENCY,
-        async (src) => {
-          throwIfAborted(signal);
-          const url = await this.uploadImage(src, signal);
-          if (!isRemoteUrl(url)) throw new ToolError('IMAGE_PATH', `图片地址无效：${src}`);
-          if (url.length > IMAGE_URL_MAX) {
-            throw new ToolError(
-              'IMAGES_INVALID',
-              `上传后的图片地址超过 ${IMAGE_URL_MAX} 个字符（平台上限）。`,
-            );
-          }
-          return url;
-        },
-      );
+    if (fields.kind === CONTENT_KIND_IMAGE) {
+      uploadedImages.push(...(await uploadImagesList(rawImages)));
       let coverUrl = '';
       if (fields.coverImg !== '') {
         coverUrl = await this.uploadImage(fields.coverImg, signal);
-        if (!isRemoteUrl(coverUrl))
+        if (!isRemoteUrl(coverUrl)) {
           throw new ToolError('COVER_URL', `封面地址无效：${fields.coverImg}`);
+        }
       }
-      const uploadedDemands = [];
-      for (const demand of demands) {
-        throwIfAborted(signal);
-        uploadedDemands.push({
-          ...demand,
-          img: demand.img === '' ? '' : await this.uploadImage(demand.img, signal),
-        });
-      }
+      const uploadedDemands = await uploadDemands();
       const publishExt = serializeGalleryPublishExt({
         categoryId: category?.id ?? null,
-        declareOriginal,
-        allowCopy,
-        content,
+        declareOriginal: payloadDeclareOriginal,
+        allowCopy: payloadAllowCopy,
+        content: fields.contentText,
         summary: fields.summary,
         images: uploadedImages,
+        collectionId,
       });
       throwIfAborted(signal);
+      const finalCover = coverUrl === '' ? uploadedImages[0] : coverUrl;
       const payload = buildSubmitPayload({
+        kind: fields.kind,
         postType: POST_IMAGE,
-        site,
+        site: fields.site,
         title: fields.title,
         summary: fields.summary,
         // 封面：coverImg 非空优先，为空回退 images[0]（官方客户端直接传 images[0]）。
-        coverImg: coverUrl === '' ? uploadedImages[0] : coverUrl,
-        content,
+        coverImg: finalCover,
+        content: fields.contentText,
         images: uploadedImages,
         categoryId: category?.id ?? null,
-        declareOriginal,
-        allowCopy,
+        declareOriginal: payloadDeclareOriginal,
+        allowCopy: payloadAllowCopy,
         publishExt,
         demands: uploadedDemands,
-        draftId,
+        collectionId,
+        draftId: options.resubmit ? undefined : draftId,
       });
-      const postId = await this.#submitPayload(payload, signal);
+      const postId = await this.#submitPayload(payload, signal, options);
       return {
         postId,
         postType: POST_IMAGE,
+        kind: fields.kind,
         mode: MODE_GALLERY,
-        site,
-        publishSite: siteToPublishSite(site),
+        site: fields.site,
+        publishSite: siteToPublishSite(fields.site),
         title: fields.title,
         summary: fields.summary,
+        content: fields.contentText,
         images: uploadedImages,
-        coverUrl: coverUrl === '' ? uploadedImages[0] : coverUrl,
+        imageCount: uploadedImages.length,
+        coverUrl: finalCover,
         videoUrl: '',
-        content,
         category,
-        allowCopy,
-        declareOriginal,
+        allowCopy: reportedAllowCopy,
+        declareOriginal: reportedDeclareOriginal,
         demands: uploadedDemands.length,
+        collectionId,
+        publishExtSource: GALLERY_PUBLISH_EXT_SOURCE,
+        resubmitted: options.resubmit,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
+    }
+
+    if (fields.kind === CONTENT_KIND_MARKET) {
+      const isVideoMarket = fields.postType === POST_VIDEO;
+      uploadedImages.push(...(await uploadImagesList(rawImages)));
+      let coverUrl = '';
+      if (fields.coverImg !== '') {
+        coverUrl = await this.uploadImage(fields.coverImg, signal);
+        if (!isRemoteUrl(coverUrl)) {
+          throw new ToolError('COVER_URL', `封面地址无效：${fields.coverImg}`);
+        }
+      } else if (uploadedImages.length > 0) {
+        // 带视频市集帖 images 是截帧：封面回退首张截帧 / 首张图。
+        coverUrl = uploadedImages[0];
+      } else if (isVideoMarket) {
+        const frame = await this.captureVideoFrame(videoAsset, signal);
+        if (frame.ok) {
+          uploadedImages.push(frame.url);
+          coverUrl = frame.url;
+        } else {
+          warnings.push(
+            `未自动截取视频封面（${
+              frame.reason === 'ffmpeg-missing' ? '本机未安装 ffmpeg' : '截帧失败'
+            }）：可传 cover 或 images（视频截帧）作为封面；安装 ffmpeg 后可自动截帧：${FFMPEG_INSTALL_HINTS.join('；')}`,
+          );
+        }
+      }
+      let videoUrl = '';
+      let videoWidth = null;
+      let videoHeight = null;
+      if (isVideoMarket) {
+        videoUrl = await this.#uploadPreparedVideo(videoAsset, signal);
+        if (!isRemoteUrl(videoUrl)) {
+          throw new ToolError('VIDEO_URL', `视频地址无效：${fields.videoUrl}`);
+        }
+        videoWidth = videoAsset.width;
+        videoHeight = videoAsset.height;
+      }
+      let uploadedDemands;
+      if (demandAmount !== null) {
+        // 显式金额：与桌面端 buildMarketDemands 同形（名称 / 说明取简要说明，图片取封面）。
+        uploadedDemands = [
+          {
+            name: fields.summary,
+            description: fields.summary,
+            amount: demandAmount,
+            img: coverUrl,
+            sort: 0,
+          },
+        ];
+      } else {
+        uploadedDemands = await uploadDemands();
+      }
+      const publishExt = serializeMarketPublishExt({
+        categoryId: category?.id ?? null,
+        declareOriginal: payloadDeclareOriginal,
+        allowCopy: payloadAllowCopy,
+        content: fields.contentText,
+        summary: fields.summary,
+        images: uploadedImages,
+        demandAmount,
+        videoUrl,
+        videoWidth,
+        videoHeight,
+        coverUrl,
+      });
+      throwIfAborted(signal);
+      const payload = buildSubmitPayload({
+        kind: fields.kind,
+        postType: fields.postType,
+        site: SITE_MARKET,
+        title: fields.title,
+        summary: fields.summary,
+        coverImg: coverUrl,
+        content: fields.contentText,
+        images: uploadedImages,
+        categoryId: category?.id ?? null,
+        declareOriginal: payloadDeclareOriginal,
+        allowCopy: payloadAllowCopy,
+        publishExt,
+        videoUrl,
+        videoWidth,
+        videoHeight,
+        demands: uploadedDemands,
+        draftId: options.resubmit ? undefined : draftId,
+      });
+      const postId = await this.#submitPayload(payload, signal, options);
+      return {
+        postId,
+        postType: fields.postType,
+        kind: fields.kind,
+        mode: MODE_MARKET,
+        site: SITE_MARKET,
+        publishSite: 2,
+        title: fields.title,
+        summary: fields.summary,
+        content: fields.contentText,
+        images: uploadedImages,
+        imageCount: uploadedImages.length,
+        coverUrl,
+        videoUrl,
+        video: isVideoMarket
+          ? { width: videoWidth, height: videoHeight, codec: videoAsset?.codec ?? '' }
+          : undefined,
+        category,
+        allowCopy: reportedAllowCopy,
+        declareOriginal: reportedDeclareOriginal,
+        demands: uploadedDemands.length,
+        demandAmount,
+        publishExtSource: MARKET_PUBLISH_EXT_SOURCE,
+        resubmitted: options.resubmit,
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     }
 
@@ -1080,6 +1496,8 @@ export class ShiyanpaiApi {
     const longformSignal = budgetController.signal;
 
     const tempDir = await mkdtemp(path.join(os.tmpdir(), 'shiyanpai-longform-'));
+    /** @type {string[]} */
+    let pageUrls;
     try {
       /** @type {string[]} */
       const pageFiles = [];
@@ -1103,83 +1521,98 @@ export class ShiyanpaiApi {
         renderedPages += 1;
       }
       // 上传复用组图的保序并发（并发 3）；临时页面图在 finally 里整体清理。
-      const uploadedImages = await mapWithConcurrency(
-        pageFiles,
-        UPLOAD_CONCURRENCY,
-        async (file, index) => {
-          throwIfAborted(longformSignal);
-          const url = await this.uploadImage(file, longformSignal);
-          if (!isRemoteUrl(url)) {
-            throw new ToolError('IMAGE_PATH', `第 ${index + 1} 页页面图上传失败。`);
-          }
-          if (url.length > IMAGE_URL_MAX) {
-            throw new ToolError(
-              'IMAGES_INVALID',
-              `上传后的页面图地址超过 ${IMAGE_URL_MAX} 个字符（平台上限）。`,
-            );
-          }
-          uploadedPages += 1;
-          return url;
-        },
-      );
-      const publishExt = serializeLongformPublishExt({
-        categoryId: category?.id ?? null,
-        declareOriginal,
-        allowCopy,
-        summary,
-        rawText: sanitized,
-        coverMode: /** @type {'template' | 'custom'} */ (coverMode),
-        customCover: /** @type {any} */ (customCover),
+      pageUrls = await mapWithConcurrency(pageFiles, UPLOAD_CONCURRENCY, async (file, index) => {
+        throwIfAborted(longformSignal);
+        const url = await this.uploadImage(file, longformSignal);
+        if (!isRemoteUrl(url)) {
+          throw new ToolError('IMAGE_PATH', `第 ${index + 1} 页页面图上传失败。`);
+        }
+        if (url.length > IMAGE_URL_MAX) {
+          throw new ToolError(
+            'IMAGES_INVALID',
+            `上传后的页面图地址超过 ${IMAGE_URL_MAX} 个字符（平台上限）。`,
+          );
+        }
+        uploadedPages += 1;
+        return url;
       });
-      throwIfAborted(longformSignal);
-      const payload = buildSubmitPayload({
-        postType: POST_IMAGE,
-        site: SITE_HOME,
-        title: fields.title,
-        summary,
-        coverImg: uploadedImages[0],
-        content: plainText,
-        images: uploadedImages,
-        categoryId: category?.id ?? null,
-        declareOriginal,
-        allowCopy,
-        publishExt,
-        demands: [],
-        draftId,
-      });
-      const postId = await this.#submitPayload(payload, longformSignal);
-      return {
-        postId,
-        postType: POST_IMAGE,
-        mode: MODE_LONGFORM,
-        site: SITE_HOME,
-        publishSite: siteToPublishSite(SITE_HOME),
-        title: fields.title,
-        summary,
-        images: uploadedImages,
-        coverUrl: uploadedImages[0],
-        videoUrl: '',
-        content: plainText,
-        category,
-        allowCopy,
-        declareOriginal,
-        demands: 0,
-        pages: { total: layout.totalPages, cover: 1, content: layout.contentPages },
-      };
     } finally {
       clearTimeout(budgetTimer);
       if (signal !== undefined) signal.removeEventListener('abort', forwardAbort);
       await rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
+    const uploadedDemands = [];
+    for (const demand of demands) {
+      throwIfAborted(signal);
+      uploadedDemands.push({
+        ...demand,
+        img: demand.img === '' ? '' : await this.uploadImage(demand.img, signal),
+      });
+    }
+    const publishExt = serializeLongformPublishExt({
+      categoryId: category?.id ?? null,
+      declareOriginal: payloadDeclareOriginal,
+      allowCopy: payloadAllowCopy,
+      summary,
+      rawText: sanitized,
+      coverMode: /** @type {'template' | 'custom'} */ (coverMode),
+      customCover: /** @type {any} */ (customCover),
+      collectionId,
+    });
+    throwIfAborted(signal);
+    const payload = buildSubmitPayload({
+      kind: fields.kind,
+      postType: POST_IMAGE,
+      site: SITE_HOME,
+      title: fields.title,
+      summary,
+      coverImg: pageUrls[0],
+      content: plainText,
+      images: pageUrls,
+      categoryId: category?.id ?? null,
+      declareOriginal: payloadDeclareOriginal,
+      allowCopy: payloadAllowCopy,
+      publishExt,
+      demands: uploadedDemands,
+      collectionId,
+      draftId: options.resubmit ? undefined : draftId,
+    });
+    const postId = await this.#submitPayload(payload, signal, options);
+    return {
+      postId,
+      postType: POST_IMAGE,
+      kind: fields.kind,
+      mode: MODE_LONGFORM,
+      site: SITE_HOME,
+      publishSite: siteToPublishSite(SITE_HOME),
+      title: fields.title,
+      summary,
+      content: plainText,
+      images: pageUrls,
+      imageCount: pageUrls.length,
+      coverUrl: pageUrls[0],
+      videoUrl: '',
+      category,
+      allowCopy: reportedAllowCopy,
+      declareOriginal: reportedDeclareOriginal,
+      demands: uploadedDemands.length,
+      collectionId,
+      publishExtSource: LONGFORM_PUBLISH_EXT_SOURCE,
+      resubmitted: options.resubmit,
+      pages: { total: layout.totalPages, cover: 1, content: layout.contentPages },
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
   }
 
   /**
    * @param {Record<string, unknown>} payload
    * @param {AbortSignal} [signal]
+   * @param {{ resubmit?: boolean, postId?: number | null }} [options]
    */
-  async #submitPayload(payload, signal) {
+  async #submitPayload(payload, signal, options = {}) {
     throwIfAborted(signal);
-    const data = await this.#call('/post/submit', { method: 'POST', body: payload, signal });
+    const pathname = options.resubmit ? `/post/resubmit/${options.postId}` : '/post/submit';
+    const data = await this.#call(pathname, { method: 'POST', body: payload, signal });
     const postId = Number(data);
     return Number.isInteger(postId) && postId > 0 ? postId : null;
   }

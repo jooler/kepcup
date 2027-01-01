@@ -1,6 +1,6 @@
 {
   "name": "shiyanpai-post-skill",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "实研派投稿标准 Agent Skill 及其单文件 Node CLI 的开发脚本（不随 skill 运行时安装依赖）。",

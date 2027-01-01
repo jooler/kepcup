@@ -147,24 +147,36 @@ for (const [name, template] of Object.entries(envMap)) {
     }
   }
 }
-const usedEnv = new Set(
-  [...mainSource.matchAll(/process\.env\.(SHIYANPAI_[A-Z0-9_]+)/g)].map((match) => match[1]),
-);
+// 扫描 src/ 下全部模块（不只是 main.mjs）：video.mjs 等子模块也会读环境变量
+// （如 SHIYANPAI_FFMPEG_BIN），改坏 / 改名测试钩子时构建期就能拦住。
+const srcDir = path.join(here, 'src');
+const srcFiles = readdirSync(srcDir)
+  .filter((name) => name.endsWith('.mjs'))
+  .sort();
+const usedEnv = new Set();
+for (const name of srcFiles) {
+  const source = readFileSync(path.join(srcDir, name), 'utf8');
+  for (const match of source.matchAll(/process\.env\.(SHIYANPAI_[A-Z0-9_]+)/g)) {
+    usedEnv.add(match[1]);
+  }
+}
 const declaredEnv = new Set(Object.keys(envMap));
 const localOnlyEnv = new Set([
   'SHIYANPAI_API_BASE',
   'SHIYANPAI_STATE_DIR',
   'SHIYANPAI_DEBUG',
   'SHIYANPAI_RENDER_BRIDGE_FILE',
+  // 测试钩子：指向替身 ffmpeg 脚本（video.mjs 读取），不进 manifest 注入。
+  'SHIYANPAI_FFMPEG_BIN',
 ]);
 for (const name of usedEnv) {
   if (!localOnlyEnv.has(name) && !declaredEnv.has(name)) {
-    throw new Error(`src/main.mjs 读取 ${name}，但 mcp/manifest.json 没有注入`);
+    throw new Error(`src/ 读取 ${name}，但 mcp/manifest.json 没有注入`);
   }
 }
 for (const name of declaredEnv) {
   if (!usedEnv.has(name)) {
-    throw new Error(`mcp/manifest.json 注入了 ${name}，但 src/main.mjs 没有读取`);
+    throw new Error(`mcp/manifest.json 注入了 ${name}，但 src/ 没有读取`);
   }
 }
 console.log(
