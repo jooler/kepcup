@@ -205,6 +205,12 @@ export function workflowDirFor(paths: AppPaths, botId: string, workflowId: strin
 
 const WORKFLOW_DIR_MODE = 0o700;
 
+/**
+ * 脚本步骤把输出转成工作流 progress（= 任务活动事件）的最小间隔：远小于任务空转守卫
+ * 阈值（默认 20 分钟无活动），又不会让持续输出的脚本刷满 run steps。
+ */
+const WORKFLOW_STEP_OUTPUT_PROGRESS_INTERVAL_MS = 30_000;
+
 /** `.kepworkflow` 包（ZIP）的硬上限：与单工作流限额对齐。 */
 const WORKFLOW_PACKAGE_LIMITS = {
   maxEntries: WORKFLOW_SCRIPTS_MAX_FILES + 4,
@@ -2261,11 +2267,26 @@ export class WorkflowService {
         const commandLine = [step.run, ...args.map((arg) => shellQuote(arg))].join(' ');
         const cwdPrefix = step.cwd === 'workflow' ? `cd ${shellQuote(input.dir)} && ` : '';
         const command = `${cwdPrefix}${commandLine}`;
+        // 长静默脚本步骤会被任务的空转守卫（无活动事件 20 分钟）杀掉：把脚本输出
+        // 转成工作流 progress（= 任务活动事件），节流到最多每 30 秒一条，避免刷满
+        // run steps。没有输出的真卡死进程仍然没有活动 → 守卫照常兜底。
+        let lastOutputProgressAt =
+          this.#deps.clock.now() - WORKFLOW_STEP_OUTPUT_PROGRESS_INTERVAL_MS;
+        const onOutput =
+          input.onProgress === undefined
+            ? undefined
+            : (_chunk: string): void => {
+                const now = this.#deps.clock.now();
+                if (now - lastOutputProgressAt < WORKFLOW_STEP_OUTPUT_PROGRESS_INTERVAL_MS) return;
+                lastOutputProgressAt = now;
+                input.onProgress?.(`工作流脚本步骤 ${step.id} 持续有输出（运行中）`);
+              };
         const result = await gateway.exec(input.executorIdentity, {
           command,
           timeoutMs: Math.max(1000, Math.round(this.#stepTimeoutMs(input))),
           signal: input.signal,
           network: input.network,
+          ...(onOutput !== undefined ? { onOutput } : {}),
         });
         if (result.timedOut) return { ok: false, error: `脚本步骤超时：${step.run}` };
         if (input.signal.aborted) {

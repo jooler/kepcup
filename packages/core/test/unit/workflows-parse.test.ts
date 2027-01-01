@@ -233,7 +233,7 @@ steps:
     );
     expectError(
       `---
-timeout_ms: 3600001
+timeout_ms: 14400001
 steps:
   - id: s1
     type: llm
@@ -241,6 +241,17 @@ steps:
 ---
 `,
       'timeout_ms',
+    );
+    // 240 分钟（发版整程量级）在上限内。
+    expectOk(
+      `---
+timeout_ms: 14400000
+steps:
+  - id: s1
+    type: llm
+    prompt: hi
+---
+`,
     );
     expectError(
       `---

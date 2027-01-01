@@ -186,7 +186,7 @@ inputs:                      # 参数声明（全部 string / number / boolean�
   - name: out_dir
     description: 产出目录
     required: true
-timeout_ms: 600000           # 整个工作流时限：默认 10 分钟，上限 3600000（60 分钟）
+timeout_ms: 600000           # 整个工作流时限：默认 10 分钟，上限 14400000（240 分钟）
 steps:                       # P0：顺序线性，最多 20 步
   - id: collect
     name: 收集本周提交
@@ -227,14 +227,14 @@ steps:                       # P0：顺序线性，最多 20 步
 
 | 步骤 `type` | 字段 | 语义 | 权限路径 |
 |---|---|---|---|
-| `script` | `run`（必填字面量）、`args?`（模板数组）、`cwd?`（`workflow` 默认 / `run`）、`timeout_ms?` | 宿主在**该 run 的沙箱**里按 argv 直接执行（不经过 shell 拼接；`run` 字符串本身可含 `node scripts/x.mjs` 这种固定形式），stdout / stderr 作为输出 | 走与 `bash` 相同的命令检查与审批（`command` kind / 黑名单） |
+| `script` | `run`（必填字面量）、`args?`（模板数组）、`cwd?`（`workflow` 默认 / `run`）、`timeout_ms?` | 宿主把 `run` 与渲染后的 `args` 拼成一条**命令字符串**交 `gateway.exec`（与 `bash` 同一路径；`run` 字符串本身可含 `node scripts/x.mjs` 这种固定形式，每个 `args` 值经 shell 单引号转义后追加，`cwd: workflow` 时前置 `cd <工作流目录> && `），stdout / stderr 作为输出 | 走与 `bash` 相同的命令检查与审批（`command` kind / 黑名单 / SSH 围栏） |
 | `llm` | `prompt`（模板）、`max_chars?`（默认 8000）；P0 只用 Bot 主模型，不接收 `model` 字段（写了按未知字段报错） | 调 `llm-router`（新增 `LlmPurpose='workflow'`，路由同 `background_main` 或 Bot 主模型），用量记 `usage_ledger`（`loop_type='workflow'`） | 无工具、无网络副作用 |
 | `tool` | `tool`（白名单工具名）、`args`（模板对象） | 经工具网关调用一个 Bot 工具（与模型调用完全同路径：审批 / 效果分类 / 污点 / 台账） | 同原工具 |
 
 - **模板**：`{{inputs.<name>}}`、`{{steps.<id>.output}}`、`{{steps.<id>.status}}`、`{{vars.tmp}}`（每次运行一个临时目录，位于 `bots/{botId}/home/workflows/.runs/{runId}/`，运行结束清理 / 24h GC）。替换只发生在**参数值**里；脚本的 `run` 字段与工具名不可模板化。
 - **控制流（P1 已实现）**：步骤级可选 `when: "{{steps.x.status}}"`（模板渲染后真值判断：空 / `false` / `0` 视为假，跳过该步并记 `skipped`）、`on_error: stop | continue`（默认 `stop`，`continue` 记录失败步骤并继续，最终结果标注失败步骤）、`retries`（0–3，默认 0；只重跑失败步骤）。循环一律交给脚本内部实现。存量 P0 定义完全兼容。
 - **输出**：整次运行结果 = 最后一个成功步骤的 `output`（并可汇总 `steps`）；`workflow_run` 回给模型 ≤ 4000 字（超出截断并标注），完整输出落 run steps / 任务结果。
-- **`tool` 步骤白名单（P0）**：`read` / `ls` / `find` / `grep` / `write` / `edit` / `bash` / `web_search` / `web_fetch` / `present` / `send_message` / `remember` / `recall_memory` / `wiki_search` / `wiki_read`；**排除**：`workflow_run`（防递归）、`ask_user`（交互卡，阻塞工作流）、`start_task` / `delegate_to_bot` / `relay_to_bot` / `message_bot`（派生任务与跨 Bot 协作留给调用方任务）、`widget_craft`（制作 loop 太重，需要时 P1 再开）。白名单外工具在保存期即报错。
+- **`tool` 步骤白名单（P0）**：`read` / `ls` / `find` / `grep` / `write` / `edit` / `bash` / `git_remote`（git 远程操作的工具通道，审批照常） / `list_tasks`（只读，用于「等其它 Bot 空闲」之类的判断） / `web_search` / `web_fetch` / `present` / `send_message` / `remember` / `recall_memory` / `wiki_search` / `wiki_read`；**排除**：`workflow_run`（防递归）、`ask_user`（交互卡，阻塞工作流）、`start_task` / `delegate_to_bot` / `relay_to_bot` / `message_bot`（派生任务与跨 Bot 协作留给调用方任务）、`widget_craft`（制作 loop 太重，需要时 P1 再开）。白名单外工具在保存期即报错。
 
 **校验（`workflow_save` 与读取时都做）**：YAML 语法、未知字段、字段类型、`id` 与目录名一致、`steps` 非空 ≤ 20、`step.id` 唯一、`type` 合法、`tool` 在白名单、`script` 的路径必须是相对工作流目录且不越界（拒绝 `..` / 绝对路径 / 符号链接逃逸）、模板引用的 `inputs` / `steps` 存在且只能引用**前面**的步骤、`timeout_ms` 不越界。校验失败保留旧文件不动，错误返回给 Bot（可读的行号 + 原因）。
 
@@ -338,12 +338,12 @@ steps:
   2. **右栏「运行」**（RPC `workflows.run { botId, workflowId, conversationId, inputs }`）：走任务体系建一条**任务**（`TaskHost`，标题 = 工作流名，source = 右栏），run `loop_type='workflow'`，出现在任务 tab 与左栏任务徽标；这样天然获得任务卡、取消、并发上限、事件推送；`conversationId` 决定 cwd（绑定 workdir 则 workdir，否则 home）与结果落点。**任务循环不调模型**：宿主注册了「直接执行工作流」的 run 类型，orchestrator 只装配 cwd / 权限 / 事件与步骤执行器。
   3. **对话轮后台 `workflow_run`**（P1）：对话轮强制 `background: true` → 入队 `workflow_run` 后台作业 → 经路径 2 的 `startWorkflowTask` 建同一套工作流任务（结果按任务结果回到对话）。
 - **步骤执行**：
-  - `script`：宿主用沙箱后端在 `cwd` 下执行（默认工作流目录，`cwd: run` 则 run 根目录），超时杀进程；stdout/stderr 落 run steps（脱敏后，`SecretsService.redact`）；退出码非 0 = 失败。
+  - `script`：宿主经 `gateway.exec` 在 `cwd` 下执行（默认工作流目录，`cwd: run` 则 run 根目录），超时杀进程；stdout/stderr 落 run steps（脱敏后，`SecretsService.redact`）；退出码非 0 = 失败。脚本输出还会转成工作流 progress（= 任务活动事件，节流到最多每 30 秒一条），让长轮询 / 长构建步骤不会撞上任务的空转守卫（默认 20 分钟无活动即判 failed）；没有任何输出的进程仍会被空转守卫兜底结束。
   - `llm`：调用 `LlmRouter` 解析的模型（同一 run 的模型路由），单次调用（无工具），输出落 run steps；`usage_ledger` 记 `loop_type='workflow'`。
   - `tool`：通过 `ToolGateway` 按名字调用（与模型工具调用同一实现：审批、效果台账、污点、参数校验、白名单）；返回文本作为步骤输出。审批卡与普通工具审批一致，绑定到本 run / 会话。
 - **并发 / 超时 / 失败**：
   - `workflow_run` 嵌套在任务里：跟随任务的调度名额；右栏运行：占全局任务并发（`general.task-concurrency`，见 `8cf624db`）。
-  - 工作流级 `timeout_ms`（默认 10 分钟，上限 60 分钟）与步骤级超时；超时 = 当前步骤中止 + run 置 `failed`（错误说明指出超时的步骤）。
+  - 工作流级 `timeout_ms`（默认 10 分钟，上限 240 分钟）与步骤级超时（上限同为 240 分钟）；超时 = 当前步骤中止 + run 置 `failed`（错误说明指出超时的步骤）。工作流任务本身仍受任务墙钟上限约束（`taskLoop.maxWallMinutes`，默认 240 分钟）；需要更久时同时调高该设置。
   - 失败默认停（fail-fast）：报错带步骤 id + 脱敏后的错误输出开头 2000 字；已完成步骤的输出保留在 run steps。P1 已加 `on_error: continue` 与 `retries` 重试次数；`when` 为假的步骤记 `skipped`（不执行、输出为空）。
   - 取消：`runs.cancel` / `tasks.cancel` 级联 → 中止当前命令 / 忽略后续步骤。
 - **结果去向**：任务结束写结果摘要（最后一个步骤输出 ≤ 4000 字，超出截断）；任务卡「完成 / 失败」；`workflow_run` 同步路径直接把摘要回给模型。不新增消息类型。

@@ -94,6 +94,8 @@ interface Harness {
     ) => Promise<Awaited<ReturnType<AgentEngine['complete']>>>,
   ) => void;
   configuredModel: { value: boolean };
+  /** Mutable fake clock (mutate `.now` to advance time). */
+  clock: { now: number };
 }
 
 let counter = 0;
@@ -122,6 +124,7 @@ function makeHarness(): Harness {
     stopReason: 'stop',
   });
   const configuredModel = { value: true };
+  const clock = { now: 1_700_000_000_000 };
   const engine = {
     complete: async (req: Parameters<AgentEngine['complete']>[0]) => await completeImpl(req),
     startRun: () => {
@@ -137,7 +140,7 @@ function makeHarness(): Harness {
       },
     },
     secrets: { redact: (text) => text.split('SECRET').join('«redacted»') },
-    clock: { now: () => 1_700_000_000_000 },
+    clock: { now: () => clock.now },
     gateway: {
       exec: async (identity, req) => {
         execs.push({ identity, req });
@@ -163,6 +166,7 @@ function makeHarness(): Harness {
       completeImpl = fn;
     },
     configuredModel,
+    clock,
   };
 }
 
@@ -595,6 +599,92 @@ describe('WorkflowService 执行', () => {
     expect(result.ok).toBe(false);
     expect(result.failedStepId).toBe('save');
     expect(result.summary).toContain('写文件被拒');
+  });
+
+  it('脚本步骤的输出转成节流的 progress 活动事件（长静默轮询不被空转守卫杀掉）', async () => {
+    const h = makeHarness();
+    await seed(h, 'greet');
+    const progress: string[] = [];
+    let sawOnOutput = false;
+    h.setExec(async (req) => {
+      sawOnOutput = req.onOutput !== undefined;
+      // 同一瞬间多个 chunk：只发一条 progress（节流）。
+      req.onOutput?.('line 1\n');
+      req.onOutput?.('line 2\n');
+      req.onOutput?.('line 3\n');
+      // 跨过节流间隔后再输出：再加一条。
+      h.clock.now += 31_000;
+      req.onOutput?.('line 4\n');
+      req.onOutput?.('line 5\n');
+      return {
+        exitCode: 0,
+        stdout: 'done',
+        stderr: '',
+        timedOut: false,
+        violations: [],
+        policyApplied: true,
+      };
+    });
+    const result = await h.service.execute({
+      botId: BOT,
+      conversationId: CONV,
+      workflowId: 'greet',
+      inputs: { who: 'a' },
+      runId: 'run_wf_x',
+      executorIdentity: TASK_IDENTITY,
+      network: NETWORK,
+      signal: new AbortController().signal,
+      onProgress: (text) => progress.push(text),
+    });
+    expect(result.ok).toBe(true);
+    expect(sawOnOutput).toBe(true);
+    const activity = progress.filter((text) => text.includes('持续有输出'));
+    expect(activity).toHaveLength(2);
+    expect(progress[0]).toContain('工作流步骤 1/1');
+  });
+
+  it('脚本步骤超时不因输出活动事件失效（abort 仍触发）', async () => {
+    const h = makeHarness();
+    await seed(h, 'greet');
+    const slow = `---
+inputs: [{name: who}]
+steps:
+  - id: slow
+    type: script
+    run: node scripts/slow.mjs
+    timeout_ms: 20
+---
+`;
+    expect((await h.service.save(BOT, 'slow', slow)).ok).toBe(true);
+    h.setExec(
+      (req) =>
+        new Promise<GatewayExecResult>((resolve) => {
+          req.onOutput?.('still working\n');
+          req.signal?.addEventListener('abort', () => {
+            resolve({
+              exitCode: null,
+              stdout: '',
+              stderr: '',
+              timedOut: true,
+              violations: [],
+              policyApplied: true,
+            });
+          });
+        }),
+    );
+    const result = await h.service.execute({
+      botId: BOT,
+      conversationId: CONV,
+      workflowId: 'slow',
+      inputs: { who: 'a' },
+      runId: 'run_wf_x',
+      executorIdentity: TASK_IDENTITY,
+      network: NETWORK,
+      signal: new AbortController().signal,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe('failed');
+    expect(result.summary).toContain('超时');
   });
 
   it('步骤超时：abort 命令并报超时步骤', async () => {

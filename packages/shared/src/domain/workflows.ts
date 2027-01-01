@@ -25,11 +25,15 @@ export const WORKFLOW_STEP_RETRIES_MAX = 3;
 /** 步骤 `on_error` 的两种取值：`stop`（默认，失败即停）与 `continue`（记录失败并继续）。 */
 export const WORKFLOW_ON_ERROR_MODES = ['stop', 'continue'] as const;
 export type WorkflowOnError = (typeof WORKFLOW_ON_ERROR_MODES)[number];
-/** 整次工作流的默认时限（10 分钟）与上限（60 分钟）。 */
+/**
+ * 整次工作流的默认时限（10 分钟）与上限（240 分钟 = 4 小时）。
+ * 上限与任务墙钟默认值（`TASK_LOOP_DEFAULTS.maxWallMinutes = 240`）对齐：发版这类
+ * 多小时流水线可以在一个工作流里跑完；再长需要同时调高任务墙钟设置。
+ */
 export const WORKFLOW_TIMEOUT_DEFAULT_MS = 600_000;
-export const WORKFLOW_TIMEOUT_MAX_MS = 3_600_000;
+export const WORKFLOW_TIMEOUT_MAX_MS = 14_400_000;
 /** 单个步骤的默认时限与上限（步骤级 `timeout_ms`，缺省 = 不单独限时，只受工作流级兜底）。 */
-export const WORKFLOW_STEP_TIMEOUT_MAX_MS = 3_600_000;
+export const WORKFLOW_STEP_TIMEOUT_MAX_MS = 14_400_000;
 /** 展示名 / 描述的长度上限。 */
 export const WORKFLOW_NAME_MAX_CHARS = 60;
 export const WORKFLOW_DESCRIPTION_MAX_CHARS = 300;
@@ -40,7 +44,7 @@ export const WORKFLOW_LLM_MAX_CHARS_LIMIT = 32_000;
 export const WORKFLOW_RUN_SUMMARY_MAX_CHARS = 4000;
 /** 失败时错误输出摘录的最大字数（2000 字）。 */
 export const WORKFLOW_FAILURE_OUTPUT_MAX_CHARS = 2000;
-/** `workflow_run` 一次同步等待的最大时长（与任务级时限同量级：工作流上限 60 分钟）。 */
+/** `workflow_run` 一次同步等待的最大时长（与任务级时限同量级：工作流上限 240 分钟）。 */
 export const WORKFLOW_RUN_TIMEOUT_MS = WORKFLOW_TIMEOUT_MAX_MS;
 /** 每次运行的临时目录（`vars.tmp`）的保留时长（24h GC）。 */
 export const WORKFLOW_RUNS_TMP_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -443,7 +447,11 @@ export function workflowActionNoteText(note: string): string {
   return parsed === null ? note : parsed.text;
 }
 
-/** 步骤类型的白名单工具（设计稿 §3.1.2）：`tool` 步骤只能调用这些工具。 */
+/**
+ * 步骤类型的白名单工具（设计稿 §3.1.2）：`tool` 步骤只能调用这些工具。
+ * `git_remote`：工作流里发版 / 同步分支等 git 远程操作的工具通道（审批照常）；
+ * `list_tasks`：只读，用于「等其它 Bot 空闲」这类步骤的条件判断。
+ */
 export const WORKFLOW_STEP_TOOL_WHITELIST = [
   'read',
   'ls',
@@ -452,6 +460,8 @@ export const WORKFLOW_STEP_TOOL_WHITELIST = [
   'write',
   'edit',
   'bash',
+  'git_remote',
+  'list_tasks',
   'web_search',
   'web_fetch',
   'present',

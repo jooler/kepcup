@@ -75,7 +75,7 @@ describe('D74 工作流契约', () => {
     expect(WORKFLOWS_PER_BOT_MAX).toBe(50);
     expect(WORKFLOW_STEPS_MAX).toBe(20);
     expect(WORKFLOW_TIMEOUT_DEFAULT_MS).toBe(600_000);
-    expect(WORKFLOW_TIMEOUT_MAX_MS).toBe(3_600_000);
+    expect(WORKFLOW_TIMEOUT_MAX_MS).toBe(14_400_000);
   });
 
   it('工作流 id 规则：小写字母数字连字符、以字母数字开头、≤64 字符', () => {
@@ -98,6 +98,8 @@ describe('D74 工作流契约', () => {
       'write',
       'edit',
       'bash',
+      'git_remote',
+      'list_tasks',
       'web_search',
       'web_fetch',
       'present',
