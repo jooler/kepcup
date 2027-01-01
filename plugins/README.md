@@ -28,6 +28,7 @@ plugins/
   mcp-nocobase/        NocoBase（http 实例模版 + 技能）：数据 CRUD/聚合 + 核心与已启用插件接口
   poster-generator/    海报生成（技能 + 固定 mcpb）：Bot 按内置设计指导写 HTML，应用内置 Electron 浏览器渲染并保存到 Bot Home（无需账号 / 配置）
   shiyanpai-post/      实研派投稿（mcpb 实例模版）：手机号验证码登录，以当前用户身份投稿
+  kepcup-plugin-submit/ KepCup 插件投稿（mcpb 实例模版 + 技能）：终端 CLI 短信登录 Connect，本地预检 / 校验 / 开发者指南，投稿与版本管理
   ssh-ops/             SSH 运维（纯实例数据包 `instances: ['ssh-host']`）：宿主内核完成主机库存、host key、审批、远端执行与 SFTP
   reference-media/     执行型参考插件（D125）：media 契约假实现，开发者调试用
   README.md
