@@ -611,7 +611,7 @@ describe('BotWorkflowsTabController P1：编辑与另存为', () => {
     expect(tab.editError).toBeNull();
   });
 
-  it('另存为：非法 id / 重复 id 阻断；成功后改写 frontmatter id、调同一保存入口并切到新工作流', async () => {
+  it('另存为：非法 id / 重复 id 阻断；成功后调 workflows.duplicate 并切到新工作流', async () => {
     const wf = listItem('wf-a');
     const withId = `---\nid: wf-a\nname: 流程 wf-a\nsteps:\n  - id: s1\n    type: tool\n    tool: read\n---\n`;
     mocks.responses.push({ workflows: [wf] });
@@ -636,17 +636,19 @@ describe('BotWorkflowsTabController P1：编辑与另存为', () => {
     mocks.responses.push(
       // 另存前重拉列表查重。
       { workflows: [wf] },
-      { ok: true, workflowId: 'wf-new', valid: true },
+      { workflowId: 'wf-new', name: '流程 wf-new', scripts: [] },
       { workflows: [wf, wfNew] },
       detailOf(wfNew, { content: rewritten }),
       NO_RUNS,
       NO_VERSIONS,
     );
     expect(await tab.confirmSaveAs()).toBe(true);
-    expect(callsOf('workflows.save').at(-1)).toEqual({
-      method: 'workflows.save',
-      payload: { botId: 'bot_1', workflowId: 'wf-new', content: rewritten },
+    // 未编辑：不带 content，服务端直接读源 workflow.md 并改写 id。
+    expect(callsOf('workflows.duplicate').at(-1)).toEqual({
+      method: 'workflows.duplicate',
+      payload: { botId: 'bot_1', workflowId: 'wf-a', newWorkflowId: 'wf-new' },
     });
+    expect(callsOf('workflows.save')).toHaveLength(0);
     expect(mocks.toast.success).toHaveBeenCalledWith('workflowsTab.saveAsDone');
     expect(tab.saveAsOpen).toBe(false);
     expect(tab.saving).toBe(false);
@@ -656,7 +658,48 @@ describe('BotWorkflowsTabController P1：编辑与另存为', () => {
     expect(callsOf('workflows.list')).toHaveLength(3);
   });
 
-  it('另存为失败（ok:false / RPC 异常）保留对话框与错误', async () => {
+  it('编辑中另存：草稿作为 content 传给 workflows.duplicate（id 由服务端改写）；草稿不合法不调 RPC', async () => {
+    const wf = listItem('wf-a');
+    mocks.responses.push({ workflows: [wf] });
+    const { tab } = mount({ botId: 'bot_1' });
+    await settle();
+    await openDetail(tab, wf, { detail: { content: VALID_CONTENT } });
+
+    tab.startEdit();
+    tab.setDraft('bad');
+    tab.openSaveAs();
+    tab.setSaveAsId('wf-new');
+    expect(await tab.confirmSaveAs()).toBe(false);
+    expect(tab.saveAsError).toBe('workflowsTab.draftBadFrontmatter');
+    expect(callsOf('workflows.duplicate')).toHaveLength(0);
+
+    const draft = `${VALID_CONTENT}\n改`;
+    tab.setDraft(draft);
+    const wfNew = listItem('wf-new');
+    mocks.responses.push(
+      { workflows: [wf] },
+      { workflowId: 'wf-new', name: '流程 wf-new', scripts: ['scripts/run.mjs'] },
+      { workflows: [wf, wfNew] },
+      detailOf(wfNew, { content: draft, scripts: ['scripts/run.mjs'] }),
+      NO_RUNS,
+      NO_VERSIONS,
+    );
+    expect(await tab.confirmSaveAs()).toBe(true);
+    expect(callsOf('workflows.duplicate').at(-1)).toEqual({
+      method: 'workflows.duplicate',
+      payload: {
+        botId: 'bot_1',
+        workflowId: 'wf-a',
+        newWorkflowId: 'wf-new',
+        content: draft,
+      },
+    });
+    expect(tab.editing).toBe(false);
+    expect(tab.draft).toBe('');
+    expect(tab.saveAsOpen).toBe(false);
+  });
+
+  it('另存为失败保留对话框：后端原因不吞掉；服务端复查撞名转「已存在」文案', async () => {
     const wf = listItem('wf-a');
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1' });
@@ -667,17 +710,34 @@ describe('BotWorkflowsTabController P1：编辑与另存为', () => {
     tab.setSaveAsId('wf-new');
     mocks.responses.push(
       { workflows: [wf] },
-      { ok: false, workflowId: 'wf-new', valid: false, error: 'id 冲突' },
+      Object.assign(new Error('每个 Bot 最多 50 个工作流，已达上限'), {
+        code: 'INVALID_INPUT',
+      }),
     );
     expect(await tab.confirmSaveAs()).toBe(false);
     expect(tab.saveAsOpen).toBe(true);
-    expect(tab.saveAsError).toBe('id 冲突');
+    expect(tab.saveAsError).toBe('workflowsTab.saveFailed：每个 Bot 最多 50 个工作流，已达上限');
+    expect(mocks.toast.error).toHaveBeenCalledWith(
+      'workflowsTab.saveFailed：每个 Bot 最多 50 个工作流，已达上限',
+    );
 
     mocks.responses.push({ workflows: [wf] }, new Error('boom'));
     expect(await tab.confirmSaveAs()).toBe(false);
-    expect(tab.saveAsError).toBe('workflowsTab.saveFailed');
+    expect(tab.saveAsError).toBe('workflowsTab.saveFailed：boom');
     expect(tab.saveAsOpen).toBe(true);
     expect(tab.saving).toBe(false);
+
+    // 另一窗口刚建了同名 → 服务端返回结构化冲突标记。
+    mocks.responses.push(
+      { workflows: [wf] },
+      Object.assign(new Error('目标 Bot 已有工作流 `wf-new`'), {
+        code: 'INVALID_INPUT',
+        details: { reason: 'workflow_exists', workflowId: 'wf-new' },
+      }),
+    );
+    expect(await tab.confirmSaveAs()).toBe(false);
+    expect(tab.saveAsError).toBe('workflowsTab.saveAsDuplicate');
+    expect(tab.saveAsOpen).toBe(true);
   });
 });
 
@@ -1101,7 +1161,7 @@ describe('BotWorkflowsTabController P1 审查遗留守卫', () => {
     expect(tab.saving).toBe(false);
   });
 
-  it('含脚本的工作流禁止另存：直接拦下，不调任何 RPC', async () => {
+  it('含脚本的工作流可另存：调 workflows.duplicate 一并复制 scripts，前端不再拦截', async () => {
     const wf = listItem('wf-a');
     mocks.responses.push({ workflows: [wf] });
     const { tab } = mount({ botId: 'bot_1' });
@@ -1109,14 +1169,25 @@ describe('BotWorkflowsTabController P1 审查遗留守卫', () => {
     await openDetail(tab, wf, {
       detail: { content: VALID_CONTENT, scripts: ['scripts/run.mjs'] },
     });
-    expect(tab.saveAsScriptsBlocked).toBe(true);
     tab.openSaveAs();
     tab.setSaveAsId('wf-new');
-    expect(await tab.confirmSaveAs()).toBe(false);
-    expect(tab.saveAsError).toBe('workflowsTab.saveAsScriptsBlocked');
-    expect(tab.saveAsOpen).toBe(true);
-    expect(callsOf('workflows.save')).toHaveLength(0);
-    expect(callsOf('workflows.list')).toHaveLength(1);
+    const wfNew = listItem('wf-new');
+    mocks.responses.push(
+      { workflows: [wf] },
+      { workflowId: 'wf-new', name: '流程 wf-new', scripts: ['scripts/run.mjs'] },
+      { workflows: [wf, wfNew] },
+      detailOf(wfNew, { content: VALID_CONTENT, scripts: ['scripts/run.mjs'] }),
+      NO_RUNS,
+      NO_VERSIONS,
+    );
+    expect(await tab.confirmSaveAs()).toBe(true);
+    expect(callsOf('workflows.duplicate').at(-1)).toEqual({
+      method: 'workflows.duplicate',
+      payload: { botId: 'bot_1', workflowId: 'wf-a', newWorkflowId: 'wf-new' },
+    });
+    expect(tab.saveAsOpen).toBe(false);
+    await settle();
+    expect(tab.detail?.scripts).toEqual(['scripts/run.mjs']);
   });
 
   it('另存为查重以重拉的服务端列表为准：内存列表过期时仍拦下重复 id', async () => {
@@ -1132,31 +1203,6 @@ describe('BotWorkflowsTabController P1 审查遗留守卫', () => {
     expect(tab.saveAsError).toBe('workflowsTab.saveAsDuplicate');
     expect(callsOf('workflows.save')).toHaveLength(0);
     expect(tab.saving).toBe(false);
-  });
-
-  it('另存为：带 BOM 与行内注释的 frontmatter 也能改写 id 并保存', async () => {
-    const wf = listItem('wf-a');
-    const content = `\uFEFF---\nid: wf-a # 备注\nname: 流程\nsteps:\n  - id: s1\n    type: tool\n---\n`;
-    const rewritten = `\uFEFF---\nid: wf-new\nname: 流程\nsteps:\n  - id: s1\n    type: tool\n---\n`;
-    mocks.responses.push({ workflows: [wf] });
-    const { tab } = mount({ botId: 'bot_1' });
-    await settle();
-    await openDetail(tab, wf, { detail: { content } });
-    tab.openSaveAs();
-    tab.setSaveAsId('wf-new');
-    mocks.responses.push(
-      { workflows: [wf] },
-      { ok: true, workflowId: 'wf-new', valid: true },
-      { workflows: [wf, listItem('wf-new')] },
-      detailOf(listItem('wf-new'), { content: rewritten }),
-      NO_RUNS,
-      NO_VERSIONS,
-    );
-    expect(await tab.confirmSaveAs()).toBe(true);
-    expect(callsOf('workflows.save').at(-1)).toEqual({
-      method: 'workflows.save',
-      payload: { botId: 'bot_1', workflowId: 'wf-new', content: rewritten },
-    });
   });
 
   it('loadDetail 过期响应不落地：A 的详情在途时切到 B', async () => {

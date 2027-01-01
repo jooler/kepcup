@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest';
 /**
  * 右栏「产物 → 工作流」模板接线守卫（2027-01-01 审查 S7）——只守行为测试覆盖不到的模板 /
  * 样式接线：返回入口走草稿守卫、编辑区 textarea 在保存中禁用、离开确认与覆盖确认弹框、
- * 另存为的含脚本拦截、运行历史「加载更多」错误行、当前版本禁用回滚、版本上限提示。
+ * 另存为走 `workflows.duplicate`（不再拦截含 scripts 的工作流）、运行历史「加载更多」
+ * 错误行、当前版本禁用回滚、版本上限提示。
  * 行为（保存 / 冲突 / 草稿守卫 / 分页 / 回滚）见 `bot-workflows-tab.svelte.test.ts`。
  */
 const read = (relative: string): string => readFileSync(new URL(relative, import.meta.url), 'utf8');
@@ -44,11 +45,16 @@ describe('BotWorkflowsTab 模板接线', () => {
     expect(source).toContain("t('workflowsTab.saveConflictTitle')");
   });
 
-  it('另存为对话框：含 scripts 时显示阻止说明并禁用确认', () => {
-    expect(source).toContain('tab.saveAsScriptsBlocked');
-    expect(source).toContain('data-testid="workflow-save-as-scripts-blocked"');
-    expect(source).toContain('disabled={tab.saving || tab.saveAsScriptsBlocked}');
-    expect(source).toContain("t('workflowsTab.saveAsScriptsBlocked')");
+  it('另存为对话框：含 scripts 的工作流不再被拦截，确认按钮只受 saving 限制', () => {
+    const controller = read('./bot-workflows-tab.svelte.ts');
+    expect(source).not.toContain('saveAsScriptsBlocked');
+    expect(source).not.toContain('workflow-save-as-scripts-blocked');
+    expect(source).toContain('data-testid="workflow-save-as-confirm"');
+    expect(source).toContain('disabled={tab.saving}');
+    expect(source).toContain('onclick={() => void tab.confirmSaveAs()}');
+    expect(controller).not.toContain('saveAsScriptsBlocked');
+    expect(controller).toContain("'workflows.duplicate'");
+    expect(controller).not.toContain("'workflowsTab.saveAsScriptsBlocked'");
   });
 
   it('运行历史：加载更多失败时在列表下方显示错误行', () => {

@@ -7,7 +7,8 @@
    *   `on_error: continue` / `retries`）、脚本清单、折叠的 workflow.md 原文；可运行（带参数
    *   表单）与查看无效原因。
    * - 编辑（P1）：详情页编辑 workflow.md 原文（含 frontmatter），保存前做基础校验，
-   *   走 `workflows.save`；「另存为新工作流」填新 id 后走同一保存入口并切到新工作流。
+   *   走 `workflows.save`；「另存为新工作流」填新 id 后走 `workflows.duplicate`（连同
+   *   `scripts/` 复制为新 id，frontmatter `id` 由服务端改写）并切到新工作流。
    * - 运行历史（P1）：`workflows.runs` 键集分页（加载更多），状态 / 时间 / 来源会话 / 错误摘要。
    * - 版本历史（P1）：`workflows.versions` 列表、点击 `workflows.versionGet` 预览、
    *   `workflows.restoreVersion` 回滚（二次确认）。
@@ -928,14 +929,6 @@
         data-testid="workflow-save-as-input"
       />
       <p class="text-xs text-muted-foreground">{t('workflowsTab.saveAsHint')}</p>
-      {#if tab.saveAsScriptsBlocked}
-        <p
-          class="text-xs break-words text-destructive"
-          data-testid="workflow-save-as-scripts-blocked"
-        >
-          {t('workflowsTab.saveAsScriptsBlocked')}
-        </p>
-      {/if}
       {#if tab.saveAsError !== null}
         <p class="text-xs break-words text-destructive" data-testid="workflow-save-as-error">
           {tab.saveAsError}
@@ -952,7 +945,7 @@
         {t('common.cancel')}
       </Button>
       <Button
-        disabled={tab.saving || tab.saveAsScriptsBlocked}
+        disabled={tab.saving}
         onclick={() => void tab.confirmSaveAs()}
         data-testid="workflow-save-as-confirm"
       >

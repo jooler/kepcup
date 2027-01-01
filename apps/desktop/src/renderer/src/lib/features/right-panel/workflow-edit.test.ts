@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  rewriteWorkflowFrontmatterId,
-  splitWorkflowFrontmatter,
-  validateWorkflowDraft,
-} from './workflow-edit';
+import { splitWorkflowFrontmatter, validateWorkflowDraft } from './workflow-edit';
 
 const VALID = `---
 name: 周报流程
@@ -68,40 +64,5 @@ describe('validateWorkflowDraft', () => {
     // id 一致性 / 长度等语义以服务端 workflows.save 的 error 为准。
     const mismatchedId = `---\nid: wf_other\nsteps:\n  - id: s1\n---\n`;
     expect(validateWorkflowDraft(mismatchedId)).toEqual({ ok: true });
-  });
-});
-
-describe('rewriteWorkflowFrontmatterId', () => {
-  it('把 frontmatter 顶层 id 改写为新 id，保留其余内容与换行风格', () => {
-    const content = '---\nid: wf_a\nname: 周报\nsteps:\n  - id: s1\n---\n正文';
-    expect(rewriteWorkflowFrontmatterId(content, 'wf_b')).toBe(
-      '---\nid: wf_b\nname: 周报\nsteps:\n  - id: s1\n---\n正文',
-    );
-    const crlf = '---\r\nid: wf_a\r\nsteps:\r\n  - id: s1\r\n---\r\n正文';
-    expect(rewriteWorkflowFrontmatterId(crlf, 'wf_b')).toBe(
-      '---\r\nid: wf_b\r\nsteps:\r\n  - id: s1\r\n---\r\n正文',
-    );
-  });
-
-  it('带 BOM 的内容也能改写，并保留 BOM', () => {
-    const bom = '\uFEFF---\nid: wf_a\nsteps:\n  - id: s1\n---\n正文';
-    expect(rewriteWorkflowFrontmatterId(bom, 'wf_b')).toBe(
-      '\uFEFF---\nid: wf_b\nsteps:\n  - id: s1\n---\n正文',
-    );
-  });
-
-  it('行内注释的 id 行整体替换为新 id（不残留旧 id 与注释）', () => {
-    const commented = '---\nid: wf_a # 备注\nsteps:\n  - id: s1\n---\n正文';
-    expect(rewriteWorkflowFrontmatterId(commented, 'wf_b')).toBe(
-      '---\nid: wf_b\nsteps:\n  - id: s1\n---\n正文',
-    );
-  });
-
-  it('没有顶层 id 时原样返回；正文里的 id 行不被改写', () => {
-    const withoutId = '---\nname: 周报\nsteps:\n  - id: s1\n---\nid: wf_a';
-    expect(rewriteWorkflowFrontmatterId(withoutId, 'wf_b')).toBe(withoutId);
-    const bodyOnly = '---\nname: 周报\nsteps:\n  - id: s1\n---\nid: wf_a';
-    expect(rewriteWorkflowFrontmatterId(bodyOnly, 'wf_b')).toBe(bodyOnly);
-    expect(rewriteWorkflowFrontmatterId('id: wf_a', 'wf_b')).toBe('id: wf_a');
   });
 });

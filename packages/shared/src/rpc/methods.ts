@@ -156,6 +156,8 @@ import {
 import {
   workflowsDeleteInputSchema,
   workflowsDeleteOutputSchema,
+  workflowsDuplicateInputSchema,
+  workflowsDuplicateOutputSchema,
   workflowsExportInputSchema,
   workflowsExportOutputSchema,
   workflowsGetInputSchema,
@@ -4051,6 +4053,11 @@ export const rpcMethodSchemas = {
   'workflows.get': { input: workflowsGetInputSchema, output: workflowsGetOutputSchema },
   'workflows.run': { input: workflowsRunInputSchema, output: workflowsRunOutputSchema },
   'workflows.delete': { input: workflowsDeleteInputSchema, output: workflowsDeleteOutputSchema },
+  // D74 桌面端「另存为新工作流」：复制 workflow.md + scripts/ 为新 id（不打包 .kepworkflow）。
+  'workflows.duplicate': {
+    input: workflowsDuplicateInputSchema,
+    output: workflowsDuplicateOutputSchema,
+  },
   // D74 P1 桌面端编辑：保存 workflow.md（与 Bot 工具 workflow_save 同一实现）。
   'workflows.save': { input: workflowsSaveInputSchema, output: workflowsSaveOutputSchema },
   // D74 P1：运行历史 / 版本快照（es-git）。
@@ -5408,6 +5415,7 @@ export const APP_METHODS = [
   'workflows.run',
   'workflows.delete',
   'workflows.save',
+  'workflows.duplicate',
   'workflows.runs',
   'workflows.versions',
   'workflows.versionGet',

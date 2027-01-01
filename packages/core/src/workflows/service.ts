@@ -1015,6 +1015,22 @@ export class WorkflowService {
     scripts: readonly WorkflowScriptPayload[],
     opts: { overwrite: boolean; commitMessage?: string },
   ): Promise<{ workflowId: string; name: string; scripts: string[]; overwritten: boolean }> {
+    return await this.#gitMutex.run(
+      botId,
+      async () => await this.#writeWorkflowFilesLocked(botId, workflowId, content, scripts, opts),
+    );
+  }
+
+  /**
+   * `installWorkflowFiles` / `duplicate` 共用的入参校验（触盘前）：id 规则、workflow.md 大小
+   * 与解析校验、scripts 数量 / 单文件大小 / 路径与冲突检查、script 步骤可解析。返回解析出的
+   * 工作流名。
+   */
+  #assertInstallableFiles(
+    workflowId: string,
+    content: string,
+    scripts: readonly WorkflowScriptPayload[],
+  ): string {
     if (!isValidWorkflowId(workflowId)) {
       throw new AppError(
         'INVALID_INPUT',
@@ -1051,103 +1067,202 @@ export class WorkflowService {
       if (step.type !== 'script') continue;
       validateScriptRun(step.run, { cwd: step.cwd, source: content });
     }
+    return parsed.workflow.name;
+  }
+
+  /**
+   * 把一份工作流（workflow.md + scripts）写进 `workflows/{workflowId}`（**须在 `#gitMutex`
+   * 内调用**）：路径守卫 / 每 Bot 上限 / 覆盖前备份失败还原 / 写后复检 / 版本快照。
+   */
+  async #writeWorkflowFilesLocked(
+    botId: string,
+    workflowId: string,
+    content: string,
+    scripts: readonly WorkflowScriptPayload[],
+    opts: { overwrite: boolean; commitMessage?: string },
+  ): Promise<{ workflowId: string; name: string; scripts: string[]; overwritten: boolean }> {
+    const name = this.#assertInstallableFiles(workflowId, content, scripts);
     const root = assertWorkflowsRoot(this.#deps.paths, botId);
     assertWorkflowRepoBoundary(root);
     const scriptPaths = scripts.map((script) => `scripts/${script.path}`).sort();
-    return await this.#gitMutex.run(botId, async () => {
-      const dir = workflowDirFor(this.#deps.paths, botId, workflowId);
-      const existed = existsSync(dir);
+    const dir = workflowDirFor(this.#deps.paths, botId, workflowId);
+    const existed = existsSync(dir);
+    if (existed) {
+      if (!opts.overwrite) {
+        // 结构化标记：前端据此判定覆盖确认，不靠匹配中文报错文案（错误码与文案不变）。
+        throw new AppError(
+          'INVALID_INPUT',
+          `目标 Bot 已有工作流 \`${workflowId}\`（如需覆盖请显式带上 overwrite: true）`,
+          { reason: WORKFLOW_IMPORT_CONFLICT_REASON, workflowId },
+        );
+      }
+      assertWorkflowDirInside(root, dir);
+    } else {
+      mkdirSync(root, { recursive: true, mode: WORKFLOW_DIR_MODE });
+      const existing = await this.list(botId);
+      if (existing.length >= WORKFLOWS_PER_BOT_MAX) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `每个 Bot 最多 ${WORKFLOWS_PER_BOT_MAX} 个工作流，已达上限`,
+        );
+      }
+    }
+    const runsDir = path.join(root, WORKFLOW_RUNS_DIR);
+    const backupDir = path.join(runsDir, `import-backup-${randomBytes(6).toString('hex')}`);
+    let backedUp = false;
+    let createdDir = false;
+    try {
       if (existed) {
-        if (!opts.overwrite) {
-          // 结构化标记：前端据此判定覆盖确认，不靠匹配中文报错文案（错误码与文案不变）。
-          throw new AppError(
-            'INVALID_INPUT',
-            `目标 Bot 已有工作流 \`${workflowId}\`（如需覆盖请显式带上 overwrite: true）`,
-            { reason: WORKFLOW_IMPORT_CONFLICT_REASON, workflowId },
-          );
-        }
-        assertWorkflowDirInside(root, dir);
-      } else {
-        mkdirSync(root, { recursive: true, mode: WORKFLOW_DIR_MODE });
-        const existing = await this.list(botId);
-        if (existing.length >= WORKFLOWS_PER_BOT_MAX) {
-          throw new AppError(
-            'INVALID_INPUT',
-            `每个 Bot 最多 ${WORKFLOWS_PER_BOT_MAX} 个工作流，已达上限`,
-          );
+        mkdirSync(runsDir, { recursive: true, mode: WORKFLOW_DIR_MODE });
+        renameSync(dir, backupDir);
+        backedUp = true;
+      }
+      mkdirSync(dir, { recursive: true, mode: WORKFLOW_DIR_MODE });
+      createdDir = true;
+      writeFileSync(path.join(dir, 'workflow.md'), content, { encoding: 'utf8', mode: 0o600 });
+      if (scripts.length > 0) {
+        const scriptsDir = path.join(dir, 'scripts');
+        mkdirSync(scriptsDir, { recursive: true, mode: WORKFLOW_DIR_MODE });
+        for (const script of scripts) {
+          const target = path.join(scriptsDir, ...script.path.split('/'));
+          mkdirSync(path.dirname(target), { recursive: true, mode: WORKFLOW_DIR_MODE });
+          writeFileSync(target, script.data, {
+            mode: script.executable ? 0o755 : 0o644,
+          });
         }
       }
-      const runsDir = path.join(root, WORKFLOW_RUNS_DIR);
-      const backupDir = path.join(runsDir, `import-backup-${randomBytes(6).toString('hex')}`);
-      let backedUp = false;
-      let createdDir = false;
+      const loaded = this.#loadParsed(dir, workflowId);
+      if (!loaded.ok) {
+        throw new AppError('INVALID_INPUT', `工作流校验失败：${loaded.error}`);
+      }
+      await this.#commitSnapshotLocked(botId, root, opts.commitMessage ?? `import ${workflowId}`);
+    } catch (error) {
       try {
-        if (existed) {
-          mkdirSync(runsDir, { recursive: true, mode: WORKFLOW_DIR_MODE });
-          renameSync(dir, backupDir);
-          backedUp = true;
-        }
-        mkdirSync(dir, { recursive: true, mode: WORKFLOW_DIR_MODE });
-        createdDir = true;
-        writeFileSync(path.join(dir, 'workflow.md'), content, { encoding: 'utf8', mode: 0o600 });
-        if (scripts.length > 0) {
-          const scriptsDir = path.join(dir, 'scripts');
-          mkdirSync(scriptsDir, { recursive: true, mode: WORKFLOW_DIR_MODE });
-          for (const script of scripts) {
-            const target = path.join(scriptsDir, ...script.path.split('/'));
-            mkdirSync(path.dirname(target), { recursive: true, mode: WORKFLOW_DIR_MODE });
-            writeFileSync(target, script.data, {
-              mode: script.executable ? 0o755 : 0o644,
-            });
-          }
-        }
-        const loaded = this.#loadParsed(dir, workflowId);
-        if (!loaded.ok) {
-          throw new AppError('INVALID_INPUT', `工作流校验失败：${loaded.error}`);
-        }
-        await this.#commitSnapshotLocked(botId, root, opts.commitMessage ?? `import ${workflowId}`);
-      } catch (error) {
-        try {
-          if (createdDir && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
-          if (backedUp) renameSync(backupDir, dir);
-        } catch (restoreError) {
-          this.#deps.logger?.warn(
-            {
-              botId,
-              workflowId,
-              error: restoreError instanceof Error ? restoreError.message : String(restoreError),
-            },
-            'workflow install rollback failed',
-          );
-        }
-        if (error instanceof AppError) throw error;
-        // 原始错误（如 ENOTDIR / EACCES）带绝对路径，只进内部日志，不透给调用方。
+        if (createdDir && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+        if (backedUp) renameSync(backupDir, dir);
+      } catch (restoreError) {
         this.#deps.logger?.warn(
           {
             botId,
             workflowId,
-            error: error instanceof Error ? error.message : String(error),
+            error: restoreError instanceof Error ? restoreError.message : String(restoreError),
           },
-          'workflow install write failed',
-        );
-        const code = (error as { code?: unknown } | null | undefined)?.code;
-        throw new AppError(
-          'INTERNAL',
-          `写入工作流文件失败${typeof code === 'string' ? `（${code}）` : ''}`,
+          'workflow install rollback failed',
         );
       }
-      if (backedUp) {
-        try {
-          rmSync(backupDir, { recursive: true, force: true });
-        } catch {
-          // 备份在 .runs/ 下（已 gitignore），清不掉也不影响工作树
+      if (error instanceof AppError) throw error;
+      // 原始错误（如 ENOTDIR / EACCES）带绝对路径，只进内部日志，不透给调用方。
+      this.#deps.logger?.warn(
+        {
+          botId,
+          workflowId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'workflow install write failed',
+      );
+      const code = (error as { code?: unknown } | null | undefined)?.code;
+      throw new AppError(
+        'INTERNAL',
+        `写入工作流文件失败${typeof code === 'string' ? `（${code}）` : ''}`,
+      );
+    }
+    if (backedUp) {
+      try {
+        rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // 备份在 .runs/ 下（已 gitignore），清不掉也不影响工作树
+      }
+    }
+    return {
+      workflowId,
+      name,
+      scripts: scriptPaths,
+      overwritten: existed,
+    };
+  }
+
+  /**
+   * `workflows.duplicate`（桌面端「另存为新工作流」）：把源工作流的 workflow.md 与
+   * `scripts/` 复制为新 id。frontmatter 顶层 `id:` 改写为目标 id；`content` 可选（编辑中的
+   * 草稿），缺省取源 workflow.md。不复制 `.git` / `.runs`——新工作流的版本历史从零开始，
+   * 源工作流不被改动。目标已存在拒绝（`details.reason = workflow_exists`）；与源同 id
+   * 拒绝（不带 details）；源不可用拒绝——但传入 `content` 时不要求源定义可解析（源无效、
+   * 草稿修好后可另存），源 `scripts/` 仍须安全可读。
+   */
+  async duplicate(
+    botId: string,
+    workflowId: string,
+    newWorkflowId: string,
+    content?: string,
+  ): Promise<{ workflowId: string; name: string; scripts: string[] }> {
+    if (!isValidWorkflowId(workflowId)) {
+      throw new AppError('INVALID_INPUT', `工作流 id \`${workflowId}\` 不合法`);
+    }
+    if (!isValidWorkflowId(newWorkflowId)) {
+      throw new AppError(
+        'INVALID_INPUT',
+        '工作流 id 只能用小写字母、数字与连字符，且以字母或数字开头（≤64 字符）',
+      );
+    }
+    if (newWorkflowId === workflowId) {
+      throw new AppError('INVALID_INPUT', `不能把工作流另存为自身（\`${workflowId}\`）`);
+    }
+    // 与 save / delete / restore / import 同一把锁：读源与写新目录期间不会被回滚、保存
+    // 或删除交错（脚本与定义来自同一份快照）。
+    return await this.#gitMutex.run(botId, async () => {
+      const root = assertWorkflowsRoot(this.#deps.paths, botId);
+      assertWorkflowRepoBoundary(root);
+      const dir = workflowDirFor(this.#deps.paths, botId, workflowId);
+      if (!existsSync(dir) || !existsSync(path.join(dir, 'workflow.md'))) {
+        throw new AppError('NOT_FOUND', `找不到工作流 \`${workflowId}\``);
+      }
+      assertWorkflowDirInside(root, dir);
+      // 传入草稿（编辑中的内容）时不要求源定义可解析：源坏、草稿修好后仍可另存（新内容由
+      // 写盘前的 #assertInstallableFiles 校验）；源 scripts/ 仍必须安全可读。未传草稿时
+      // 源必须完整可用。
+      let rawContent: string;
+      if (content !== undefined) {
+        rawContent = content;
+        const inspection = inspectScripts(dir);
+        if (inspection.error !== null) {
+          throw new AppError('INVALID_INPUT', inspection.error);
         }
+      } else {
+        const loaded = this.#loadParsed(dir, workflowId);
+        if (!loaded.ok) {
+          throw new AppError('INVALID_INPUT', `工作流 \`${workflowId}\` 不可用：${loaded.error}`);
+        }
+        // #loadParsed 内部已过 inspectScripts。
+        rawContent = loaded.content;
       }
+      const targetDir = workflowDirFor(this.#deps.paths, botId, newWorkflowId);
+      // 用 lstat 判存在（悬空符号链接也算已存在，不能当空位写入）；结构化标记与导入冲突同口径
+      //（前端据此显示「已存在」文案，不靠匹配中文）。
+      let targetTaken = true;
+      try {
+        lstatSync(targetDir);
+      } catch {
+        targetTaken = false;
+      }
+      if (targetTaken) {
+        throw new AppError('INVALID_INPUT', `目标 Bot 已有工作流 \`${newWorkflowId}\``, {
+          reason: WORKFLOW_IMPORT_CONFLICT_REASON,
+          workflowId: newWorkflowId,
+        });
+      }
+      const scripts = readScriptPayloads(dir);
+      const nextContent = rewriteWorkflowFrontmatterId(rawContent, newWorkflowId);
+      const installed = await this.#writeWorkflowFilesLocked(
+        botId,
+        newWorkflowId,
+        nextContent,
+        scripts,
+        { overwrite: false, commitMessage: `save-as ${newWorkflowId} (from ${workflowId})` },
+      );
       return {
-        workflowId,
-        name: parsed.workflow.name,
-        scripts: scriptPaths,
-        overwritten: existed,
+        workflowId: installed.workflowId,
+        name: installed.name,
+        scripts: installed.scripts,
       };
     });
   }

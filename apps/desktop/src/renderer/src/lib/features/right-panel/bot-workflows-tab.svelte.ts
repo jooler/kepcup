@@ -4,6 +4,7 @@ import {
   type WorkflowInputSummary,
   type WorkflowInputValue,
   type WorkflowRunHistoryItem,
+  type WorkflowsDuplicateOutput,
   type WorkflowSaveOutput,
   type WorkflowVersion,
   type WorkflowsExportOutput,
@@ -25,7 +26,7 @@ import {
   type WorkflowFormValues,
 } from './workflow-form';
 import { canRunWorkflow } from './workflow-view';
-import { rewriteWorkflowFrontmatterId, validateWorkflowDraft } from './workflow-edit';
+import { validateWorkflowDraft } from './workflow-edit';
 import {
   collectWorkflowTags,
   filterWorkflows,
@@ -48,10 +49,12 @@ import {
  * - P1：详情页编辑 workflow.md（基础校验 + `workflows.save`）与「另存为新工作流」；
  *   运行历史 `workflows.runs`（键集分页 / 加载更多）；版本历史 `workflows.versions`、
  *   预览 `workflows.versionGet`、回滚 `workflows.restoreVersion`（二次确认）；
- * - 审查遗留（P1）：未保存草稿离开确认（`pendingDiscard`，返回列表 / 切 Bot·来源都拦下）；含
- *   scripts 的工作流禁止另存（另存只写 workflow.md，不复制 scripts/）；保存前重拉服务端内容与
- *   编辑基线比对（不一致弹覆盖确认），保存期间草稿变化则保留编辑态；`loadDetail` 校验
- *   `detailId` 并递增 `#detailSeq`，过期 / 错位响应不落地；刷新详情保留旧值直到新值到达。
+ * - 审查遗留（P1）：未保存草稿离开确认（`pendingDiscard`，返回列表 / 切 Bot·来源都拦下）；
+ *   保存前重拉服务端内容与编辑基线比对（不一致弹覆盖确认），保存期间草稿变化则保留编辑态；
+ *   `loadDetail` 校验 `detailId` 并递增 `#detailSeq`，过期 / 错位响应不落地；刷新详情保留旧值
+ *   直到新值到达。
+ * - 另存为新工作流（`workflows.duplicate`）：连同 `scripts/` 一起复制为新 id（不复制
+ *   `.git` / `.runs`）；编辑中则把草稿作为新 workflow.md（id 由服务端改写）。
  * - P2：导出（`workflows.export`，保存对话框选路径，取消静默）与导入（`workflows.import`，
  *   选 `.kepworkflow` 包；目标已存在弹覆盖确认后带 `overwrite: true` 重试；可选目标 id 另存）；
  *   列表搜索 + 标签筛选（`workflow-list-filter.ts` 纯函数）。
@@ -115,8 +118,6 @@ export class BotWorkflowsTabController {
   saveAsOpen = $state(false);
   saveAsId = $state('');
   saveAsError = $state<string | null>(null);
-  /** 含 scripts 的工作流不能另存（另存只写 workflow.md，不复制 scripts/）。 */
-  saveAsScriptsBlocked = $derived(this.detail !== null && this.detail.scripts.length > 0);
 
   /** P1 运行历史（键集分页）。 */
   runs = $state<WorkflowRunHistoryItem[]>([]);
@@ -548,16 +549,12 @@ export class BotWorkflowsTabController {
   }
 
   /**
-   * 另存为新工作流：含 scripts 的工作流直接拦下（另存只写 workflow.md，不复制 scripts/）→
-   * 校验新 id → 重拉列表查重 → 改写 frontmatter `id:` → `workflows.save` → 切到新工作流。
+   * 另存为新工作流：校验新 id → 重拉列表查重 → `workflows.duplicate`（连同 scripts/ 复制为
+   * 新 id；编辑中带上草稿，frontmatter `id:` 由服务端改写）→ 切到新工作流。
    */
   async confirmSaveAs(): Promise<boolean> {
     const detail = this.detail;
     if (detail === null || this.saving) return false;
-    if (detail.scripts.length > 0) {
-      this.saveAsError = t('workflowsTab.saveAsScriptsBlocked');
-      return false;
-    }
     const newId = this.saveAsId.trim();
     if (!isValidWorkflowId(newId)) {
       this.saveAsError = t('workflowsTab.saveAsInvalidId');
@@ -567,27 +564,27 @@ export class BotWorkflowsTabController {
       this.saveAsError = t('workflowsTab.saveAsDuplicate', { id: newId });
       return false;
     }
-    const content = rewriteWorkflowFrontmatterId(this.editing ? this.draft : detail.content, newId);
-    const validation = validateWorkflowDraft(content);
-    if (!validation.ok) {
-      this.saveAsError = t(validation.key, validation.params);
-      return false;
+    // 编辑中的草稿作为新工作流的 workflow.md（id 由服务端改写）；未编辑时服务端直接读源文件。
+    const draftContent = this.editing ? this.draft : undefined;
+    if (draftContent !== undefined) {
+      const validation = validateWorkflowDraft(draftContent);
+      if (!validation.ok) {
+        this.saveAsError = t(validation.key, validation.params);
+        return false;
+      }
     }
     const { botId, source } = this.#ctx();
     this.saving = true;
     this.saveAsError = null;
     try {
-      // 内存里的列表可能过期（Bot 刚在别处建了同名）：保存前重拉一次查重，防静默覆盖。
+      // 内存里的列表可能过期（Bot 刚在别处建了同名）：保存前重拉一次查重，防撞名。
       let listed: { workflows: WorkflowsListItem[] };
       try {
         listed = await callSource<{ workflows: WorkflowsListItem[] }>(source, 'workflows.list', {
           botId,
         });
       } catch (error) {
-        const message = errorText(
-          (error as { code?: string } | undefined)?.code,
-          t('workflowsTab.saveFailed'),
-        );
+        const message = this.#failureText(error, t('workflowsTab.saveFailed'));
         this.saveAsError = message;
         toast.error(message);
         return false;
@@ -596,17 +593,12 @@ export class BotWorkflowsTabController {
         this.saveAsError = t('workflowsTab.saveAsDuplicate', { id: newId });
         return false;
       }
-      const result = await callSource<WorkflowSaveOutput>(source, 'workflows.save', {
+      await callSource<WorkflowsDuplicateOutput>(source, 'workflows.duplicate', {
         botId,
-        workflowId: newId,
-        content,
+        workflowId: detail.workflowId,
+        newWorkflowId: newId,
+        ...(draftContent !== undefined ? { content: draftContent } : {}),
       });
-      if (!result.ok) {
-        const message = result.error ?? t('workflowsTab.saveFailed');
-        this.saveAsError = message;
-        toast.error(message);
-        return false;
-      }
       toast.success(t('workflowsTab.saveAsDone', { id: newId }));
       this.saveAsOpen = false;
       this.editing = false;
@@ -621,10 +613,10 @@ export class BotWorkflowsTabController {
       this.openDetail(newId);
       return true;
     } catch (error) {
-      const message = errorText(
-        (error as { code?: string } | undefined)?.code,
-        t('workflowsTab.saveFailed'),
-      );
+      // 服务端复查发现同名（另一窗口刚建）→ 结构化标记转「已存在」文案，其余保留后端原因。
+      const message = isWorkflowImportConflict(error)
+        ? t('workflowsTab.saveAsDuplicate', { id: newId })
+        : this.#failureText(error, t('workflowsTab.saveFailed'));
       this.saveAsError = message;
       toast.error(message);
       return false;

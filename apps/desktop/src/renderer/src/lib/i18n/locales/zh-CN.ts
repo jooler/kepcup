@@ -4837,8 +4837,6 @@ export const zhCN = {
   'workflowsTab.saveConflictBody':
     '开始编辑后，工作流内容已被其他窗口或 Bot 修改；覆盖会以当前草稿替换服务端内容。',
   'workflowsTab.saveConflictOverwrite': '覆盖保存',
-  'workflowsTab.saveAsScriptsBlocked':
-    '含脚本的工作流不能另存为新工作流：另存不会复制 scripts/，新工作流运行会失败。',
   'reportsTab.empty': '还没有报告。数字员工在对话中输出的报告会显示在这里。',
   'reportsTab.loadFailed': '读取报告失败',
   'reportsTab.retry': '重试',

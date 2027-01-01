@@ -50,9 +50,10 @@ export function workflowPackageFileName(workflowId: string): string {
 const LEGACY_CONFLICT_MESSAGE_PREFIX = '目标 Bot 已有工作流 `';
 
 /**
- * 导入失败是否属于「目标已有同名工作流」：优先看 core 在 `AppError.details` 给出的
+ * 导入 / 另存为失败是否属于「目标已有同名工作流」：优先看 core 在 `AppError.details` 给出的
  * 结构化标记（`reason === WORKFLOW_IMPORT_CONFLICT_REASON`，错误码仍为 INVALID_INPUT）；
- * 缺失 details 时只认后端固定的报错前缀。
+ * 缺失 details 时只认后端固定的报错前缀（导入与另存为的冲突文案都以
+ * 「目标 Bot 已有工作流 `」开头）。
  */
 export function isWorkflowImportConflict(error: unknown): boolean {
   const { code, details, message } = (error ?? {}) as {

@@ -74,9 +74,10 @@ export const workflowIdSchema = z
 export type WorkflowId = z.infer<typeof workflowIdSchema>;
 
 /**
- * `.kepworkflow` 导入冲突的结构化标记（放在 `AppError.details`）：目标 Bot 已有同 id
- * 工作流且请求没带 `overwrite: true` 而被拒。前端据此判定「是否覆盖」确认，不靠匹配
- * 中文报错文案；错误码仍是 INVALID_INPUT，文案不变。
+ * 「目标已存在同 id 工作流」冲突的结构化标记（放在 `AppError.details`）：`.kepworkflow`
+ * 导入没带 `overwrite: true` 被拒，或 `workflows.duplicate`（另存为新工作流）目标已存在
+ * 被拒。前端据此判定「是否覆盖」确认 / 「已存在」文案，不靠匹配中文报错文案；错误码仍是
+ * INVALID_INPUT。
  */
 export const WORKFLOW_IMPORT_CONFLICT_REASON = 'workflow_exists';
 export interface WorkflowImportConflictDetails {
@@ -279,6 +280,30 @@ export type WorkflowsSaveInput = z.infer<typeof workflowsSaveInputSchema>;
 
 export const workflowsSaveOutputSchema = workflowSaveOutputSchema;
 export type WorkflowsSaveOutput = WorkflowSaveOutput;
+
+/**
+ * `workflows.duplicate`（桌面端「另存为新工作流」）：把源工作流的 workflow.md 与 `scripts/`
+ * 一并复制为新 id（frontmatter 顶层 `id` 改写为目标 id；不复制 `.git` / `.runs`，源工作流
+ * 不被改动）。`content` 可选 = 编辑中的草稿（缺省读源 workflow.md）；传入草稿时不要求源定义
+ * 可解析（源无效、草稿修好也可另存），源 `scripts/` 仍须安全可读。目标已存在拒绝，错误码
+ * INVALID_INPUT，`details = { reason: 'workflow_exists', workflowId }`；与源同 id / 源不可用
+ * 拒绝（INVALID_INPUT，不带 details）。
+ */
+export const workflowsDuplicateInputSchema = z.object({
+  botId: z.string().min(1),
+  workflowId: z.string().min(1),
+  newWorkflowId: z.string().min(1),
+  content: z.string().optional(),
+});
+export type WorkflowsDuplicateInput = z.infer<typeof workflowsDuplicateInputSchema>;
+
+export const workflowsDuplicateOutputSchema = z.object({
+  workflowId: z.string(),
+  name: z.string(),
+  /** 新工作流复制过去的脚本（`scripts/xxx` 形式，带 `scripts/` 前缀、POSIX 分隔）。 */
+  scripts: z.array(z.string()),
+});
+export type WorkflowsDuplicateOutput = z.infer<typeof workflowsDuplicateOutputSchema>;
 
 // --- P1：运行历史（从 runs 表按 workflowId 聚合，不建新表、零迁移）---------------
 

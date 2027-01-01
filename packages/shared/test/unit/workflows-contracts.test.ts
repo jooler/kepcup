@@ -15,6 +15,8 @@ import {
   parseWorkflowActionNote,
   workflowActionNoteText,
   workflowsDeleteInputSchema,
+  workflowsDuplicateInputSchema,
+  workflowsDuplicateOutputSchema,
   workflowsExportInputSchema,
   workflowsGetInputSchema,
   workflowsImportInputSchema,
@@ -230,5 +232,42 @@ describe('D74 P2 工作流契约（导出 / 导入）', () => {
 
   it('导入冲突的结构化标记常量为 workflow_exists', () => {
     expect(WORKFLOW_IMPORT_CONFLICT_REASON).toBe('workflow_exists');
+  });
+
+  it('workflows.duplicate（另存为新工作流）进入 APP_METHODS 并注册 schema；输入输出形状', () => {
+    expect(APP_METHODS).toContain('workflows.duplicate');
+    expect(rpcMethodSchemas['workflows.duplicate']).toBeDefined();
+    expect(
+      workflowsDuplicateInputSchema.safeParse({
+        botId: 'b',
+        workflowId: 'w',
+        newWorkflowId: 'w2',
+      }).success,
+    ).toBe(true);
+    expect(
+      workflowsDuplicateInputSchema.safeParse({
+        botId: 'b',
+        workflowId: 'w',
+        newWorkflowId: 'w2',
+        content: '---\nsteps: []\n---\n',
+      }).success,
+    ).toBe(true);
+    expect(
+      workflowsDuplicateInputSchema.safeParse({ botId: 'b', workflowId: 'w', newWorkflowId: '' })
+        .success,
+    ).toBe(false);
+    expect(workflowsDuplicateInputSchema.safeParse({ botId: 'b', workflowId: 'w' }).success).toBe(
+      false,
+    );
+    expect(
+      workflowsDuplicateOutputSchema.safeParse({
+        workflowId: 'w2',
+        name: '周报',
+        scripts: ['scripts/collect.mjs'],
+      }).success,
+    ).toBe(true);
+    expect(
+      workflowsDuplicateOutputSchema.safeParse({ workflowId: 'w2', name: '周报' }).success,
+    ).toBe(false);
   });
 });

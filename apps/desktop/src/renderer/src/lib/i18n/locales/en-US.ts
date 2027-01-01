@@ -5086,8 +5086,6 @@ export const enUS = {
   'workflowsTab.saveConflictBody':
     'The workflow content changed elsewhere after you started editing. Overwriting replaces the server content with your draft.',
   'workflowsTab.saveConflictOverwrite': 'Overwrite',
-  'workflowsTab.saveAsScriptsBlocked':
-    'Workflows with scripts cannot be saved as a new workflow: scripts/ is not copied, so the copy would fail to run.',
   'reportsTab.empty':
     'No reports yet. Reports a digital employee outputs in conversations will show up here.',
   'reportsTab.loadFailed': 'Could not load reports',

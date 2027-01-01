@@ -3,6 +3,8 @@ import {
   AppError,
   workflowsDeleteInputSchema,
   workflowsDeleteOutputSchema,
+  workflowsDuplicateInputSchema,
+  workflowsDuplicateOutputSchema,
   workflowsGetInputSchema,
   workflowsGetOutputSchema,
   workflowsListInputSchema,
@@ -81,6 +83,21 @@ export function bindWorkflowsMethods(services: CoreServices): {
         workflowsSaveInputSchema,
         workflowsSaveOutputSchema,
         async (input) => await wf().save(input.botId, input.workflowId, input.content),
+      ),
+      // 桌面端「另存为新工作流」：连同 scripts/ 一起复制为新 id（不含 .git / .runs）；
+      // 目标已存在（含与源同 id）与源无效 / 新内容无效都抛 AppError（INVALID_INPUT）。
+      'workflows.duplicate': method(
+        workflowsDuplicateInputSchema,
+        workflowsDuplicateOutputSchema,
+        async (input) =>
+          input.content !== undefined
+            ? await wf().duplicate(
+                input.botId,
+                input.workflowId,
+                input.newWorkflowId,
+                input.content,
+              )
+            : await wf().duplicate(input.botId, input.workflowId, input.newWorkflowId),
       ),
       'workflows.runs': method(
         workflowsRunsInputSchema,

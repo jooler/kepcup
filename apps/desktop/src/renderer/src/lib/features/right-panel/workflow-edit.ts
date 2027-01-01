@@ -1,14 +1,13 @@
 import { WORKFLOW_MD_MAX_BYTES } from '@kepcup/shared';
 
 /**
- * 右栏工作流详情「编辑 / 另存为新工作流」的纯逻辑（D74 P1，node 可测）：
+ * 右栏工作流详情「编辑」的草稿校验纯逻辑（D74 P1，node 可测）：
  * - 保存前基础校验只做确定性检查（非空 / 字节上限 / frontmatter 起止 / steps 非空）；
  *   frontmatter 的 YAML 语义（id 一致性、name / description 长度等）以服务端
  *   `workflows.save` 返回的 `error` 为准——前端不重复造 YAML 解析，行内注释
  *   （`id: wf-a # 备注`）、引号内含冒号、块标量等合法写法不会被误拦。
- * - 另存为：把 frontmatter 里的顶层 `id:` 改写成新工作流 id（core 要求与目录名一致；
- *   未写 `id:` 时保持原样，由服务端按目录名补默认）。BOM / CRLF 口径与
- *   `splitWorkflowFrontmatter` 一致（BOM 保留、换行风格保留）。
+ * - 另存为新工作流走 `workflows.duplicate`：frontmatter 顶层 `id:` 由服务端改写为目标 id
+ *   （口径与导入另存同一实现），前端不再自己改写。
  */
 
 export type WorkflowDraftErrorKey =
@@ -54,28 +53,4 @@ export function validateWorkflowDraft(content: string): WorkflowDraftValidation 
     return { ok: false, key: 'workflowsTab.draftMissingSteps' };
   }
   return { ok: true };
-}
-
-/** 另存为新工作流时把 frontmatter 顶层 `id:` 改写为新 id（没有 `id:` 时原样返回）。 */
-export function rewriteWorkflowFrontmatterId(content: string, workflowId: string): string {
-  const eol = content.includes('\r\n') ? '\r\n' : '\n';
-  const hasBom = content.startsWith('\uFEFF');
-  const body = hasBom ? content.slice(1) : content;
-  const lines = body.split(/\r?\n/);
-  if (lines[0]?.trim() !== '---') return content;
-  let end = -1;
-  for (let i = 1; i < lines.length; i += 1) {
-    if (lines[i]?.trim() === '---') {
-      end = i;
-      break;
-    }
-  }
-  if (end === -1) return content;
-  for (let i = 1; i < end; i += 1) {
-    if (/^id\s*:/.test(lines[i] ?? '')) {
-      lines[i] = `id: ${workflowId}`;
-      return `${hasBom ? '\uFEFF' : ''}${lines.join(eol)}`;
-    }
-  }
-  return content;
 }
