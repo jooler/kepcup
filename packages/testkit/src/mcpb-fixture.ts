@@ -19,6 +19,10 @@ export interface ZipEntryInput {
   mode?: number;
   /** Marks the entry as a symlink (data = link target). */
   symlink?: boolean;
+  /** Creator OS byte in "version made by" (3 = Unix default; 19 = macOS). */
+  host?: number;
+  /** Overrides the Unix file-type bits (default derived from `symlink` / trailing slash). */
+  typeBits?: number;
   /** Default true. */
   deflate?: boolean;
 }
@@ -61,11 +65,12 @@ export function buildZip(entries: readonly ZipEntryInput[]): Buffer {
     local.writeUInt16LE(name.length, 26);
     locals.push(local, name, body);
 
-    const typeBits = entry.symlink === true ? 0o120000 : isDir ? 0o040000 : 0o100000;
+    const typeBits =
+      entry.typeBits ?? (entry.symlink === true ? 0o120000 : isDir ? 0o040000 : 0o100000);
     const mode = typeBits | (entry.mode ?? (isDir ? 0o755 : 0o644));
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE((3 << 8) | 20, 4);
+    central.writeUInt16LE((((entry.host ?? 3) << 8) | 20) & 0xffff, 4);
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0x0800, 8);
     central.writeUInt16LE(deflate ? 8 : 0, 10);

@@ -128,7 +128,8 @@ async function collectEntries(root: string): Promise<ZipWriteEntry[]> {
     }
     if (info.isDirectory()) {
       if (skippedBuildDir) return;
-      // Only file entries: directories are implied by file paths (Connect rejects `dist/`).
+      // Only file entries: directories are implied by file paths (directory entries written by
+      // other packers are tolerated by local precheck and the Connect server).
       for (const child of await readdir(absolute)) {
         const childRelative = relative === '' ? child : `${relative}/${child}`;
         if (SKIPPED_DIRS.has(child)) continue;

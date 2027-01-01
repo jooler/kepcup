@@ -164,6 +164,73 @@ describe('extractZip', () => {
     }
   });
 
+  it('tolerates directory entries and does not count them toward unpacked size', async () => {
+    const zip = await archive(
+      buildZip([
+        { name: 'dist/', data: 'ignored-dir-data', deflate: false },
+        { name: 'dist/a.txt', data: 'a', deflate: false },
+      ]),
+    );
+    const dest = path.join(await tmp(), 'out');
+    try {
+      const result = await extractZip(zip, dest, {
+        error: factory,
+        label: '.kepcup',
+        limits: { maxUnpackedBytes: 1 },
+      });
+      expect(result.files).toBe(1);
+      expect(result.bytes).toBe(1);
+      expect(await readFile(path.join(dest, 'dist', 'a.txt'), 'utf8')).toBe('a');
+      expect((await stat(path.join(dest, 'dist'))).isDirectory()).toBe(true);
+    } finally {
+      await zip.close();
+    }
+  });
+
+  it('rejects symlink directory entries for Unix and macOS-made archives', async () => {
+    for (const host of [3, 19]) {
+      const zip = await archive(
+        buildZip([{ name: 'link/', data: '/etc/passwd', symlink: true, host, deflate: false }]),
+      );
+      try {
+        await expect(
+          extractZip(zip, path.join(await tmp(), 'dest'), { error: factory }),
+        ).rejects.toThrow(/符号链接/);
+      } finally {
+        await zip.close();
+      }
+    }
+  });
+
+  it('rejects case-folded duplicate directory entries', async () => {
+    const zip = await archive(
+      buildZip([
+        { name: 'DIST/', data: '', deflate: false },
+        { name: 'dist/', data: '', deflate: false },
+      ]),
+    );
+    try {
+      await expect(
+        extractZip(zip, path.join(await tmp(), 'dest'), { error: factory }),
+      ).rejects.toThrow(/重复路径/);
+    } finally {
+      await zip.close();
+    }
+  });
+
+  it('rejects unsafe directory entry paths', async () => {
+    for (const name of ['../escape/', '/abs/', 'a//b/', 'a/../b/', 'a\\b/', './x/']) {
+      const zip = await archive(buildZip([{ name, data: '', deflate: false }]));
+      try {
+        await expect(
+          extractZip(zip, path.join(await tmp(), 'dest'), { error: factory }),
+        ).rejects.toThrow(/路径不安全/);
+      } finally {
+        await zip.close();
+      }
+    }
+  });
+
   it('rejects a destination path that is a file', async () => {
     const zip = await archive(buildZipBuffer([{ name: 'a.txt', data: Buffer.from('a') }]));
     const parent = await tmp();

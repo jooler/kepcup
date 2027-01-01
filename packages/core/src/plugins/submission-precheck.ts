@@ -18,7 +18,13 @@ import {
   type PluginSubmissionReviewResult,
   type PluginsSubmissionPrecheckOutput,
 } from '@kepcup/shared';
-import { extractZip, ZipArchive, safeEntryPath, type ZipErrorFactory } from '@kepcup/package-guard';
+import {
+  EntryPathTracker,
+  extractZip,
+  ZipArchive,
+  safeEntryPath,
+  type ZipErrorFactory,
+} from '@kepcup/package-guard';
 import type { LlmRoute } from '../agent/llm-router.js';
 import { parsePluginManifestText } from './manifest-loader.js';
 import {
@@ -29,7 +35,8 @@ import {
 /**
  * 投稿前本地预审（设计 72 §4.3 / §7 第 5 条）：
  * 1) 入参必须是用户已打包好的 `.kepcup` 插件包文件（不允许选择插件源码目录 / 文件夹）；
- * 2) 静态预检：体积上限（200MiB）、ZIP 结构（路径越界 / 目录条目 / 符号链接 / 重复路径）、
+ * 2) 静态预检：体积上限（200MiB）、ZIP 结构（路径越界 / 符号链接 / 重复路径；第三方打包器
+ *    写入的目录条目（尾斜杠，如 `dist/`）容忍并跳过，不计入文件统计与声明文件存在性）、
  *    manifest、清单声明的包内文件存在性、「单文件 ≤5000 行」规则，计算 sha256 与大小；
  * 3) 解压到系统临时目录（`os.tmpdir()` 下专属目录）后由独立预审 agent（pi loop 只读
  *    审查解包后的源码，防恶意代码）——不通过或无法完成一律拒绝投稿
@@ -123,25 +130,19 @@ export async function inspectPluginPackage(filePath: string): Promise<PluginPack
 
   const zip = await ZipArchive.open(filePath, { error: zipError, label: '.kepcup' });
   try {
-    const names = new Set<string>();
+    // 与服务端 submission_package.go 同口径：目录条目（尾斜杠，如 `dist/`）容忍并跳过，
+    // 只做路径安全校验与重复 / 文件目录冲突检测；文件条目仍拒绝空路径段（`a//b`）等。
+    // 方向说明：服务端会先 TrimPrefix("./")，本地这里更严——`./plugin.json` 这类带 `./`
+    // 前缀的条目会被本地拒绝（不会漏拦服务端会拒的条目）；如要放宽需同步服务端口径。
+    const paths = new EntryPathTracker(zipError);
     const entryNames: string[] = [];
     for (const entry of zip.entries) {
-      // 与服务端 normalizeZipEntryPath 同口径：目录条目（尾斜杠）与空路径段一律拒绝，
-      // 否则本地预审 PASS、上传后才被 Connect 以 PLUGIN_PACKAGE_INVALID 拒绝。
-      // 方向说明：服务端会先 TrimPrefix("./")，本地这里更严——`./plugin.json` 这类带 `./`
-      // 前缀的条目会被本地拒绝（不会漏拦服务端会拒的条目）；如要放宽需同步服务端口径。
-      if (entry.name.endsWith('/') || entry.name.split('/').includes('')) {
-        throw new AppError(
-          'PLUGIN_INVALID',
-          `包内含目录条目或非法路径（不允许尾斜杠 / 空路径段）：${entry.name}`,
-        );
-      }
       const safe = safeEntryPath(entry.name, zipError);
       if (entry.isSymlink)
         throw new AppError('PLUGIN_INVALID', `包内含符号链接，已拒绝：${entry.name}`);
-      const key = safe.toLowerCase();
-      if (names.has(key)) throw new AppError('PLUGIN_INVALID', `包内有重复路径：${entry.name}`);
-      names.add(key);
+      paths.add(safe, entry.isDirectory, entry.name);
+      // 目录条目只参与安全校验与冲突检测，不计入文件列表 / 行数 / 声明文件存在性。
+      if (entry.isDirectory) continue;
       entryNames.push(safe);
     }
     const manifestEntry = zip.entries.find((entry) => entry.name === PLUGIN_MANIFEST_FILE);

@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -246,15 +247,37 @@ describe('precheckPluginSubmission', () => {
     });
   });
 
-  it('rejects packages containing directory entries or empty path segments', async () => {
-    const withDirEntry = await buildPluginFixture({
+  it('tolerates zip directory entries written by third-party builders', async () => {
+    const withDirEntries = await buildPluginFixture({
       dir: tempDir('precheck-dir-entry-'),
+      manifest: { id: 'io.a/dir-entry', version: '1.0.0', name: 'DirEntry' },
       skills: [{ name: 'demo' }],
-      extraEntries: [{ name: 'dist/', data: '' }],
+      extraEntries: [
+        { name: 'dist/', data: '' },
+        { name: 'skills/', data: '' },
+        { name: 'skills/demo/', data: '' },
+      ],
     });
-    await expect(precheckPluginSubmission(withDirEntry.path, passDeps())).rejects.toMatchObject({
-      code: 'PLUGIN_INVALID',
+    const review = vi.fn(async (input: { rootDir: string }) => {
+      expect(existsSync(path.join(input.rootDir, 'skills', 'demo', 'SKILL.md'))).toBe(true);
+      return PASS_REVIEW;
     });
+    const result = await precheckPluginSubmission(withDirEntries.path, { review });
+    expect(result.pluginId).toBe('io.a/dir-entry');
+    expect(review).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects unsafe directory entries and empty path segments', async () => {
+    for (const hostile of ['../escape/', '/abs/', 'a//b/', 'a/../b/', 'a\\b/', './x/']) {
+      const fixture = await buildPluginFixture({
+        dir: tempDir('precheck-bad-dir-'),
+        skills: [{ name: 'demo' }],
+        extraEntries: [{ name: hostile, data: '' }],
+      });
+      await expect(precheckPluginSubmission(fixture.path, passDeps())).rejects.toMatchObject({
+        code: 'PLUGIN_INVALID',
+      });
+    }
     const withEmptySegment = await buildPluginFixture({
       dir: tempDir('precheck-empty-segment-'),
       skills: [{ name: 'demo' }],
@@ -262,6 +285,113 @@ describe('precheckPluginSubmission', () => {
     });
     await expect(precheckPluginSubmission(withEmptySegment.path, passDeps())).rejects.toMatchObject(
       { code: 'PLUGIN_INVALID' },
+    );
+  });
+
+  it('rejects duplicate paths and directory/file conflicts involving directory entries', async () => {
+    const duplicateDir = await buildPluginFixture({
+      dir: tempDir('precheck-dup-dir-'),
+      skills: [{ name: 'demo' }],
+      extraEntries: [
+        { name: 'dist/', data: '' },
+        { name: 'dist/', data: '' },
+      ],
+    });
+    await expect(precheckPluginSubmission(duplicateDir.path, passDeps())).rejects.toMatchObject({
+      code: 'PLUGIN_INVALID',
+    });
+    const dirAndFile = await buildPluginFixture({
+      dir: tempDir('precheck-dir-file-conflict-'),
+      skills: [{ name: 'demo' }],
+      extraEntries: [
+        { name: 'dist/', data: '' },
+        { name: 'dist', data: 'file' },
+      ],
+    });
+    await expect(precheckPluginSubmission(dirAndFile.path, passDeps())).rejects.toMatchObject({
+      code: 'PLUGIN_INVALID',
+    });
+  });
+
+  it('rejects symlink entries for Unix and macOS-made archives, including directory-form links', async () => {
+    for (const host of [3, 19]) {
+      for (const name of ['link/', 'skills/link']) {
+        const fixture = await buildPluginFixture({
+          dir: tempDir('precheck-symlink-entry-'),
+          skills: [{ name: 'demo' }],
+          extraEntries: [{ name, data: '/etc/passwd', symlink: true, host, deflate: false }],
+        });
+        await expect(precheckPluginSubmission(fixture.path, passDeps())).rejects.toMatchObject({
+          code: 'PLUGIN_INVALID',
+        });
+      }
+    }
+  });
+
+  it('rejects case-folded duplicate directory entries', async () => {
+    const fixture = await buildPluginFixture({
+      dir: tempDir('precheck-dir-case-dup-'),
+      skills: [{ name: 'demo' }],
+      extraEntries: [
+        { name: 'DIST/', data: '' },
+        { name: 'dist/', data: '' },
+      ],
+    });
+    await expect(precheckPluginSubmission(fixture.path, passDeps())).rejects.toMatchObject({
+      code: 'PLUGIN_INVALID',
+    });
+  });
+
+  it('ignores content attached to directory entries', async () => {
+    const fixture = await buildPluginFixture({
+      dir: tempDir('precheck-dir-content-'),
+      manifest: { id: 'io.a/dir-content', version: '1.0.0', name: 'DirContent' },
+      skills: [{ name: 'demo' }],
+      extraEntries: [{ name: 'src/', data: 'const x = 1;\n'.repeat(6000) }],
+    });
+    const review = vi.fn(async (input: { rootDir: string }) => {
+      const target = path.join(input.rootDir, 'src');
+      expect(statSync(target).isDirectory()).toBe(true);
+      expect(readdirSync(target)).toEqual([]);
+      return PASS_REVIEW;
+    });
+    await precheckPluginSubmission(fixture.path, { review });
+    expect(review).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats unix ModeDir bits without a trailing slash as a regular file (server parity)', async () => {
+    const manifest = {
+      format_version: 1,
+      id: 'io.a/mode-dir',
+      version: '1.0.0',
+      name: 'ModeDir',
+      description: 'ModeDir entry',
+      usage: 'ModeDir plugin',
+      contributions: { skills: [{ dir: 'skills/demo' }] },
+    };
+    const fixture = await buildPluginFixture({
+      dir: tempDir('precheck-mode-dir-'),
+      manifest: { id: 'io.a/mode-dir', version: '1.0.0', name: 'ModeDir' },
+      skills: [{ name: 'demo' }],
+      omitManifest: true,
+      extraEntries: [
+        { name: 'plugin.json', data: JSON.stringify(manifest), typeBits: 0o040000 },
+        { name: 'dist', data: 'x', typeBits: 0o040000 },
+      ],
+    });
+    const result = await precheckPluginSubmission(fixture.path, passDeps());
+    expect(result.pluginId).toBe('io.a/mode-dir');
+  });
+
+  it('does not count directory entries as declared package files', async () => {
+    const fixture = await buildPluginFixture({
+      dir: tempDir('precheck-dir-not-declared-'),
+      manifest: { id: 'io.a/dir-icon', version: '1.0.0', name: 'DirIcon', icon: 'icon.svg' },
+      skills: [{ name: 'demo' }],
+      extraEntries: [{ name: 'icon.svg/', data: '' }],
+    });
+    await expect(precheckPluginSubmission(fixture.path, passDeps())).rejects.toThrow(
+      /声明的包内文件缺失.*icon\.svg/,
     );
   });
 
