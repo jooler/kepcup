@@ -14,9 +14,10 @@ import { untrustedBlock } from '../infra/data-boundary.js';
  * 工作台待办清单工具（工作台左侧「待办」tab，docs/design/39-workbench.md）：
  * `checklist_list` / `checklist_add` / `checklist_update` / `checklist_set_done` /
  * `checklist_delete` / `checklist_list_feedback` / `checklist_add_feedback`。
- * **所有 Bot 都能用，对话轮与任务轮都注册**——用户自己和 Bot 都能增删改查；Bot 执行完
- * 任务后把需要用户本人配合 / 确认 / 后续处理的事记成待办，用户在工作台左侧「待办」里
- * 逐条处理，不会随聊天消息沉下去。
+ * **所有 Bot 都能用，对话轮与任务轮都注册**——用户与 Bot 共用同一清单、各自只能修改
+ * 自己创建的条目；Bot 执行完任务后把需要用户本人配合 / 确认 / 后续处理的事记成待办，
+ * 作为向用户征求反馈的条目（用户只能写反馈，后续由创建它的 Bot 按反馈跟进处置），
+ * 不会随聊天消息沉下去。
  *
  * 作者权限（用户 2027-01-02）：谁创建谁处置——`checklist_update` / `checklist_set_done` /
  * `checklist_delete` 只允许创建者本人（用户创建的条目 Bot 不能改；Bot 创建的条目只有该
@@ -24,8 +25,8 @@ import { untrustedBlock } from '../infra/data-boundary.js';
  * 当前 Bot；待办由 Bot 创建时反馈会投递给创建它的作者处理后续。
  *
  * 与事项（`list_todos` / `create_todo` 等管家工具，派给执行者按时间派发）是两回事：
- * 待办只是用户自己的勾选清单。Bot 创建（`source = 'bot'`）时宿主会自动打开「显示工作台」
- * （工作是 ChecklistService 的联动，不在工具层）。
+ * 待办只是工作台「待办」清单（不是派给员工的任务）。Bot 创建（`source = 'bot'`）时宿主
+ * 会自动打开「显示工作台」（联动在 ChecklistService，不在工具层）。
  *
  * 工具名写成字面量（tool-effects 测试按 `name: '…'` 核对注册表）。
  */
@@ -132,7 +133,7 @@ export function buildChecklistTools(input: {
   }> = {
     name: 'checklist_list',
     description:
-      '查看工作台左侧「待办」清单（用户自己和 Bot 共用的简单勾选待办，不是派给执行者的事项）：每行有 id、完成状态、谁创建的、反馈条数、标题与说明。只有创建者能修改 / 勾选 / 删除待办（你创建的你才能改），其他条目的修改请求会被拒绝，请改用 checklist_add_feedback 写反馈。用户问「我有哪些待办 / 还有什么事没做」，或你要更新 / 勾选 / 删除某条待办前先看 id。',
+      '查看工作台左侧「待办」清单（用户与 Bot 共用的简单勾选待办，各自只能修改自己创建的条目；不是派给执行者的事项）：每行有 id、完成状态、谁创建的、反馈条数、标题与说明。只有创建者能修改 / 勾选 / 删除待办（你创建的你才能改；你创建的待办是向用户征求反馈的，用户只能写反馈），其他条目的修改请求会被拒绝，请改用 checklist_add_feedback 写反馈。用户问「我有哪些待办 / 还有什么事没做」，或你要更新 / 勾选 / 删除某条待办前先看 id。',
     parameters: Type.Object({
       status: Type.Optional(
         Type.String({
@@ -187,7 +188,7 @@ export function buildChecklistTools(input: {
   const checklistAdd: ToolDefinition<{ title: string; notes?: string }> = {
     name: 'checklist_add',
     description:
-      '在用户工作台左侧「待办」里加一条待办。两种用法：① 用户说「记个待办 / 别忘了提醒我做…」；② 你完成一项任务后，有需要用户本人配合、确认或后续处理的事（例如要用户去某处点一下、回个话、确认结果、补资料），记成待办留给用户，免得被聊天消息淹没。标题写要做什么，说明可写原因 / 步骤。给用户留待办后在回复里一句话说明交代了什么。工作台没显示时会自动打开。你创建的待办只有你能修改 / 勾选 / 删除（用户和其他员工只能写反馈）。',
+      '在用户工作台左侧「待办」里加一条待办。你创建的条目（Bot 待办）都是向用户征求反馈的：用户和其他员工只能写反馈，只有你能修改 / 勾选 / 删除它。两种用法：① 用户说「记个待办 / 别忘了提醒我做…」时也用 checklist_add 记下——该条目同样由你创建：用户只能写反馈，勾选 / 修改 / 删除由你按反馈或用户后续要求处理；用户若希望自己能勾掉，请告诉用户在工作台「待办」里自行添加；② 你完成一项任务后，有需要用户本人配合、确认或后续处理的事（例如要用户去某处点一下、回个话、确认结果、补资料），记成待办留给用户（用户只能写反馈，后续由你按反馈跟进处置），免得被聊天消息淹没。标题写要做什么，说明可写原因 / 步骤。给用户留待办后在回复里一句话说明交代了什么。工作台没显示时会自动打开。',
     parameters: Type.Object({
       title: Type.String({
         description: `待办标题（最多 ${CHECKLIST_TITLE_MAX_CHARS} 字）`,
@@ -334,7 +335,7 @@ export function buildChecklistTools(input: {
   const checklistAddFeedback: ToolDefinition<{ id: string; content: string }> = {
     name: 'checklist_add_feedback',
     description:
-      '给一条待办写反馈（作者自动记为你；不要求你是该待办的创建者，用户创建的待办你只能写反馈、不能改）。提交后：如果该待办是数字员工创建的（包括你自己创建的），反馈会连同待办一起发送给创建它的作者处理后续；用户创建的待办只留给用户自己看。反馈内容写清楚你的意见 / 进展 / 需要作者处理什么。',
+      '给一条待办写反馈（作者自动记为你；不要求你是该待办的创建者，用户创建的待办你只能写反馈、不能改）。提交后：如果该待办是其他数字员工创建的，反馈会连同待办一起发送给创建它的作者处理后续；给自己创建的待办写反馈只留痕，不会唤醒你自己（这类条目是向用户征求反馈的，用户写的反馈才是你要处理的）。用户创建的待办只留给用户自己看。反馈内容写清楚你的意见 / 进展 / 需要作者处理什么。',
     parameters: Type.Object({
       id: Type.String({ description: '待办 id（形如 chk_...）' }),
       content: Type.String({ description: `反馈内容（最多 ${CHECKLIST_FEEDBACK_MAX_CHARS} 字）` }),

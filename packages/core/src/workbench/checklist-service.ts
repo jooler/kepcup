@@ -66,7 +66,8 @@ export interface ChecklistServiceDeps {
 
 /**
  * 工作台待办清单（工作台左侧「待办」tab，docs/design/39-workbench.md）：独立于事项
- * `todos` 的简单勾选清单，用户与 Bot 都能增删改查。每次变更发布 `checklist.changed`；
+ * `todos` 的简单勾选清单，用户与 Bot 共用、各自只能修改自己创建的条目（Bot 创建的待办 =
+ * 向用户征求反馈的条目，用户只能写反馈）。每次变更发布 `checklist.changed`；
  * 删除为硬删（清单没有「最近删除」）。
  *
  * 作者权限（用户 2027-01-02）：谁创建谁处置——非创建者不能编辑 / 勾选 / 删除，

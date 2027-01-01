@@ -92,11 +92,12 @@ Bot 通过 `schedule` 工具、提议卡、例行事项、承诺建的定时任�
 
 ### 2.5 待办清单（checklist，工作台左侧「待办」tab）
 
-用户自己的简单勾选待办，与事项 `todos` **完全独立**（不复用 `todos` 表，无执行者 / 排期 / 派发）：一是用户记自己的待办；二是 Bot 做完任务后，把需要用户本人配合、确认或后续处理的事记进来，避免被聊天消息淹没。用户与 Bot（**所有 Bot**，不限管家；对话轮与任务轮都注册）都能增删改查。工作台左侧以 tab 呈现：「备忘」「待办」。
+简单的勾选待办（用户与 Bot 共用），与事项 `todos` **完全独立**（不复用 `todos` 表，无执行者 / 排期 / 派发）：一是用户记自己的待办（用户创建，可自行勾选 / 编辑 / 删除）；二是 Bot 做完任务后，把需要用户本人配合、确认或后续处理的事记进来，避免被聊天消息淹没。用户与 Bot（**所有 Bot**，不限管家；对话轮与任务轮都注册）共有同一清单，各自只能修改自己创建的条目（见下条作者权限）。工作台左侧以 tab 呈现：「备忘」「待办」。
 
 - 字段：标题（≤ 200 字）、说明（可空，≤ 2000 字）、完成态 + 完成时间、来源 `user | bot`（Bot 创建带 `botId`）、创建 / 更新时间、归属主体（62.11 C13 口径）、`feedbackCount`（反馈条数，列表 / 变更返回时带上）；硬删，无回收站（反馈随条目删除）。
 - 排序：未完成在前、新建在前（`done asc, created_at desc, id desc`）。
-- **作者权限（谁创建谁处置，用户 2027-01-02）**：只有创建者能编辑 / 勾选 / 删除——用户创建的条目只有用户能改，Bot 创建的条目只有该 `botId` 的 Bot 能改（另一个 Bot 不算本人）；非创建者调用被拒 `FORBIDDEN`（文案明确「只有创建者可以修改，其他人可以写反馈」）。作者身份由调用方（RPC 调用者 / Bot 工具的运行身份）决定，不接受客户端自称。
+- **作者权限（谁创建谁处置，用户 2027-01-02）**：只有创建者能编辑 / 勾选 / 删除——用户创建的条目只有用户能改，Bot 创建的条目只有该 `botId` 的 Bot 能改（另一个 Bot 不算本人）；非创建者调用被拒 `FORBIDDEN`（文案明确「只有创建者可以修改，其他人可以写反馈」）。作者身份由调用方（RPC 调用者 / Bot 工具的运行身份）决定，不接受客户端自称。（用途见下条口径）
+- **口径（用户 2027-01-02 确认）**：Bot 创建的待办 = 向用户征求反馈的条目——用户只读、只能写反馈，由创建它的 Bot 按反馈跟进处置（勾选 / 更新 / 删除该条目或写反馈回复）。也就是「谁创建谁处置」：不是权限受限，而是这类条目的用途本来就是「Bot 请用户反馈」。边界：反馈投递失败（只记日志），或创建它的 Bot 已停用 / 删除时，不会有 Bot 跟进。
 - **反馈**：每条待办可有多条反馈（`checklist_feedback`，main 0107 / PG 19）：内容（≤ 2000 字）、作者（`author_source user | bot` + `author_bot_id`）、创建时间；按 `created_at asc, id asc` 顺序展示；硬删，随条目一起删除。用户与 Bot 都可以对任意（有权看到的）条目写反馈，**不要求是创建者**，作者就是写反馈的人。
 - **反馈通知作者（用户 2027-01-02）**：反馈提交后，若待办是 Bot 创建的（`source = 'bot'` 且有 `botId`），把「待办 + 反馈 + 反馈人」作为内部事件 `checklist_feedback` 投给创建它的 Bot 作者（激活其一回合处理后续：可更新 / 勾选 / 删除自己的待办、写反馈回复或向用户说明）；走与 OKR 提醒相同的 `deliverEventToBot` 内部事件通道（`internal: true`、免打扰时段停放、投递到该 Bot 可用的直聊对话，团队端优先同归属主体）。投递失败只记日志，不影响反馈保存（`addFeedback` 回执带 `notified`）。用户创建的待办不发消息给用户自己；作者自己给自己写反馈也不投递。
 - 契约：RPC `checklist.list / create / update / setDone / delete / addFeedback / listFeedback`，事件 `checklist.changed { itemId, feedbackId?, ownerPrincipalId? }`（`feedbackId` 仅在反馈变动时出现；`ownerPrincipalId` 仅在条目有归属主体时出现，团队层据此只下发给归属成员的连接）；Bot 工具 `checklist_list / checklist_add / checklist_update / checklist_set_done / checklist_delete / checklist_add_feedback / checklist_list_feedback`（效果分类：list / list_feedback = none，其余 local；不设管家闸门）。`addFeedback` 入参 `{ itemId, content }`、出参 `{ feedback, notified }`；`listFeedback` 入参 `{ itemId }`、出参 `{ feedback: ChecklistFeedback[] }`。
