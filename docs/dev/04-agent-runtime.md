@@ -173,7 +173,7 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 
 1. **系统提示词**：每个 run 只构建一次（首个请求），run 内逐字节不变——prompt cache 按前缀匹配，`tools` / `system` / 最后一条消息都是断点，system 一变后面全部失效。动态状态（计划、steer、工具结果）只能以消息形式追加在尾部；对话轮与任务各有一版 `<platform_rules>`（见下）。
 2. **一条用户消息**，按顺序包含：对话上下文段、续接段（只有任务、只在 `continues_task_id` 时）、`<tasks>` 段（只有对话轮、本对话或其它对话有进行中 / 排队中任务时）/ `<peer_tasks>` 段（只有任务、有兄弟任务时，D123）、`<task_chain>` 段（只有对话轮、本对话有未收尾任务链时，P0-A）、触发段（对话轮）或任务简报段（任务）。
-3. 执行中的注入（steer）作为后续的用户消息——**只有任务会被注入**（`inject_task`）。对话轮运行中到达的消息默认缓冲到下一轮；**D147 P1** 会在发送前吸收可同轮的用户消息、编辑通知和 `bot_mention`。
+3. 执行中的注入（steer）作为后续的用户消息：任务经 `inject_task`（`buildTaskInjection`）；对话轮的运行中用户新消息也直接 steer 注入当前 Loop（单聊 / 看板卡片对话，正文带 `MID_TURN_STEER_NOTICE` 宿主说明 + 触发段，见 design/02-execution.md §Mailbox）。不能 steer 的批（编辑通知、`canShareTurn` 不认可的批、项目组 / Bot 间会话、引擎尚未启动或已收尾时到达的）仍缓冲到下一轮；**D147 P1** 会在发送前吸收缓冲的可同轮用户消息、编辑通知和 `bot_mention`（并对「已 steer、模型尚未看到」的 `send_message` 取消发送）。
 
 | | 对话轮（`loop: 'turn'`） | 任务（`loop: 'task'`） |
 |---|---|---|
@@ -546,7 +546,7 @@ D56 的自动续接（L1 窗口 + L2 轻量模型仲裁）已随 D75 移除：�
 对话中的你追加了新的指令：据此调整当前的工作。
 ```
 
-只有任务会被注入（`inject_task` → `buildTaskInjection`）。对话轮运行中到达的消息、编辑都缓冲到下一个对话轮，D2 时代的 `<new_messages>` / `<message_event>` 注入不再使用（`buildNewMessagesInjection` / `buildMessageEventInjection` 已删除）。
+任务的注入走 `inject_task` → `buildTaskInjection`；对话轮运行中到达的用户新消息直接 steer 进当前 Loop（2027-01-02；`buildMidTurnSteerContent`），不能 steer 的批与 `message_edited` 编辑仍缓冲到下一个对话轮。D2 时代的 `<new_messages>` / `<message_event>` 注入不再使用（`buildNewMessagesInjection` / `buildMessageEventInjection` 已删除）。
 
 ## 工具目录
 

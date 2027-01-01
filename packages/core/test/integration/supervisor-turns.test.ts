@@ -384,7 +384,7 @@ describe('D75 supervisor turns (W2)', () => {
     expect(existsSync(path.join(ws, 'sneaky2.txt'))).toBe(false);
   }, 30_000);
 
-  it('absorbs a user message arriving while a turn runs at pre-send check without steering', async () => {
+  it('steers a user message arriving while a turn runs into the running loop (same turn, no new turn)', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '小艾');
@@ -403,7 +403,8 @@ describe('D75 supervisor turns (W2)', () => {
     await new Promise((r) => setTimeout(r, 150));
     const turns = await waitTurns(stack, conv.id, 1, 'merged single turn settled');
     expect(turns[0]!.triggerMessageIds).toEqual([first!.id, second!.id]);
-    expect((await stepsOf(stack, turns[0]!.id)).some((s) => s.type === 'steer')).toBe(false);
+    // 新消息以 steer 直接注入本轮（引擎 steer 事件落 steer 步骤），不是发前拦截草稿。
+    expect((await stepsOf(stack, turns[0]!.id)).some((s) => s.type === 'steer')).toBe(true);
     const secondRequest = llm.requestsFor('mock-main').find(turnWith('第二条'))!;
     expect(secondRequest.lastUserText()).toMatch(/<trigger reason="direct">[\s\S]*第二条/);
     expect((await listMessages(core, conv.id)).some((m) => m.content.text === 'REPLY-FIRST')).toBe(

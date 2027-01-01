@@ -119,6 +119,7 @@ import {
 } from '../agent/context/system-prompt.js';
 import {
   buildConversationDelta,
+  buildMidTurnSteerContent,
   buildTriggerSegment,
   type ConversationTailMode,
   type RenderMessageOptions,
@@ -161,6 +162,7 @@ import type {
 } from '../principal/types.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import {
+  canShareTurn,
   isPreSendInterruptBatch,
   isUserFacingReason,
   Mailbox,
@@ -976,15 +978,51 @@ interface AgentSeen {
   ids: Map<string, number>;
 }
 
-/** A running supervisor turn (D75: turns are never steered). */
+/**
+ * A running supervisor turn. A user's new message arriving meanwhile is
+ * steered into the running loop (`#steerIntoRunningTurn`) — the entry keeps
+ * the turn's current trigger batch so a steer can check `canShareTurn` and
+ * fold the message into the run's trigger record.
+ */
 interface ActiveRunEntry {
   handle: RunHandle;
   conversationId: string;
   botId: string;
-  /** Highest message seq the turn has seen (its context and trigger). */
+  /** Highest message seq the turn has seen (its context, trigger, steered-in messages). */
   cutoffSeq: number;
   /** D153: background transactions never drive the sidebar's running indicator. */
   background: boolean;
+  /** The turn's trigger batch; the refreshed trigger after an in-run absorption. */
+  batch: TriggerBatch;
+  /**
+   * 中途 steer 并入本轮触发批之后（#flushStagedSteers）：同步本地 batch，
+   * 并重算本轮的投递上下文（定时来源标签不再挂到回复上 / 语音标记 / 工具面
+   * batchMessages 与合并后的批同步；工作台批不进 steer，不在此列）。
+   */
+  onSteerFolded?: () => void;
+}
+
+/**
+ * 一条已登记、等引擎下一个事件再交给引擎的 steer 批：登记时按数据库现状刷新并
+ * 构建好注入正文（宿主说明 + 触发段），flush 时同步交给引擎（handle.steer）。
+ */
+interface StagedTurnSteer {
+  batch: TriggerBatch;
+  text: string;
+  images: Array<{ mimeType: string; base64: string }>;
+}
+
+/**
+ * 可作为「用户新消息」直接 steer 进运行中对话轮（思考 Loop）的批：批是单聊
+ * 直发（全部来源段 reason `direct`）且带用户消息。workbench 派发 / 更新也走
+ * `direct`，但它们与普通轮不同轮（`canShareTurn`），由调用方再判定。
+ */
+function isUserMessageSteerBatch(batch: TriggerBatch): boolean {
+  if (batch.background === true) return false;
+  const parts = triggerParts(batch);
+  if (parts.length === 0) return false;
+  if (!parts.every((part) => part.reason === 'direct')) return false;
+  return batch.messages.some((message) => message.senderType === 'user');
 }
 
 /** 触发批里是否含用户语音消息（53 号修订 v3：显式 RPC 丢失时的本轮兜底）。 */
@@ -1096,6 +1134,26 @@ export class Orchestrator {
    */
   readonly #turnTaskHolds = new Map<string, Set<string>>();
   readonly #activeRuns = new Map<string, ActiveRunEntry>();
+  /**
+   * 已登记、尚未交给引擎的 steer 批（#steerIntoRunningTurn 登记，引擎的下一个
+   * 事件里 #flushStagedSteers 交给引擎）：登记到交给引擎之间撤回仍然生效
+   * （#cancelStagedSteersForMessage），本轮收尾前都没交出去的由
+   * #releaseTurnMailbox 交回 mailbox 缓冲、由下一轮处理。
+   */
+  readonly #turnSteerStaged = new Map<string, StagedTurnSteer[]>();
+  /**
+   * 已交给引擎（handle.steer 收下）、但模型还没看到（之后尚未发出新的模型请求）
+   * 的批，按 turn run id：首个 `request` 引擎事件即表示模型看到了它们、清掉；
+   * 到释放时仍未清掉的由 #releaseTurnMailbox 交回 mailbox 缓冲，不丢消息。
+   * 也用于 `send_message` 发送前检查。
+   */
+  readonly #turnPendingSteers = new Map<string, TriggerBatch[]>();
+  /**
+   * 本轮的触发记录写入串行链（#writeTurnTriggerRecord 的中途 steer 写与
+   * #absorbFromMailbox 的 runs.setTrigger 写）：SQLite 同步驱动下调用序即落库序，
+   * 但 PG / team-server 等异步驱动可能后写先至、互相覆盖——按 run 串行排队。
+   */
+  readonly #triggerWrites = new Map<string, Promise<void>>();
   /**
    * Task ids this process observed in a terminal state (settlement / run.status): the
    * synchronous `startBlocked` guard consults it to drop tasks that were open when the
@@ -2138,9 +2196,10 @@ export class Orchestrator {
    * D90 事项更新通知: tells the executor of an in-flight dispatch that the todo's title / notes
    * changed. A visible user message (`origin: 'workbench'`, `todoUpdate: true`, the in-flight
    * dispatch's `todoRunId`), delivered to the mailbox exactly like a typed one: a running
-   * conversation turn does not see it — it is buffered and starts the NEXT turn when the running one
-   * releases the mailbox (D75: batches are never steered into a running turn), so the executor's
-   * tasks keep running and the new turn decides from `<tasks>` whether to `inject_task`.
+   * conversation turn does not see it — a workbench batch is never steered into a running turn
+   * (`canShareTurn`), it is buffered and starts the NEXT turn when the running one releases the
+   * mailbox, so the executor's tasks keep running and the new turn decides from `<tasks>` whether
+   * to `inject_task`.
    *
    * Direct chat: the delivery gate. Group: @ the bots that took THAT dispatch (its @ mentions at
    * the time — the lead bot then, not the todo's current one — plus the bots whose turn the
@@ -2577,6 +2636,8 @@ export class Orchestrator {
       principalId != null ? { principalId } : undefined,
     );
     this.#deps.publish('message.updated', { conversationId: message.conversationId, message });
+    // 还没交给引擎的中途 steer 批里的旧文本作废（交给引擎之后改不动它）。
+    this.#cancelStagedSteersForMessage(message.id);
     const notified = this.#notifyRunningLoops(message.conversationId, message);
     if (!notified) {
       // No running loop: the edit becomes a fresh trigger.
@@ -2612,13 +2673,16 @@ export class Orchestrator {
       principalId != null ? { principalId } : undefined,
     );
     this.#deps.publish('message.updated', { conversationId: message.conversationId, message });
+    // 已登记、还没交给引擎的中途 steer 批不再注入（已交给引擎的收不回来）。
+    this.#cancelStagedSteersForMessage(message.id);
     return message;
   }
 
   /**
    * Turns that already saw the edited message get it again in their next
-   * turn (an `event` trigger, `message_edited` — D75: turns are never
-   * steered). False when no running turn saw it (the edit is a fresh trigger).
+   * turn (an `event` trigger, `message_edited`; edit notices are always
+   * buffered — only a user's new message is steered into the running loop).
+   * False when no running turn saw it (the edit is a fresh trigger).
    */
   #notifyRunningLoops(conversationId: string, message: Message): boolean {
     let notified = false;
@@ -2879,6 +2943,17 @@ export class Orchestrator {
     });
   }
 
+  /**
+   * Teardown drop of one active turn: the entry and any steered batches it still
+   * holds (staged / pending) — the conversation or bot is going away, its mailbox
+   * is cleared, so nothing may be re-delivered to a new turn later (S8).
+   */
+  #dropActiveRun(runId: string): void {
+    this.#activeRuns.delete(runId);
+    this.#turnSteerStaged.delete(runId);
+    this.#turnPendingSteers.delete(runId);
+  }
+
   /** Used by lifecycle: cancels everything active for a conversation. */
   async abortRunsForConversation(conversationId: string): Promise<void> {
     // Drop the group-turn state BEFORE settling: a settle during teardown must
@@ -2895,7 +2970,7 @@ export class Orchestrator {
     // Only drop entries (and buffered batches) of THIS conversation: other
     // conversations' loops keep running (BR-P01-002).
     for (const [runId, entry] of [...this.#activeRuns.entries()]) {
-      if (entry.conversationId === conversationId) this.#activeRuns.delete(runId);
+      if (entry.conversationId === conversationId) this.#dropActiveRun(runId);
     }
     this.#mailboxes.clearWhere({ conversationId });
     for (const run of await this.#deps.runs.listActiveByConversation(conversationId)) {
@@ -2913,7 +2988,7 @@ export class Orchestrator {
     }
     await this.#deps.approvals.cancelPendingForBot(botId);
     for (const [runId, entry] of [...this.#activeRuns.entries()]) {
-      if (entry.botId === botId) this.#activeRuns.delete(runId);
+      if (entry.botId === botId) this.#dropActiveRun(runId);
     }
     this.#mailboxes.clearWhere({ botId });
     for (const run of await this.#deps.runs.listActiveByBot(botId)) {
@@ -2936,7 +3011,7 @@ export class Orchestrator {
     await this.#deps.approvals.cancelPendingForBotInConversation(botId, conversationId);
     for (const [runId, entry] of [...this.#activeRuns.entries()]) {
       if (entry.botId === botId && entry.conversationId === conversationId) {
-        this.#activeRuns.delete(runId);
+        this.#dropActiveRun(runId);
       }
     }
     this.#mailboxes.clearWhere({ botId, conversationId });
@@ -4301,7 +4376,10 @@ export class Orchestrator {
   }
 
   #createMailbox(key: string): Mailbox {
-    return new Mailbox(key, { startRun: async (batch) => this.#startTurn(batch) });
+    return new Mailbox(key, {
+      startRun: async (batch) => this.#startTurn(batch),
+      steer: async (batch) => await this.#steerIntoRunningTurn(batch),
+    });
   }
 
   /**
@@ -6016,13 +6094,23 @@ export class Orchestrator {
     let todoSource: { todoId: string; todoRunId: string; todoTitle: string } | null = null;
     /** The object passed to `buildResponseTools`; pre-send absorption mutates it in place. */
     let responseDeps: ResponseToolDeps | null = null;
+    /** Serial number of the latest refreshTurnDelivery call (stale results are dropped). */
+    let deliveryRefreshSeq = 0;
     const refreshTurnDelivery = async (): Promise<void> => {
       if (isTask) return;
-      voiceTurn = this.#isVoiceTurn(batch.conversationId, batch.messages);
-      scheduleSource = await this.#scheduleSourceOf(batch);
-      todoSource = await this.#todoSourceOf(batch);
+      const seq = ++deliveryRefreshSeq;
+      // 调用时的 batch 快照：多次 await 期间可能有更新的刷新（或中途 steer 改写
+      // 了 batch）先完成，这一轮的旧结果不能覆盖新值。
+      const snapshot = batch;
+      const nextVoiceTurn = this.#isVoiceTurn(snapshot.conversationId, snapshot.messages);
+      const nextScheduleSource = await this.#scheduleSourceOf(snapshot);
+      const nextTodoSource = await this.#todoSourceOf(snapshot);
+      if (seq !== deliveryRefreshSeq) return;
+      voiceTurn = nextVoiceTurn;
+      scheduleSource = nextScheduleSource;
+      todoSource = nextTodoSource;
       if (responseDeps !== null) {
-        responseDeps.batchMessages = batch.messages;
+        responseDeps.batchMessages = snapshot.messages;
         if (voiceTurn) responseDeps.voiceMode = true;
         else delete responseDeps.voiceMode;
         if (scheduleSource !== null) responseDeps.scheduleSource = scheduleSource;
@@ -6289,7 +6377,23 @@ export class Orchestrator {
       } | null> => {
         if (isTask || agentId.length > 0) return null;
         const next = await this.#absorbPreSend(runId, batch);
-        if (next === null) return null;
+        if (next === null) {
+          // 新消息已被直接 steer 进本轮、但还没到达模型（仍在引擎的 steering 队列
+          // 里）：这条 send_message 仍是按旧信息生成的，取消发送；下一个模型请求
+          // 就会带上注入的新消息，届时由模型重新决定怎么回复。
+          if (
+            target === 'send_message' &&
+            ((this.#turnPendingSteers.get(runId)?.length ?? 0) > 0 ||
+              (this.#turnSteerStaged.get(runId)?.length ?? 0) > 0)
+          ) {
+            const skipClause =
+              responseDeps?.mustReply === true ? '' : '，或在已无需回应时调用 skip_reply';
+            return {
+              content: `发送已取消：在你生成这条消息期间，用户又发来了新消息（已直接注入你正在进行的这一轮）。请结合这条新消息重新决定如何回复（重写、补充${skipClause}）。`,
+            };
+          }
+          return null;
+        }
         batch = next.batch;
         await refreshTurnDelivery();
         const speech = this.#turnSpeech.get(runId);
@@ -7950,141 +8054,179 @@ export class Orchestrator {
 
       startedHandle = handle;
       handled = true;
-      let unsubscribeSteerConfirm: () => void = () => {};
-      if (exec.kind === 'task') {
-        // D75: tasks are not mailbox runs — steering a task is inject_task,
-        // through the task host (buffered injects are flushed here). A steer
-        // the engine really took in confirms its inject entry (审查 L4).
-        const control = exec.control;
-        unsubscribeSteerConfirm = handle.onEvent(async (event) => {
-          if (event.type !== 'steer') return;
-          // The engine dispatches listeners synchronously and does not await
-          // them: this one reads the database, so it carries its own exit.
-          try {
-            const shown = await control.steerConfirmed(event.payload.text);
-            // The agent session saw the inject's source messages: a continuation's
-            // delta does not repeat them (P5 审查 #3).
-            if (agentRun === null) return;
-            for (const id of shown) {
-              const message = await messages.getById(id);
-              if (message !== null) agentRun.session.seen.ids.set(message.id, message.seq);
-            }
-          } catch (error) {
-            if (isDbClosedError(error)) return;
-            this.#deps.logger.warn(
-              { runId, error: error instanceof Error ? error.message : String(error) },
-              'confirming a steered task inject failed',
-            );
-          }
-        });
-        control.attach(handle);
-      } else {
-        // D75: a turn is never steered — batches arriving meanwhile wait in
-        // the mailbox for the next turn. The entry serves cancel / teardown,
-        // edit notices and the chain budget.
-        this.#activeRuns.set(runId, {
-          handle,
-          conversationId: batch.conversationId,
-          botId: batch.botId,
-          cutoffSeq: maxMessageSeq([recent, batch.messages]),
-          background: backgroundRun,
-        });
-      }
-
-      const unsubscribe = this.#persistSteps(runId, batch.conversationId, handle, backgroundRun);
-      const unsubscribeUntrusted = handle.onEvent((event) => {
-        if (event.type === 'tool_call' && isUntrustedReadTool(event.payload.toolName)) {
-          untrusted.touched = true;
-          if (!WORKBENCH_OWN_READ_TOOLS.has(event.payload.toolName)) {
-            workbenchExternal.touched = true;
-          }
-        }
-      });
-      const unsubscribeSetup = handle.onEvent((event) => {
-        if (event.type !== 'tool_result') return;
-        if ((event.payload as { errorCode?: string }).errorCode !== TOOL_SETUP_REQUIRED) return;
-        // 工具报告缺设置：中断本 run（engine 侧产出 cancelled），settle 阶段
-        // 依据 setupHit 改判 failed + 结构化 setup（retry 只接受 failed）。
-        // 延迟到微任务之外：此刻正处引擎工具执行的 await 链内，同步 abort
-        // 不会被消化；mailbox 释放前 done promise 均会兑现，无泄漏窗口。
-        setTimeout(() => handle.abort('setup required'), 0);
-      });
-      // A route restart moved the run onto another model: keep the run row
-      // (status line / run detail / retry info) in step with what is being
-      // used. The scheduler's concurrency slot stays on the start-time
-      // provider — only the tail of this run changed.
-      const unsubscribeRouteSwitch = handle.onEvent(async (event) => {
-        if (event.type !== 'route_switched') return;
-        // Same synchronous dispatch: keep the failure out of the emitter.
-        try {
-          const updated = await this.#deps.runs.update(runId, {
-            provider: event.payload.provider,
-            model: event.payload.model,
+      let toolUsage: ToolUsageTracker | null = null;
+      let outcome;
+      const unsubscribes: Array<() => void> = [];
+      try {
+        if (exec.kind === 'task') {
+          // D75: tasks are not mailbox runs — steering a task is inject_task,
+          // through the task host (buffered injects are flushed here). A steer
+          // the engine really took in confirms its inject entry (审查 L4).
+          const control = exec.control;
+          unsubscribes.push(
+            handle.onEvent(async (event) => {
+              if (event.type !== 'steer') return;
+              // The engine dispatches listeners synchronously and does not await
+              // them: this one reads the database, so it carries its own exit.
+              try {
+                const shown = await control.steerConfirmed(event.payload.text);
+                // The agent session saw the inject's source messages: a continuation's
+                // delta does not repeat them (P5 审查 #3).
+                if (agentRun === null) return;
+                for (const id of shown) {
+                  const message = await messages.getById(id);
+                  if (message !== null) agentRun.session.seen.ids.set(message.id, message.seq);
+                }
+              } catch (error) {
+                if (isDbClosedError(error)) return;
+                this.#deps.logger.warn(
+                  { runId, error: error instanceof Error ? error.message : String(error) },
+                  'confirming a steered task inject failed',
+                );
+              }
+            }),
+          );
+          control.attach(handle);
+        } else {
+          // 运行中的对话轮：条目服务取消 / 清理、编辑通知、链预算与用户新消息的
+          // 中途注入（#steerIntoRunningTurn）。
+          this.#activeRuns.set(runId, {
+            handle,
+            conversationId: batch.conversationId,
+            botId: batch.botId,
+            cutoffSeq: maxMessageSeq([recent, batch.messages]),
+            background: backgroundRun,
+            batch,
+            onSteerFolded: () => {
+              const current = this.#activeRuns.get(runId);
+              if (current === undefined) return;
+              batch = current.batch;
+              void refreshTurnDelivery();
+            },
           });
-          this.#deps.publish('run.status', { run: updated });
-        } catch (error) {
-          if (isDbClosedError(error)) return;
-          this.#deps.logger.warn(
-            { runId, error: error instanceof Error ? error.message : String(error) },
-            'recording a route switch failed',
+        }
+
+        unsubscribes.push(this.#persistSteps(runId, batch.conversationId, handle, backgroundRun));
+        if (exec.kind !== 'task') {
+          // 引擎事件泵：`request` 事件（请求体组装完毕、即将发出）表示此前交给引擎
+          // 的 steer 已被模型看到，清掉待消费记录；每个事件都把已登记的 steer 交给
+          // 引擎（#flushStagedSteers）——下一个模型请求 / 轮次检查自然带上它们。
+          // 注册在 #persistSteps 之后：一次事件触发的 steer 步骤落库晚于触发它的
+          // 那条事件（step 时间线不倒置）。
+          unsubscribes.push(
+            handle.onEvent((event) => {
+              if (event.type === 'request') this.#turnPendingSteers.delete(runId);
+              this.#flushStagedSteers(runId);
+            }),
           );
         }
-      });
-      const unsubscribeInterim = await this.#deliverInterimTexts(
-        runId,
-        batch,
-        handle,
-        isTask ? runId : null,
-        // D153: a background run never surfaces narration (the task keeps its
-        // detail-page status, but no `run.progress`).
-        backgroundRun,
-      );
-      // 按工具的内置任务上下文消耗（内容估算）：定位哪个工具把上下文顶到
-      // 压缩阈值。外部 Agent 的工具内容只是宿主侧渲染，数值会偏低，不记录；
-      // 记账失败不影响任务（tracker 只吞同步异常，异步拒绝要在这里兜住）。
-      const toolUsage =
-        isTask && agentRun === null
-          ? new ToolUsageTracker({
-              record: async (entry) => {
-                try {
-                  await this.#deps.usage.recordTool({
-                    runId,
-                    botId: batch.botId,
-                    conversationId: batch.conversationId,
-                    loopType: 'task',
-                    toolName: entry.toolName,
-                    callTokens: entry.callTokens,
-                    resultTokens: entry.resultTokens,
-                  });
-                } catch (error) {
-                  // The database closed under a background task (shutdown): silent.
-                  if (isDbClosedError(error)) return;
-                  this.#deps.logger.warn(
-                    { runId, error: error instanceof Error ? error.message : String(error) },
-                    'tool usage recording failed',
-                  );
-                }
-              },
-            })
-          : null;
-      const unsubscribeToolUsage =
-        toolUsage === null
-          ? () => {}
-          : handle.onEvent((event) => {
-              if (event.type === 'tool_call') toolUsage.call(event.payload);
-              else if (event.type === 'tool_result') toolUsage.result(event.payload);
-            });
-      let outcome;
-      try {
+        unsubscribes.push(
+          handle.onEvent((event) => {
+            if (event.type === 'tool_call' && isUntrustedReadTool(event.payload.toolName)) {
+              untrusted.touched = true;
+              if (!WORKBENCH_OWN_READ_TOOLS.has(event.payload.toolName)) {
+                workbenchExternal.touched = true;
+              }
+            }
+          }),
+        );
+        unsubscribes.push(
+          handle.onEvent((event) => {
+            if (event.type !== 'tool_result') return;
+            if ((event.payload as { errorCode?: string }).errorCode !== TOOL_SETUP_REQUIRED) return;
+            // 工具报告缺设置：中断本 run（engine 侧产出 cancelled），settle 阶段
+            // 依据 setupHit 改判 failed + 结构化 setup（retry 只接受 failed）。
+            // 延迟到微任务之外：此刻正处引擎工具执行的 await 链内，同步 abort
+            // 不会被消化；mailbox 释放前 done promise 均会兑现，无泄漏窗口。
+            setTimeout(() => handle.abort('setup required'), 0);
+          }),
+        );
+        // A route restart moved the run onto another model: keep the run row
+        // (status line / run detail / retry info) in step with what is being
+        // used. The scheduler's concurrency slot stays on the start-time
+        // provider — only the tail of this run changed.
+        unsubscribes.push(
+          handle.onEvent(async (event) => {
+            if (event.type !== 'route_switched') return;
+            // Same synchronous dispatch: keep the failure out of the emitter.
+            try {
+              const updated = await this.#deps.runs.update(runId, {
+                provider: event.payload.provider,
+                model: event.payload.model,
+              });
+              this.#deps.publish('run.status', { run: updated });
+            } catch (error) {
+              if (isDbClosedError(error)) return;
+              this.#deps.logger.warn(
+                { runId, error: error instanceof Error ? error.message : String(error) },
+                'recording a route switch failed',
+              );
+            }
+          }),
+        );
+        unsubscribes.push(
+          await this.#deliverInterimTexts(
+            runId,
+            batch,
+            handle,
+            isTask ? runId : null,
+            // D153: a background run never surfaces narration (the task keeps its
+            // detail-page status, but no `run.progress`).
+            backgroundRun,
+          ),
+        );
+        // 按工具的内置任务上下文消耗（内容估算）：定位哪个工具把上下文顶到
+        // 压缩阈值。外部 Agent 的工具内容只是宿主侧渲染，数值会偏低，不记录；
+        // 记账失败不影响任务（tracker 只吞同步异常，异步拒绝要在这里兜住）。
+        toolUsage =
+          isTask && agentRun === null
+            ? new ToolUsageTracker({
+                record: async (entry) => {
+                  try {
+                    await this.#deps.usage.recordTool({
+                      runId,
+                      botId: batch.botId,
+                      conversationId: batch.conversationId,
+                      loopType: 'task',
+                      toolName: entry.toolName,
+                      callTokens: entry.callTokens,
+                      resultTokens: entry.resultTokens,
+                    });
+                  } catch (error) {
+                    // The database closed under a background task (shutdown): silent.
+                    if (isDbClosedError(error)) return;
+                    this.#deps.logger.warn(
+                      { runId, error: error instanceof Error ? error.message : String(error) },
+                      'tool usage recording failed',
+                    );
+                  }
+                },
+              })
+            : null;
+        if (toolUsage !== null) {
+          const tracker = toolUsage;
+          unsubscribes.push(
+            handle.onEvent((event) => {
+              if (event.type === 'tool_call') tracker.call(event.payload);
+              else if (event.type === 'tool_result') tracker.result(event.payload);
+            }),
+          );
+        }
         outcome = await handle.done;
       } finally {
-        unsubscribe();
-        unsubscribeSetup();
-        unsubscribeUntrusted();
-        unsubscribeInterim();
-        unsubscribeRouteSwitch();
-        unsubscribeSteerConfirm();
-        unsubscribeToolUsage();
+        // 从 #activeRuns.set 到 handle.done 之间的每一步都可能在 await 中抛错：
+        // 清理必须在 finally 里兜住（否则残留的 active 条目会让后续 steer 落进
+        // 一个已死的 run，该对话的中途注入从此永远「假收下」丢消息）。
+        for (const unsubscribe of unsubscribes.reverse()) {
+          try {
+            unsubscribe();
+          } catch (error) {
+            this.#deps.logger.warn(
+              { runId, error: error instanceof Error ? error.message : String(error) },
+              'unsubscribing a run listener failed',
+            );
+          }
+        }
         toolUsage?.clear();
         if (exec.kind === 'task') exec.control.detach();
         else this.#activeRuns.delete(runId);
@@ -8558,16 +8700,224 @@ export class Orchestrator {
     runId: string,
     batch: TriggerBatch,
   ): Promise<{ batch: TriggerBatch; absorbed: TriggerBatch } | null> {
-    const mailbox = this.#mailboxes.get(batch.botId, batch.conversationId);
-    if (mailbox === null || !mailbox.isRunning || !this.#activeRuns.has(runId)) return null;
-    if (mailbox.peekShareable(batch, isPreSendInterruptBatch).length === 0) return null;
-    const res = await this.#absorbFromMailbox(runId, batch, isPreSendInterruptBatch);
-    if (res === null || res.absorbed === null) return null;
     const active = this.#activeRuns.get(runId);
-    if (active !== undefined) {
-      active.cutoffSeq = Math.max(active.cutoffSeq, ...res.absorbed.messages.map((m) => m.seq));
+    const mailbox = this.#mailboxes.get(batch.botId, batch.conversationId);
+    if (active === undefined || mailbox === null || !mailbox.isRunning) return null;
+    // 以条目的当前触发批为准：中途 steer 进来的用户消息已并入它（否则合并时会丢
+    // 掉那些消息的触发记录，也让 canShareTurn 的判断基于最新批）。
+    const current = active.batch;
+    if (mailbox.peekShareable(current, isPreSendInterruptBatch).length === 0) return null;
+    const res = await this.#absorbFromMailbox(runId, current, isPreSendInterruptBatch);
+    if (res === null || res.absorbed === null) return null;
+    const live = this.#activeRuns.get(runId);
+    if (live !== undefined) {
+      live.cutoffSeq = Math.max(live.cutoffSeq, ...res.absorbed.messages.map((m) => m.seq));
+      live.batch = res.batch;
     }
     return { batch: res.batch, absorbed: res.absorbed };
+  }
+
+  /**
+   * 用户新消息到达时该对话的 mailbox 正忙（有一个对话轮在跑）：试着把它直接
+   * steer 进正在执行的思考 Loop（docs/design/02-execution.md §Mailbox）。
+   *
+   * 只在以下条件全满足时登记，返回 true（mailbox 不再缓冲这条批）：
+   * - 批是用户此刻发出的单聊消息（全部来源段 reason `direct`、带用户消息；
+   *   workbench 派发 / 更新虽是 `direct`，但 `canShareTurn` 不认它们与普通轮同轮）；
+   * - 对话不是项目组 / Bot 间会话（项目组按轮次排队、Bot 间会话没有用户——保持既有行为）；
+   * - 该 Bot 在这个对话的对话轮引擎已启动（`#activeRuns` 有条目）且
+   *   `canShareTurn` 认可与本轮同批（后台批、委派批、不可同轮的回合批都不会被注入）。
+   *
+   * 登记只是排队（#turnSteerStaged）：真正调用 `handle.steer` 在引擎的下一个事件里
+   * （#flushStagedSteers），模型下一次请求就会看到它；交给引擎之前撤回 / 编辑仍然
+   * 生效（#cancelStagedSteersForMessage）。引擎拒收（loop 已收尾）或到释放都没交出
+   * 去的批由 #releaseTurnMailbox 交回 mailbox 缓冲、由下一轮处理。
+   * 其余情况返回 false，由 mailbox 缓冲到下一轮（与改动前一致）。
+   */
+  async #steerIntoRunningTurn(batch: TriggerBatch): Promise<boolean> {
+    try {
+      if (!isUserMessageSteerBatch(batch)) return false;
+      let runId: string | null = null;
+      let active: ActiveRunEntry | undefined;
+      for (const [id, entry] of this.#activeRuns) {
+        if (entry.botId !== batch.botId || entry.conversationId !== batch.conversationId) continue;
+        runId = id;
+        active = entry;
+        break;
+      }
+      if (runId === null || active === undefined) return false;
+      if (!canShareTurn(active.batch, batch)) return false;
+      const conv = await this.#deps.conversations.get(batch.conversationId);
+      if (conv === null || conv.type === 'project' || conv.type === 'bot_direct') return false;
+      // 触发批按数据库现状刷新（最新编辑、已撤回的去掉），同步查表。
+      const lookup = new Map<string, Message | null>();
+      for (const message of batch.messages) {
+        lookup.set(message.id, await this.#deps.messages.getById(message.id));
+      }
+      const refreshed = refreshTriggerBatch(batch, (id) => lookup.get(id) ?? null);
+      // 整批都被撤回了：没有可注入的内容，也不必再为它起下一轮。
+      if (refreshed === null) return true;
+      // 刷新期间（多次 DB 读）本轮可能已经收尾：条目已删或已换成别的轮次。
+      // 绝不能把批写进已死 run 的登记表——mailbox 会以为已收下，既不交付模型
+      // 也不进下一轮（违反「不丢消息」）。退回缓冲 / 起下一轮。
+      if (this.#activeRuns.get(runId) !== active) return false;
+      const renderOptions: RenderMessageOptions = {
+        ...(await this.#renderOptionsFor(refreshed.messages)),
+        selfBotId: batch.botId,
+      };
+      // 渲染是最后一处 await：期间本轮同样可能已经收尾，写登记表前再复查一次。
+      if (this.#activeRuns.get(runId) !== active) return false;
+      const triggerXml = triggerParts(refreshed)
+        .map((part) =>
+          buildTriggerSegment({
+            reason: part.reason,
+            messages: part.messages,
+            options: renderOptions,
+            ...(part.extraAttributes !== undefined
+              ? { extraAttributes: part.extraAttributes }
+              : {}),
+          }),
+        )
+        .join('\n');
+      const staged = this.#turnSteerStaged.get(runId) ?? [];
+      staged.push({
+        batch: refreshed,
+        text: buildMidTurnSteerContent(triggerXml),
+        images: this.#triggerImages(refreshed.messages),
+      });
+      this.#turnSteerStaged.set(runId, staged);
+      return true;
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'staging a user message steer for the running turn failed; buffering it for the next turn',
+      );
+      return false;
+    }
+  }
+
+  /**
+   * 把本轮已登记、还没交给引擎的 steer 批交给引擎（同步；在引擎事件监听里调用）。
+   * 引擎收下：并入本轮触发批（canShareTurn 基准）与 runs 的触发记录，并登记为待
+   * 消费（#turnPendingSteers，下一个 request 事件清掉）；引擎拒收（loop 已收尾）：
+   * 留在登记表里，等释放时交回缓冲。
+   */
+  #flushStagedSteers(runId: string): void {
+    const staged = this.#turnSteerStaged.get(runId);
+    if (staged === undefined || staged.length === 0) return;
+    const active = this.#activeRuns.get(runId);
+    if (active === undefined) return;
+    // 先摘下来再交：handle.steer 会同步发 steer 事件，重入的监听会再次进到这里。
+    this.#turnSteerStaged.delete(runId);
+    const kept: StagedTurnSteer[] = [];
+    const accepted: TriggerBatch[] = [];
+    try {
+      for (const item of staged) {
+        try {
+          const ok = active.handle.steer(
+            item.text,
+            item.images.length > 0 ? { images: item.images } : undefined,
+          );
+          if (ok) accepted.push(item.batch);
+          else kept.push(item);
+        } catch (error) {
+          // 单条抛错不能丢掉已摘下的同批（含未处理项与 kept）：把这条按 kept 放回，
+          // 也不让异常冒进引擎的同步事件分发。
+          kept.push(item);
+          this.#deps.logger.warn(
+            { runId, error: error instanceof Error ? error.message : String(error) },
+            'steering a staged user message failed; keeping it for the next turn',
+          );
+        }
+      }
+    } finally {
+      if (kept.length > 0) {
+        const late = this.#turnSteerStaged.get(runId) ?? [];
+        this.#turnSteerStaged.set(runId, [...late, ...kept]);
+      }
+    }
+    if (accepted.length === 0) return;
+    let merged = active.batch;
+    for (const batch of accepted) merged = mergeTriggerBatches([merged, batch]);
+    active.batch = merged;
+    active.cutoffSeq = Math.max(
+      active.cutoffSeq,
+      maxMessageSeq(accepted.map((item) => item.messages)),
+    );
+    const pending = this.#turnPendingSteers.get(runId) ?? [];
+    pending.push(...accepted);
+    this.#turnPendingSteers.set(runId, pending);
+    // 用户新消息并入本轮：投递上下文跟着重算（定时来源标签不再挂到 replies、
+    // 语音标记与工具面的 batchMessages 同步），并把本地 batch 指向合并后的批。
+    try {
+      active.onSteerFolded?.();
+    } catch (error) {
+      this.#deps.logger.warn(
+        { runId, error: error instanceof Error ? error.message : String(error) },
+        'refreshing turn delivery after a steer folded in failed',
+      );
+    }
+    void this.#writeTurnTriggerRecord(runId, merged);
+    this.#deps.logger.info(
+      { runId, messageIds: accepted.flatMap((item) => item.messages.map((m) => m.id)) },
+      'user message steered into the running turn',
+    );
+  }
+
+  /**
+   * 按 run 串行排队一次触发记录写入（先排队先落库）：中途 steer 的后台写与
+   * #absorbFromMailbox 的同步吸收写不能彼此覆盖（PG / team-server 异步驱动）。
+   */
+  #enqueueTriggerWrite(runId: string, write: () => Promise<void>): Promise<void> {
+    const previous = this.#triggerWrites.get(runId) ?? Promise.resolve();
+    const next = previous.then(write, write);
+    const tracked = next
+      .catch(() => {})
+      .finally(() => {
+        if (this.#triggerWrites.get(runId) === tracked) this.#triggerWrites.delete(runId);
+      });
+    this.#triggerWrites.set(runId, tracked);
+    return next;
+  }
+
+  /** 把本轮的触发批写回 runs.trigger_*（中途 steer 后在后台写，失败只 warn）。 */
+  async #writeTurnTriggerRecord(runId: string, merged: TriggerBatch): Promise<void> {
+    await this.#enqueueTriggerWrite(runId, async () => {
+      try {
+        const run = await this.#deps.runs.setTrigger(runId, {
+          reason: merged.reason,
+          messageIds: merged.messages.map((message) => message.id),
+          parts: storedTriggerParts(merged),
+          retryOfRunId: merged.retryOf ?? null,
+        });
+        this.#deps.publish('run.status', { run });
+      } catch (error) {
+        this.#deps.logger.warn(
+          { runId, error: error instanceof Error ? error.message : String(error) },
+          'recording a steered user message on the turn failed',
+        );
+      }
+    });
+  }
+
+  /**
+   * 消息被撤回 / 编辑：撤掉还没交给引擎的 steer 批（#turnSteerStaged）里含它的
+   * 登记——那批文本已过时或已撤回，不能送去模型。撤回是「作废、不再投递」（没有
+   * 缓冲路径）；编辑另走编辑通知（bufferMessageEdit / 下一轮重新触发）。已交给
+   * 引擎的 steer（含 #turnPendingSteers 里的）收不回来，模型仍可能看到旧文本。
+   */
+  #cancelStagedSteersForMessage(messageId: string): void {
+    for (const [runId, items] of [...this.#turnSteerStaged]) {
+      let changed = false;
+      const kept: StagedTurnSteer[] = [];
+      for (const item of items) {
+        if (item.batch.messages.some((message) => message.id === messageId)) changed = true;
+        else kept.push(item);
+      }
+      if (!changed) continue;
+      if (kept.length === 0) this.#turnSteerStaged.delete(runId);
+      else this.#turnSteerStaged.set(runId, kept);
+    }
   }
 
   /**
@@ -8639,16 +8989,18 @@ export class Orchestrator {
       (stored?.episodeId !== refreshed.episode.id ||
         (stored.episodeHop ?? 0) < refreshed.episode.hop);
     if (buffered.length > 0 || before !== after || episodeChanged) {
-      const run = await this.#deps.runs.setTrigger(runId, {
-        reason: refreshed.reason,
-        messageIds: refreshed.messages.map((message) => message.id),
-        parts: storedTriggerParts(refreshed),
-        retryOfRunId: refreshed.retryOf ?? null,
-        ...(episodeChanged && refreshed.episode !== undefined
-          ? { episode: refreshed.episode }
-          : {}),
+      await this.#enqueueTriggerWrite(runId, async () => {
+        const run = await this.#deps.runs.setTrigger(runId, {
+          reason: refreshed.reason,
+          messageIds: refreshed.messages.map((message) => message.id),
+          parts: storedTriggerParts(refreshed),
+          retryOfRunId: refreshed.retryOf ?? null,
+          ...(episodeChanged && refreshed.episode !== undefined
+            ? { episode: refreshed.episode }
+            : {}),
+        });
+        this.#deps.publish('run.status', { run });
       });
-      this.#deps.publish('run.status', { run });
     }
     this.#holdTaskEntries(runId, refreshed);
     return { batch: refreshed, absorbed };
@@ -8755,7 +9107,31 @@ export class Orchestrator {
         );
       }
     }
+    // 本轮已终态：任何退出路径都不该留下 active 条目（崩溃兜底），先清掉再复投。
+    this.#activeRuns.delete(runId);
     const mailbox = this.#mailboxes.for(batch.botId, batch.conversationId);
+    // 尚未被模型看到的中途注入批（已登记未交出 / 交给引擎后本轮到结束都没再发过
+    // 模型请求）：交回 mailbox 缓冲、由下一轮处理——不丢消息。
+    const unconsumedSteers = [
+      ...(this.#turnSteerStaged.get(runId) ?? []).map((item) => item.batch),
+      ...(this.#turnPendingSteers.get(runId) ?? []),
+    ];
+    this.#turnSteerStaged.delete(runId);
+    this.#turnPendingSteers.delete(runId);
+    if (unconsumedSteers.length > 0) {
+      for (const pending of unconsumedSteers) {
+        try {
+          // 复投只走缓冲入口（绕开 steer）：不依赖「#activeRuns 条目已删」这个
+          // 假设——崩溃路径即使留下残留条目，也不会再把批复投回死 run 的登记表。
+          await mailbox.deliverBuffered(pending);
+        } catch (error) {
+          this.#deps.logger.warn(
+            { runId, error: error instanceof Error ? error.message : String(error) },
+            're-buffering an unconsumed steer failed',
+          );
+        }
+      }
+    }
     try {
       await mailbox.release();
     } catch (error) {

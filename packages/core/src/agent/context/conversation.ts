@@ -1308,6 +1308,20 @@ export function buildTriggerSegment(input: TriggerSegmentInput): string {
 }
 
 /**
+ * 对话轮运行中直接注入（steer）的用户新消息：Bot 的思考 Loop 正在执行时用户
+ * 又发来一条消息，宿主把它 steer 进当前 Loop（不是新的一轮，也不等本轮结束）。
+ * 每条注入消息由宿主说明 + 该消息所在批的 `<trigger>` 段组成（docs/design/
+ * 02-execution.md §Mailbox）。
+ */
+export const MID_TURN_STEER_NOTICE =
+  '（宿主说明：用户在你正在进行的这一轮里又发来了新消息，已直接注入本轮——请把它和正在进行的工作放在一起考虑并继续；如果它改变了之前的计划，按最新消息调整，不必重复已经完成的步骤。本轮结束时你的最终回复要面向用户最新的消息。）';
+
+/** 中途注入（steer）进运行中对话轮的消息正文：宿主说明 + 触发段。 */
+export function buildMidTurnSteerContent(triggerXml: string): string {
+  return `${MID_TURN_STEER_NOTICE}\n\n${triggerXml}`;
+}
+
+/**
  * The delegated turn's instruction per intent (W6; adapted from Rakazo's
  * bot-message wake prompts). Rows from before W6 carry no intent: request.
  */

@@ -120,6 +120,129 @@ describe('Mailbox (D75: buffer, never steer)', () => {
     });
   });
 
+  it('offers a running mailbox batch to hooks.steer first: accepted = not buffered, rejected / failing = buffered', async () => {
+    let steerResult: 'accept' | 'reject' | 'throw' = 'accept';
+    const started: TriggerBatch[] = [];
+    const steered: TriggerBatch[] = [];
+    const mailbox = new Mailbox('k', {
+      startRun: async (b) => (started.push(b), `run_${started.length}`),
+      steer: async (b) => {
+        if (steerResult === 'throw') throw new Error('boom');
+        if (steerResult === 'reject') return false;
+        steered.push(b);
+        return true;
+      },
+    });
+    const m1 = message('第一条');
+    const m2 = message('第二条');
+    const m3 = message('第三条');
+    expect(await mailbox.deliver(batch('direct', [m1]))).toBe('run_1');
+
+    // steer 收下：不进缓冲，释放时也不会为它起下一轮
+    expect(await mailbox.deliver(batch('direct', [m2]))).toBeNull();
+    expect(steered.map((b) => b.messages[0]!.id)).toEqual([m2.id]);
+    expect(mailbox.bufferedCount).toBe(0);
+
+    // steer 拒绝 → 退回缓冲
+    steerResult = 'reject';
+    expect(await mailbox.deliver(batch('direct', [m3]))).toBeNull();
+    expect(mailbox.bufferedCount).toBe(1);
+
+    // steer 抛错 → 当没注入，同样退回缓冲
+    steerResult = 'throw';
+    const m4 = message('第四条');
+    expect(await mailbox.deliver(batch('direct', [m4]))).toBeNull();
+    expect(mailbox.bufferedCount).toBe(2);
+
+    expect(await mailbox.release()).toBe('run_2');
+    expect(started[1]!.messages.map((m) => m.id)).toEqual([m3.id, m4.id]);
+    expect(started).toHaveLength(2);
+  });
+
+  it('starts a fresh turn for a batch whose steer was declined after the mailbox released meanwhile', async () => {
+    const started: TriggerBatch[] = [];
+    let resolveSteer: ((accepted: boolean) => void) | null = null;
+    const mailbox = new Mailbox('k', {
+      startRun: async (b) => (started.push(b), `run_${started.length}`),
+      steer: async () => await new Promise<boolean>((resolve) => (resolveSteer = resolve)),
+    });
+    expect(await mailbox.deliver(batch('direct', [message('第一条')]))).toBe('run_1');
+    const m2 = message('第二条');
+    const delivering = mailbox.deliver(batch('direct', [m2]));
+    expect(mailbox.bufferedCount).toBe(0);
+    // steer 还没判定，本轮已经结算、mailbox 释放（空闲）
+    expect(await mailbox.release()).toBeNull();
+    resolveSteer!(false);
+    // 不会把批塞进没人消费的缓冲：直接起下一轮
+    expect(await delivering).toBe('run_2');
+    expect(started[1]!.messages.map((m) => m.id)).toEqual([m2.id]);
+    expect(mailbox.bufferedCount).toBe(0);
+  });
+
+  it('deliverBuffered never offers the batch to hooks.steer (released turn re-delivery path)', async () => {
+    const steered: string[] = [];
+    const started: TriggerBatch[] = [];
+    const mailbox = new Mailbox('k', {
+      startRun: async (b) => (started.push(b), `run_${started.length}`),
+      steer: async (b) => (steered.push(b.messages[0]!.id), true),
+    });
+    const m1 = message('第一条');
+    const m2 = message('第二条');
+    expect(await mailbox.deliver(batch('direct', [m1]))).toBe('run_1');
+
+    // 运行中：deliverBuffered 直接进缓冲，不经过 steer 判定
+    expect(await mailbox.deliverBuffered(batch('direct', [m2]))).toBeNull();
+    expect(steered).toEqual([]);
+    expect(mailbox.bufferedCount).toBe(1);
+
+    expect(await mailbox.release()).toBe('run_2');
+    expect(started[1]!.messages.map((m) => m.id)).toEqual([m2.id]);
+    expect(await mailbox.release()).toBeNull();
+
+    // 空闲时 deliverBuffered 直接起一轮
+    const m3 = message('第三条');
+    expect(await mailbox.deliverBuffered(batch('direct', [m3]))).toBe('run_3');
+    expect(started[2]!.messages.map((m) => m.id)).toEqual([m3.id]);
+    expect(steered).toEqual([]);
+  });
+
+  it('retries steer against the new turn when the mailbox was released and started another turn meanwhile', async () => {
+    let releaseFirstSteer: ((accepted: boolean) => void) | null = null;
+    const started: TriggerBatch[] = [];
+    const steerCalls: string[] = [];
+    const mA = message('A');
+    const mB = message('B');
+    const mailbox = new Mailbox('k', {
+      startRun: async (b) => (started.push(b), `run_${started.length}`),
+      steer: async (b) => {
+        const id = b.messages[0]!.id;
+        steerCalls.push(id);
+        if (id === mA.id && steerCalls.filter((call) => call === mA.id).length === 1) {
+          return await new Promise<boolean>((resolve) => (releaseFirstSteer = resolve));
+        }
+        if (id === mA.id) return true;
+        return false;
+      },
+    });
+    expect(await mailbox.deliver(batch('direct', [message('第一条')]))).toBe('run_1');
+
+    // A 的 steer 判定被挂起；同期的 B 被拒绝 → 进缓冲
+    const deliveringA = mailbox.deliver(batch('direct', [mA]));
+    expect(await mailbox.deliver(batch('direct', [mB]))).toBeNull();
+    expect(mailbox.bufferedCount).toBe(1);
+
+    // 本轮结算、mailbox 释放并立刻为 B 起了新的一轮 run_2
+    expect(await mailbox.release()).toBe('run_2');
+    expect(started[1]!.messages.map((m) => m.id)).toEqual([mB.id]);
+
+    // A 的旧判定（拒绝）返回：不能把 A 塞进缓冲，要对新的一轮重试 steer
+    releaseFirstSteer!(false);
+    expect(await deliveringA).toBeNull();
+    expect(steerCalls.filter((call) => call === mA.id)).toHaveLength(2);
+    expect(mailbox.bufferedCount).toBe(0);
+    expect(started).toHaveLength(2);
+  });
+
   it('registry clearWhere drops buffers by bot / conversation', async () => {
     const registry = new MailboxRegistry(
       (key) => new Mailbox(key, { startRun: async () => 'run' }),

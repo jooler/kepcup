@@ -705,7 +705,7 @@ D72 P5 的会话复用是为**串行 run** 设计的：`agent_sessions` 唯一�
 
 | 位置                                                | 性质                                                                                                                                                                                             |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/core/src/scheduler/mailbox.ts`          | 仍是对话轮串行器；`deliver` 的 steer 分支已改为缓冲：对话轮运行中到达的批在 release 时合并为下一轮的一个批，对话轮开始执行时先吸收已缓冲的批（`takeBuffered` / `mergeTriggerBatches`） |
+| `packages/core/src/scheduler/mailbox.ts`          | 仍是对话轮串行器；对话轮运行中到达的**用户新消息**经 `hooks.steer` 直接注入正在执行的思考 Loop（2027-01-02，见 02-execution.md §Mailbox），其余批（非用户批 / `canShareTurn` 不认可 / 引擎尚未启动或已收尾）缓冲，在 release 时合并为下一轮的一个批；对话轮开始执行时先吸收已缓冲的批（`takeBuffered` / `mergeTriggerBatches`） |
 | `packages/core/src/dispatch/orchestrator.ts`      | 已改为 `#startTurn` + 共用执行骨架 `#executeRun(runId, RunExecution)`（`kind: 'turn' \| 'task'`）+ `#startTask`，任务层在新的 `dispatch/tasks.ts`；`#steerRunningRun` / `#pendingSteers` 已删除，任务的注入经 `TaskRunControl` |
 | `packages/core/src/agent/subagent.ts`             | `SubagentHost` 已删除（任务层 `TaskHost` 在 `dispatch/tasks.ts` 新写）；`delegate_task` 的后台模式改为父 run 内的并行分支 + `collect_delegate_results` |
 | `packages/core/src/dispatch/delegation.ts`        | 状态机、settle 钩子、结果卡的**参照实现**（禁止复述 follow-up 不沿用） |
