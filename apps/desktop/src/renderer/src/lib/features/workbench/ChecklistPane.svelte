@@ -15,7 +15,7 @@
 
   /**
    * 待办清单（工作台左侧「待办」tab，docs/design/39-workbench.md；独立于右栏「事项」）：
-   * 常驻输入框新建（回车保存）→ 搜索框（`query`）→ 筛选（全部 / 未完成 / 已完成，`status`）→ 列表。
+   * 常驻输入框新建（回车保存）→ 筛选行（左侧：全部 / 未完成 / 已完成 `status`；右侧：搜索框 `query`）→ 列表。
    *
    * - 每行：勾选框（`checklist.setDone`）+ 标题 + Bot 来源徽标 + 编辑 / 删除按钮；点击标题展开
    *   说明与时间；编辑是行内表单（标题 + 备注，`checklist.update`）；删除要在这行里再确认一次
@@ -191,38 +191,40 @@
     onkeydown={onAddKeydown}
     data-testid="checklist-input"
   />
-  <div class="relative shrink-0">
-    <Search
-      class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-      aria-hidden="true"
-    />
-    <Input
-      value={workbench.checklistQuery}
-      oninput={(event) => workbench.setChecklistQuery(event.currentTarget.value)}
-      placeholder={t('workbench.checklist.searchPlaceholder')}
-      class="h-8 pl-8"
-      data-testid="checklist-search"
-    />
-  </div>
-  <div
-    class="flex shrink-0 items-center gap-1"
-    role="group"
-    aria-label={t('workbench.checklist.filterLabel')}
-  >
-    {#each CHECKLIST_STATUSES as status (status)}
-      <button
-        type="button"
-        aria-pressed={workbench.checklistStatus === status}
-        class="cursor-pointer rounded-md px-2 py-1 text-xs transition-colors {workbench.checklistStatus ===
-        status
-          ? 'bg-muted font-medium text-foreground'
-          : 'text-muted-foreground hover:text-foreground'}"
-        onclick={() => workbench.setChecklistStatus(status)}
-        data-testid={`checklist-filter-${status}`}
-      >
-        {t(`workbench.checklist.filter.${status}`)}
-      </button>
-    {/each}
+  <div class="flex shrink-0 items-center gap-2" data-testid="checklist-filter-row">
+    <div
+      class="flex shrink-0 items-center gap-1"
+      role="group"
+      aria-label={t('workbench.checklist.filterLabel')}
+    >
+      {#each CHECKLIST_STATUSES as status (status)}
+        <button
+          type="button"
+          aria-pressed={workbench.checklistStatus === status}
+          class="cursor-pointer rounded-md px-2 py-1 text-xs whitespace-nowrap transition-colors {workbench.checklistStatus ===
+          status
+            ? 'bg-muted font-medium text-foreground'
+            : 'text-muted-foreground hover:text-foreground'}"
+          onclick={() => workbench.setChecklistStatus(status)}
+          data-testid={`checklist-filter-${status}`}
+        >
+          {t(`workbench.checklist.filter.${status}`)}
+        </button>
+      {/each}
+    </div>
+    <div class="relative ml-auto w-40 min-w-0 shrink">
+      <Search
+        class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+        aria-hidden="true"
+      />
+      <Input
+        value={workbench.checklistQuery}
+        oninput={(event) => workbench.setChecklistQuery(event.currentTarget.value)}
+        placeholder={t('workbench.checklist.searchPlaceholder')}
+        class="h-8 pl-8"
+        data-testid="checklist-search"
+      />
+    </div>
   </div>
   <div
     class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-1"

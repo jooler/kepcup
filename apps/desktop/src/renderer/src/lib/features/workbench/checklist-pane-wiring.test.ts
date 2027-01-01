@@ -67,6 +67,30 @@ describe('ChecklistPane 接线', () => {
     expect(pane).toContain('data-testid={`checklist-filter-${status}`}');
   });
 
+  test('筛选行：左侧状态筛选段，右侧搜索框（同一行、靠右、定宽可收缩）', () => {
+    const rowStart = pane.indexOf('data-testid="checklist-filter-row"');
+    expect(rowStart).toBeGreaterThan(-1);
+    const row = pane.slice(
+      pane.lastIndexOf('<div', rowStart),
+      pane.indexOf('data-testid="checklist-list"', rowStart),
+    );
+    // 筛选段在前、搜索盒在后，两者同处筛选行容器。
+    const groupIdx = row.indexOf('role="group"');
+    const searchIdx = row.indexOf('data-testid="checklist-search"');
+    expect(groupIdx).toBeGreaterThan(-1);
+    expect(searchIdx).toBeGreaterThan(groupIdx);
+    // 行内两端对齐（筛选段不收缩不换行，搜索盒靠右）、搜索盒定宽 w-40 且可随窄面板收缩。
+    expect(row).toContain(
+      'class="flex shrink-0 items-center gap-2" data-testid="checklist-filter-row"',
+    );
+    // 筛选段自身也不收缩（整串匹配：行容器同样带 shrink-0，不能泛匹配）。
+    expect(row).toContain('class="flex shrink-0 items-center gap-1"');
+    expect(row).toContain('class="relative ml-auto w-40 min-w-0 shrink"');
+    expect(row).toContain('whitespace-nowrap');
+    // 搜索框唯一，且位于筛选行内（上面已校验 searchIdx 在筛选段之后）。
+    expect((pane.match(/data-testid="checklist-search"/g) ?? []).length).toBe(1);
+  });
+
   test('行内操作走 store 的增删改查；勾选框 / 行内编辑 / 删除二次确认', () => {
     expect(pane).toContain('await workbench.createChecklist(title)');
     expect(pane).toContain('await workbench.updateChecklist(item.id, patch)');
