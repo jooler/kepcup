@@ -2168,8 +2168,8 @@ export const enUS = {
     'After deletion, no digital employee will see this profile entry. This takes effect immediately and cannot be undone; related memories are unaffected.',
   'settings.profileSaved': 'Saved',
   'settings.profileDeleted': 'Deleted',
-  'settings.profileMenuConnect': 'KepCup Connect',
-  'settings.profileConnectTitle': 'KepCup Connect',
+  'settings.connectEntryAccount': 'Account',
+  'settings.connectEntryMyPlugins': 'My Plugins',
   'settings.profileConnectHint':
     'Sign in to KepCup Connect with a phone verification code; an unregistered number creates an account and signs in automatically.',
   'settings.profileConnectPhoneLabel': 'Phone number',
@@ -3130,7 +3130,7 @@ export const enUS = {
   'plugins.mine.title': 'My plugins',
   'plugins.mine.subtitle': 'Submit and manage plugins you publish to the marketplace.',
   'plugins.mine.loginRequired':
-    'Sign in to KepCup Connect under Settings → Profile to manage your plugin submissions.',
+    'Sign in to KepCup Connect under Settings → KepCup Connect → Account to manage your plugin submissions.',
   'plugins.mine.unavailable':
     'Connect plugin submissions are not available in this environment (desktop only).',
   'plugins.mine.retry': 'Retry',
@@ -3959,6 +3959,7 @@ export const enUS = {
   'settings.navModels': 'Models',
   'settings.backToChats': 'Back to chats',
   'settings.navProfile': 'Profile',
+  'settings.navConnect': 'KepCup Connect',
   'settings.navContacts': 'Contacts',
   'settings.navSchedules': 'Schedules & watches',
   'settings.navEnvironment': 'Environment',
@@ -6578,7 +6579,7 @@ export const enUS = {
   'connectIm.title': 'KepCup Connect',
   'connectIm.loading': 'Loading chats…',
   'connectIm.notLoggedInTitle': 'Not signed in to KepCup Connect',
-  'connectIm.notLoggedInHint': 'Sign in from Settings → Profile → KepCup Connect first.',
+  'connectIm.notLoggedInHint': 'Sign in from Settings → KepCup Connect → Account first.',
   'connectIm.goSettings': 'Open settings to sign in',
   'connectIm.contactNotInContacts':
     "This person is not in your contacts, so remarks can't be edited.",
@@ -6725,7 +6726,7 @@ export const enUS = {
   'connectIm.errDbUnreadable': 'The local chat database cannot be decrypted or is corrupted',
   'connectIm.errNoApi': 'Not connected to a KepCup Connect account',
   'connectIm.errChatNotOpen':
-    'Not connected to KepCup Connect. Sign in from Settings → Profile → KepCup Connect and retry.',
+    'Not connected to KepCup Connect. Sign in from Settings → KepCup Connect → Account and retry.',
   'connectIm.errImDisabled': 'IM service is disabled',
   'connectIm.errImBanned': 'This account is banned from sending IM messages',
   'connectIm.errImMuted': 'This account is muted',

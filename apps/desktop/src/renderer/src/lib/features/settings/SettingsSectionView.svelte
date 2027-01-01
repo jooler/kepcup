@@ -9,6 +9,7 @@
   import AllowlistSection from './AllowlistSection.svelte';
   import EnvironmentSection from './EnvironmentSection.svelte';
   import ProfileSection from './ProfileSection.svelte';
+  import ConnectSection from './ConnectSection.svelte';
   import RemoteSection from './RemoteSection.svelte';
   import TeamServerSection from './TeamServerSection.svelte';
   import UsageSection from './UsageSection.svelte';
@@ -146,6 +147,10 @@
 {:else if section === 'profile'}
   <div data-settings-section="profile">
     <ProfileSection />
+  </div>
+{:else if section === 'connect'}
+  <div data-settings-section="connect" class="flex min-h-0 flex-1 flex-col">
+    <ConnectSection />
   </div>
 {:else if section === 'environment'}
   <div data-settings-section="environment" class="space-y-6">

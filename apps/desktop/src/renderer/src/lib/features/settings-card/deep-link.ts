@@ -27,6 +27,7 @@ const SETTINGS_SECTIONS: ReadonlySet<string> = new Set<SettingsSectionId>([
   'agents',
   'plugins',
   'profile',
+  'connect',
   'contacts',
   'schedules',
   'remote',

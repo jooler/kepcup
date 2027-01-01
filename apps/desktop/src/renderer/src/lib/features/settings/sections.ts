@@ -19,6 +19,8 @@ export type SettingsSectionId =
   | 'power'
   | 'agents'
   | 'profile'
+  /** 「KepCup Connect」独立分区（桌面端点专属，个人资料下方；账户 / 我的插件）。 */
+  | 'connect'
   | 'contacts'
   | 'team'
   | 'schedules'
@@ -68,6 +70,9 @@ const SECTION_FALLBACK_ORDER: ReadonlyArray<
   'schedules',
   'remote',
   'team-server',
+  // 桌面专属分区排在团队可见分区之后：团队端点隐藏 profile 时优先回落到
+  // 通用可见分区，而不是落到桌面专属的 connect。
+  'connect',
   'environment',
   'usage',
   'storage',

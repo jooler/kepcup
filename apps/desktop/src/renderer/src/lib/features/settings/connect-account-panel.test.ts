@@ -5,30 +5,38 @@ import { zhCN } from '../../i18n/locales/zh-CN';
 
 const panel = readFileSync(new URL('./ConnectAccountPanel.svelte', import.meta.url), 'utf8');
 const profile = readFileSync(new URL('./ProfileSection.svelte', import.meta.url), 'utf8');
+const section = readFileSync(new URL('./ConnectSection.svelte', import.meta.url), 'utf8');
 
-describe('个人资料 → KepCup Connect（静态守卫）', () => {
-  it('入口在桌面端点且 platform.connectAccount 可用时始终出现（不限开发环境），点进二级视图有返回', () => {
-    expect(profile).toContain("ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null");
-    expect(profile).not.toContain('connectEntryVisible');
-    expect(profile).toContain("t('settings.profileMenuConnect')");
-    expect(profile).toContain("view: 'connect'");
-    expect(profile).toContain('<ConnectAccountPanel />');
-    expect(profile).toContain('data-testid="profile-back"');
+describe('KepCup Connect 独立设置分区（静态守卫）', () => {
+  it('ConnectSection 左右两栏：左侧条目导航，右侧对应内容', () => {
+    expect(section).toContain('data-testid="connect-two-pane"');
+    expect(section).toContain('data-testid="connect-settings-nav"');
+    expect(section).toContain('data-testid="connect-settings-detail"');
+    // 左栏条目由注册表驱动（可扩展），顺序固定为账户 → 我的插件。
+    expect(section).toContain('CONNECT_SETTINGS_ENTRIES');
+    expect(section).toContain('connect-settings-nav-');
+    expect(section).toContain('aria-current=');
   });
 
-  it('KepCup Connect 单独成一组：列在画像菜单（profile-menu）下方，与现有条目留小 gap', () => {
-    // 入口不再混进画像菜单列表，而是独立的卡片列表分组。
-    expect(profile).toContain('data-testid="profile-connect-group"');
-    expect(profile).toContain('data-testid="profile-connect-menu"');
-    expect(profile).not.toContain("entries.push({ view: 'connect'");
-    const menuIdx = profile.indexOf('data-testid="profile-menu"');
-    const groupIdx = profile.indexOf('data-testid="profile-connect-group"');
-    expect(menuIdx).toBeGreaterThan(-1);
-    expect(groupIdx).toBeGreaterThan(menuIdx);
-    // 分组容器用 space-y-3 留间距（上方身份块与画像菜单是 space-y-4）
-    expect(profile).toMatch(
-      /<div class="space-y-3">\s*<div class="space-y-2" data-settings-anchor="profile-persona"/,
+  it('「账户」第一位置渲染 ConnectAccountPanel，「我的插件」第二位置复用 ExtensionMine', () => {
+    expect(section).toContain("import ConnectAccountPanel from './ConnectAccountPanel.svelte'");
+    expect(section).toContain(
+      "import ExtensionMine from '$lib/features/extension-center/ExtensionMine.svelte'",
     );
+    expect(section).toContain('<ConnectAccountPanel />');
+    expect(section).toContain('<ExtensionMine />');
+    expect(section).toContain('data-testid="connect-settings-account"');
+    expect(section).toContain('data-testid="connect-settings-my-plugins"');
+    // 默认选中第一项（账户）：注册表第一项为 account。
+    expect(section).toContain('CONNECT_SETTINGS_DEFAULT_ENTRY');
+  });
+
+  it('Connect 已从「个人资料」移出：ProfileSection 不再承载登录入口', () => {
+    expect(profile).not.toContain('ConnectAccountPanel');
+    expect(profile).not.toContain('profile-connect-group');
+    expect(profile).not.toContain("view: 'connect'");
+    expect(profile).not.toContain('settings.profileMenuConnect');
+    expect(profile).not.toContain('data-settings-anchor="profile-connect"');
   });
 
   it('面板提供手机号 / 验证码 / 倒计时 / 登录 / 退出交互', () => {
@@ -110,8 +118,8 @@ describe('个人资料 → KepCup Connect（静态守卫）', () => {
     ]) {
       expect(panel, code).toContain(`case '${code}'`);
     }
-    // 登录面板仍在「个人资料 → KepCup Connect」二级视图内，不另开入口
-    expect(profile).toContain('<ConnectAccountPanel />');
+    // 登录面板位于「设置 → KepCup Connect」分区的「账户」条目内
+    expect(section).toContain('<ConnectAccountPanel />');
     // 新 i18n key 双向都有
     for (const key of [
       'settings.profileConnectOrPhone',

@@ -276,8 +276,9 @@
 
   /**
    * 设置页（宽屏整页视图）打开时，左栏内容区换成分类列表：顶部「返回对话」退出
-   * 设置，随后是分类条目——「个人资料」之后是「扩展中心」（伪分区，主体渲染扩展
-   * 中心的市场 / 已安装 / 设置页签），其下分隔线与「通用」开始的设置分区隔开。
+   * 设置，随后是分类条目——「个人资料」下方是「KepCup Connect」（桌面端点专属
+   * 顶层分区），再是「扩展中心」（伪分区，主体渲染扩展中心的市场 / 已安装 / 设置
+   * 页签），其下分隔线与「通用」开始的设置分区隔开。
    * 图标模式（收窄到最小宽）下同一份列表只剩图标 + hover 提示。底部 footer
    * （头像菜单 / 扩展中心 / 更新圆钮）两种形态都保留。
    */
@@ -292,10 +293,12 @@
   }
 
   /**
-   * 设置分类条目：分区清单的事实源在 settings-section-labels（可见分区，宽屏全集），
-   * 这里在「个人资料」之后插入「扩展中心」。主体内容渲染在 SettingsSectionView。
-   * 团队端点（T5）把扩展中心入口列为被拒 surfaces（'extension-center'）时不再插入
-   * ——被隐藏入口从导航消失，深链按 resolveSettingsSection 回落。
+   * 设置分类条目：分区清单的事实源在 settings-section-labels（可见分区，宽屏全集；
+   * 「KepCup Connect」作为桌面专属分区动态插在「个人资料」正下方）。这里在其后
+   * 插入「扩展中心」（Connect 存在时落在 Connect 下方）。主体内容渲染在
+   * SettingsSectionView。团队端点（T5）把扩展中心入口列为被拒 surfaces
+   * （'extension-center'）时不再插入——被隐藏入口从导航消失，深链按
+   * resolveSettingsSection 回落。
    */
   const settingsNavEntries = $derived.by(() => {
     const entries: SettingsNavEntry[] = visibleSettingsSections(false).map((section) => ({
@@ -304,8 +307,12 @@
       icon: section.icon,
     }));
     if (!teamContext.isTeamHidden('extension-center')) {
+      // 「扩展中心」跟在「个人资料」/「KepCup Connect」之后：Connect 存在时排在
+      // Connect 下方（Connect 紧贴「个人资料」下方）；不存在时退回落「个人资料」之后。
       const profileIndex = entries.findIndex((entry) => entry.id === 'profile');
-      entries.splice(profileIndex + 1, 0, {
+      const connectIndex = entries.findIndex((entry) => entry.id === 'connect');
+      const anchor = connectIndex >= 0 ? connectIndex : profileIndex;
+      entries.splice(anchor + 1, 0, {
         id: 'extension-center',
         label: t('sidebar.extensionCenter'),
         icon: Blocks,
@@ -1637,7 +1644,8 @@
 {/snippet}
 
 <!-- 设置页左栏分类列表：顶部「返回对话」退出设置（closeSettings 回到打开前的
-     对话 / 工作台），「个人资料」之后是「扩展中心」，其下分隔线隔开设置分区。
+     对话 / 工作台），「个人资料」下方是「KepCup Connect」与「扩展中心」，其下分隔线
+     隔开设置分区。
      iconMode 是收窄到最小宽的图标形态（同一份清单只剩图标 + hover 提示）。 -->
 {#snippet settingsNav(iconMode: boolean)}
   <div

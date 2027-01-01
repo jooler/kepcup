@@ -23,6 +23,11 @@ describe('settingDeepLinkAction（设置卡「在设置中打开」）', () => {
         null,
       ),
     ).toEqual({ kind: 'settings', section: 'models', anchor: 'default-models' });
+    expect(settingDeepLinkAction({ surface: 'settings', section: 'connect' }, {}, null)).toEqual({
+      kind: 'settings',
+      section: 'connect',
+      anchor: null,
+    });
     expect(settingDeepLinkAction({ surface: 'settings', section: 'nope' }, {}, null)).toEqual({
       kind: 'settings',
       section: 'general',

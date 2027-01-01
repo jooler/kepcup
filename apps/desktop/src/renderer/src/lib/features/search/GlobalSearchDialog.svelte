@@ -12,6 +12,7 @@
     BarChart3,
     BookUser,
     Box,
+    Cable,
     CalendarClock,
     Cpu,
     Database,
@@ -78,6 +79,7 @@
   import { swipeAwareFlyOut } from '$lib/features/web-shell/layer-transition';
   import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
   import { isTeamHidden } from '$lib/features/team/surface-gate';
+  import { getConnectAccountApi } from '$lib/features/connect-account/platform-connect-account';
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import { Button } from '$lib/components/ui/button';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
@@ -305,6 +307,21 @@
   const settingsTargets = $derived.by<SettingsTarget[]>(() => {
     const parent = t('search.settingsEntry');
     const appearance = `${parent} · ${t('settings.appearanceSection')}`;
+    // 「KepCup Connect」是桌面端点专属顶层分区（platform.connectAccount 可用时）：
+    // web / 未暴露该能力时不进搜索候选。
+    const connectTarget: SettingsTarget[] =
+      getConnectAccountApi() !== null
+        ? [
+            {
+              id: 'nav-connect',
+              icon: Cable,
+              label: t('settings.navConnect'),
+              subtitle: parent,
+              keywords: 'kepcup connect account plugins',
+              section: 'connect',
+            },
+          ]
+        : [];
     const all: SettingsTarget[] = [
       {
         id: 'settings',
@@ -444,6 +461,7 @@
         keywords: 'profile',
         section: 'profile',
       },
+      ...connectTarget,
       {
         id: 'nav-usage',
         icon: BarChart3,

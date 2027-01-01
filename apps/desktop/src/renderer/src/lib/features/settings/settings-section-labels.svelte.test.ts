@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { i18n } from '$lib/i18n';
 import { setTeamHiddenSurfaces } from '$lib/features/team/surface-gate';
 import { resolveSettingsSection } from './sections';
@@ -57,6 +57,44 @@ describe('settings section labels follow locale switches', () => {
       i18n.setLocale('en-US');
       expect(sectionLabel('about')).toBe('About');
     } finally {
+      i18n.setLocale(prev);
+    }
+  });
+
+  it('KepCup Connect 是桌面专属顶层分区：宽屏在个人资料正下方，窄屏同样出现，web 不出现', () => {
+    const prev = i18n.locale;
+    try {
+      i18n.setLocale('zh-CN');
+      // 非桌面（node 单测无 window）：不出现，sectionLabel 仍可解析。
+      expect(visibleSectionSources(false).map((s) => s.id)).not.toContain('connect');
+      expect(visibleSectionSources(true).map((s) => s.id)).not.toContain('connect');
+      expect(sectionLabel('connect')).toBe('KepCup Connect');
+
+      // 7 个必需方法不齐备（旧 preload / 只 stub status）按不可用处理。
+      vi.stubGlobal('window', { kepcup: { platform: { connectAccount: { status: vi.fn() } } } });
+      expect(visibleSectionSources(false).map((s) => s.id)).not.toContain('connect');
+      vi.unstubAllGlobals();
+
+      const api = {
+        status: vi.fn(),
+        sendCode: vi.fn(),
+        login: vi.fn(),
+        logout: vi.fn(),
+        getProfile: vi.fn(),
+        updateProfile: vi.fn(),
+        uploadAvatar: vi.fn(),
+      };
+      vi.stubGlobal('window', { kepcup: { platform: { connectAccount: api } } });
+      const wide = visibleSectionSources(false).map((s) => s.id);
+      expect(wide.indexOf('connect')).toBe(wide.indexOf('profile') + 1);
+      // 窄屏：个人资料藏进「我」tab，Connect 仍作为顶层分区出现在最前。
+      const narrow = visibleSectionSources(true).map((s) => s.id);
+      expect(narrow).toContain('connect');
+      expect(narrow.indexOf('connect')).toBe(0);
+      expect(narrow).not.toContain('profile');
+      expect(narrow).not.toContain('contacts');
+    } finally {
+      vi.unstubAllGlobals();
       i18n.setLocale(prev);
     }
   });

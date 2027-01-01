@@ -173,8 +173,8 @@ const api = {
       },
     },
     /**
-     * KepCup Connect 账号（主进程 connect-account.ts 实现）：设置 → 个人资料 →
-     * KepCup Connect 的手机验证码登录 / 状态查询 / 退出。token 永不出主进程，
+     * KepCup Connect 账号（主进程 connect-account.ts 实现）：设置 → KepCup Connect
+     * → 账户 的手机验证码登录 / 状态查询 / 退出。token 永不出主进程，
      * 返回值只有 userId / displayName / avatarUrl / phoneMasked 等展示信息。
      * 错误约定同 teamServers：reject 的 Error.message 是
      * `JSON.stringify({ code, message, details?, retryAfterSec? })`。

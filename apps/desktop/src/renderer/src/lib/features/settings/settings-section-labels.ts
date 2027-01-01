@@ -12,6 +12,7 @@ import type { ResolvedSection } from './sections';
 import { NARROW_HIDDEN_SETTINGS_SECTIONS } from '$lib/features/shell/narrow-layout';
 import { isTeamHidden } from '../team/surface-gate';
 import { isTeamSectionAvailable } from '../team/team-availability';
+import { getConnectAccountApi } from '../connect-account/platform-connect-account';
 
 export type SettingsViewSection = ResolvedSection['section'];
 
@@ -56,6 +57,17 @@ const NAV_MERGED_SECTIONS: ReadonlySet<SettingsViewSection> = new Set(['agents']
 const TEAM_SECTION_SOURCE: SettingsSectionSource = { id: 'team', labelKey: 'settings.navTeam' };
 
 /**
+ * 「KepCup Connect」独立分区（桌面端点专属，`platform.connectAccount` 能力
+ * 完整可用时由 visibleSectionSources 动态插在「个人资料」正下方；原为个人资料
+ * 里的入口条目，2027-01-01 提为顶层设置分区）。web 端点不出现；窄屏设置列表
+ * 同样出现（个人资料在窄屏藏进「我」tab，Connect 不随之隐藏）。
+ */
+const CONNECT_SECTION_SOURCE: SettingsSectionSource = {
+  id: 'connect',
+  labelKey: 'settings.navConnect',
+};
+
+/**
  * 「团队服务器」独立分区（连接远程执行中心 = 远端 KepCup）：**不进**静态清单，
  * 只在桌面端点（preload 暴露 `platform.teamServers`，web 垫片没有）时由
  * visibleSectionSources 动态插到「远程遥控」之后。连接服务器是独立的设置
@@ -87,6 +99,13 @@ export function visibleSectionSources(narrow: boolean): SettingsSectionSource[] 
   const visible = sources.filter(
     (section) => !NAV_MERGED_SECTIONS.has(section.id) && !isTeamHidden(section.id),
   );
+  // 桌面端点（宽屏与窄屏设置列表都出现）：宽屏插在「个人资料」正下方；窄屏
+  // 个人资料藏进「我」tab（不在 visible 里），Connect 排在最前。能力探测复用
+  // getConnectAccountApi 的 7 方法校验（与面板 / 入口可用性同口径）。
+  if (getConnectAccountApi() !== null && !isTeamHidden('connect')) {
+    const anchor = visible.findIndex((section) => section.id === 'profile');
+    visible.splice(anchor >= 0 ? anchor + 1 : 0, 0, CONNECT_SECTION_SOURCE);
+  }
   if (desktopHasTeamServers()) {
     const anchor = visible.findIndex((section) => section.id === 'remote');
     visible.splice(anchor >= 0 ? anchor + 1 : visible.length, 0, TEAM_SERVER_SECTION_SOURCE);
@@ -103,6 +122,7 @@ export function sectionLabel(id: SettingsViewSection): string {
   const source =
     settingsSectionSources.find((section) => section.id === id) ??
     (id === 'team' ? TEAM_SECTION_SOURCE : undefined) ??
-    (id === 'team-server' ? TEAM_SERVER_SECTION_SOURCE : undefined);
+    (id === 'team-server' ? TEAM_SERVER_SECTION_SOURCE : undefined) ??
+    (id === 'connect' ? CONNECT_SECTION_SOURCE : undefined);
   return source === undefined ? t('settings.title') : t(source.labelKey);
 }

@@ -155,6 +155,14 @@ describe('旧深链改开扩展中心（设置页里的扩展中心分类）', (
     expect(narrowLayout.tab).toBe('contacts');
     expect(shell.narrowSettingsOpen).toBe(false);
   });
+
+  it('openSettings("connect") 在窄屏直达 Connect 分区，不再落到「我」页', () => {
+    setNarrow(true);
+    shell.openSettings('connect');
+    expect(narrowLayout.tab).toBe('chats');
+    expect(shell.narrowSettingsOpen).toBe(true);
+    expect(shell.narrowSettingsSection).toBe('connect');
+  });
 });
 
 describe('窄屏断点滞回（宽度 → narrow，真实 store）', () => {

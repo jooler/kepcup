@@ -133,7 +133,7 @@ declare global {
         };
         /**
          * KepCup Connect 账号（`platform.connectAccount.*`，主进程 connect-account.ts
-         * 实现）：设置 → 个人资料 → KepCup Connect 的手机验证码登录 / 状态 / 退出。
+         * 实现）：设置 → KepCup Connect → 账户 的手机验证码登录 / 状态 / 退出。
          * token 永不出主进程（返回值只有 userId / displayName / avatarUrl /
          * phoneMasked）；错误约定同 teamServers（reject Error.message 是 JSON 载荷
          * `{ code, message, details?, retryAfterSec? }`）；可选字段——web 垫片不提供。

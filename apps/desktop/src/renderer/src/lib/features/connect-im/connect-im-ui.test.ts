@@ -468,7 +468,7 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(contactPanel).toContain('data-testid="connect-contact-unauthenticated"');
     expect(contactPanel).toContain("connectContacts.status === 'unauthenticated'");
     expect(contactPanel).toContain('connectContacts.canAct(id)');
-    expect(contactPanel).toContain("shell.openSettings('profile')");
+    expect(contactPanel).toContain("shell.openSettings('connect')");
     // 不直连 Connect API（全部走 chat-store IPC / connectContacts）。
     expect(contactPanel).not.toMatch(/fetch\(/);
     expect(rightPanel).not.toMatch(/fetch\(/);
@@ -811,6 +811,24 @@ describe('Connect IM UI（静态守卫）', () => {
     // 官方会话的历史失败消息也不显示重试入口（判定在 canRetryMessage 纯函数，单测见 format）。
     expect(messageItem).toContain('canRetryMessage(message, conversation)');
     expect(messageItem).toContain('{#if retryable}');
+  });
+
+  it('未登录「去设置登录」在窄屏也能直达 Connect 分区（窄屏不再隐藏 connect）', () => {
+    expect(view).toContain("shell.openSettings('connect')");
+    expect(contactPanel).toContain("shell.openSettings('connect')");
+    const narrowLayoutSource = readFileSync(
+      new URL('../shell/narrow-layout.ts', import.meta.url),
+      'utf8',
+    );
+    const hiddenStart = narrowLayoutSource.indexOf('NARROW_HIDDEN_SETTINGS_SECTIONS');
+    expect(hiddenStart).toBeGreaterThan(-1);
+    const hiddenBlock = narrowLayoutSource.slice(
+      hiddenStart,
+      narrowLayoutSource.indexOf(']);', hiddenStart),
+    );
+    expect(hiddenBlock).not.toContain("'connect'");
+    expect(hiddenBlock).toContain("'contacts'");
+    expect(hiddenBlock).toContain("'profile'");
   });
 
   it('组件用到的文案 key 在 zh-CN / en-US 都存在', () => {

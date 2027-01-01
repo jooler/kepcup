@@ -203,7 +203,7 @@
       <p class="max-w-sm text-sm text-muted-foreground">{t('connectIm.notLoggedInHint')}</p>
       <Button
         size="sm"
-        onclick={() => shell.openSettings('profile')}
+        onclick={() => shell.openSettings('connect')}
         data-testid="connect-im-go-settings"
       >
         {t('connectIm.goSettings')}

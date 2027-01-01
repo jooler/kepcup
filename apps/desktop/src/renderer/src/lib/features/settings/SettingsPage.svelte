@@ -37,7 +37,7 @@
   );
   /**
    * 内容列的宽度策略：表单型设置分区限宽居中（拉满窗口后字段行过长难读）；
-   * 模型 / 智能体分区两栏（左导航 + 右详情）放宽到 max-w-5xl；扩展中心不限宽
+   * 模型 / 智能体 / KepCup Connect 分区两栏放宽到 max-w-5xl；扩展中心不限宽
    * （市场 / 已安装的卡片网格吃满可用宽度）。
    *
    * 扩展中心同时接管纵向与横向留白：外层内容区不滚动、不给内边距，整块撑满
@@ -54,7 +54,7 @@
   const contentClass = $derived(
     activeSection === 'extension-center'
       ? 'flex min-h-0 flex-1 flex-col'
-      : activeSection === 'models' || activeSection === 'agents'
+      : activeSection === 'models' || activeSection === 'agents' || activeSection === 'connect'
         ? 'mx-auto flex w-full max-w-5xl min-h-0 flex-1 flex-col'
         : 'mx-auto max-w-3xl',
   );
@@ -62,7 +62,7 @@
   const contentScrollerClass = $derived(
     activeSection === 'extension-center'
       ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
-      : activeSection === 'models' || activeSection === 'agents'
+      : activeSection === 'models' || activeSection === 'agents' || activeSection === 'connect'
         ? 'flex min-h-0 flex-1 flex-col overflow-hidden p-4 sm:p-6'
         : 'min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4 sm:p-6',
   );

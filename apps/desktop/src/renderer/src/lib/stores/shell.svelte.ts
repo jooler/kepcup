@@ -84,7 +84,7 @@ class ShellState {
 
   /**
    * 桌面端 KepCup Connect 聊天页是否占用主区（与工作台 / 设置页互斥）。
-   * 入口：设置 → 个人资料 的 KepCup Connect 条目（桌面端点且能力可用时始终显示）；
+   * 入口：设置页顶层「KepCup Connect」分区（个人资料下方，桌面端点且能力可用时始终显示）；
    * 左栏混排 Connect 会话与初始化在桌面端点始终启用（不再按开发环境开关隐藏）。
    */
   imOpen = $state(false);

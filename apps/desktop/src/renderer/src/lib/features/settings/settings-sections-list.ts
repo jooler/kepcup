@@ -10,6 +10,7 @@ import {
   BarChart3,
   BookUser,
   Bot,
+  Cable,
   CalendarClock,
   Compass,
   Cpu,
@@ -44,6 +45,7 @@ export interface SettingsSectionDef {
 
 const SECTION_ICONS: Record<SettingsViewSection, LucideIcon> = {
   profile: UserRound,
+  connect: Cable,
   general: Settings2,
   hardware: Mic,
   models: Cpu,

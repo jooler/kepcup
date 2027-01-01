@@ -95,10 +95,10 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   },
   { kind: 'action', id: 'bots.delete', reason: '删除员工：破坏性动作，沿用原入口与二次确认' },
   {
-    kind: 'anchor',
-    id: 'profile-connect',
+    kind: 'settings-section',
+    id: 'connect',
     reason:
-      '设置「个人资料」里的 KepCup Connect 入口分组：Connect 登录 / 账号中心导航，不是可由对话读写的设置项（Connect 账号状态属远程账号与本机会话，在个人资料页管理）',
+      '「KepCup Connect」独立设置分区（个人资料下方）：内部「账户」（登录 / 账号资料）与「我的插件」（插件投稿管理）属 Connect 远程账号与对象管理，不是可由对话读写的设置项；账号状态由主进程 platform.connectAccount 持有',
   },
   {
     kind: 'anchor',
