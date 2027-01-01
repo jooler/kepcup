@@ -1304,6 +1304,8 @@
     shell.openSettings(row.target.section, row.target.anchor);
   }
 
+  // 网格布局下 ↑↓ 仍按 rows 线性步进（与 ⌘1–9 的 reading order 一一对应），
+  // 不按网格几何换列——有意取舍，避免两套定位口径。
   function moveActive(delta: number): void {
     if (rows.length === 0) return;
     activeIndex = (clampActiveIndex(activeIndex, rows.length) + delta + rows.length) % rows.length;
@@ -1604,6 +1606,43 @@
       {connectMessageErrorText}
     </p>
   {/if}
+  {#snippet quickRowButton(row: Row, index: number)}
+    {@const label =
+      row.kind === 'bot' ? row.bot.name : row.kind === 'settings' ? row.target.label : ''}
+    {@const itemTitle = index < 9 ? `${label} · ${shortcutHint(index)}` : label}
+    <button
+      type="button"
+      class="flex min-w-0 flex-col items-center gap-1.5 rounded-xl px-1.5 py-2 text-center transition-colors
+        {activeIndex === index ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50'}"
+      data-active={activeIndex === index}
+      onclick={() => activate(row)}
+      onmousemove={() => (activeIndex = index)}
+      data-testid={`global-search-item-${row.key}`}
+      title={itemTitle}
+    >
+      {#if row.kind === 'bot'}
+        <BotAvatar
+          botId={row.bot.id}
+          name={row.bot.name}
+          avatar={row.bot.avatar}
+          accentColor={row.bot.accentColor ?? null}
+          mask={row.bot.avatarMask}
+          padding={row.bot.avatarPadding}
+          class="size-10"
+          fallbackClass="text-base"
+        />
+      {:else if row.kind === 'settings'}
+        {@const Icon = row.target.icon as unknown as Component<{ class?: string }>}
+        <span
+          class="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-foreground/80"
+        >
+          <Icon class="size-4.5" />
+        </span>
+      {/if}
+      <span class="line-clamp-2 w-full text-xs font-medium break-words">{label}</span>
+    </button>
+  {/snippet}
+
   {#if rows.length === 0}
     {#if isSearching && searchPending}
       <p class="p-6 text-center text-sm text-muted-foreground" data-testid="global-search-loading">
@@ -1632,16 +1671,28 @@
       <p class="px-2 pt-2 pb-1 text-[11px] font-medium text-muted-foreground">
         {t('search.groupBots')}
       </p>
-      {#each quickBotRows as row, index (row.key)}
-        {@render rowButton(row, index)}
-      {/each}
+      <div
+        class="grid grid-cols-[repeat(auto-fill,minmax(min(7rem,100%),1fr))] gap-1"
+        data-testid="global-search-quick-bots-grid"
+      >
+        {#each quickBotRows as row, index (row.key)}
+          {@render quickRowButton(row, index)}
+        {/each}
+      </div>
     {/if}
-    <p class="px-2 pt-2 pb-1 text-[11px] font-medium text-muted-foreground">
-      {t('search.quickSettings')}
-    </p>
-    {#each quickSettingRows as row, index (row.key)}
-      {@render rowButton(row, quickBotRows.length + index)}
-    {/each}
+    {#if quickSettingRows.length > 0}
+      <p class="px-2 pt-2 pb-1 text-[11px] font-medium text-muted-foreground">
+        {t('search.quickSettings')}
+      </p>
+      <div
+        class="grid grid-cols-[repeat(auto-fill,minmax(min(7rem,100%),1fr))] gap-1"
+        data-testid="global-search-quick-settings-grid"
+      >
+        {#each quickSettingRows as row, index (row.key)}
+          {@render quickRowButton(row, quickBotRows.length + index)}
+        {/each}
+      </div>
+    {/if}
   {/if}
 {/snippet}
 
