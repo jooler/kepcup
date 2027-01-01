@@ -145,6 +145,8 @@
   import { RemoteCaretExtension, setRemoteCaret } from './remote-caret';
   import { remoteCaretFrom, shouldReportRemoteSelection } from './remote-caret-model';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
+  import { isReportCardMessage } from '$lib/features/present/report-card';
+  import { quotePreviewText, quoteSenderLabel } from './message-quote-text';
   import { applyMessageSpeechVisibility } from './message-speech-visibility';
   import {
     canStartVoiceInput,
@@ -386,18 +388,27 @@
       composerDrafts.clearReply(conversationId, reply.id);
     }
   });
+  const replyToIsReportCard = $derived.by(() => {
+    const reply = replyTo;
+    if (reply === null) return false;
+    const target = chatSession.view?.messages.find((item) => item.id === reply.id);
+    return target !== undefined && isReportCardMessage(target);
+  });
   const replyToName = $derived(
     replyTo === null
       ? ''
       : replyTo.senderType === 'user'
         ? settingsStore.userDisplayName
-        : replyTo.senderBotId
-          ? chat.botName(replyTo.senderBotId)
-          : '',
+        : quoteSenderLabel({
+            senderBotId: replyTo.senderBotId,
+            isReportCard: replyToIsReportCard,
+            botName: (botId) => chat.botName(botId),
+            reportLabel: t('present.report.subtitle'),
+          }),
   );
   /** 引用预览去掉常见强调标记（**），其余 Markdown 原样截断。 */
   const replyToText = $derived(
-    replyTo === null ? '' : replyTo.text.slice(0, 60).replace(/\*\*/g, ''),
+    replyTo === null ? '' : quotePreviewText(replyTo.text).replace(/\*\*/g, ''),
   );
 
   /**

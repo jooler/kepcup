@@ -18,6 +18,12 @@
   import McpAppCard from '$lib/features/apps-ui/McpAppCard.svelte';
   import BotWidgetCard from '$lib/features/widgets/BotWidgetCard.svelte';
   import PresentCard from '$lib/features/present/PresentCard.svelte';
+  import ReportCardActions from '$lib/features/present/ReportCardActions.svelte';
+  import { isReportCardMessage, reportCardOfMessage } from '$lib/features/present/report-card';
+  import {
+    clampReportCardMenuPosition,
+    type ReportCardMenuPosition,
+  } from '$lib/features/present/report-card-actions';
   import TaskQuestionCard from '$lib/features/tasks/TaskQuestionCard.svelte';
   import ResolutionCard from '$lib/features/team/ResolutionCard.svelte';
   import SetupQuestionCard from './SetupQuestionCard.svelte';
@@ -150,6 +156,24 @@
       ? message.content.present
       : null,
   );
+  /** report 报告卡：hover 工具栏、右键菜单与无障碍分组（与消息行 role="group" 对齐）。 */
+  const isReportCard = $derived(isReportCardMessage(message));
+  const reportCardAriaLabel = $derived(
+    isReportCard
+      ? reportCardOfMessage(message)?.title.trim() || t('present.report.subtitle')
+      : undefined,
+  );
+  let reportMenuPos = $state<ReportCardMenuPosition | null>(null);
+  function openReportMenu(event: MouseEvent): void {
+    if (!isReportCard || message.status === 'recalled') return;
+    event.preventDefault();
+    reportMenuPos = clampReportCardMenuPosition(
+      event.clientX,
+      event.clientY,
+      window.innerWidth,
+      window.innerHeight,
+    );
+  }
   // T9 决议卡（62.09）：宿主卡消息（hostCard.data 载荷，ResolutionCard 渲染）。
   const isResolutionCard = $derived(
     isCard && 'cardType' in message.content && message.content.cardType === 'resolution',
@@ -291,8 +315,16 @@
     <BotWidgetCard messageId={widgetCard.messageId} card={widgetCard.card} />
   </div>
 {:else if presentCard !== null}
-  <!-- D87 P4 L1 声明式展示卡：表格 / 图表 / 指标 / 步骤 / 时间线 / 对比 -->
-  <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
+  <!-- D87 P4 L1 声明式展示卡：表格 / 图表 / 指标 / 步骤 / 时间线 / 对比。
+       report 报告卡行带与消息行同款的 hover 操作工具栏（复制 / 更多 → 引用、
+       全屏查看、固定整条消息）；其余展示卡仍只渲染卡片本体。 -->
+  <div
+    class="flex {EXCHANGE_ROW_GAP_CLASS} py-1 {isReportCard ? 'group w-full rounded-md' : ''}"
+    role={isReportCard ? 'group' : undefined}
+    aria-label={reportCardAriaLabel}
+    data-testid="card-message"
+    oncontextmenu={isReportCard ? openReportMenu : undefined}
+  >
     {@render avatarSpacer()}
     <PresentCard
       card={presentCard}
@@ -300,6 +332,9 @@
       messageSeq={message.seq}
       conversationId={message.conversationId}
     />
+    {#if isReportCard}
+      <ReportCardActions {message} bind:menuPos={reportMenuPos} />
+    {/if}
   </div>
 {:else if watchCard !== null}
   <!-- W7 监看卡：信息卡；提醒卡带变化摘要 -->

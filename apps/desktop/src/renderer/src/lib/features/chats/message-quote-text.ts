@@ -1,0 +1,50 @@
+import type { Message } from '@kepcup/shared';
+import {
+  reportCardPresenterBotId,
+  reportCardTextOfMessage,
+  type ReportCardTextLabels,
+} from '../present/report-card';
+
+/**
+ * 引用消息的文本与发送者（普通消息 = 正文 + senderBotId，与历史行为一致；
+ * report 展示卡 = 卡片可读文本 + 发卡 Bot）。Composer 引用预览、消息引用块、
+ * session.startReply 共用这一口径，保证引用报告卡与引用普通消息格式一致。
+ */
+export interface QuoteSource {
+  text: string;
+  senderBotId: string | null;
+}
+
+export function quoteSourceOfMessage(message: Message, labels: ReportCardTextLabels): QuoteSource {
+  const text =
+    'text' in message.content && typeof message.content.text === 'string'
+      ? message.content.text
+      : (reportCardTextOfMessage(message, labels) ?? '');
+  return {
+    text,
+    senderBotId: message.senderBotId ?? reportCardPresenterBotId(message),
+  };
+}
+
+/** 引用行 / 引用预览的文本截断上限（引用块只是指引，全文在消息里）。 */
+export const QUOTE_PREVIEW_CHARS = 60;
+
+/** 引用块预览文本：与消息 / 草稿引用同一截断口径。 */
+export function quotePreviewText(text: string): string {
+  return text.slice(0, QUOTE_PREVIEW_CHARS);
+}
+
+/**
+ * 引用发送者显示名（非用户消息）：有 senderBotId 用 Bot 名；否则只在
+ * report 卡片时回落「报告」（旧卡缺 botId），其它 system 消息保持空串。
+ * Composer 引用预览与消息引用块共用同一口径。
+ */
+export function quoteSenderLabel(input: {
+  senderBotId: string | null;
+  isReportCard: boolean;
+  botName: (botId: string) => string;
+  reportLabel: string;
+}): string {
+  if (input.senderBotId !== null) return input.botName(input.senderBotId);
+  return input.isReportCard ? input.reportLabel : '';
+}

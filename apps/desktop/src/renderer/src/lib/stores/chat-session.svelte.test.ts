@@ -431,6 +431,44 @@ describe('ChatSession', () => {
     session.dispose();
   });
 
+  it('startReply 引用 report 报告卡：文本取卡片内容、发送者取发卡 Bot', async () => {
+    const session = new ChatSession();
+    const card = textMessage({
+      id: 'msg_report',
+      conversationId: 'c1',
+      seq: 3,
+      senderType: 'system',
+      senderBotId: null,
+      kind: 'card',
+      content: {
+        cardType: 'present',
+        present: {
+          kind: 'report',
+          title: '周报',
+          botId: 'bot_1',
+          data: {
+            summary: '本周完成 A',
+            sections: [{ heading: '进展', body: '交付 B' }],
+            conclusion: '继续推进',
+          },
+        },
+      } as Message['content'],
+    });
+    state.messages = [card];
+    await session.open('c1');
+    session.startReply(state.messages[0]!);
+    expect(session.replyTo).toMatchObject({
+      id: 'msg_report',
+      senderType: 'system',
+      senderBotId: 'bot_1',
+    });
+    expect(session.replyTo?.text).toContain('周报');
+    expect(session.replyTo?.text).toContain('本周完成 A');
+    expect(session.replyTo?.text).toContain('1. 进展\n交付 B');
+    expect(session.replyTo?.text).toContain('继续推进');
+    session.dispose();
+  });
+
   it('send voiceMode（53 号修订 v2 V2-1）：voiceMode: true 透传 messages.send；文字直发不带该键', async () => {
     const session = new ChatSession();
     const ok = await session.send('c1', '明天有什么安排', { voiceMode: true });

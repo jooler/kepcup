@@ -37,6 +37,7 @@ import {
 import type { PendingSendRestore } from '../features/chats/pending-sends';
 import type { AttachmentIssue } from '../features/chats/composer-send';
 import { toast } from 'svelte-sonner';
+import { quoteSourceOfMessage } from '../features/chats/message-quote-text';
 import {
   isVisibilityScopePending,
   messageVisibility,
@@ -1279,11 +1280,15 @@ export class ChatSession {
 
   startReply(message: Message): void {
     if (messageVisibility.isHidden(this.#source, message.conversationId, message.id)) return;
+    const quote = quoteSourceOfMessage(message, {
+      untitled: t('present.untitled'),
+      conclusion: t('present.report.conclusion'),
+    });
     this.replyTo = {
       id: message.id,
       senderType: message.senderType,
-      senderBotId: message.senderBotId,
-      text: 'text' in message.content ? message.content.text : '',
+      senderBotId: quote.senderBotId,
+      text: quote.text,
       source: this.#source,
       ...(message.attachments.length > 0
         ? {

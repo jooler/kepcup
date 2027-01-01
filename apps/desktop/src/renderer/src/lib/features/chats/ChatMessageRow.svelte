@@ -55,6 +55,8 @@
   import { teamDirectChatOf, teamDirectCollabSemanticsOf } from './team-direct-chat';
   import { teamBotModeOf } from '$lib/features/team/team-bots.svelte';
   import MessageAttachments from './MessageAttachments.svelte';
+  import { quotePreviewText, quoteSenderLabel, quoteSourceOfMessage } from './message-quote-text';
+  import { isReportCardMessage } from '$lib/features/present/report-card';
   import QuotedMedia from './QuotedMedia.svelte';
   import FileArtifacts from '$lib/features/files/FileArtifacts.svelte';
   import {
@@ -306,6 +308,14 @@
       quoted.senderType === 'bot' &&
       messageVisibility.isHidden(session.source, quoted.conversationId, quoted.id),
   );
+  const quotedSource = $derived.by(() =>
+    quoted === null
+      ? null
+      : quoteSourceOfMessage(quoted, {
+          untitled: t('present.untitled'),
+          conclusion: t('present.report.conclusion'),
+        }),
+  );
   const quotedName = $derived.by(() => {
     if (quoted === null) return '';
     if (quoted.senderType === 'user') {
@@ -322,8 +332,17 @@
       }
       return settingsStore.userDisplayName;
     }
-    return quoted.senderBotId !== null ? chat.botName(quoted.senderBotId) : '';
+    return quoteSenderLabel({
+      senderBotId: quotedSource?.senderBotId ?? null,
+      isReportCard: isReportCardMessage(quoted),
+      botName: (botId) => chat.botName(botId),
+      reportLabel: t('present.report.subtitle'),
+    });
   });
+  /** 引用块预览文本：普通消息取正文、report 报告卡取卡片可读文本（同引用口径）。 */
+  const quotedPreviewText = $derived(
+    quotedSource === null ? '' : quotePreviewText(quotedSource.text),
+  );
   /** 引用块里的被引用附件（图片缩略图 / 文件 chip）：映射成 QuotedMedia 的轻量形状。 */
   const quotedAttachments = $derived(
     quoted === null
@@ -895,7 +914,7 @@
                 ? t('messages.quotedDeleted')
                 : t('messages.quotedLine', {
                     name: quotedName,
-                    text: 'text' in quoted.content ? quoted.content.text.slice(0, 60) : '',
+                    text: quotedPreviewText,
                   })}
             </span>
             {#if quoted.status !== 'recalled' && quotedAttachments.length > 0}
