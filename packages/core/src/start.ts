@@ -133,6 +133,10 @@ import { ApprovalsService } from './permissions/approvals.js';
 import { AllowlistService } from './permissions/allowlist.js';
 import { PermissionModeService } from './permissions/mode.js';
 import { PermissionModeStore } from './permissions/mode-store.js';
+import {
+  createDelegatorPermissionResolver,
+  createPermissionScopeResolver,
+} from './permissions/scope.js';
 import { DECISION_LOG_FILE_NAME, DecisionLog } from './decision/log.js';
 import { PermissionDecisionService } from './decision/service.js';
 import { CheckpointService } from './workdir/checkpoints.js';
@@ -181,7 +185,6 @@ import { AgentsService } from './domain/agents.js';
 import type { LaunchTarget } from './agent/external/types.js';
 import { Scheduler } from './scheduler/scheduler.js';
 import { SlotYieldingLeaseService } from './scheduler/slot-yielding-lease.js';
-import { delegationOfRun } from './dispatch/delegation-lookup.js';
 import { Orchestrator } from './dispatch/orchestrator.js';
 import { ShareIntakeService } from './share/service.js';
 import { episodeLimitsFromEnv } from './dispatch/episodes.js';
@@ -2042,35 +2045,23 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // 62.11 C14：授权级别上限（如禁用会脱离沙箱的 bypass）。缺省 = 无上限。
       ...(options.permissionCeiling !== undefined ? { ceiling: options.permissionCeiling } : {}),
       // Delegated work and board-card chats inherit the level of the
-      // conversation they started from (docs/design/13-permissions.md).
-      resolveScope: async (conversationId, context) => {
-        let current = conversationId;
-        let runId: string | null = context?.runId ?? null;
-        for (let depth = 0; depth < 8; depth += 1) {
-          const conversation = await conversations.get(current);
-          if (conversation === null) return current;
-          let parent: string | null = null;
-          if (conversation.type === 'bot_direct') {
-            // D157: a pair conversation is shared by many delegations — the
-            // scope follows the delegation this run belongs to.
-            const delegation = await delegationOfRun({ runs, delegations }, runId);
-            if (delegation?.remoteDirection === 'inbound') {
-              // 反向入站：从本地执行 Bot 的私聊继承权限档，不沿远端发起会话上溯。
-              parent = delegation.toConversationId;
-              runId = null;
-            } else {
-              parent = delegation?.fromConversationId ?? null;
-              runId = delegation?.fromRunId ?? null;
-            }
-          } else if (conversation.type === 'card') {
-            parent = conversation.parentProjectId;
-          }
-          if (parent === null || parent === current) return current;
-          current = parent;
-        }
-        return current;
-      },
+      // conversation they started from; a bot_direct run without a delegation
+      // inherits the executing Bot's own direct chat (docs/design/13-permissions.md).
+      resolveScope: createPermissionScopeResolver({ conversations, runs, delegations }),
       publish: (state) => events.emit('permissions.mode.changed', { state }),
+    });
+    // 委托第二轮机（2027-01-02）：bot_direct 配对会话里没有委派行的 bot_chat 轮
+    // （message_bot 自由对话）及其按对端触发消息派生的任务（方向判定，审查 M1），
+    // 执行方 B 按自身档位要弹卡时，回看发起方 A（配对的另一方 Bot）的权限档位——
+    // A 为完全控制则按同一黑名单口径直接裁决（未命中黑名单放行、命中直接拒绝）。
+    // B 自行 start_task 不继承对端档位。有委派行的 run 已由 resolveScope 继承发起
+    // 对话的档位，这里不重复。无发起方归属返回 null，维持原流程。
+    const delegatorPermission = createDelegatorPermissionResolver({
+      conversations,
+      runs,
+      messages,
+      delegations,
+      permissionMode,
     });
     // 决策模型（第一个场景）：现有工具鉴权判定需要弹卡后，再问配置的决策模型
     // 是否真的需要弹卡（未配置 = 不参与；返回 null 时完全回退静态规则）。
@@ -2110,6 +2101,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       secrets,
       permissionMode,
       permissionDecision,
+      delegatorPermission,
       // D152/2026-12-31: 完全控制（bypass）黑名单要过 SSH 围栏；effectivePluginSetFor
       // 在 gateway 装配段才定义，晚绑定。
       sshFence: {
