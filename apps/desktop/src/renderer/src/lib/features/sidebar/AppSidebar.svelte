@@ -142,6 +142,7 @@
     createConnectSidebarSyncScheduler,
     layoutMixedSidebarSections,
     localConversationItemKind,
+    officialMessagesTargetOf,
     officialNotificationOf,
     sidebarListConnectViews,
     type ConnectSidebarView,
@@ -836,7 +837,17 @@
     sidebarListConnectViews(connectSidebarViews, (key) => sidebarHidden.isHidden(key)),
   );
   // 底部官方通知按钮：官方会话有未读才显示（无未读为 null → 不渲染），徽标为未读总数。
-  const officialNotification = $derived(officialNotificationOf(connectSidebarViews));
+  // 与头像菜单「系统消息」「KepCup Connect」条目同口径（桌面端点 + Connect 能力可用
+  // 且未被团队隐藏），避免团队隐藏 connect 时圆钮可见而菜单没有对应入口。
+  const officialNotification = $derived(
+    connectMenuVisible ? officialNotificationOf(connectSidebarViews) : null,
+  );
+  // 头像菜单「系统消息」条目：官方账号会话即使已看完（通知圆钮隐藏）也保留入口。
+  // 门控与「KepCup Connect」条目同口径（桌面端点 + Connect 能力可用且未被团队隐藏）；
+  // 没有任何官方会话时为 null（不渲染，避免死入口）。
+  const officialMessagesTarget = $derived(
+    connectMenuVisible ? officialMessagesTargetOf(connectSidebarViews) : null,
+  );
   // 把 Connect 会话的最小元数据同步进 main.db 映射表（同签名去重；在途写入串行）。
   $effect(() => {
     if (!connectImVisible || connectIm.status !== 'ready') {
@@ -2134,6 +2145,19 @@
         >
           <Cable aria-hidden="true" />
           {t('settings.navConnect')}
+        </DropdownMenu.Item>
+      {/if}
+      <!-- 系统消息（桌面端点专属，随 Connect 能力可用性门控）：官方账号会话不进左栏
+           列表，底部通知圆钮只在有未读时显示（看完即隐藏）；这里常驻一个入口，
+           打开官方会话查看历史消息。无官方会话时不渲染。 -->
+      {#if officialMessagesTarget !== null}
+        {@const official = officialMessagesTarget}
+        <DropdownMenu.Item
+          onclick={() => openConnectConversation(official.conversationId)}
+          data-testid="menu-system-messages"
+        >
+          <Bell aria-hidden="true" />
+          {t('menu.systemMessages')}
         </DropdownMenu.Item>
       {/if}
       <!-- 设置离开（62.01 S12）独立成组：上方分割线把它与设备操作隔开

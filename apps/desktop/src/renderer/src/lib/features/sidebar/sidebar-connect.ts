@@ -209,6 +209,35 @@ export function officialNotificationOf(
   return target === null ? null : { conversationId: target.conversationId, unreadCount: total };
 }
 
+/** 头像菜单「系统消息」条目的目标：要打开的官方账号会话（条目不显示角标，不携带未读数）。 */
+export type OfficialMessagesTarget = Pick<OfficialNotificationEntry, 'conversationId'>;
+
+/**
+ * 头像菜单「系统消息」条目的数据：官方账号会话不进左栏列表，底部通知圆钮又只在
+ * 有未读时渲染（看完即隐藏），导致事后想翻历史消息没有入口。这里不看「是否有未读」，
+ * 只要存在官方账号会话就返回目标：有未读时与通知圆钮同目标（第一个有未读的官方
+ * 会话）；全部已读时取最近活跃（lastActiveAt 最大）的官方会话，并列时取视图顺序第一个。
+ * 没有任何官方账号会话时返回 null（调用方不渲染该条目，避免死入口）。
+ */
+export function officialMessagesTargetOf(
+  views: readonly ConnectSidebarView[],
+): OfficialMessagesTarget | null {
+  const notification = officialNotificationOf(views);
+  if (notification !== null) return { conversationId: notification.conversationId };
+  let target: ConnectSidebarView | null = null;
+  for (const view of views) {
+    if (view.itemKind !== 'official') continue;
+    if (target === null) {
+      target = view;
+      continue;
+    }
+    const activity = view.lastActiveAt ?? Number.NEGATIVE_INFINITY;
+    const targetActivity = target.lastActiveAt ?? Number.NEGATIVE_INFINITY;
+    if (activity > targetActivity) target = view;
+  }
+  return target === null ? null : { conversationId: target.conversationId };
+}
+
 /** 正在查看的 Connect 会话 id：聊天页未挂载（未打开 / 在设置页等）时为 null。 */
 export function connectViewingConversationId(
   viewActive: boolean,

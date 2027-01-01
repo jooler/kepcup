@@ -20,6 +20,7 @@ import {
   createConnectSidebarSyncScheduler,
   layoutMixedSidebarSections,
   localConversationItemKind,
+  officialMessagesTargetOf,
   officialNotificationOf,
   sidebarListConnectViews,
   type ConnectSidebarView,
@@ -566,6 +567,74 @@ describe('Connect 左栏视图', () => {
         syncView('c_off_bad', { itemKind: 'official', unreadCount: Number.NaN }),
       ]),
     ).toBeNull();
+  });
+
+  test('头像菜单「系统消息」目标：无未读（通知圆钮隐藏）仍返回官方会话，无官方会话为 null', () => {
+    const state = stateWithConnect([]);
+    const makeViews = (unread: number, viewing: string | null = null) =>
+      buildConnectSidebarViews(
+        state,
+        [
+          convo('c_official', {
+            type: 'official',
+            title: '官方通知',
+            unreadCount: unread,
+            lastMessageAt: 5_000,
+          }),
+          convo('c_human', { type: 'direct', unreadCount: 8 }),
+        ],
+        {},
+        members,
+        'u_self',
+        null,
+        null,
+        viewing,
+      );
+    // 有未读：与通知圆钮同目标（会话 id）。
+    expect(officialMessagesTargetOf(makeViews(3))).toEqual({ conversationId: 'c_official' });
+    // 未读归零（已看完 / 正在查看官方会话）：通知圆钮为 null，但菜单入口仍可定位官方会话。
+    expect(officialNotificationOf(makeViews(0))).toBeNull();
+    expect(officialMessagesTargetOf(makeViews(0))).toEqual({ conversationId: 'c_official' });
+    expect(officialMessagesTargetOf(makeViews(3, 'c_official'))).toEqual({
+      conversationId: 'c_official',
+    });
+    // 没有官方账号会话（即使有真人未读）→ null（不渲染菜单条目，避免死入口）。
+    expect(
+      officialMessagesTargetOf([
+        syncView('c_human', { unreadCount: 9 }),
+        syncView('c_bot', { itemKind: 'bot' }),
+      ]),
+    ).toBeNull();
+    // 多个官方会话且都已读：取最近活跃的；有未读时仍优先通知圆钮目标（第一个有未读的）。
+    const allRead = [
+      syncView('c_off_old', { itemKind: 'official', unreadCount: 0, lastActiveAt: 100 }),
+      syncView('c_off_new', { itemKind: 'official', unreadCount: 0, lastActiveAt: 900 }),
+      syncView('c_off_mid', { itemKind: 'official', unreadCount: 0, lastActiveAt: 500 }),
+    ];
+    expect(officialMessagesTargetOf(allRead)).toEqual({ conversationId: 'c_off_new' });
+    expect(
+      officialMessagesTargetOf([
+        ...allRead,
+        syncView('c_off_unread', {
+          itemKind: 'official',
+          unreadCount: 2,
+          lastActiveAt: 50,
+        }),
+      ]),
+    ).toEqual({ conversationId: 'c_off_unread' });
+    // 边界：多个官方会话且 lastActiveAt 相等或均为 null → 取视图顺序第一个。
+    expect(
+      officialMessagesTargetOf([
+        syncView('c_off_tie_a', { itemKind: 'official', lastActiveAt: 700 }),
+        syncView('c_off_tie_b', { itemKind: 'official', lastActiveAt: 700 }),
+      ]),
+    ).toEqual({ conversationId: 'c_off_tie_a' });
+    expect(
+      officialMessagesTargetOf([
+        syncView('c_off_null_a', { itemKind: 'official', lastActiveAt: null }),
+        syncView('c_off_null_b', { itemKind: 'official', lastActiveAt: null }),
+      ]),
+    ).toEqual({ conversationId: 'c_off_null_a' });
   });
 
   test('置顶本地对话始终排在同组 Connect 会话之前；折叠隐藏集合透传', () => {

@@ -28,6 +28,7 @@ export const enUS = {
   'menu.connectPhone': 'Connect phone',
   'menu.deviceName': 'Device name',
   'menu.teamServer': 'Team server',
+  'menu.systemMessages': 'System messages',
   'narrow.tabBarLabel': 'Global navigation',
   'narrow.tabChats': 'Chats',
   'narrow.tabContacts': 'Contacts',
