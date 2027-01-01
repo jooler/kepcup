@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { storageActionIdSchema } from '@kepcup/shared';
+import { AppError, storageActionIdSchema } from '@kepcup/shared';
 import {
   STORAGE_ACTION_META,
   STORAGE_CATEGORY_LABEL_KEYS,
   buildCleanupActions,
   initialStorageParamValues,
   parseStorageParam,
+  storageErrorReason,
 } from './storage-section';
 
 describe('storage section metadata', () => {
@@ -131,5 +132,135 @@ describe('buildCleanupActions', () => {
     const { actions, invalid } = buildCleanupActions(['prune-backups'], { 'prune-backups': '0' });
     expect(invalid).toEqual(['prune-backups']);
     expect(actions).toEqual([]);
+  });
+});
+
+describe('storageErrorReason', () => {
+  it('非 INTERNAL 的 AppError 仍只显示错误码', () => {
+    expect(
+      storageErrorReason(new AppError('NOT_IMPLEMENTED', 'storage maintenance unavailable')),
+    ).toBe('NOT_IMPLEMENTED');
+  });
+
+  it('INTERNAL 附上 core 给的可读原因', () => {
+    expect(storageErrorReason(new AppError('INTERNAL', 'Invalid output for storage.usage'))).toBe(
+      'INTERNAL: Invalid output for storage.usage',
+    );
+    expect(storageErrorReason(new AppError('INTERNAL', '   '))).toBe('INTERNAL');
+  });
+
+  it('INTERNAL 原因里的绝对路径脱敏为 <path>，并压成单行、截断', () => {
+    const posix = storageErrorReason(
+      new AppError(
+        'INTERNAL',
+        "ENOENT: no such file or directory, open '/Users/alice/.kepcup/logs/kepcup.1.log'",
+      ),
+    );
+    expect(posix).toBe("INTERNAL: ENOENT: no such file or directory, open '<path>'");
+    expect(posix).not.toContain('/Users/alice');
+
+    const win = storageErrorReason(
+      new AppError('INTERNAL', 'EACCES: permission denied, open C:\\Users\\alice\\secret.txt'),
+    );
+    expect(win).toBe('INTERNAL: EACCES: permission denied, open <path>');
+
+    const url = storageErrorReason(
+      new AppError('INTERNAL', 'upstream https://connect.yihu.team/healthz failed'),
+    );
+    expect(url).toBe('INTERNAL: upstream https://connect.yihu.team/healthz failed');
+
+    const long = storageErrorReason(new AppError('INTERNAL', `line1\n${'x'.repeat(300)}`));
+    expect(long).toHaveLength('INTERNAL: '.length + 160 + 1);
+    expect(long.endsWith('…')).toBe(true);
+    expect(long).not.toContain('\n');
+  });
+
+  it('含空格的路径整段脱敏（引号内外），不泄漏尾段也不吞掉后文', () => {
+    const quotedPosix = storageErrorReason(
+      new AppError(
+        'INTERNAL',
+        "ENOENT: no such file or directory, open '/Users/John Smith/Library/Application Support/KepCup/main.db'",
+      ),
+    );
+    expect(quotedPosix).toBe("INTERNAL: ENOENT: no such file or directory, open '<path>'");
+    expect(quotedPosix).not.toContain('Smith');
+    expect(quotedPosix).not.toContain('Application Support');
+
+    const quotedWindows = storageErrorReason(
+      new AppError(
+        'INTERNAL',
+        "EACCES: permission denied, open 'C:\\Users\\John Smith\\AppData\\Roaming\\KepCup\\main.db'",
+      ),
+    );
+    expect(quotedWindows).toBe("INTERNAL: EACCES: permission denied, open '<path>'");
+    expect(quotedWindows).not.toContain('Smith');
+
+    const trailing = storageErrorReason(
+      new AppError(
+        'INTERNAL',
+        "ENOENT: no such file or directory, open '/Users/John Smith/foo.db' failed, retry later",
+      ),
+    );
+    expect(trailing).toBe(
+      "INTERNAL: ENOENT: no such file or directory, open '<path>' failed, retry later",
+    );
+
+    const unquotedWithSpace = storageErrorReason(
+      new AppError('INTERNAL', 'cannot open /Users/John Smith/Library/KepCup/main.db now'),
+    );
+    expect(unquotedWithSpace).toBe('INTERNAL: cannot open <path> now');
+    expect(unquotedWithSpace).not.toContain('Smith');
+
+    const apostropheDir = storageErrorReason(
+      new AppError(
+        'INTERNAL',
+        "ENOENT: no such file or directory, open '/tmp/O'Brien/Projects (2024)/x.db'",
+      ),
+    );
+    expect(apostropheDir).toBe("INTERNAL: ENOENT: no such file or directory, open '<path>'");
+  });
+
+  it('未加引号的其它路径形态（file:/、C:/、UNC、紧跟冒号后的 /）同样脱敏', () => {
+    expect(
+      storageErrorReason(new AppError('INTERNAL', 'open file:/Users/alice/x.log failed')),
+    ).toBe('INTERNAL: open <path> failed');
+    expect(
+      storageErrorReason(
+        new AppError('INTERNAL', 'open C:/Users/alice/AppData/Roaming/KepCup/main.db failed'),
+      ),
+    ).toBe('INTERNAL: open <path> failed');
+    expect(
+      storageErrorReason(
+        new AppError('INTERNAL', 'open \\\\fileserver\\share\\alice\\secret.txt failed'),
+      ),
+    ).toBe('INTERNAL: open <path> failed');
+    expect(storageErrorReason(new AppError('INTERNAL', 'path:/Users/alice/x.db failed'))).toBe(
+      'INTERNAL: path:<path> failed',
+    );
+    expect(
+      storageErrorReason(new AppError('INTERNAL', 'file:///Users/alice/x.log and /Users/bob/y.db')),
+    ).toBe('INTERNAL: <path> and <path>');
+    expect(storageErrorReason(new AppError('INTERNAL', 'at (/Users/alice/foo.mjs:12:3)'))).toBe(
+      'INTERNAL: at (<path>)',
+    );
+  });
+
+  it('非 AppError 的错误原因同样脱敏路径', () => {
+    expect(storageErrorReason(new Error('boom'))).toBe('boom');
+    expect(storageErrorReason('raw')).toBe('raw');
+    expect(
+      storageErrorReason(
+        new Error("ENOENT: no such file or directory, open '/Users/John Smith/main.db'"),
+      ),
+    ).toBe("ENOENT: no such file or directory, open '<path>'");
+    expect(storageErrorReason(new Error('   '))).toBe('Error');
+  });
+
+  it('截断不切在代理对中间', () => {
+    const reason = storageErrorReason(new AppError('INTERNAL', `a${'😀'.repeat(120)}`));
+    expect(reason.endsWith('…')).toBe(true);
+    const body = reason.slice('INTERNAL: '.length, -1);
+    // 第 160 个 code unit 落在高位代理上，回退一位，保留完整的 79 个 emoji。
+    expect(body).toBe(`a${'😀'.repeat(79)}`);
   });
 });

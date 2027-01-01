@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -18,6 +19,7 @@ import {
   STORAGE_ORPHAN_GRACE_MS,
   STORAGE_WIDGET_POSTER_GRACE_MS,
   storageCleanupInputSchema,
+  storageUsageOutputSchema,
 } from '@kepcup/shared';
 import { closeDatabase, openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { createSqliteDatabase } from '../../src/data/index.js';
@@ -262,6 +264,31 @@ describe('StorageMaintenanceService', () => {
     const runsDb = usage.categories.find((category) => category.id === 'runs-db');
     expect(runsDb?.deletableRuns).toBe(1);
     expect(runsDb?.mainBytes).toBeGreaterThan(0);
+  });
+
+  it('scanUsage rounds sub-millisecond mtimes to integer oldestMtime so the RPC output passes schema', async () => {
+    const { paths } = ctx;
+    // APFS / ext4 保留纳秒 mtime：Node 的 stat.mtimeMs 会带小数（如 1798831800731.124），
+    // 而 storageCategorySchema.oldestMtime 要求整数毫秒。
+    const abs = writeRawPayloadFile(
+      paths,
+      'ee/00000000000000000000000000000000000000000000000000000000000000ee.json',
+      '{"subms":true}',
+    );
+    const seconds = (NOW - 3 * DAY) / 1000 + 0.0006;
+    utimesSync(abs, seconds, seconds);
+    const stat = lstatSync(abs);
+    // 前置断言：时间戳精度粗的文件系统（HFS+ / 某些挂载）会把 +0.0006s 截成整数，
+    // 这时用例会退化成空测试，直接红掉以提醒换一个能保留亚毫秒的临时目录。
+    expect(Number.isInteger(stat.mtimeMs)).toBe(false);
+
+    const usage = await ctx.service.scanUsage();
+    const requests = usage.categories.find((category) => category.id === 'request-payloads');
+    expect(requests?.oldestMtime).toBeDefined();
+    expect(Number.isInteger(requests?.oldestMtime)).toBe(true);
+    // 不绑死舍入方向：取整后与原始 mtime 相差 < 1ms 即可。
+    expect(Math.abs((requests?.oldestMtime ?? 0) - stat.mtimeMs)).toBeLessThan(1);
+    expect(storageUsageOutputSchema.safeParse(usage).success).toBe(true);
   });
 
   it('clean-orphan-requests deletes only old unreferenced files and removes empty shard dirs', async () => {
