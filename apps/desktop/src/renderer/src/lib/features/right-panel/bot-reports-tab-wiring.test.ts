@@ -73,6 +73,34 @@ describe('产物 tab 的「报告」分类（模板接线）', () => {
     expect(controller).toContain("reportViewer.current?.host === 'panel'");
   });
 
+  it('报告卡片有「引用」按钮：注入 chat.startReportQuote，按可用性启用 / 禁用 / 交换会话不渲染', () => {
+    const source = read('./BotReportsTab.svelte');
+    expect(source).toContain("import { chat } from '$lib/stores/chat.svelte';");
+    expect(source).toContain(
+      "import { isExchangeConversation } from '$lib/features/chats/exchange-message';",
+    );
+    expect(source).toContain('exchange: () => isExchangeConversation(chat.current?.conversation),');
+    expect(source).toContain('if (chat.startReportQuote(item, botId)) return true;');
+    expect(source).toContain("toast.error(t('reportsTab.quoteFailed'));");
+    expect(source).toContain('return false;');
+    expect(source).toContain('{@const quoteState = tab.quoteStateOf(entry)}');
+    expect(source).toContain('data-testid={`report-quote-${entry.messageId}`}');
+    expect(source).toContain("disabled={quoteState !== 'ready'}");
+    expect(source).toContain('onclick={() => tab.quote(entry)}');
+    expect(source).toContain("{#if quoteState !== 'hidden'}");
+    expect(source).toContain("t('reportsTab.quoteOtherConversation')");
+    expect(source).toContain("t('reportsTab.quoteNoConversation')");
+    // 只保留内层按钮的 focus-visible 焦点环，避免与外层 focus-within 叠成双层。
+    expect(source).not.toContain('focus-within:ring-2');
+    expect(source).toContain('focus-visible:ring-2');
+    const controller = read('./bot-reports-tab.svelte.ts');
+    expect(controller).toContain('reportQuoteState');
+    expect(controller).toContain('quoteStateOf(item: PresentReportListItem)');
+    expect(controller).toContain('quote(item: PresentReportListItem): boolean');
+    // 回调拒绝（会话在点击瞬间切走）时不收浮层。
+    expect(controller).toContain('if (!quote(item)) return false;');
+  });
+
   it('report-list 生成 host panel / session null 的独立文档', () => {
     const list = read('./report-list.ts');
     expect(list).toContain("host: 'panel',");

@@ -12,15 +12,24 @@
    *
    * 状态与行为在 `bot-reports-tab.svelte.ts`（BotReportsTabController，node 可测）；
    * 本组件只做渲染。
+   *
+   * 报告卡片上有「引用」按钮（2027-01-02）：效果与对话里对报告卡点「引用」一致——
+   * 挂到当前会话输入框的引用预览，发出去的消息携带这份报告（发送时回传报告卡消息 id）。
+   * 只能引用当前打开的会话里的报告（core 的引用标注对跨会话 replyTo 只留 id），
+   * 其它会话的报告按钮禁用并标明原因；交换会话（bot_direct）与对话内同口径不提供。
    */
   import { onDestroy } from 'svelte';
   import { Portal } from 'bits-ui';
-  import { ChartColumn, Loader2 } from '@lucide/svelte';
+  import { toast } from 'svelte-sonner';
+  import { ChartColumn, Loader2, Reply } from '@lucide/svelte';
   import type { PresentReportListItem } from '@kepcup/shared';
   import { t } from '$lib/i18n';
   import type { SourceId } from '$lib/rpc/connections.svelte';
+  import { chat } from '$lib/stores/chat.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
+  import { isExchangeConversation } from '$lib/features/chats/exchange-message';
   import { reportViewer } from '$lib/features/present/report-viewer.svelte';
+  import type { ReportQuoteState } from '$lib/features/present/report-quote';
   import ReportViewer from '$lib/features/present/ReportViewer.svelte';
   import { Button } from '$lib/components/ui/button';
   import DetailHeader from './DetailHeader.svelte';
@@ -47,6 +56,12 @@
     botId: () => botId,
     conversationId: () => conversationId,
     source: () => source,
+    exchange: () => isExchangeConversation(chat.current?.conversation),
+    quote: (item) => {
+      if (chat.startReportQuote(item, botId)) return true;
+      toast.error(t('reportsTab.quoteFailed'));
+      return false;
+    },
   });
 
   $effect(() => tab.sync());
@@ -55,6 +70,13 @@
 
   function openReport(item: PresentReportListItem): void {
     tab.openReport(item);
+  }
+
+  /** 报告卡片「引用」按钮的 title / 禁用原因（可点时是「引用」）。 */
+  function quoteHint(state: ReportQuoteState): string {
+    if (state === 'other-conversation') return t('reportsTab.quoteOtherConversation');
+    if (state === 'no-conversation') return t('reportsTab.quoteNoConversation');
+    return t('messages.quote');
   }
 
   function formatTime(ts: number): string {
@@ -94,38 +116,61 @@
       <div class="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1" data-testid={`${testid}-list`}>
         {#each tab.reports as entry (entry.messageId)}
           {@const title = reportListTitle(entry, t('present.untitled'))}
-          <button
-            type="button"
-            class="block w-full rounded-xl border p-3 text-left text-sm transition-colors hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            onclick={() => openReport(entry)}
-            aria-label={t('reportsTab.open', { title })}
+          {@const quoteState = tab.quoteStateOf(entry)}
+          <div
+            class="group relative rounded-xl border text-sm transition-colors hover:bg-accent/40"
             data-testid={`report-card-${entry.messageId}`}
           >
-            <div class="flex min-w-0 items-center gap-2">
-              <ChartColumn class="size-4 shrink-0 text-primary" aria-hidden="true" />
-              <span
-                class="min-w-0 flex-1 truncate font-medium"
-                data-testid={`report-title-${entry.messageId}`}
-              >
-                {title}
-              </span>
-            </div>
-            {#if entry.report.summary.trim() !== ''}
-              <p
-                class="mt-2 line-clamp-3 text-xs whitespace-pre-line text-muted-foreground"
-                data-testid={`report-summary-${entry.messageId}`}
-              >
-                {entry.report.summary}
-              </p>
-            {/if}
-            <p
-              class="mt-2 text-xs text-muted-foreground"
-              data-testid={`report-meta-${entry.messageId}`}
+            <button
+              type="button"
+              class="block w-full rounded-xl p-3 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              onclick={() => openReport(entry)}
+              aria-label={t('reportsTab.open', { title })}
+              data-testid={`report-open-${entry.messageId}`}
             >
-              {formatTime(entry.createdAt)}{#if entry.conversationTitle !== ''}
-                · {t('reportsTab.source', { title: entry.conversationTitle })}{/if}
-            </p>
-          </button>
+              <div class="flex min-w-0 items-center gap-2 pr-8">
+                <ChartColumn class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                <span
+                  class="min-w-0 flex-1 truncate font-medium"
+                  data-testid={`report-title-${entry.messageId}`}
+                >
+                  {title}
+                </span>
+              </div>
+              {#if entry.report.summary.trim() !== ''}
+                <p
+                  class="mt-2 line-clamp-3 text-xs whitespace-pre-line text-muted-foreground"
+                  data-testid={`report-summary-${entry.messageId}`}
+                >
+                  {entry.report.summary}
+                </p>
+              {/if}
+              <p
+                class="mt-2 text-xs text-muted-foreground"
+                data-testid={`report-meta-${entry.messageId}`}
+              >
+                {formatTime(entry.createdAt)}{#if entry.conversationTitle !== ''}
+                  · {t('reportsTab.source', { title: entry.conversationTitle })}{/if}
+              </p>
+            </button>
+            {#if quoteState !== 'hidden'}
+              <!-- 引用：与对话内报告卡「引用」同一效果（快照口径同一套 reportQuoteReply）。
+                   不能引用时保留按钮但禁用，title / aria-label 说明原因。 -->
+              <button
+                type="button"
+                class="absolute top-2 right-2 flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none enabled:hover:bg-accent enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={quoteState !== 'ready'}
+                title={quoteHint(quoteState)}
+                aria-label={quoteState === 'ready'
+                  ? t('reportsTab.quote', { title })
+                  : quoteHint(quoteState)}
+                data-testid={`report-quote-${entry.messageId}`}
+                onclick={() => tab.quote(entry)}
+              >
+                <Reply class="size-3.5" aria-hidden="true" />
+              </button>
+            {/if}
+          </div>
         {/each}
         {#if tab.hasMore}
           <div class="flex justify-center pt-1">

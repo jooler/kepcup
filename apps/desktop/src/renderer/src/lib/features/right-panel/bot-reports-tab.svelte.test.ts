@@ -84,23 +84,41 @@ async function settle(): Promise<void> {
 
 const stops: Array<() => void> = [];
 
-function mount(initial: { botId: string; conversationId?: string; source?: SourceId }) {
+function mount(initial: {
+  botId: string;
+  conversationId?: string;
+  source?: SourceId;
+  exchange?: boolean;
+  quote?: (item: PresentReportListItem) => boolean;
+  omitQuote?: boolean;
+}) {
   const props = $state({
     botId: initial.botId,
     conversationId: initial.conversationId,
     source: initial.source ?? 'local',
+    exchange: initial.exchange ?? false,
   });
+  const quoteCalls: PresentReportListItem[] = [];
   const tab = new BotReportsTabController({
     botId: () => props.botId,
     conversationId: () => props.conversationId,
     source: () => props.source,
+    exchange: () => props.exchange,
+    ...(initial.omitQuote === true
+      ? {}
+      : {
+          quote: (item: PresentReportListItem) => {
+            quoteCalls.push(item);
+            return initial.quote === undefined ? true : initial.quote(item);
+          },
+        }),
   });
   const stop = $effect.root(() => {
     $effect(() => tab.sync());
     $effect(() => tab.syncOwner());
   });
   stops.push(stop);
-  return { tab, props };
+  return { tab, props, quoteCalls };
 }
 
 beforeEach(() => {
@@ -285,5 +303,91 @@ describe('BotReportsTabController', () => {
     });
     tab.closePanelReport();
     expect(reportViewer.current?.messageId).toBe('chat_msg');
+  });
+
+  it('引用可用性：只能引用当前会话自己的报告；无会话禁用；交换会话不提供', async () => {
+    mocks.responses.push(
+      page(
+        [
+          reportItem('m1', { conversationId: 'conv_a' }),
+          reportItem('m2', { conversationId: 'conv_b' }),
+        ],
+        2,
+        false,
+      ),
+    );
+    const { tab, props } = mount({ botId: 'bot_1', conversationId: 'conv_a' });
+    await settle();
+    expect(tab.quoteStateOf(tab.reports[0]!)).toBe('ready');
+    expect(tab.quoteStateOf(tab.reports[1]!)).toBe('other-conversation');
+
+    props.conversationId = undefined;
+    await settle();
+    expect(tab.quoteStateOf(tab.reports[0]!)).toBe('no-conversation');
+
+    props.conversationId = 'conv_a';
+    props.exchange = true;
+    await settle();
+    expect(tab.quoteStateOf(tab.reports[0]!)).toBe('hidden');
+  });
+
+  it('点击引用：把报告条目交给引用入口并收起右栏报告浮层', async () => {
+    mocks.responses.push(page([reportItem('m1', { conversationId: 'conv_a' })], 1, false));
+    const { tab, quoteCalls } = mount({ botId: 'bot_1', conversationId: 'conv_a' });
+    await settle();
+    tab.openReport(tab.reports[0]!);
+    expect(reportViewer.current?.messageId).toBe('m1');
+
+    expect(tab.quote(tab.reports[0]!)).toBe(true);
+    expect(quoteCalls).toEqual([tab.reports[0]]);
+    // 报告浮层收起，用户看得到输入框里的引用预览。
+    expect(reportViewer.current).toBeNull();
+  });
+
+  it('不可引用时不调用引用入口、不动浮层，返回 false', async () => {
+    mocks.responses.push(page([reportItem('m1', { conversationId: 'conv_b' })], 1, false));
+    const { tab, quoteCalls } = mount({ botId: 'bot_1', conversationId: 'conv_a' });
+    await settle();
+    tab.openReport(tab.reports[0]!);
+
+    expect(tab.quote(tab.reports[0]!)).toBe(false);
+    expect(quoteCalls).toEqual([]);
+    expect(reportViewer.current?.messageId).toBe('m1');
+  });
+
+  it('没有打开会话时不可引用：不调用引用入口、不动浮层，返回 false', async () => {
+    mocks.responses.push(page([reportItem('m1', { conversationId: 'conv_a' })], 1, false));
+    const { tab, quoteCalls } = mount({ botId: 'bot_1' });
+    await settle();
+    tab.openReport(tab.reports[0]!);
+
+    expect(tab.quote(tab.reports[0]!)).toBe(false);
+    expect(quoteCalls).toEqual([]);
+    expect(reportViewer.current?.messageId).toBe('m1');
+  });
+
+  it('引用入口返回 false（会话在点击瞬间切走）时不收起浮层、返回 false', async () => {
+    mocks.responses.push(page([reportItem('m1', { conversationId: 'conv_a' })], 1, false));
+    const { tab } = mount({
+      botId: 'bot_1',
+      conversationId: 'conv_a',
+      quote: () => false,
+    });
+    await settle();
+    tab.openReport(tab.reports[0]!);
+
+    expect(tab.quote(tab.reports[0]!)).toBe(false);
+    // 浮层保留，用户仍能看到报告（不会出现「浮层收了、引用却没挂上」）。
+    expect(reportViewer.current?.messageId).toBe('m1');
+  });
+
+  it('没有注入引用入口时 quote 返回 false、不动浮层', async () => {
+    mocks.responses.push(page([reportItem('m1', { conversationId: 'conv_a' })], 1, false));
+    const { tab } = mount({ botId: 'bot_1', conversationId: 'conv_a', omitQuote: true });
+    await settle();
+    tab.openReport(tab.reports[0]!);
+
+    expect(tab.quote(tab.reports[0]!)).toBe(false);
+    expect(reportViewer.current?.messageId).toBe('m1');
   });
 });

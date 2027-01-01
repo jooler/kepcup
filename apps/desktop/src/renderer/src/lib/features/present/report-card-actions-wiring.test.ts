@@ -121,9 +121,11 @@ describe('report card actions wiring', () => {
     expect(startReply).toContain('text: quote.text');
 
     const row = read('../chats/ChatMessageRow.svelte');
-    expect(row).toContain(
-      "import { quotePreviewText, quoteSenderLabel, quoteSourceOfMessage } from './message-quote-text'",
-    );
+    expect(row).toContain('import {\n    quotePreviewText,');
+    expect(row).toContain('quoteSenderLabel,');
+    expect(row).toContain('quoteSourceOfMessage,');
+    expect(row).toContain('quotedSnapshotLine,');
+    expect(row).toContain("} from './message-quote-text';");
     expect(row).toContain('quoteSourceOfMessage(quoted');
     expect(row).toContain('quotePreviewText(quotedSource.text)');
     expect(row).toContain('quoteSenderLabel({');

@@ -2011,6 +2011,7 @@ export const enUS = {
   'messages.quotedDeleted': 'The quoted message was recalled or deleted',
   'messages.hidden': 'This message has been hidden by you',
   'messages.hiddenQuote': 'A message is hidden',
+  'messages.quotedEarlier': 'The quoted message is earlier and not loaded in this window',
   'messages.hide': 'Hide this message',
   'messages.show': 'Show this message',
   'messages.more': 'More',
@@ -5129,6 +5130,10 @@ export const enUS = {
   'reportsTab.loadMore': 'Load more',
   'reportsTab.open': 'View report: {title}',
   'reportsTab.source': 'From “{title}”',
+  'reportsTab.quote': 'Quote report: {title}',
+  'reportsTab.quoteOtherConversation': 'Only reports from the current conversation can be quoted',
+  'reportsTab.quoteNoConversation': 'No conversation is open to send a message',
+  'reportsTab.quoteFailed': 'Could not add the quote. Please try again.',
   'chats.errorCode.WIDGET_INVALID':
     "The widget card doesn't match its version record or is corrupted, so it can't be loaded",
   'chats.errorCode.WIDGET_RESOURCE_EXPIRED': 'The widget UI has expired. Reload this card.',

@@ -5,6 +5,7 @@ import {
   type ReportCardTextLabels,
 } from '../present/report-card';
 import { unescapeEscapedUrlMarkdown } from './user-markdown';
+import type { ComposerReplyRef } from './composer-draft-persist';
 
 /**
  * 引用消息的文本与发送者（普通消息 = 正文 + senderBotId，与历史行为一致；
@@ -50,4 +51,30 @@ export function quoteSenderLabel(input: {
 }): string {
   if (input.senderBotId !== null) return input.botName(input.senderBotId);
   return input.isReportCard ? input.reportLabel : '';
+}
+
+/**
+ * 被引用目标不在当前加载窗口（PAGE_SIZE=60）时的引用行回退：用引用时留下的
+ * 快照（右栏「报告」可引用早于窗口的报告）渲染发送者名与预览文本；没有快照
+ * 返回 null，由消息行退化为占位提示。与 `quotedName` / `quotedPreviewText` 同口径。
+ */
+export function quotedSnapshotLine(
+  snapshot: ComposerReplyRef | null,
+  deps: {
+    userDisplayName: string;
+    botName: (botId: string) => string;
+    reportLabel: string;
+  },
+): { name: string; text: string } | null {
+  if (snapshot === null) return null;
+  const name =
+    snapshot.senderType === 'user'
+      ? deps.userDisplayName
+      : quoteSenderLabel({
+          senderBotId: snapshot.senderBotId,
+          isReportCard: snapshot.senderType === 'system',
+          botName: deps.botName,
+          reportLabel: deps.reportLabel,
+        });
+  return { name, text: quotePreviewText(snapshot.text) };
 }

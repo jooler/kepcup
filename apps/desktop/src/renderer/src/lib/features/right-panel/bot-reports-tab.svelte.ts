@@ -9,6 +9,7 @@ import { errorText, t } from '$lib/i18n';
 import { callSource } from '$lib/rpc/source-call';
 import type { SourceId } from '$lib/rpc/connections.svelte';
 import { reportViewer } from '$lib/features/present/report-viewer.svelte';
+import { reportQuoteState, type ReportQuoteState } from '$lib/features/present/report-quote';
 import { nextReportCursor, panelReportDocument } from './report-list';
 
 /**
@@ -29,6 +30,13 @@ export interface BotReportsTabInput {
   /** 当前会话：切换会话时收起右栏打开的报告独立浮层。 */
   conversationId: () => string | undefined;
   source: () => SourceId;
+  /** 当前会话是否为 Bot↔Bot 交换会话（无输入框，不提供引用）。 */
+  exchange?: () => boolean;
+  /**
+   * 引用入口（组件注入 chat.startReportQuote）：把报告条目挂到当前会话的输入框，
+   * 返回是否真的挂上（返回 false 时组件弹提示、控制器不收浮层）。
+   */
+  quote?: (item: PresentReportListItem) => boolean;
 }
 
 export class BotReportsTabController {
@@ -140,5 +148,33 @@ export class BotReportsTabController {
   /** 点击条目：打开与对话里同一个 ReportViewer（host 'panel'、session null 的独立文档）。 */
   openReport(item: PresentReportListItem): void {
     reportViewer.show(panelReportDocument(item, t('present.untitled')));
+  }
+
+  /**
+   * 报告卡片「引用」的可用性（模板据此渲染 / 禁用 / 不渲染按钮）：
+   * 只能引用当前打开的会话里的报告（core 的引用标注对跨会话 replyTo 只留 id）；
+   * 交换会话（bot_direct）同对话内口径不提供引用；没有打开会话时禁用并提示。
+   */
+  quoteStateOf(item: PresentReportListItem): ReportQuoteState {
+    return reportQuoteState({
+      activeConversationId: this.#input.conversationId() ?? null,
+      exchange: this.#input.exchange?.() ?? false,
+      reportConversationId: item.conversationId,
+    });
+  }
+
+  /**
+   * 点击报告卡片的「引用」：与对话内对报告卡点「引用」同一效果——挂到当前会话
+   * 输入框的引用预览（同一快照口径，发送时回传报告卡消息 id），挂上后再收起
+   * 右栏打开的报告浮层以便看得到输入框。不可引用或回调拒绝（会话在点击瞬间
+   * 切走等）时不静默收起浮层，返回 false。
+   */
+  quote(item: PresentReportListItem): boolean {
+    if (this.quoteStateOf(item) !== 'ready') return false;
+    const quote = this.#input.quote;
+    if (quote === undefined) return false;
+    if (!quote(item)) return false;
+    this.closePanelReport();
+    return true;
   }
 }

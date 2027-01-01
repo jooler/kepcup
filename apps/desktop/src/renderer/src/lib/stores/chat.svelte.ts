@@ -1,4 +1,11 @@
-import type { Bot, Conversation, Message, Run, SetupRequirement } from '@kepcup/shared';
+import type {
+  Bot,
+  Conversation,
+  Message,
+  PresentReportListItem,
+  Run,
+  SetupRequirement,
+} from '@kepcup/shared';
 import {
   isArchivedConversation,
   projectTitleFromMemberNames,
@@ -786,6 +793,11 @@ class ChatState {
 
   startReply(message: Message): void {
     this.main.startReply(message);
+  }
+
+  /** 右栏「产物 → 报告」的「引用」：把报告列表条目挂到当前会话的输入框引用。 */
+  startReportQuote(item: PresentReportListItem, botId: string): boolean {
+    return this.main.startReportQuote(item, botId);
   }
 
   setMessageHidden(messageId: string, hidden: boolean): boolean {

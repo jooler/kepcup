@@ -1,4 +1,11 @@
-import type { Bot, Conversation, Message, Run, SetupRequirement } from '@kepcup/shared';
+import type {
+  Bot,
+  Conversation,
+  Message,
+  PresentReportListItem,
+  Run,
+  SetupRequirement,
+} from '@kepcup/shared';
 import { isArchivedConversation } from '@kepcup/shared';
 import { memberPreviewsOf } from './member-preview';
 import type { ComposerReplyRef } from '../features/chats/composer-draft-persist';
@@ -38,6 +45,7 @@ import type { PendingSendRestore } from '../features/chats/pending-sends';
 import type { AttachmentIssue } from '../features/chats/composer-send';
 import { toast } from 'svelte-sonner';
 import { quoteSourceOfMessage } from '../features/chats/message-quote-text';
+import { reportQuoteReply } from '../features/present/report-quote';
 import {
   isVisibilityScopePending,
   messageVisibility,
@@ -167,6 +175,9 @@ export interface OpenSessionOptions {
 
 const PAGE_SIZE = 60;
 
+/** 引用快照缓存上限（只存预览文本，避免长期会话里无限增长）。 */
+const MAX_QUOTE_SNAPSHOTS = 100;
+
 const noopHost: ChatSessionHost = {
   syncReadCursor: () => undefined,
   syncMemberPreviews: () => undefined,
@@ -195,6 +206,13 @@ export class ChatSession {
    */
   view = $state<ChatSessionView | null>(null);
   replyTo = $state<ComposerReplyRef | null>(null);
+  /**
+   * 引用快照缓存（被引用消息 id → 引用时的预览快照）：右栏「产物 → 报告」可以
+   * 引用早于消息加载窗口（PAGE_SIZE=60）的报告，消息行在被引用目标不在窗口内时
+   * 用它渲染引用行（与对话内引用同一份文本）；快照只在本进程内保留，重启后
+   * 丢失，消息行退化为占位提示。
+   */
+  #quoteSnapshots = $state<Record<string, ComposerReplyRef>>({});
   highlightMessageId = $state<string | null>(null);
   /**
    * 待写入输入框的文本（Composer 消费即清）：at='end' 为撤回回填（追加末尾），
@@ -729,6 +747,7 @@ export class ChatSession {
     } = {},
   ): Promise<{ ok: true } | { ok: false; code: string | undefined }> {
     try {
+      this.#rememberQuote(this.replyTo);
       // 发送按会话归属选连接（发送是异步的——附件上传期间用户可能已切走；
       // 当前打开的就是它则用会话源，否则按视图归属解析）。团队来源的
       // client 标记（D121「来自 X」）用该来源自己的协作身份。
@@ -789,6 +808,7 @@ export class ChatSession {
     onDirectFallback?: (() => void | Promise<void>) | null;
     voiceMode?: boolean;
   }): string {
+    this.#rememberQuote(input.restore.reply);
     return pendingSends.enqueue({
       source: input.source,
       conversationId: input.conversationId,
@@ -1244,6 +1264,7 @@ export class ChatSession {
         .catch(() => undefined);
     }
     // 身份切换 / 退出登录：所有会话的视图缓存一并清掉（避免跨账号串状态）。
+    this.#quoteSnapshots = {};
     clearChatPaneViewCache();
     this.clear();
   }
@@ -1301,6 +1322,52 @@ export class ChatSession {
           }
         : {}),
     };
+    this.#rememberQuote(this.replyTo);
+  }
+
+  /**
+   * 右栏「产物 → 报告」的「引用」（2027-01-02）：把报告列表条目挂到本会话输入框的引用，
+   * 与对话内对 report 卡调 `startReply` 得到同一份快照（同一格式化函数、同一发送者）。
+   * 列表条目可能不在当前加载窗口里，所以直接从条目数据构造，不依赖 view.messages。
+   * 只接受当前会话自己的报告：core 的引用标注对跨会话 replyTo 只留 id、不带正文；
+   * 交换会话（bot_direct）没有输入框，同样不接受。返回是否挂上。
+   */
+  startReportQuote(item: PresentReportListItem, botId: string): boolean {
+    const view = this.view;
+    if (view === null) return false;
+    if (view.conversation.type === 'bot_direct') return false;
+    if (item.conversationId !== view.conversation.id) return false;
+    this.replyTo = reportQuoteReply({
+      item,
+      botId,
+      source: this.#source,
+      labels: { untitled: t('present.untitled'), conclusion: t('present.report.conclusion') },
+    });
+    this.#rememberQuote(this.replyTo);
+    return true;
+  }
+
+  /**
+   * 被引用目标不在当前消息窗口（PAGE_SIZE=60）时的引用快照：引用时记下的预览
+   * （`startReply` / `startReportQuote` / 待发发送时），消息行据此渲染引用行；
+   * 没有快照（重启后 / 别端发送）返回 null，调用方退化为占位提示。
+   */
+  quoteSnapshotOf(messageId: string): ComposerReplyRef | null {
+    return this.#quoteSnapshots[messageId] ?? null;
+  }
+
+  /** 记下引用快照（只存引用预览文本；超出上限淘汰最早的）。 */
+  #rememberQuote(reply: ComposerReplyRef | null): void {
+    if (reply === null || reply.id === '') return;
+    const next = { ...this.#quoteSnapshots };
+    delete next[reply.id];
+    next[reply.id] = reply;
+    const keys = Object.keys(next);
+    const overflow = keys.length - MAX_QUOTE_SNAPSHOTS;
+    if (overflow > 0) {
+      for (const key of keys.slice(0, overflow)) delete next[key];
+    }
+    this.#quoteSnapshots = next;
   }
 
   /** Update the renderer-only hidden overlay and refresh its sidebar preview. */
