@@ -128,26 +128,77 @@ describe('ExtensionMine.svelte wiring', () => {
     expect(compact(submit)).toContain(compact("formError = t('plugins.mine.pluginIdExists')"));
   });
 
-  it('submits the draft, removes the local record, closes the dialog and pins the plugin in reviewing', () => {
+  it('submits the draft through the shared auto-submitter and pins the plugin in reviewing when done', () => {
     const submit = fnBody('submitDraft', 'saveEdit');
-    expect(compact(submit)).toContain(compact('pluginsApi.submitPlugin({'));
-    expect(compact(submit)).toContain(compact('pluginsApi.submitPluginVersion({'));
-    expect(compact(submit)).toContain(
-      compact("core.call('plugins.submission.drafts.remove', { id: draft.id })"),
-    );
-    expect(compact(submit)).toContain(compact('removeDraftFromList(drafts, draft.id)'));
-    expect(compact(submit)).toContain(compact('pinnedReviewId = submitted.id'));
-    expect(compact(submit)).toContain(compact('pinnedAt = Date.now()'));
-    expect(compact(submit)).toContain(compact('closeForm()'));
-    expect(compact(submit)).toContain(compact("activeTab = 'reviewing'"));
-    expect(compact(submit)).toContain(
-      compact('applyRemote([submitted, ...items.filter((item) => item.id !== submitted.id)])'),
-    );
-    expect(compact(submit)).toContain(compact('await loadRemote()'));
-    expect(compact(submit)).toContain(compact('withTransferredReadme('));
+    expect(compact(submit)).toContain(compact('submissionAutoSubmitter.submitNow(draft.id, {'));
     expect(compact(submit)).toContain(
       compact('validateMinePassword(encrypted, password, passwordConfirm)'),
     );
+    expect(compact(submit)).toContain(compact('encrypted,'));
+    expect(compact(submit)).toContain(compact('readmeMarkdown,'));
+    expect(compact(submit)).toContain(compact('releaseNotes,'));
+    const handled = fnBody('handleSubmitted', 'submitDraft');
+    expect(compact(handled)).toContain(compact('notifyReadmeMedia(transferResult)'));
+    expect(compact(handled)).toContain(compact('removeDraftFromList(drafts, draftId)'));
+    expect(compact(handled)).toContain(compact('pinnedReviewId = submitted.id'));
+    expect(compact(handled)).toContain(compact('pinnedAt = Date.now()'));
+    expect(compact(handled)).toContain(compact('closeForm()'));
+    expect(compact(handled)).toContain(compact("activeTab = 'reviewing'"));
+    expect(compact(handled)).toContain(
+      compact('applyRemote([submitted, ...items.filter((item) => item.id !== submitted.id)])'),
+    );
+    expect(compact(handled)).toContain(compact('loadRemote()'));
+  });
+
+  it('shows the 5 second auto-submit countdown and keeps the shared submit path wired', () => {
+    expect(hasSnippet('submissionAutoSubmitter.onSubmitted((event) => {')).toBe(true);
+    expect(hasSnippet('submissionAutoSubmitter.setFormOverride({')).toBe(true);
+    expect(hasSnippet('submissionAutoSubmitter.setRemotePluginIdsProvider(')).toBe(true);
+    expect(hasSnippet('submissionAutoSubmitter.retryBlocked()')).toBe(true);
+    expect(
+      hasSnippet('autoSubmitSecondsRemaining(submissionAutoSubmitter.deadlineOf(draftId), now)'),
+    ).toBe(true);
+    expect(hasSnippet('data-testid="plugins-mine-auto-submit-countdown"')).toBe(true);
+    expect(hasSnippet("data-testid={'plugins-mine-draft-countdown-' + draft.id}")).toBe(true);
+    expect(hasSnippet("data-testid={'plugins-mine-draft-auto-error-' + draft.id}")).toBe(true);
+    expect(hasSnippet('data-testid="plugins-mine-auto-error"')).toBe(true);
+    expect(hasSnippet("t('plugins.mine.autoSubmitCountdown', { seconds: autoSeconds })")).toBe(
+      true,
+    );
+    expect(hasSnippet("t('plugins.mine.submitNow')")).toBe(true);
+    // 倒计时时钟只在有待自动提交的草稿时才起定时器。
+    expect(hasSnippet('submissionAutoSubmitter.deadlineOf(draft.id) !== null')).toBe(true);
+    expect(hasSnippet('setInterval(() => {')).toBe(true);
+    expect(hasSnippet('countdownNow = Date.now()')).toBe(true);
+    // 在途提交时按钮置灰（自动提交与手动「立即提交」共用同一条路径）。
+    expect(hasSnippet('autoSubmitting || !canSubmitDraftNow(draft, auth)')).toBe(true);
+    expect(hasSnippet('submissionAutoSubmitter.isSubmitting(draft.id)')).toBe(true);
+    expect(hasSnippet('submissionAutoSubmitter.isTransferringMedia(draft.id)')).toBe(true);
+    expect(hasSnippet('submissionAutoSubmitter.errorOf(draft.id)')).toBe(true);
+  });
+
+  it('disables deleting while a submit is in flight and shows form and auto errors independently', () => {
+    // 提交在途时「删除条目」不可用（否则用户以为删了但请求仍会成功）。
+    expect(hasSnippet('disabled={autoSubmitting}')).toBe(true);
+    expect(hasSnippet('if (submissionAutoSubmitter.isSubmitting(draft.id)) return;')).toBe(true);
+    // 手动表单错误不遮蔽自动提交错误文案。
+    expect(hasSnippet('autoError !== null && autoError !== formError')).toBe(true);
+    // 倒计时文案按秒显示，1 秒刷新一次。
+    expect(hasSnippet('}, 1000);')).toBe(true);
+  });
+
+  it('starts the auto-submit scheduler at app startup and retries blocked drafts after Connect login', () => {
+    const app = readFileSync(new URL('../../../App.svelte', import.meta.url), 'utf8');
+    const flatApp = compact(app);
+    expect(flatApp).toContain(
+      compact(
+        "import { submissionAutoSubmitter } from '$lib/features/extension-center/submission-auto-submitter.svelte';",
+      ),
+    );
+    // core 就绪时挂上（与 chat / presence 等全局服务同处）；不依赖「我的插件」页是否打开。
+    expect(flatApp).toContain(compact('void submissionAutoSubmitter.start();'));
+    // Connect 登录完成后（connectIm 就绪）对被「未登录」挡住的条目重新计 5 秒。
+    expect(flatApp).toContain(compact('untrack(() => submissionAutoSubmitter.retryBlocked())'));
   });
 
   it('jumps from failed remote plugins back to drafts with the new draft first', () => {

@@ -84,6 +84,11 @@
     type ReviewTransition,
   } from './mine-tabs';
   import { submissionReviewPoller } from './submission-review-poller';
+  import {
+    autoSubmitSecondsRemaining,
+    submissionAutoSubmitter,
+    type SubmittedEvent,
+  } from './submission-auto-submitter.svelte';
 
   /**
    * 「设置 → KepCup Connect → 我的插件」（设计 72 §7 第 2 条；原扩展中心「我的」
@@ -93,8 +98,10 @@
    * - 待投稿：本地待投稿条目（PluginSubmissionDraft，core 落盘 + 后台预审）。
    *   「投稿新插件」只选 .kepcup 文件，选定后立刻建条目并打开详情页；预审在 core
    *   后台继续（离开详情页 / 切 tab / 关页面都不中断），期间右上角状态为「本地审核中…」。
-   *   通过 → 主按钮「提交审核」；失败 → 主按钮「重新选择文件」，右侧「…」可删除条目。
-   *   提交成功后关闭详情页、切到「审核中」并把该插件置顶。
+   *   通过 → 5 秒倒计时后由全局调度器（submission-auto-submitter）自动提交服务端（弹框开着
+   *   以当时表单值为准，否则默认不加密 / 不带 README），卡片与详情显示倒计时、主按钮为
+   *   「立即提交」可提前触发；失败 → 主按钮「重新选择文件」，右侧「…」可删除条目。
+   *   提交成功（自动或手动）后关闭详情页、切到「审核中」并把该插件置顶。
    * - 审核中：服务端待审插件（pending_review / 带 pendingVersion）；所有展示「审查中」
    *   状态的地方（页签计数 / 卡片 / 详情）共用 submissionReviewPoller 轮询，
    *   结果返回时按迁移弹提示，被拒的条目落入「失败」页签。
@@ -126,6 +133,8 @@
   let dialogOpen = $derived(dialog.open);
   let form = $derived(dialog.form);
   let saving = $state(false);
+  /** 倒计时展示用的时钟（只在有待自动提交的草稿时每秒刷新）。 */
+  let countdownNow = $state(Date.now());
   let transferringMedia = $state(false);
   let formError = $state<string | null>(null);
   let encrypted = $state(false);
@@ -189,10 +198,52 @@
       pendingCount: () => pollPendingCount,
       poll: pollReview,
     });
+    // 自动提交（5 秒倒计时）或手动提交成功：由调度器统一提交并 toast，这里做界面收尾。
+    const offSubmitted = submissionAutoSubmitter.onSubmitted((event) => {
+      handleSubmitted(event);
+    });
+    // 已加载的服务端插件列表供插件 ID 冲突判定（未挂载时调度器自行拉取）。
+    submissionAutoSubmitter.setRemotePluginIdsProvider(() =>
+      auth === 'ready' ? items.map((item) => item.id) : null,
+    );
     return () => {
       offDraft();
       offPoller();
+      offSubmitted();
+      submissionAutoSubmitter.setFormOverride(null);
+      submissionAutoSubmitter.setRemotePluginIdsProvider(null);
     };
+  });
+
+  // 详情弹框开着且针对某条待投稿草稿时，把用户填写的加密选项 / README / 更新说明同步给
+  // 自动提交调度器：5 秒到点时若弹框仍开着以表单值为准；关闭 / 切走 / 卸载即清除（默认不加密）。
+  $effect(() => {
+    const current = dialog.open ? form : null;
+    if (current !== null && current.kind === 'draft') {
+      submissionAutoSubmitter.setFormOverride({
+        draftId: current.draftId,
+        encrypted,
+        password,
+        passwordConfirm,
+        readmeMarkdown,
+        releaseNotes,
+      });
+    } else {
+      submissionAutoSubmitter.setFormOverride(null);
+    }
+  });
+
+  // 倒计时秒数刷新：只在有待自动提交的草稿时起定时器，没有则停表（文案按秒显示，1s 刷新即可）。
+  $effect(() => {
+    const hasDeadline = drafts.some(
+      (draft) => submissionAutoSubmitter.deadlineOf(draft.id) !== null,
+    );
+    if (!hasDeadline) return;
+    countdownNow = Date.now();
+    const handle = setInterval(() => {
+      countdownNow = Date.now();
+    }, 1000);
+    return () => clearInterval(handle);
   });
 
   $effect(() => {
@@ -228,6 +279,11 @@
     return String(caught);
   }
 
+  /** 草稿自动提交倒计时剩余秒数（由调度器的 deadline 与本地时钟算出；无计时为 null）。 */
+  function autoSubmitCountdownSeconds(draftId: string, now: number): number | null {
+    return autoSubmitSecondsRemaining(submissionAutoSubmitter.deadlineOf(draftId), now);
+  }
+
   async function init(): Promise<void> {
     await loadDrafts();
     const pluginsApi = getConnectPluginsApi();
@@ -244,6 +300,8 @@
         return;
       }
       auth = 'ready';
+      // 页面恢复（重新进入「我的插件」）：被登录 / API 不可用挡住的草稿重新计 5 秒再试。
+      submissionAutoSubmitter.retryBlocked();
       await loadRemote();
     } catch (caught) {
       auth = 'signed-out';
@@ -336,7 +394,10 @@
 
   async function refreshAll(): Promise<void> {
     await loadDrafts();
-    if (auth === 'ready') await loadRemote();
+    if (auth === 'ready') {
+      submissionAutoSubmitter.retryBlocked();
+      await loadRemote();
+    }
   }
 
   function resetForm(): void {
@@ -466,6 +527,8 @@
   }
 
   async function removeDraft(draft: PluginSubmissionDraft): Promise<void> {
+    // 提交已在途时不允许删除：请求会继续在服务端成功，避免「以为删了但已投稿」。
+    if (submissionAutoSubmitter.isSubmitting(draft.id)) return;
     if (!window.confirm(t('plugins.mine.deleteDraftConfirm'))) return;
     try {
       await core.call('plugins.submission.drafts.remove', { id: draft.id });
@@ -504,9 +567,32 @@
   }
 
   /**
-   * 待投稿详情页「提交审核」：用草稿预审记录的路径 / sha256 / 大小上传并提交（新投稿走
-   * submitPlugin，新版本 / 失败重投走 submitPluginVersion）；成功后删除本地草稿、关闭
-   * 详情页、跳到「审核中」并把刚提交的插件置顶。
+   * 自动提交（5 秒倒计时到点）或手动「立即提交」成功后的界面收尾：提交请求、删除本地
+   * 草稿、toast 都在 submissionAutoSubmitter 里完成；这里只更新列表、置顶并切到「审核中」。
+   * 弹框开着且针对该草稿时沿用原行为关闭弹框；页面未挂载时无人接收，重新进入页面列表已对齐。
+   */
+  function handleSubmitted(event: SubmittedEvent): void {
+    const { draftId, plugin: submitted, transferResult } = event;
+    notifyReadmeMedia(transferResult);
+    drafts = removeDraftFromList(drafts, draftId);
+    pinnedReviewId = submitted.id;
+    pinnedAt = Date.now();
+    // 让在途的旧列表请求作废，避免提交后被旧快照覆盖回未提交状态。
+    remoteSeq += 1;
+    const dialogOpenForDraft =
+      dialog.open && dialog.form?.kind === 'draft' && dialog.form.draftId === draftId;
+    if (dialogOpenForDraft) {
+      formError = null;
+      closeForm();
+      activeTab = 'reviewing';
+    }
+    applyRemote([submitted, ...items.filter((item) => item.id !== submitted.id)]);
+    void loadRemote();
+  }
+
+  /**
+   * 待投稿详情页「立即提交」：提前触发的自动提交，与 5 秒到点的自动提交走同一条路径
+   * （submissionAutoSubmitter.submitNow），成功后由 handleSubmitted 收尾。
    */
   async function submitDraft(): Promise<void> {
     if (api === null || !dialog.open || form === null || form.kind !== 'draft') return;
@@ -527,73 +613,16 @@
       formError = t(passwordProblem);
       return;
     }
-    const currentForm = form;
-    const precheck = draft.precheck;
-    const pluginsApi = api;
-    saving = true;
     formError = null;
-    transferringMedia = draft.kind === 'new';
-    try {
-      const { value: submitted, transferResult } = await withTransferredReadme(
-        draft.kind === 'new' ? readmeMarkdown : '',
-        draft.kind === 'new' ? (pluginsApi.transferReadmeMedia?.bind(pluginsApi) ?? null) : null,
-        async (finalReadme) => {
-          transferringMedia = false;
-          if (draft.kind === 'version') {
-            const targetPluginId = draft.targetPluginId;
-            if (targetPluginId === null) {
-              throw new AppError('INVALID_INPUT', '投稿新版本需要指定目标插件');
-            }
-            return await pluginsApi.submitPluginVersion({
-              pluginId: targetPluginId,
-              version: precheck.version,
-              filePath: draft.filePath,
-              fileName: precheck.fileName,
-              sha256: precheck.sha256,
-              sizeBytes: precheck.sizeBytes,
-              encrypted,
-              ...(encrypted ? { password } : {}),
-              ...(releaseNotes.trim().length > 0 ? { releaseNotes } : {}),
-            });
-          }
-          return await pluginsApi.submitPlugin({
-            filePath: draft.filePath,
-            fileName: precheck.fileName,
-            pluginId: precheck.pluginId,
-            version: precheck.version,
-            sha256: precheck.sha256,
-            sizeBytes: precheck.sizeBytes,
-            encrypted,
-            ...(encrypted ? { password } : {}),
-            ...(finalReadme.trim().length > 0 ? { readmeMarkdown: finalReadme } : {}),
-          });
-        },
-      );
-      notifyReadmeMedia(transferResult);
-      // 提交成功后本地待投稿条目使命完成：只删本地记录，不删用户选择的 .kepcup 文件。
-      try {
-        await core.call('plugins.submission.drafts.remove', { id: draft.id });
-      } catch {
-        // 删除本地条目失败不影响已提交的投稿；后续手动刷新会重新对齐。
-      }
-      drafts = removeDraftFromList(drafts, draft.id);
-      pinnedReviewId = submitted.id;
-      pinnedAt = Date.now();
-      // 让在途的旧列表请求作废，避免提交后被旧快照覆盖回未提交状态。
-      remoteSeq += 1;
-      toast.success(t('plugins.mine.submitted'));
-      if (dialog.form === currentForm) closeForm();
-      activeTab = 'reviewing';
-      applyRemote([submitted, ...items.filter((item) => item.id !== submitted.id)]);
-      await loadRemote();
-    } catch (caught) {
-      formError = t('plugins.mine.actionFailed', { reason: reasonOf(caught) });
-    } finally {
-      password = '';
-      passwordConfirm = '';
-      transferringMedia = false;
-      saving = false;
-    }
+    const outcome = await submissionAutoSubmitter.submitNow(draft.id, {
+      draftId: draft.id,
+      encrypted,
+      password,
+      passwordConfirm,
+      readmeMarkdown,
+      releaseNotes,
+    });
+    if (!outcome.ok && outcome.error !== null) formError = outcome.error;
   }
 
   async function saveEdit(): Promise<void> {
@@ -667,6 +696,10 @@
 </script>
 
 {#snippet draftDetail(draft: PluginSubmissionDraft)}
+  {@const autoSubmitting = submissionAutoSubmitter.isSubmitting(draft.id)}
+  {@const autoTransferring = submissionAutoSubmitter.isTransferringMedia(draft.id)}
+  {@const autoSeconds = autoSubmitCountdownSeconds(draft.id, countdownNow)}
+  {@const autoError = submissionAutoSubmitter.errorOf(draft.id)}
   <DialogHeader>
     <!-- 右上角给 DialogContent 自带的关闭按钮留位（absolute top-2 right-2）。 -->
     <div class="flex items-start justify-between gap-2 pr-8">
@@ -737,6 +770,11 @@
           })}
         </p>
       {/if}
+      {#if autoSeconds !== null}
+        <p class="text-xs text-muted-foreground" data-testid="plugins-mine-auto-submit-countdown">
+          {t('plugins.mine.autoSubmitCountdown', { seconds: autoSeconds })}
+        </p>
+      {/if}
       <label class="flex items-center gap-2 text-xs">
         <input type="checkbox" bind:checked={encrypted} data-testid="plugins-mine-encrypted" />
         <span>{t('plugins.mine.encrypted')}</span>
@@ -794,27 +832,36 @@
       {formError}
     </p>
   {/if}
+  {#if autoError !== null && autoError !== formError && !(draft.precheck !== null && newPluginIdTaken(draft, items))}
+    <p class="text-xs text-destructive" role="alert" data-testid="plugins-mine-auto-error">
+      {autoError}
+    </p>
+  {/if}
 
   <div class="flex items-center gap-2">
     {#if draftDetailActions(draft).submit}
       <Button
         size="sm"
-        disabled={saving || !canSubmitDraftNow(draft, auth) || newPluginIdTaken(draft, items)}
+        disabled={autoSubmitting ||
+          !canSubmitDraftNow(draft, auth) ||
+          newPluginIdTaken(draft, items)}
         onclick={() => void submitDraft()}
         data-testid="plugins-mine-submit-action"
       >
-        {transferringMedia
+        {autoTransferring
           ? t('plugins.mine.readmeMediaTransferring')
-          : saving
+          : autoSubmitting
             ? t('plugins.mine.submitting')
-            : t('plugins.mine.submitAction')}
+            : autoSeconds !== null
+              ? t('plugins.mine.submitNow')
+              : t('plugins.mine.submitAction')}
       </Button>
     {/if}
     {#if draftDetailActions(draft).reselect}
       <Button
         size="sm"
         variant={draft.status === 'failed' ? 'default' : 'ghost'}
-        disabled={saving || startingDraft}
+        disabled={autoSubmitting || startingDraft}
         onclick={() => void reselectDraftFile(draft)}
         data-testid="plugins-mine-reselect"
       >
@@ -843,6 +890,7 @@
       <DropdownMenu.Content align="end">
         <DropdownMenu.Item
           variant="destructive"
+          disabled={autoSubmitting}
           onSelect={() => void removeDraft(draft)}
           data-testid="plugins-mine-delete-draft"
         >
@@ -853,7 +901,7 @@
     <Button size="sm" variant="ghost" onclick={closeForm} data-testid="plugins-mine-cancel">
       {t('plugins.mine.close')}
     </Button>
-    {#if saving}
+    {#if autoSubmitting}
       <Loader2 class="size-4 animate-spin text-muted-foreground" aria-hidden="true" />
     {/if}
   </div>
@@ -1144,6 +1192,9 @@
         {#if buckets.drafts.length > 0}
           <div class="flex flex-col gap-2" data-testid="plugins-mine-drafts">
             {#each buckets.drafts as draft (draft.id)}
+              {@const countdownSeconds = autoSubmitCountdownSeconds(draft.id, countdownNow)}
+              {@const autoError = submissionAutoSubmitter.errorOf(draft.id)}
+              {@const autoSubmitting = submissionAutoSubmitter.isSubmitting(draft.id)}
               <button
                 type="button"
                 class="w-full rounded-lg border bg-card p-3 text-left transition-colors hover:bg-accent/40"
@@ -1177,8 +1228,24 @@
                         {t('plugins.mine.precheckFailed', { reason: draft.error })}
                       </p>
                     {/if}
+                    {#if countdownSeconds !== null}
+                      <p
+                        class="mt-1 text-xs text-muted-foreground"
+                        data-testid={'plugins-mine-draft-countdown-' + draft.id}
+                      >
+                        {t('plugins.mine.autoSubmitCountdown', { seconds: countdownSeconds })}
+                      </p>
+                    {/if}
+                    {#if autoError !== null}
+                      <p
+                        class="mt-1 text-xs break-words text-destructive"
+                        data-testid={'plugins-mine-draft-auto-error-' + draft.id}
+                      >
+                        {autoError}
+                      </p>
+                    {/if}
                   </div>
-                  {#if draft.status === 'prechecking'}
+                  {#if draft.status === 'prechecking' || autoSubmitting}
                     <Loader2
                       class="size-4 shrink-0 animate-spin text-muted-foreground"
                       aria-hidden="true"

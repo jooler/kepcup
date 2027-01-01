@@ -3049,6 +3049,8 @@ export const zhCN = {
   'plugins.mine.passwordInvalid': '密码长度必须为 8–128 字节',
   'plugins.mine.releaseNotes': '更新说明',
   'plugins.mine.submitAction': '提交审核',
+  'plugins.mine.submitNow': '立即提交',
+  'plugins.mine.autoSubmitCountdown': '{seconds} 秒后自动提交',
   'plugins.mine.submitting': '正在上传并提交…',
   'plugins.mine.submitted': '投稿已提交，等待审核。',
   'plugins.mine.updated': '已保存。',

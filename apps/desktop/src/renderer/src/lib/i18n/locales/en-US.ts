@@ -3187,6 +3187,8 @@ export const enUS = {
   'plugins.mine.passwordInvalid': 'Password must be 8–128 bytes',
   'plugins.mine.releaseNotes': 'Release notes',
   'plugins.mine.submitAction': 'Submit for review',
+  'plugins.mine.submitNow': 'Submit now',
+  'plugins.mine.autoSubmitCountdown': 'Auto-submitting in {seconds}s',
   'plugins.mine.submitting': 'Uploading and submitting…',
   'plugins.mine.submitted': 'Submission sent for review.',
   'plugins.mine.updated': 'Saved.',
