@@ -63,6 +63,7 @@ import { readOnlyRefusal } from './read-only.js';
 import { buildDelegateTools } from './delegate-tools.js';
 import { buildButlerTools, buildListBotsTool, type ButlerToolFacade } from './butler-tools.js';
 import { buildWorkbenchTools, type WorkbenchToolFacade } from './workbench-tools.js';
+import { buildChecklistTools, type ChecklistToolFacade } from './checklist-tools.js';
 import { buildHandoverTools, type HandoverToolFacade } from './handover-tools.js';
 import { buildGroupLeaderTools, type GroupLeaderToolFacade } from './group-leader-tools.js';
 import { buildDelegationTools, type DelegationToolFacade } from './delegation-tools.js';
@@ -366,6 +367,12 @@ export interface ResponseToolDeps {
         touchedExternal?: (() => boolean) | undefined;
       }
     | undefined;
+  /**
+   * 工作台待办清单（工作台左侧「待办」tab）：present 时所有 Bot 都注册
+   * checklist_list / checklist_add / checklist_update / checklist_set_done /
+   * checklist_delete（对话轮与任务轮都有；不限于管家）。
+   */
+  checklist?: ChecklistToolFacade | undefined;
   /**
    * Bot 资产移交（D88，docs/design/37）：present（且 `butler` present）时对话轮注册
    * inspect_bot_assets / propose_handover——管家与普通 Bot 都有（P1），参数面按
@@ -2077,6 +2084,17 @@ export async function buildResponseTools(input: {
       ? buildGroupLeaderTools({ identity, groupLeader: deps.groupLeader })
       : [];
 
+  // 工作台待办清单（「待办」tab）：所有 Bot、对话轮与任务轮都有。62.11 C13：
+  // 创建 / 读写按当前运行主体归属；缺省（单用户）= 不带归属，行为不变。
+  const checklistTools =
+    deps.checklist !== undefined
+      ? buildChecklistTools({
+          identity,
+          checklist: deps.checklist,
+          ...(deps.principalId != null ? { principalId: deps.principalId } : {}),
+        })
+      : [];
+
   // 工作台工具（D90）：只给管家，只在对话轮工具面。62.11 C13：创建 / 读写
   // 的事项与备忘按当前运行主体归属；缺省（单用户）= 不带归属，行为不变。
   const workbenchTools =
@@ -2214,6 +2232,7 @@ export async function buildResponseTools(input: {
       ...delegationTools,
       ...butlerTools,
       ...workbenchTools,
+      ...checklistTools,
       // D91: a turn mounts no external tool one by one — the read-only quick path is the
       // capability pair (call-time re-check in the gateway).
       ...capabilityTools,
@@ -2244,6 +2263,7 @@ export async function buildResponseTools(input: {
     ...coding,
     ...memoryTools,
     ...groupLeaderTools,
+    ...checklistTools,
     ...(deps.skills !== undefined ? [createSkill] : []),
     ...wikiTools,
     ...scheduleTools,

@@ -92,6 +92,11 @@ export const TRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'create_memo',
   'update_memo',
   'delete_memo',
+  // 工作台待办清单（「待办」tab）：写入是宿主侧的清单变更，只回执（list 读用户写的待办，在 UNTRUSTED_TOOLS）
+  'checklist_add',
+  'checklist_update',
+  'checklist_set_done',
+  'checklist_delete',
   // 宿主侧的写、申请与安装（只回执，不回外部内容）
   'write',
   'edit',
@@ -174,6 +179,7 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'list_delegations',
   'list_todos',
   'list_memos',
+  'checklist_list',
   'recall_memory',
   'list_commitments',
   'wiki_search',

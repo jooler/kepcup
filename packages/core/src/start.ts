@@ -206,6 +206,8 @@ import { WikiService } from './wiki/service.js';
 import { WikiIndexManager } from './wiki/index-manager.js';
 import { ScheduleService } from './schedule/service.js';
 import { MemoService } from './workbench/memo-service.js';
+import { ChecklistService, createChecklistWorkbenchLink } from './workbench/checklist-service.js';
+import { ChecklistStore } from './workbench/checklist-store.js';
 import { TodoService } from './workbench/todo-service.js';
 import { BoardService } from './board/board-service.js';
 import { BoardStore } from './board/board-store.js';
@@ -246,6 +248,7 @@ import type {
 } from './dispatch/orchestrator.js';
 import type { ScheduleToolFacade } from './tools/schedule-tools.js';
 import type { WorkbenchToolFacade } from './tools/workbench-tools.js';
+import type { ChecklistToolFacade } from './tools/checklist-tools.js';
 import {
   createBrowserHostRpc,
   type BrowserHostRpc,
@@ -851,6 +854,8 @@ export interface CoreServices {
   board: BoardService | null;
   /** D90 工作台备忘 (null while locked / errored). */
   memos: MemoService | null;
+  /** 工作台待办清单（「待办」tab；null while locked / errored）. */
+  checklists: ChecklistService | null;
   /** W7 确定性监看 (null while locked / errored). */
   watches: WatchService | null;
   /** D146 条件触发器 (null while locked / errored). */
@@ -1321,6 +1326,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     todos: null,
     board: null,
     memos: null,
+    checklists: null,
     watches: null,
     mail: null,
     im: null,
@@ -2772,6 +2778,17 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // D90: the butler's workbench tools + <workbench> section (lazy: the services are built after
     // the orchestrator; the butler check is the host's second look at the caller).
     let memoService: MemoService | null = null;
+    // 工作台待办清单（「待办」tab）：所有 Bot、对话轮与任务轮都有的 checklist_* 工具。
+    let checklistService: ChecklistService | null = null;
+    const checklistFacade: ChecklistToolFacade = {
+      list: async (filter) => checklistService!.list(filter),
+      create: async (input) => checklistService!.create(input),
+      update: async (id, patch, ownerPrincipalId) =>
+        checklistService!.update(id, patch, ownerPrincipalId),
+      setDone: async (id, done, ownerPrincipalId) =>
+        checklistService!.setDone(id, done, ownerPrincipalId),
+      delete: async (id, ownerPrincipalId) => checklistService!.delete(id, ownerPrincipalId),
+    };
     const workbenchTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     const workbenchFacade: WorkbenchToolFacade = {
       isButler: async (botId) => (await bots.get(botId))?.systemRole === 'butler',
@@ -3698,6 +3715,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       handover: handoverFacade,
       todos: todoFacade,
       workbench: workbenchFacade,
+      checklist: checklistFacade,
       cardContext: async (conversationId) =>
         (await boardService?.cardContext(conversationId)) ?? null,
       settingsCatalog,
@@ -3825,6 +3843,18 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       publish: publishEvent,
     });
     memoService = memos;
+    // 工作台待办清单（「待办」tab）：Bot 新建待办时经设置目录条目 general.workbench 自动
+    // 打开「显示工作台」（并广播 settings.changed，桌面端即时显示）。
+    const checklists = new ChecklistService({
+      store: new ChecklistStore(mainDb, clock),
+      logger,
+      publish: publishEvent,
+      workbenchLink: createChecklistWorkbenchLink({
+        settings,
+        applyItem: (input) => settingsCatalog.applyItem(input),
+      }),
+    });
+    checklistService = checklists;
     // A schedule cancelled / ended outside the todo flows (the receipt's cancel button, a
     // deleted conversation's cascade) leaves its todo `scheduled` without a schedule: reconcile.
     // Only workbench rows matter, and a burst of events in one tick collapses into one pass.
@@ -5430,6 +5460,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     services.todos = todos;
     services.board = board;
     services.memos = memos;
+    services.checklists = checklists;
     services.watches = watches;
     services.triggers = triggers;
     services.mail = mail;

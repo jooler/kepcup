@@ -36,8 +36,8 @@ describe('排序方式开关', () => {
     // 标题与菜单下移进 TodoPane 后，WorkbenchView 不再自己渲染事项标题（否则会有两个菜单）。
     expect(pane).toContain("t('workbench.todos.title')");
     expect(view).not.toContain('todo-more-menu');
-    // 只剩备忘标题那一个 h2（事项标题已在 TodoPane 里）。
-    expect((view.match(/<h2/g) ?? []).length).toBe(1);
+    // 宽屏左栏顶部改为「备忘｜待办」tab 栏，不再单独渲染备忘标题 h2。
+    expect(view).not.toContain('<h2');
     expect((view.match(/<TodoPane \/>/g) ?? []).length).toBe(1);
   });
 

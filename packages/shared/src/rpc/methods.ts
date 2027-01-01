@@ -301,6 +301,7 @@ import {
   runStepSchema,
   memoSchema,
   memoGroupSchema,
+  checklistItemSchema,
   scheduleEntrySchema,
   scheduleSchema,
   settingsSchema,
@@ -424,6 +425,8 @@ import {
   GIT_LOG_MAX_LIMIT,
   GIT_LOG_MAX_SKIP,
   GIT_MUTATION_MAX_PATHS,
+  CHECKLIST_NOTES_MAX_CHARS,
+  CHECKLIST_TITLE_MAX_CHARS,
   MEMO_BODY_MAX_CHARS,
   MEMO_GROUP_TITLE_MAX_CHARS,
   PROJECT_GOAL_MAX_CHARS,
@@ -3152,6 +3155,32 @@ export const memosMoveInputSchema = z.object({
 });
 export const memosMoveOutputSchema = z.object({ memo: memoSchema });
 
+// --- 工作台待办清单（工作台左侧「待办」tab；独立于事项 todos） -----------------------
+export const checklistListInputSchema = z.object({
+  /** all（默认）= 未完成 + 已完成；open = 只看未完成；done = 只看已完成。 */
+  status: z.enum(['all', 'open', 'done']).optional(),
+  /** 标题 / 说明里的关键词（不区分大小写的 LIKE）；上限与全局消息搜索一致。 */
+  query: z.string().max(200).optional(),
+});
+export const checklistListOutputSchema = z.object({
+  items: z.array(checklistItemSchema),
+});
+export const checklistIdInputSchema = z.object({ id: z.string().min(1) });
+export const checklistCreateInputSchema = z.object({
+  title: z.string().trim().min(1).max(CHECKLIST_TITLE_MAX_CHARS),
+  notes: z.string().max(CHECKLIST_NOTES_MAX_CHARS).optional(),
+});
+export const checklistUpdateInputSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().trim().min(1).max(CHECKLIST_TITLE_MAX_CHARS).optional(),
+  notes: z.string().max(CHECKLIST_NOTES_MAX_CHARS).optional(),
+});
+export const checklistSetDoneInputSchema = z.object({
+  id: z.string().min(1),
+  done: z.boolean(),
+});
+export const checklistItemOutputSchema = z.object({ item: checklistItemSchema });
+
 // --- watches (W7) -------------------------------------------------------------------
 export const watchesListInputSchema = z.object({
   conversationId: z.string().min(1).optional(),
@@ -4553,6 +4582,14 @@ export const rpcMethodSchemas = {
   'memos.groups.move': { input: memosGroupsMoveInputSchema, output: memosGroupOutputSchema },
   'memos.groups.delete': { input: memosGroupsDeleteInputSchema, output: okOutputSchema },
   'memos.move': { input: memosMoveInputSchema, output: memosMoveOutputSchema },
+  'checklist.list': { input: checklistListInputSchema, output: checklistListOutputSchema },
+  'checklist.create': { input: checklistCreateInputSchema, output: checklistItemOutputSchema },
+  'checklist.update': { input: checklistUpdateInputSchema, output: checklistItemOutputSchema },
+  'checklist.setDone': {
+    input: checklistSetDoneInputSchema,
+    output: checklistItemOutputSchema,
+  },
+  'checklist.delete': { input: checklistIdInputSchema, output: checklistItemOutputSchema },
   'todos.move': { input: todosMoveInputSchema, output: todosMoveOutputSchema },
 
   // W7 确定性监看：右侧面板列表与对话内监看卡。
@@ -5618,6 +5655,11 @@ export const APP_METHODS = [
   'memos.groups.move',
   'memos.groups.delete',
   'memos.move',
+  'checklist.list',
+  'checklist.create',
+  'checklist.update',
+  'checklist.setDone',
+  'checklist.delete',
   'todos.move',
   'watches.list',
   'watches.get',

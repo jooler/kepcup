@@ -4761,6 +4761,33 @@ export const memoGroupSchema = z.object({
 });
 export type MemoGroup = z.infer<typeof memoGroupSchema>;
 
+// --- 工作台待办清单（工作台左侧「待办」tab；独立于事项 todos） ------------------------
+
+/** Who created a checklist item: the user, or a Bot through its tools. */
+export const checklistSourceSchema = z.enum(['user', 'bot']);
+export type ChecklistSource = z.infer<typeof checklistSourceSchema>;
+
+/**
+ * One row of the checklist_items table (main.db): a simple to-do checklist item
+ * the user or a Bot can add, edit, tick off and delete. Unlike `todos` (事项 —
+ * things assigned to an executor and dispatched), a checklist item is just a
+ * reminder / follow-up for the user themselves (docs/design/39-workbench.md).
+ */
+export const checklistItemSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  notes: z.string(),
+  done: z.boolean(),
+  /** Completion time (UTC ms); null while open. */
+  doneAt: z.number().nullable(),
+  source: checklistSourceSchema,
+  /** The Bot that created the item (`source` = 'bot'); null for user-created items. */
+  botId: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type ChecklistItem = z.infer<typeof checklistItemSchema>;
+
 /** Per bot / loop type / local day usage aggregate (usage.summary RPC). */
 export const usageSummaryEntrySchema = z.object({
   botId: z.string().nullable(),

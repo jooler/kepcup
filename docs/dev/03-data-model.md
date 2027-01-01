@@ -75,6 +75,7 @@
 | main | `0096_bot_direct_pairs.ts`（SQLite 96 / PG 8） | D157：`conversations` 增 `pair_key` + 唯一部分索引 `conversations_one_pair_per_bots`（`type='bot_direct' AND pair_key IS NOT NULL`）；`delegations` 增普通索引 `delegations_exchange`；新表 `bot_chat_state`（自由对话往返熔断 / 冷却，按配对键一行）。存量独立交换会话的合并由启动时一次性 JS 迁移 `domain/bot-direct-migration.ts` 完成（marker `__data_migration:bot_direct_pairs_v1`） |
 | main | `0099_sidebar_group_leader.ts`（SQLite 99 / PG 11） | 分组负责人（分组大管家）挂在左栏命名分组上：`sidebar_sections` 增可空 `leader_bot_id` + 部分唯一索引 `sidebar_sections_leader`（`leader_bot_id IS NOT NULL`，一个 Bot 至多负责一组）；重建 `approvals`：kind CHECK 追加 `group_leader_action`（跨成员写操作确认卡）。应用未分发，不写旧数据迁移；此前误按 `bot.kind` 做的 `bots.group_leader` / `bots_one_active_group_leader` 已从迁移与模型中移除 |
 | main | `0100_connect_conversation_sidebar.ts`（SQLite 100 / PG 12） | Connect 真人会话左栏映射：新表 `connect_conversation_sidebar`（`connect_conversation_id` 主键、`section_id` FK→`sidebar_sections(id)` `ON DELETE SET DEFAULT`、`item_kind` human/bot/official、`title` / `last_preview` / `unread_count` / `last_active_at` 最小展示元数据）；不碰 `conversation_sidebar` 外键，不把 Connect 会话投影进 `conversations` |
+| main | `0105_checklist_items.ts`（SQLite 105 / PG 17） | 工作台「待办」清单（design 39 §2.5，独立于事项 `todos`）：新表 `checklist_items`（`id chk_...`、`title` / `notes`、`done` + `done_at`、`source user/bot` + `bot_id`、`owner_principal_id`、`created_at` / `updated_at`）；索引 `checklist_items_owner`、`checklist_items_order`（`done, created_at DESC, id DESC`） |
 | runs | `0017_run_principal.sql` | T1（C7）：`runs` 增 `principal_id` + 索引 `(principal_id, created_at)` |
 | runs | `0018_task_worktree.sql` | D140-4：`runs` 增 `task_isolation`（NULL \| 'worktree'）、`task_worktree_path`、`task_worktree_base`（创建起点 oid，应用回工作目录时作三方合并 base） |
 | memory | `0005_source_principal.sql` | T2（C12）：`memory_items` 增可空 `source_principal_id` |
@@ -933,6 +934,21 @@ CREATE TABLE memo_groups (                           -- 0063：用户自建的�
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE checklist_items (                       -- 0105：工作台「待办」tab 的勾选待办（独立于事项 todos）
+  id                 TEXT PRIMARY KEY,               -- chk_...
+  title              TEXT NOT NULL,                  -- <= 200 字（CHECKLIST_TITLE_MAX_CHARS）
+  notes              TEXT NOT NULL DEFAULT '',       -- <= 2000 字（CHECKLIST_NOTES_MAX_CHARS）
+  done               INTEGER NOT NULL DEFAULT 0,
+  done_at            INTEGER,
+  source             TEXT NOT NULL CHECK (source IN ('user', 'bot')),
+  bot_id             TEXT,                           -- source = 'bot' 时记创建的 Bot
+  created_at         INTEGER NOT NULL,
+  updated_at         INTEGER NOT NULL,
+  owner_principal_id TEXT                            -- 62.11 C13：可空归属主体（NULL = 单用户现状）
+);
+CREATE INDEX checklist_items_owner ON checklist_items(owner_principal_id);
+CREATE INDEX checklist_items_order ON checklist_items(done, created_at DESC, id DESC);
 ```
 
 - **执行者编码**：Bot 执行者 = `assignee_bot_id` 非空、`assignee_project_id` 空；项目组执行者 = `assignee_project_id` 非空（`assignee_bot_id` 可选，作覆盖的负责 Bot）；都空 = 未指派。shared 层表示为 `TodoAssignee`（`{kind:'bot', botId}` / `{kind:'project', projectId, leadBotId}` / `null`；`leadBotId` 记指派时解析的负责人，派发时按会话现状取生效负责人 `assignee.leadBotId ?? conversation.leadBotId`）。`assignee_bot_id` 与 `assignee_project_id` 都不设 FK：Bot 行是占位行、id 不复用；项目组若用 `ON DELETE SET NULL`，删除后「项目组 + 负责 Bot」会被读成 Bot 执行者、「项目组已解散」的原因也丢了，所以由 TodoService（`lifecycle.deleteConversation` 的显式钩子）与对账处理。
@@ -942,7 +958,8 @@ CREATE TABLE memo_groups (                           -- 0063：用户自建的�
 - **备忘**：删除是软删（`deleted_at`），`MEMO_TRASH_RETENTION_MS`（30 天）后在启动时 `MemoStore.purgeTrashed(before)` 物理清理；`memos_live` 同时服务「最近删除」。`todos.memo_id` 不设 FK，备忘清理不影响事项。
 - **备忘排序**（0046 → 0063）：live 列表按 `pinned desc, position asc, id desc`。`position`（0063）是手动拖拽排序键，迁移按当时的 `sort_at` 顺序回填——拖动之前看到的一切不变；新备忘取未分组最小 `position` 之前（组顶），改正文与置顶切换都**不动 position**（置顶靠 `pinned desc` 浮组顶）。`sort_at` 保留为旧键（仍只在置顶变化时刷新），不再参与 live 排序。软删 / 恢复不动 `position`，恢复后回到原位。分组（`memo_groups`）删除时组内备忘 `group_id` 置空（FK 兜底 + 服务显式清空），备忘本身不删。
 - 检索用 `LIKE`（量级千条以内）。
-- 存储层：`core/src/workbench/todo-store.ts`、`memo-store.ts`（纯持久化；状态机、校验、排期、派发在 TodoService / MemoService）。
+- **待办清单**（`checklist_items`，0105）：工作台左侧「待办」tab 的简单勾选清单，与 `todos` 完全独立（设计见 [design 39 §2.5](../design/39-workbench.md)）。排序 `done asc, created_at desc, id desc`（`checklist_items_order`）；`source = 'bot'` 时 `bot_id` 记创建者；硬删无回收站；`source` 只区分用户 / Bot，创建后的改删不再改来源。
+- 存储层：`core/src/workbench/todo-store.ts`、`memo-store.ts`、`checklist-store.ts`（纯持久化；状态机、校验、排期、派发在 TodoService / MemoService / ChecklistService）。
 
 ### board_columns / board_cards（项目看板，D103，迁移 0050）
 

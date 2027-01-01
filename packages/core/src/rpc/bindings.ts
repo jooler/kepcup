@@ -410,6 +410,13 @@ import {
   memosGroupsMoveInputSchema,
   memosGroupsDeleteInputSchema,
   memosMoveInputSchema,
+  checklistListInputSchema,
+  checklistListOutputSchema,
+  checklistIdInputSchema,
+  checklistCreateInputSchema,
+  checklistUpdateInputSchema,
+  checklistSetDoneInputSchema,
+  checklistItemOutputSchema,
   memosMoveOutputSchema,
   todosMoveInputSchema,
   todosMoveOutputSchema,
@@ -480,6 +487,7 @@ import { assertPluginServersIntact } from '../plugins/guards.js';
 import type { WatchService } from '../watch/service.js';
 import type { TriggerService } from '../trigger/service.js';
 import type { MemoService } from '../workbench/memo-service.js';
+import type { ChecklistService } from '../workbench/checklist-service.js';
 import type { TodoService } from '../workbench/todo-service.js';
 import type { BoardService } from '../board/board-service.js';
 import { currentCaller } from './caller.js';
@@ -3388,6 +3396,58 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         callerPrincipal(),
       ),
     })),
+    // 工作台待办清单（「待办」tab）：62.11 C13 归属口径同备忘——按调用者归属，
+    // 无调用者 = 单用户现状（不过滤、不校验）。
+    'checklist.list': method(checklistListInputSchema, checklistListOutputSchema, async (input) => {
+      const principalId = callerPrincipal();
+      return {
+        items: await requireChecklists(services).list({
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.query !== undefined ? { query: input.query } : {}),
+          ...(principalId !== null ? { ownerPrincipalId: principalId } : {}),
+        }),
+      };
+    }),
+    'checklist.create': method(
+      checklistCreateInputSchema,
+      checklistItemOutputSchema,
+      async (input) => ({
+        item: await requireChecklists(services).create({
+          title: input.title,
+          ...(input.notes !== undefined ? { notes: input.notes } : {}),
+          source: 'user',
+          ownerPrincipalId: callerPrincipal(),
+        }),
+      }),
+    ),
+    'checklist.update': method(
+      checklistUpdateInputSchema,
+      checklistItemOutputSchema,
+      async (input) => ({
+        item: await requireChecklists(services).update(
+          input.id,
+          {
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.notes !== undefined ? { notes: input.notes } : {}),
+          },
+          callerPrincipal(),
+        ),
+      }),
+    ),
+    'checklist.setDone': method(
+      checklistSetDoneInputSchema,
+      checklistItemOutputSchema,
+      async (input) => ({
+        item: await requireChecklists(services).setDone(input.id, input.done, callerPrincipal()),
+      }),
+    ),
+    'checklist.delete': method(
+      checklistIdInputSchema,
+      checklistItemOutputSchema,
+      async (input) => ({
+        item: await requireChecklists(services).delete(input.id, callerPrincipal()),
+      }),
+    ),
 
     // --- 辅助阅读便签（main.db stickies；删除对话随 conversations FK 级联）。
     // 62.11 C13：归属只作用于 scope='global' 行（创建落调用者、列表按调用者
@@ -3825,6 +3885,11 @@ function requireCollabDrafts(services: CoreServices): DraftService {
 function requireMemos(services: CoreServices): MemoService {
   if (!services.memos) throw new AppError('NOT_IMPLEMENTED', '工作台服务未就绪');
   return services.memos;
+}
+
+function requireChecklists(services: CoreServices): ChecklistService {
+  if (!services.checklists) throw new AppError('NOT_IMPLEMENTED', '工作台待办服务未就绪');
+  return services.checklists;
 }
 
 function requireWatches(services: CoreServices): WatchService {

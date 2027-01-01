@@ -281,6 +281,19 @@ export const memosChangedPayloadSchema = z.object({
   ownerPrincipalId: z.string().optional(),
 });
 
+/**
+ * A checklist item (工作台「待办」tab) was created / updated / ticked / deleted.
+ * `itemId` is the row that changed; the renderer re-pulls the list either way.
+ */
+export const checklistChangedPayloadSchema = z.object({
+  itemId: z.string().optional(),
+  /**
+   * 62.11 C13：该条目的归属主体（团队层据此只下发给归属成员的连接）。
+   * 无归属（单用户现状）= 字段不出现。
+   */
+  ownerPrincipalId: z.string().optional(),
+});
+
 // --- P09 events (docs/dev/phases/P09-wiki.md) ----------------------------------
 
 /**
@@ -557,6 +570,7 @@ export const rpcEventSchemas = {
   'todos.changed': todosChangedPayloadSchema,
   'board.changed': boardChangedPayloadSchema,
   'memos.changed': memosChangedPayloadSchema,
+  'checklist.changed': checklistChangedPayloadSchema,
   wiki_ingested: wikiIngestedPayloadSchema,
   wiki_changed: wikiChangedPayloadSchema,
   'mcp.server_status': mcpServerStatusPayloadSchema,

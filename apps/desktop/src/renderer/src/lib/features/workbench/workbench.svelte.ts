@@ -1,11 +1,19 @@
 import { untrack } from 'svelte';
 import { toast } from 'svelte-sonner';
-import type { Memo, MemoGroup, ScheduleEntry, TodoAssignee, TodoEntry } from '@kepcup/shared';
+import type {
+  ChecklistItem,
+  Memo,
+  MemoGroup,
+  ScheduleEntry,
+  TodoAssignee,
+  TodoEntry,
+} from '@kepcup/shared';
 import { WORKBENCH_POSITION_STEP } from '@kepcup/shared';
 import { core } from '$lib/rpc/client.svelte';
 import { shell } from '$lib/stores/shell.svelte';
 import { errorText, t } from '$lib/i18n';
 import { rpcErrorText } from './todo-actions';
+import { matchesChecklistFilter, sortChecklist, type ChecklistStatus } from './checklist-model';
 import {
   canReassignTodo,
   isOpenTodo,
@@ -16,10 +24,14 @@ import {
 } from './workbench-model';
 
 /**
- * 工作台数据与抽屉状态（D90）。数据源是 `todos.list` / `schedules.list` / `memos.list`；
- * 刷新由 `todos.changed` / `memos.changed` / `schedules.changed` 事件驱动，去抖后整体重拉
+ * 工作台数据与抽屉状态（D90）。数据源是 `todos.list` / `schedules.list` / `memos.list` /
+ * `checklist.list`；刷新由 `todos.changed` / `memos.changed` / `schedules.changed` /
+ * `checklist.changed` 事件驱动，去抖后整体重拉
  * （量级在千条以内，整体重拉最简单也不会漂移）。事件只在工作台挂载期间订阅，
  * 未打开时不做任何后台请求。
+ *
+ * 待办清单（`checklist`，工作台左侧「待办」tab）读的是按当前筛选（`checklistStatus` /
+ * `checklistQuery`）过滤后的列表：筛选变化时重拉，写操作返回后就地更新，事件随后校正。
  *
  * 抽屉状态放这里而不是组件内：对话里的派发卡 / 回复标签「在工作台查看」要在切到工作台
  * 之前就指定好要打开哪个事项（`focusTodo`）。
@@ -42,7 +54,7 @@ export type DrawerState = { kind: 'edit'; todoId: string } | { kind: 'new'; pref
 export type LoadState = 'idle' | 'loading' | 'ready' | 'error';
 
 type Fetcher = () => Promise<unknown>;
-type Part = 'todos' | 'schedules' | 'memos';
+type Part = 'todos' | 'schedules' | 'memos' | 'checklist';
 type PartState = 'pending' | 'ok' | 'fail';
 
 export class WorkbenchState {
@@ -55,6 +67,8 @@ export class WorkbenchState {
   /** 最近删除；只在打开该视图时拉取。 */
   trashed = $state<Memo[]>([]);
   trashOpen = $state(false);
+  /** 工作台左侧「待办」清单（当前筛选下的列表；与事项 `todos` 是两套数据）。 */
+  checklist = $state<ChecklistItem[]>([]);
   loadState = $state<LoadState>('idle');
   drawer = $state<DrawerState | null>(null);
   /** 每次 todos 重拉后 +1：抽屉据此重读自己打开的事项。 */
@@ -76,6 +90,12 @@ export class WorkbenchState {
   memoDraft = $state('');
   memoQuery = $state('');
   todoDraft = $state('');
+  /** 待办清单的新建草稿 / 搜索词 / 状态筛选（全部 / 未完成 / 已完成）。 */
+  checklistDraft = $state('');
+  checklistQuery = $state('');
+  checklistStatus = $state<ChecklistStatus>('all');
+  /** 宽屏左栏的当前 tab（备忘 / 待办）；默认停在备忘，保持原有行为。 */
+  leftTab = $state<'memos' | 'checklist'>('memos');
   /**
    * 备忘 tab 栏当前激活的 tab（命名分组 id / 'ungrouped' 伪分组）。放 store 而不是组件：
    * 切到对话会卸载整棵工作台，回来后停留在原 tab。失效（组被删等）由 `effectiveMemoTab`
@@ -88,8 +108,13 @@ export class WorkbenchState {
   #timers: Record<string, ReturnType<typeof setTimeout> | undefined> = {};
   #firstPending: Record<string, number | undefined> = {};
   #seq: Record<string, number> = {};
-  /** 三份主数据各自最近一次拉取的结果；loadState 由它们重算（任一份成功后可自愈）。 */
-  #parts: Record<Part, PartState> = { todos: 'pending', schedules: 'pending', memos: 'pending' };
+  /** 四份主数据各自最近一次拉取的结果；loadState 由它们重算（任一份成功后可自愈）。 */
+  #parts: Record<Part, PartState> = {
+    todos: 'pending',
+    schedules: 'pending',
+    memos: 'pending',
+    checklist: 'pending',
+  };
   /** 至少完整加载成功过一次：之后的重拉不再回到「加载中」。普通字段——不进响应式。 */
   #everLoaded = false;
 
@@ -107,7 +132,12 @@ export class WorkbenchState {
   }
 
   #subscribe(): void {
-    this.#parts = { todos: 'pending', schedules: 'pending', memos: 'pending' };
+    this.#parts = {
+      todos: 'pending',
+      schedules: 'pending',
+      memos: 'pending',
+      checklist: 'pending',
+    };
     this.#detach = [
       core.onEvent('todos.changed', () => this.#soon('todos', () => this.refreshTodos())),
       core.onEvent('memos.changed', () => {
@@ -116,6 +146,9 @@ export class WorkbenchState {
       }),
       core.onEvent('schedules.changed', () =>
         this.#soon('schedules', () => this.refreshSchedules()),
+      ),
+      core.onEvent('checklist.changed', () =>
+        this.#soon('checklist', () => this.refreshChecklist()),
       ),
     ];
     void this.refreshAll();
@@ -182,14 +215,19 @@ export class WorkbenchState {
   }
 
   #settle(key: string, state: PartState): void {
-    if (key !== 'todos' && key !== 'schedules' && key !== 'memos') return;
+    if (key !== 'todos' && key !== 'schedules' && key !== 'memos' && key !== 'checklist') return;
     this.#parts[key] = state;
     this.#recompute();
   }
 
   async refreshAll(): Promise<void> {
     if (!this.#everLoaded) this.loadState = 'loading';
-    await Promise.all([this.refreshTodos(), this.refreshSchedules(), this.refreshMemos()]);
+    await Promise.all([
+      this.refreshTodos(),
+      this.refreshSchedules(),
+      this.refreshMemos(),
+      this.refreshChecklist(),
+    ]);
   }
 
   refreshTodos(): Promise<boolean> {
@@ -240,6 +278,118 @@ export class WorkbenchState {
   async openTrash(): Promise<void> {
     this.trashOpen = true;
     await this.refreshTrash();
+  }
+
+  // --- 待办清单（工作台左侧「待办」tab） ----------------------------------------
+
+  /** 按当前筛选（status + 关键词）拉待办清单；筛选变化时也会重拉。 */
+  refreshChecklist(): Promise<boolean> {
+    const status = this.checklistStatus;
+    const query = this.checklistQuery.trim();
+    return this.#fetch(
+      'checklist',
+      async () =>
+        (
+          (await core.call('checklist.list', {
+            status,
+            ...(query.length > 0 ? { query } : {}),
+          })) as { items: ChecklistItem[] }
+        ).items,
+      (items) => {
+        this.checklist = items;
+      },
+    );
+  }
+
+  setChecklistStatus(status: ChecklistStatus): void {
+    if (this.checklistStatus === status) return;
+    this.checklistStatus = status;
+    void this.refreshChecklist();
+  }
+
+  /** 搜索词：先上屏，去抖后按新词重拉（连续输入合并成一次请求）。 */
+  setChecklistQuery(query: string): void {
+    if (this.checklistQuery === query) return;
+    this.checklistQuery = query;
+    this.#soon('checklist', () => this.refreshChecklist());
+  }
+
+  /** 新建待办（用户来源）；成功返回 true，失败已 toast。 */
+  async createChecklist(title: string): Promise<boolean> {
+    const trimmed = title.trim();
+    if (trimmed.length === 0) return false;
+    try {
+      const result = (await core.call('checklist.create', { title: trimmed })) as {
+        item: ChecklistItem;
+      };
+      this.upsertChecklist(result.item);
+      return true;
+    } catch (error) {
+      toast.error(rpcErrorText(error, t('workbench.checklist.createFailed')));
+      return false;
+    }
+  }
+
+  /** 内联编辑标题 / 备注（只传给出的字段）。 */
+  async updateChecklist(id: string, patch: { title?: string; notes?: string }): Promise<boolean> {
+    const payload: { id: string; title?: string; notes?: string } = { id };
+    if (patch.title !== undefined) payload.title = patch.title.trim();
+    if (patch.notes !== undefined) payload.notes = patch.notes;
+    try {
+      const result = (await core.call('checklist.update', payload)) as { item: ChecklistItem };
+      this.upsertChecklist(result.item);
+      return true;
+    } catch (error) {
+      toast.error(rpcErrorText(error, t('workbench.checklist.updateFailed')));
+      return false;
+    }
+  }
+
+  /** 勾选 / 取消勾选。 */
+  async setChecklistDone(id: string, done: boolean): Promise<boolean> {
+    try {
+      const result = (await core.call('checklist.setDone', { id, done })) as {
+        item: ChecklistItem;
+      };
+      this.upsertChecklist(result.item);
+      return true;
+    } catch (error) {
+      toast.error(rpcErrorText(error, t('workbench.checklist.toggleFailed')));
+      return false;
+    }
+  }
+
+  /** 硬删（待办清单没有回收站）；成功提示「已删除」。 */
+  async deleteChecklist(id: string): Promise<boolean> {
+    try {
+      await core.call('checklist.delete', { id });
+      this.checklist = this.checklist.filter((item) => item.id !== id);
+      toast.success(t('workbench.checklist.deleted'));
+      return true;
+    } catch (error) {
+      toast.error(rpcErrorText(error, t('workbench.checklist.deleteFailed')));
+      return false;
+    }
+  }
+
+  /**
+   * 写操作返回后就地更新列表：换了状态 / 不再匹配当前筛选的条目移出列表，
+   * 其余按 core 同口径排序（事件随后校正，这里只为即时上屏）。
+   */
+  upsertChecklist(item: ChecklistItem): void {
+    const exists = this.checklist.some((entry) => entry.id === item.id);
+    const visible = matchesChecklistFilter(item, {
+      status: this.checklistStatus,
+      query: this.checklistQuery,
+    });
+    if (!visible) {
+      if (exists) this.checklist = this.checklist.filter((entry) => entry.id !== item.id);
+      return;
+    }
+    const next = exists
+      ? this.checklist.map((entry) => (entry.id === item.id ? item : entry))
+      : [item, ...this.checklist];
+    this.checklist = sortChecklist(next);
   }
 
   closeTrash(): void {

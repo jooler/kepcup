@@ -90,6 +90,17 @@ Bot 通过 `schedule` 工具、提议卡、例行事项、承诺建的定时任�
 
 可置顶，可归入用户自建的**分组**（「未分组」不是一个行，`group_id is null`），可跨分组拖拽、组内拖拽排序。可「转为事项」（新事项记 `memo_id`，备忘保留并显示「已转事项」、整卡半透明）。事项被**取消**后备忘恢复普通状态（标签与半透明一起撤掉），重新打开该事项后标签再现；已完成不算取消，标签保留作历史标记。删除进「最近删除」，30 天后在启动时清理。管家也能删，因此必须可恢复。
 
+### 2.5 待办清单（checklist，工作台左侧「待办」tab）
+
+用户自己的简单勾选待办，与事项 `todos` **完全独立**（不复用 `todos` 表，无执行者 / 排期 / 派发）：一是用户记自己的待办；二是 Bot 做完任务后，把需要用户本人配合、确认或后续处理的事记进来，避免被聊天消息淹没。用户与 Bot（**所有 Bot**，不限管家；对话轮与任务轮都注册）都能增删改查。工作台左侧以 tab 呈现：「备忘」「待办」。
+
+- 字段：标题（≤ 200 字）、说明（可空，≤ 2000 字）、完成态 + 完成时间、来源 `user | bot`（Bot 创建带 `botId`）、创建 / 更新时间、归属主体（62.11 C13 口径）；硬删，无回收站。
+- 排序：未完成在前、新建在前（`done asc, created_at desc, id desc`）。
+- 契约：RPC `checklist.list / checklist.create / checklist.update / checklist.setDone / checklist.delete`，事件 `checklist.changed { itemId, ownerPrincipalId? }`（`ownerPrincipalId` 仅在条目有归属主体时出现，团队层据此只下发给归属成员的连接）；Bot 工具 `checklist_list / checklist_add / checklist_update / checklist_set_done / checklist_delete`（效果分类：list = none，其余 local；不设管家闸门）。
+- **联动规则**（用户 2027-01-02 确认）：Bot 创建待办且「设置 → 通用 → 显示工作台」（`workbenchEnabled`）未开启时，自动经设置目录条目 `general.workbench` 打开并补发 `settings.changed`（桌面端即时显示工作台）。只在 Bot 创建待办时触发；用户自建、更新、勾选、删除都不触发。
+- 状态：**已实施**（2027-01-02）：后端（表 `checklist_items` / 迁移 main 0105 / RPC / 工具 / `<checklist_rules>` 提示词段 / 联动）、桌面端「待办」tab（宽屏左栏「备忘｜待办」tab、窄屏页头「事项 / 备忘 / 待办」）、team-server 策略（与 `memos.*` 对齐：`checklist.list / create` = member，`update / setDone / delete` = member-guarded，按 `owner_principal_id` 归属校验）均已落地。
+- 已知取舍：Bot 与用户共用同一清单（Bot 可改 / 删用户条目）；硬删，没有回收站。
+
 ## 3 数据、服务与派发
 
 ### 3.1 数据
@@ -100,6 +111,7 @@ main 库三张新表（迁移 `0037_workbench`，字段见 [dev/03-data-model.md
 - `todo_runs`：每次派发一条（单次事项通常只有一条）。`status ∈ {dispatched, delivered, unclaimed, failed}`；`conversation_id` 不设外键，对话删了记录仍可读。
 - `memos`：备忘。`deleted_at` 非空 = 在「最近删除」。`group_id` + `position`（main 0063）= 分组与组内拖拽排序键，回填按旧的 `sort_at` 顺序展开。
 - `memo_groups`（main 0063）：用户自建的备忘分组（标题 + 排序键）；「未分组」不是行。删组不删备忘，组内备忘回到未分组。
+- `checklist_items`（main 0105）：工作台「待办」tab 的条目（§2.5）。`source ∈ {user, bot}`，`bot_id` 记创建的 Bot；有序索引 `(done, created_at desc, id desc)`。
 
 执行者编码：Bot 执行者 = `assignee_bot_id` 非空、`assignee_project_id` 空；项目组执行者 = `assignee_project_id` 非空（`assignee_bot_id` 可选，作覆盖的负责 Bot）；都空 = 未指派。shared 层统一表示为 `TodoAssignee`（`{kind:'bot', botId}` / `{kind:'project', projectId, leadBotId}` / `null`）。`leadBotId` 记指派时解析的负责人，派发时再按会话现状取生效负责人。
 

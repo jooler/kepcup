@@ -274,6 +274,7 @@ import type { ScheduleToolFacade } from '../tools/schedule-tools.js';
 import type { TriggerToolFacade } from '../tools/trigger-tools.js';
 import type { WatchToolFacade } from '../tools/watch-tools.js';
 import { WORKBENCH_OWN_READ_TOOLS, type WorkbenchToolFacade } from '../tools/workbench-tools.js';
+import type { ChecklistToolFacade } from '../tools/checklist-tools.js';
 import { applyProfileChanges } from '../memory/service.js';
 import type { RetrievalAudience } from '../memory/retrieve.js';
 import {
@@ -649,6 +650,11 @@ export interface OrchestratorDeps {
    * （缺省 = 管家没有这些工具）。
    */
   workbench?: WorkbenchToolFacade | undefined;
+  /**
+   * 工作台待办清单（工作台左侧「待办」tab，lazy facade from start.ts）：所有 Bot 的
+   * checklist_* 工具（缺省 = 不注册）。
+   */
+  checklist?: ChecklistToolFacade | undefined;
   /**
    * Current board-card facts for a card conversation's prompt (D103 §7.1).
    * Read on every run so an edited card is what the bot sees. Null when the
@@ -6749,6 +6755,7 @@ export class Orchestrator {
             }
           : {}),
         ...(this.#deps.schedule !== undefined ? { schedule: this.#deps.schedule } : {}),
+        ...(this.#deps.checklist !== undefined ? { checklist: this.#deps.checklist } : {}),
         ...(this.#deps.watch !== undefined ? { watch: this.#deps.watch } : {}),
         ...(this.#deps.trigger !== undefined ? { trigger: this.#deps.trigger } : {}),
         ...(this.#deps.mail !== undefined

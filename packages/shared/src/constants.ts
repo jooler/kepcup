@@ -1064,6 +1064,14 @@ export const WORKBENCH_POSITION_MIN_GAP = 1e-3;
 /** todos.list hides done / cancelled todos closed longer ago than this (unless includeClosed). */
 export const TODO_CLOSED_VISIBLE_MS = 7 * 24 * 60 * 60 * 1000;
 
+// --- 工作台待办清单（待办 tab，独立于事项 todos） ----------------------------------
+/** Max characters of a checklist item title. */
+export const CHECKLIST_TITLE_MAX_CHARS = 200;
+/** Max characters of a checklist item notes. */
+export const CHECKLIST_NOTES_MAX_CHARS = 2000;
+/** Max characters of the checklist list search query (same cap as message search). */
+export const CHECKLIST_QUERY_MAX_CHARS = 200;
+
 // --- Project board (D103, docs/design/50-project-board.md §5) -------------------
 /** Columns per project. */
 export const BOARD_MAX_COLUMNS = 20;

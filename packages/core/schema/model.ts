@@ -966,6 +966,30 @@ CREATE TRIGGER messages_touch_updated_at
       ],
     },
     {
+      name: 'checklist_items',
+      columns: [
+        { name: 'id', type: 'text', primaryKey: true },
+        { name: 'title', type: 'text', notNull: true },
+        { name: 'notes', type: 'text', notNull: true, default: { kind: 'literal', value: '' } },
+        {
+          name: 'done',
+          type: 'bool01',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+        },
+        { name: 'done_at', type: 'timestampMs' },
+        { name: 'source', type: 'text', notNull: true, check: "source IN ('user', 'bot')" },
+        { name: 'bot_id', type: 'text' },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+        { name: 'updated_at', type: 'timestampMs', notNull: true },
+        { name: 'owner_principal_id', type: 'text' },
+      ],
+      indexes: [
+        { name: 'checklist_items_owner', columns: ['owner_principal_id'] },
+        { name: 'checklist_items_order', expressions: ['done', 'created_at DESC', 'id DESC'] },
+      ],
+    },
+    {
       name: 'permission_modes',
       columns: [
         {
