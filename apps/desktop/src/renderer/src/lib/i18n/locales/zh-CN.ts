@@ -1987,6 +1987,15 @@ export const zhCN = {
   'settings.envAskButlerSent': '已把环境报告发给管家',
   'settings.envAskButlerFailed': '交给管家失败：{reason}',
   'settings.envAskButlerNeedsSetup': '管家还没有可用的模型，请先完成模型设置后再试。',
+  'settings.envRuntimeSourceCustom': '来源：自定义路径',
+  'settings.envRuntimeSourceManaged': '来源：受管工具链',
+  'settings.envRuntimeSourceSystem': '来源：系统检测',
+  'settings.envNodeFallback': '自定义路径不可用，已回退到自动检测。',
+  'settings.envNodeMissingHint':
+    '未检测到 Node.js 运行时。可点击「重新检测」；已通过 nvm 等装好 Node 的话，也可在下方填写 node 可执行文件路径。',
+  'settings.envNodePathPick': '选择文件…',
+  'settings.envNodePathAuto': '自动检测',
+  'settings.envNodePathPlaceholder': '/usr/local/bin/node',
   'chats.errorCode.ENV_ITEM_UNKNOWN': '未知的环境项',
   'chats.errorCode.ENV_ITEM_UNSUPPORTED_PLATFORM': '当前平台不支持自动安装该项',
   'chats.errorCode.ENV_ALREADY_INSTALLED': '该环境已安装',
@@ -5530,6 +5539,12 @@ export const zhCN = {
   'settingsItem.environment.sandbox.summary': '数字员工执行命令时的隔离沙箱',
   'settingsItem.environment.allowlist.title': '访问白名单',
   'settingsItem.environment.allowlist.summary': '无需逐次确认即可访问的目录与命令',
+  'settingsItem.environment.node.title': 'Node.js 运行时',
+  'settingsItem.environment.node.summary':
+    '配置 Node.js 可执行文件位置；留空时自动检测 PATH、版本管理器与登录 shell',
+  'settingsItem.environment.node.field.path': 'Node.js 可执行文件路径',
+  'settingsItem.environment.node.field.path.hint':
+    '绝对路径（如 /usr/local/bin/node；留空 = 自动检测）。无效路径自动回退自动检测',
   'settingsItem.developer.custom-mcp.title': '自定义 MCP 服务器',
   'settingsItem.developer.custom-mcp.summary': '手动添加 MCP 服务器（命令或地址、环境变量与密钥）',
   'settingsItem.developer.oauth-clients.title': 'OAuth 客户端',

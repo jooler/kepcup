@@ -1785,6 +1785,11 @@ export const settingsSchema = z.object({
    */
   pluginMarketplacePublicKey: pluginMarketplacePublicKeySchema.default(''),
   /**
+   * 自定义 Node.js 可执行文件路径；'' = 自动检测（条目 `environment.node`）。
+   * 必须是绝对路径且可执行；无效时回退自动检测（不阻断，状态 detail 标明）。
+   */
+  customNodePath: z.string().max(4096).default(''),
+  /**
    * 用户个人资料（Profile）显示名；'' = 未设置（界面显示默认称呼）。条目
    * `profile.user-name`，设置页「个人资料」编辑。
    */
@@ -4146,6 +4151,28 @@ export const envSystemStatusSchema = z.object({
   detail: z.string(),
 });
 export type EnvSystemStatus = z.infer<typeof envSystemStatusSchema>;
+
+/** 运行时来源：用户自定义路径 / 受管工具链行 / 系统探测（含登录 shell）。 */
+export const envRuntimeSourceSchema = z.enum(['custom', 'managed', 'system']);
+export type EnvRuntimeSource = z.infer<typeof envRuntimeSourceSchema>;
+
+/**
+ * Live detection of an optional runtime (node / python / uv) on this machine:
+ * custom path > managed toolchain row > system scan / login-shell PATH.
+ * 未找到时 available=false、path=''、version=null、source=null。
+ */
+export const envRuntimeStatusSchema = z.object({
+  item: z.string(),
+  available: z.boolean(),
+  /** One-line detail（自定义路径无效回退时以「自定义路径不可用，已回退」开头）。 */
+  detail: z.string(),
+  /** 解析到的可执行文件绝对路径；未找到时为空字符串。 */
+  path: z.string(),
+  /** `--version` 首行或受管工具链版本；未知为 null。 */
+  version: z.string().nullable(),
+  source: envRuntimeSourceSchema.nullable(),
+});
+export type EnvRuntimeStatus = z.infer<typeof envRuntimeStatusSchema>;
 
 /** Progress of a running download/install (environment.progress events). */
 export const environmentProgressPayloadSchema = z.object({

@@ -91,6 +91,7 @@ describe('settings catalog integrity', () => {
       'general.task-loop',
       'general.task-concurrency',
       'environment.toolchains',
+      'environment.node',
       'environment.sandbox',
       'environment.allowlist',
       'developer.custom-mcp',
@@ -135,6 +136,7 @@ describe('settings catalog integrity', () => {
         'browser.real-driver',
         'connections.taint-guard',
         'environment.allowlist',
+        'environment.node',
         'environment.sandbox',
         'environment.toolchains',
         'general.bot-home-trust',
@@ -152,6 +154,7 @@ describe('settings catalog integrity', () => {
       // 供应链信任根 / 计算机操控 / Bot 文件夹信任开关：user-only 但 generic——不出权限（§4.2.4）。
       if (
         entry.id === 'plugins.marketplace' ||
+        entry.id === 'environment.node' ||
         entry.id === 'computer.control' ||
         entry.id === 'power.control' ||
         entry.id === 'browser.real-driver' ||
@@ -204,6 +207,42 @@ describe('settings catalog integrity', () => {
         expect(entry.store.kind, entry.id).toBe('service');
       }
     }
+  });
+
+  it('registers environment.node with the customNodePath top-level scalar (user-only)', () => {
+    expect(settingsSchema.parse({}).customNodePath).toBe('');
+    expect(settingsSchema.parse({ customNodePath: '/usr/local/bin/node' }).customNodePath).toBe(
+      '/usr/local/bin/node',
+    );
+    expect(settingsSchema.safeParse({ customNodePath: 'x'.repeat(4097) }).success).toBe(false);
+    expect(settingsUpdateInputSchema.parse({}).customNodePath).toBeUndefined();
+    expect(
+      settingsUpdateInputSchema.parse({ customNodePath: '/usr/local/bin/node' }).customNodePath,
+    ).toBe('/usr/local/bin/node');
+    expect(settingsUpdateInputSchema.safeParse({ customNodePath: 'x'.repeat(4097) }).success).toBe(
+      false,
+    );
+    const item = getSettingItem('environment.node');
+    expect(item).not.toBeNull();
+    expect(item?.group).toBe('environment');
+    expect(item?.scope).toBe('global');
+    expect(item?.write.maxMode).toBe('user-only');
+    expect(item?.write.widensPermission).toBe(false);
+    expect(item?.card).toBe('field-editor');
+    expect(item?.fields).toEqual([
+      expect.objectContaining({ name: 'path', type: 'text', path: 'customNodePath' }),
+    ]);
+    expect(item?.deepLink).toEqual({
+      surface: 'settings',
+      section: 'environment',
+      anchor: 'environment',
+    });
+    expect(item?.store).toEqual({
+      kind: 'settings',
+      paths: ['customNodePath'],
+      generic: true,
+    });
+    expect(itemIdsForSettingsPaths(['customNodePath'])).toContain('environment.node');
   });
 });
 
@@ -452,6 +491,7 @@ describe('store.generic discipline (todo/settings-catalog-registry.md §4.2.4)',
       'general.bot-home-trust',
       'general.conversation-compaction',
       'general.task-view-mode',
+      'environment.node',
       'remote.enabled',
       'remote.relay',
       'plugins.updates',

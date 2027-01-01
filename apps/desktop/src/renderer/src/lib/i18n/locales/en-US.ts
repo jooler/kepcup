@@ -2080,6 +2080,15 @@ export const enUS = {
   'settings.envAskButlerFailed': 'Could not reach the butler: {reason}',
   'settings.envAskButlerNeedsSetup':
     'The butler has no model configured yet. Finish model setup, then try again.',
+  'settings.envRuntimeSourceCustom': 'Source: custom path',
+  'settings.envRuntimeSourceManaged': 'Source: managed toolchain',
+  'settings.envRuntimeSourceSystem': 'Source: system detection',
+  'settings.envNodeFallback': 'The custom path is not usable; fell back to auto-detection.',
+  'settings.envNodeMissingHint':
+    'No Node.js runtime detected. Click "Recheck"; if Node is already installed (e.g. via nvm), you can also enter the node executable path below.',
+  'settings.envNodePathPick': 'Choose file…',
+  'settings.envNodePathAuto': 'Auto-detect',
+  'settings.envNodePathPlaceholder': '/usr/local/bin/node',
   'chats.errorCode.ENV_ITEM_UNKNOWN': 'Unknown environment item',
   'chats.errorCode.ENV_ITEM_UNSUPPORTED_PLATFORM':
     'Automatic installation of this item is not supported on the current platform',
@@ -5859,6 +5868,12 @@ export const enUS = {
   'settingsItem.environment.allowlist.title': 'Access allow list',
   'settingsItem.environment.allowlist.summary':
     'Directories and commands accessible without per-action confirmation',
+  'settingsItem.environment.node.title': 'Node.js runtime',
+  'settingsItem.environment.node.summary':
+    'Choose the Node.js executable; leave empty to auto-detect PATH, version managers, and the login shell',
+  'settingsItem.environment.node.field.path': 'Node.js executable path',
+  'settingsItem.environment.node.field.path.hint':
+    'Absolute path (e.g. /usr/local/bin/node; empty = auto-detect). An invalid path falls back to auto-detection',
   'settingsItem.developer.custom-mcp.title': 'Custom MCP servers',
   'settingsItem.developer.custom-mcp.summary':
     'Manually add MCP servers (command or URL, environment variables, and secrets)',

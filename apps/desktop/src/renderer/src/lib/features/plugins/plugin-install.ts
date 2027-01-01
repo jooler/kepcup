@@ -4,6 +4,7 @@ import {
   buildUserConfig,
   clearSensitive,
   initialForm,
+  mergeForm,
   missingRequired,
   type McpbForm,
 } from '../settings/mcpb-install';
@@ -23,6 +24,26 @@ export function initialPluginForm(info: PluginInspectOutput): PluginForm {
     if (item.kind === 'mcpb' && !item.template) form[item.id] = initialForm(item.userConfigFields);
   }
   return form;
+}
+
+/**
+ * 重新检视（如「重新检测」运行时后重新 `plugins.inspect`）时保留用户已填的表单值：每个仍存在的
+ * MCPB 按字段名沿用旧值，模板 / 新出现的条目用默认值。
+ */
+export function preservePluginForm(
+  info: PluginInspectOutput,
+  initial: PluginForm,
+  previous: PluginForm,
+): PluginForm {
+  const next: PluginForm = { ...initial };
+  for (const item of info.mcp) {
+    if (item.kind !== 'mcpb' || item.template) continue;
+    const base = initial[item.id];
+    const prev = previous[item.id];
+    if (base === undefined || prev === undefined) continue;
+    next[item.id] = mergeForm(item.userConfigFields, base, prev);
+  }
+  return next;
 }
 
 /** 汇总各 MCPB 的必填缺项，每项带上「{displayName}」前缀。 */

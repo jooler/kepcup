@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -999,6 +999,7 @@ describe('runtime resolver: system PATH fallback', () => {
     const dir = await flatTmp();
     const exe = process.platform === 'win32' ? 'node.exe' : 'node';
     await writeFile(path.join(dir, exe), '');
+    await chmod(path.join(dir, exe), 0o755);
     await withPath([dir], async () => {
       const found = systemRuntimeResolution('node', {
         platform: process.platform === 'win32' ? 'win32' : 'linux',
@@ -1014,7 +1015,9 @@ describe('runtime resolver: system PATH fallback', () => {
     const managed = await flatTmp();
     const system = await flatTmp();
     await writeFile(path.join(managed, 'node'), '');
+    await chmod(path.join(managed, 'node'), 0o755);
     await writeFile(path.join(system, 'node'), '');
+    await chmod(path.join(system, 'node'), 0o755);
     await withPath([system], async () => {
       const resolve = envManagerRuntimeResolver(
         envStub({ installed: { dir: managed, version: '24.21.0' }, binDir: managed }),
@@ -1031,6 +1034,7 @@ describe('runtime resolver: system PATH fallback', () => {
     const system = await flatTmp();
     const staleManaged = await flatTmp(); // 目录空：受管行在、可执行文件被清掉
     await writeFile(path.join(system, 'node'), '');
+    await chmod(path.join(system, 'node'), 0o755);
     await withPath([system], async () => {
       const resolve = envManagerRuntimeResolver(
         envStub({ installed: { dir: staleManaged, version: '24.21.0' }, binDir: staleManaged }),
@@ -1044,8 +1048,10 @@ describe('runtime resolver: system PATH fallback', () => {
     const alias = path.join(await flatTmp(), 'WindowsApps');
     await mkdir(alias, { recursive: true });
     await writeFile(path.join(alias, 'node.exe'), '');
+    await chmod(path.join(alias, 'node.exe'), 0o755);
     const real = await flatTmp();
     await writeFile(path.join(real, 'node.exe'), '');
+    await chmod(path.join(real, 'node.exe'), 0o755);
     const found = systemRuntimeResolution('node', { platform: 'win32', path: `${alias};${real}` });
     expect(found).not.toBeNull();
     expect(found!.command).toBe(path.resolve(path.join(real, 'node.exe')));
@@ -1054,7 +1060,9 @@ describe('runtime resolver: system PATH fallback', () => {
   it('python prefers python3 over python', async () => {
     const dir = await flatTmp();
     await writeFile(path.join(dir, 'python3'), '');
+    await chmod(path.join(dir, 'python3'), 0o755);
     await writeFile(path.join(dir, 'python'), '');
+    await chmod(path.join(dir, 'python'), 0o755);
     expect(systemRuntimeResolution('python', { platform: 'linux', path: dir })!.command).toBe(
       path.resolve(path.join(dir, 'python3')),
     );
@@ -1063,6 +1071,7 @@ describe('runtime resolver: system PATH fallback', () => {
   it('parses POSIX colon-delimited PATH on darwin (no .exe suffix)', async () => {
     const dir = await flatTmp();
     await writeFile(path.join(dir, 'node'), '');
+    await chmod(path.join(dir, 'node'), 0o755);
     const found = systemRuntimeResolution('node', { platform: 'darwin', path: `${dir}:/usr/bin` });
     expect(found).not.toBeNull();
     expect(found!.command).toBe(path.resolve(path.join(dir, 'node')));

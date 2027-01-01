@@ -1526,6 +1526,27 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     store: { kind: 'service', methods: ['environment.reinstall'] },
   }),
   item({
+    id: 'environment.node',
+    group: 'environment',
+    title: 'Node.js 运行时',
+    summary:
+      '配置 Node.js 可执行文件位置；留空时自动检测 PATH、版本管理器目录与登录 shell。自定义路径无效时自动回退，不阻断',
+    keywords: ['Node', 'Node.js', 'node', '运行时', '路径', 'nvm', 'fnm', 'volta', '环境'],
+    scope: 'global',
+    fields: [
+      field('path', 'Node.js 可执行文件路径', 'text', {
+        path: 'customNodePath',
+        hint: '绝对路径（如 /usr/local/bin/node；留空 = 自动检测）。无效路径自动回退自动检测',
+      }),
+    ],
+    // 可执行路径是宿主机信任边界：Bot 可出卡，但只由用户设置（user-only）。
+    // 与 plugins.marketplace 同形态：user-only + generic 且不出权限（generic 纪律 pin）。
+    write: write('user-only'),
+    card: 'field-editor',
+    deepLink: { surface: 'settings', section: 'environment', anchor: 'environment' },
+    store: { kind: 'settings', paths: ['customNodePath'], generic: true },
+  }),
+  item({
     id: 'environment.sandbox',
     group: 'environment',
     title: '沙箱',

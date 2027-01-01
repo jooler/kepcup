@@ -2701,11 +2701,16 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'environment.list': method(voidInput, environmentListOutputSchema, async () => ({
       installs: await services.environment!.listInstalls(),
       system: services.environment!.systemStatuses(),
+      runtimes: await services.environment!.runtimeStatuses(),
     })),
-    'environment.recheck': method(voidInput, environmentListOutputSchema, async () => ({
-      installs: await services.environment!.recheck(),
-      system: services.environment!.systemStatuses(),
-    })),
+    'environment.recheck': method(voidInput, environmentListOutputSchema, async () => {
+      const installs = await services.environment!.recheck();
+      return {
+        installs,
+        system: services.environment!.systemStatuses(),
+        runtimes: await services.environment!.runtimeStatuses(),
+      };
+    }),
     'environment.remove': method(environmentInstallIdInputSchema, okOutputSchema, async (input) => {
       await services.environment!.remove(input.id);
       return { ok: true as const };

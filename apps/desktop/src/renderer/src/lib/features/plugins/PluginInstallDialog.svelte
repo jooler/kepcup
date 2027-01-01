@@ -4,6 +4,7 @@
   import { t, errorReasonText } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { core } from '$lib/rpc/client.svelte';
+  import { environmentStore } from '$lib/stores/environment.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Label } from '$lib/components/ui/label';
@@ -21,9 +22,11 @@
     clearPluginSensitive,
     initialPluginForm,
     missingPluginConfig,
+    preservePluginForm,
     type PluginForm,
   } from './plugin-install';
   import { formatBytes } from '../settings/mcpb-install';
+  import { RuntimeRecheck } from '../settings/runtime-recheck.svelte';
   import PluginConsentPanel from './PluginConsentPanel.svelte';
   import PluginInstallHintDialog from './PluginInstallHintDialog.svelte';
 
@@ -195,9 +198,12 @@
     }
   }
 
-  async function inspect(): Promise<void> {
-    if (mode !== 'marketplace' && path.trim().length === 0) return;
+  /** 检视当前包；返回是否成功（「重新检测」的 toast 要区分重检成功但检视失败）。 */
+  async function inspect(options?: { preserveForm?: boolean }): Promise<boolean> {
+    if (mode !== 'marketplace' && path.trim().length === 0) return false;
     const seq = ++inspectSeq;
+    // 「重新检测」后重新检视：保留已填的 user_config（只留仍存在的字段）。
+    const previousForm = options?.preserveForm === true ? form : null;
     inspecting = true;
     reset();
     try {
@@ -206,15 +212,34 @@
         mode === 'marketplace'
           ? await plugins.prepareMarketplace(source as MarketplacePluginSource)
           : ((await core.call('plugins.inspect', { source })) as PluginInspectOutput);
-      if (seq !== inspectSeq) return;
+      if (seq !== inspectSeq) return false;
       info = result;
-      form = initialPluginForm(result);
+      const initial = initialPluginForm(result);
+      form = previousForm === null ? initial : preservePluginForm(result, initial, previousForm);
+      return true;
     } catch (caught) {
-      if (seq !== inspectSeq) return;
+      if (seq !== inspectSeq) return false;
       error = t('plugins.inspectFailed', { reason: reasonOf(caught) });
+      return false;
     } finally {
       if (seq === inspectSeq) inspecting = false;
     }
+  }
+
+  /**
+   * 「重新检测」运行时（缺 Node 时）：先 `environment.recheck` 让 core 失效登录 shell PATH /
+   * 版本缓存，再重新检视；装上 / 选对 node 后同意面板与确认按钮自动恢复可用。
+   */
+  const runtimeRecheck = new RuntimeRecheck({
+    recheck: () => environmentStore.recheck(),
+    refresh: () => inspect({ preserveForm: true }),
+  });
+
+  async function recheckRuntime(): Promise<void> {
+    const result = await runtimeRecheck.run();
+    if (result === null) return;
+    if (result.rechecked && result.refreshed) toast.success(t('settings.envRecheckDone'));
+    else toast.error(t('settings.envActionFailed'));
   }
 
   /** 已装同 id 且检视判定为「更新」时走 `plugins.update`（市场来源），否则 `plugins.install`。 */
@@ -369,7 +394,14 @@
     {/if}
 
     {#if info !== null}
-      <PluginConsentPanel bind:form bind:ackDiff {info} {missing} />
+      <PluginConsentPanel
+        bind:form
+        bind:ackDiff
+        {info}
+        {missing}
+        onRecheckRuntime={() => void recheckRuntime()}
+        recheckingRuntime={runtimeRecheck.busy}
+      />
     {/if}
 
     <!-- 检视（市场模式要拉索引/验签/下载，可能数秒）与安装期间给出行内等待提示，避免

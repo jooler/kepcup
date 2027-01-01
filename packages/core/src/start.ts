@@ -2197,6 +2197,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       approvals,
       bots,
       conversations,
+      settings,
       publish: (event, payload) => events.emit(event as never, payload as never),
       catalog: options.envCatalog ?? loadCatalogOverride(env) ?? ENV_CATALOG,
       env,

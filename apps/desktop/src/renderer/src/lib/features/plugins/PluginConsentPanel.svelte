@@ -23,6 +23,8 @@
     missing,
     ackDiff = $bindable(false),
     testid = 'plugins-consent',
+    onRecheckRuntime = undefined,
+    recheckingRuntime = false,
   }: {
     info: PluginInspectOutput;
     form: PluginForm;
@@ -30,6 +32,13 @@
     /** P1-2：权限扩大时的确认勾选（未勾选时确认按钮禁用）。 */
     ackDiff?: boolean;
     testid?: string;
+    /**
+     * 运行时缺失行旁的「重新检测」：父组件调 `environment.recheck`（失效登录 shell PATH /
+     * 版本缓存）后再重新检视当前包刷新本面板。不传则不显示按钮。
+     */
+    onRecheckRuntime?: (() => void) | undefined;
+    /** 「重新检测」在途：按钮置灰、文案切「检测中…」。 */
+    recheckingRuntime?: boolean;
   } = $props();
 
   const updating = $derived(info.update !== null);
@@ -272,6 +281,17 @@
                     runtime: runtimeLabel(item.runtime.kind),
                   })}
                 </Button>
+                {#if onRecheckRuntime !== undefined}
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={recheckingRuntime}
+                    onclick={() => onRecheckRuntime?.()}
+                    data-testid={`${testid}-runtime-recheck-${item.id}`}
+                  >
+                    {recheckingRuntime ? t('settings.envChecking') : t('settings.envRecheck')}
+                  </Button>
+                {/if}
               </div>
             {/if}
             <code class="text-xs break-all text-muted-foreground">{item.mcpbSha256}</code>

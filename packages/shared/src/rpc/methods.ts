@@ -283,6 +283,7 @@ import {
   capabilityModelsSchema,
   embeddingStatusSchema,
   envInstallSchema,
+  envRuntimeStatusSchema,
   envSystemStatusSchema,
   episodeSchema,
   grantSchema,
@@ -927,6 +928,8 @@ export const settingsUpdateInputSchema = z.object({
    */
   pluginAutoCheckUpdates: z.boolean().optional(),
   pluginMarketplaceUrl: pluginMarketplaceUrlSchema.optional(),
+  /** 自定义 Node.js 可执行文件路径（绝对路径；'' = 自动检测）。 */
+  customNodePath: z.string().max(4096).optional(),
   pluginMarketplacePublicKey: pluginMarketplacePublicKeySchema.optional(),
   /** 用户个人资料（Profile）：显示名与头像引用（条目 `profile.user-name` / `profile.user-avatar`）。 */
   userProfileName: z.string().optional(),
@@ -2713,6 +2716,8 @@ export const environmentListOutputSchema = z.object({
   installs: z.array(envInstallSchema),
   /** Live detection of kind='system' items on this machine (macOS/Linux git). */
   system: z.array(envSystemStatusSchema),
+  /** 可选运行时（node / python / uv）的解析状态；旧数据缺字段按空数组。 */
+  runtimes: z.array(envRuntimeStatusSchema).default([]),
 });
 export const environmentInstallIdInputSchema = z.object({ id: z.string().min(1) });
 export const environmentReinstallOutputSchema = z.object({ install: envInstallSchema.nullable() });

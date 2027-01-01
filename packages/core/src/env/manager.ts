@@ -7,7 +7,9 @@ import {
   environmentApprovalPayloadSchema,
   newId,
   type EnvInstall,
+  type EnvRuntimeStatus,
   type EnvSystemStatus,
+  type Settings,
 } from '@kepcup/shared';
 import { toolchainPathFor, type AppPaths } from '../infra/paths.js';
 import type { Database } from '../data/types.js';
@@ -16,6 +18,7 @@ import type { CoreLogger } from '../infra/logger.js';
 import type { RunIdentity } from '../agent/types.js';
 import type { BotsService } from '../domain/bots.js';
 import type { ConversationsService } from '../domain/conversations.js';
+import type { SettingsService } from '../domain/settings.js';
 import type { ApprovalsService } from '../permissions/approvals.js';
 import {
   detectSystemItem,
@@ -33,10 +36,28 @@ import {
   type CatalogPlatform,
 } from './catalog.js';
 import { distroToolchainDir, isDistroRow, type DistroToolchainInstaller } from './distro.js';
+import {
+  LoginShellPathProbe,
+  RUNTIME_ITEMS,
+  isExecutableFile,
+  probeRuntimeVersion,
+  resolveCustomExecutable,
+  resolveSystemRuntime,
+  type ResolvedRuntime,
+  type RuntimeItem,
+} from './runtimes.js';
 
 /** 体积的卡片/日志展示（MB，一位小数）。 */
 function mbLabel(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+}
+
+/** 依赖名 → 可解析的运行时种类（技能依赖里 python3 与 python 等价）。 */
+function runtimeKindForDep(dep: string): RuntimeItem | null {
+  if (dep === 'node') return 'node';
+  if (dep === 'python' || dep === 'python3') return 'python';
+  if (dep === 'uv') return 'uv';
+  return null;
 }
 
 /**
@@ -96,6 +117,21 @@ export interface EnvManagerDeps {
   runSystemAction?: (entry: CatalogEntry) => Promise<void>;
   /** PATH for kind='system' detection (tests point at a fixture directory). */
   systemDetectionPath?: string;
+  /**
+   * 设置服务：读取用户配置的 `customNodePath`（自定义 Node.js 可执行文件路径）。
+   * 缺省（窄单测替身）时按未配置处理。
+   */
+  settings?: Pick<SettingsService, 'get'>;
+  /**
+   * 运行时扫描用的 HOME（测试注入伪造的版本管理器目录；缺省 os.homedir()）。
+   */
+  homeDir?: string;
+  /** 运行时扫描用的显式 PATH（测试注入；缺省 hostPathWithCommonDirs）。 */
+  runtimePath?: string;
+  /** 登录 shell PATH 探测（默认带 5s 超时 + 内存缓存；测试可注入替身）。 */
+  loginShellProbe?: Pick<LoginShellPathProbe, 'get' | 'invalidate'>;
+  /** 运行时版本探测（默认异步执行 `--version`；测试可注入同步或异步替身）。 */
+  probeRuntimeVersion?: (command: string) => string | null | Promise<string | null>;
   /**
    * P07: 本地向量模型（含前置运行库）安装完成后的回调（start.ts 转接到
    * MemoryService#handleEmbeddingModelInstalled，触发一次向量索引重建）。
@@ -176,6 +212,19 @@ export class EnvManager {
    * would hit a pool that has already ended during shutdown.
    */
   readonly #backgroundRechecks = new Set<Promise<void>>();
+  /** 登录 shell PATH 探测（静态扫描找不到运行时时的兜底，缓存到 recheck）。 */
+  readonly #loginShellProbe: Pick<LoginShellPathProbe, 'get' | 'invalidate'>;
+  /**
+   * 系统 / 自定义运行时 `--version` 结果缓存（recheck 清空）。存的是在途 Promise：
+   * 并发调用共享同一次探测（单飞），不重复 spawn。
+   */
+  readonly #runtimeVersions = new Map<string, Promise<string | null>>();
+  /**
+   * 运行时解析缓存（键 = 运行时 + 当时读到的自定义路径；recheck 清空）。
+   * 每条命令构建策略都会调 `toolchainPathPrefix` → `resolveRuntime('node')`，
+   * 不走缓存时每次都要 readdir / realpath，登录 shell 兜底首次最坏等 5s。
+   */
+  readonly #runtimeResolutions = new Map<string, Promise<ResolvedRuntime | null>>();
 
   constructor(deps: EnvManagerDeps) {
     this.#deps = deps;
@@ -185,6 +234,12 @@ export class EnvManager {
       clock: deps.clock,
       ...(deps.env !== undefined ? { env: deps.env } : {}),
     });
+    this.#loginShellProbe =
+      deps.loginShellProbe ??
+      new LoginShellPathProbe({
+        ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
+        ...(deps.env !== undefined ? { env: deps.env } : {}),
+      });
     mkdirSync(deps.paths.toolchainsDir, { recursive: true });
   }
 
@@ -1012,6 +1067,9 @@ export class EnvManager {
   }
 
   async #recheckNow(): Promise<EnvInstall[]> {
+    this.#loginShellProbe.invalidate();
+    this.#runtimeVersions.clear();
+    this.#runtimeResolutions.clear();
     const rows = (await this.listRows()).filter((row) => row.status === 'installed');
     for (const row of rows) {
       // P12 distro rows are verified in-distro at install time; the host
@@ -1126,12 +1184,12 @@ export class EnvManager {
     const row = await this.activeRowFor(dep);
     if (row !== null && row.status === 'installed') return true;
     if (this.#systemStatus.get(dep)?.available === true) return true;
-    // Live probe for common system runtimes: keeps the check honest when the
-    // doctor has not run yet (its result lands in #systemStatus afterwards).
-    if (dep === 'git' || dep === 'python' || dep === 'node') {
-      const probe = spawnSync(dep === 'python' ? 'python3' : dep, ['--version'], {
-        stdio: 'ignore',
-      });
+    // 运行时（Node / Python / uv）走与 MCPB 安装同一套解析：自定义路径 > 受管工具链
+    // > 系统扫描 / 登录 shell 兜底。其它常见系统运行时保留 `--version` 实时探测。
+    const kind = runtimeKindForDep(dep);
+    if (kind !== null) return (await this.resolveRuntime(kind)) !== null;
+    if (dep === 'git') {
+      const probe = spawnSync(dep, ['--version'], { stdio: 'ignore' });
       return probe.error === undefined && probe.status === 0;
     }
     return false;
@@ -1142,8 +1200,150 @@ export class EnvManager {
     const dirs = (await this.installedToolchains()).flatMap((toolchain) =>
       toolchain.binDirs.filter((dir) => existsSync(dir)),
     );
+    // 解析到的 Node 目录也并入 PATH，放在受管工具链目录**之后**、宿主 parent PATH 之前
+    // （受管工具链已在 installedToolchains 里，不会重复）。自定义路径可能指向
+    // /usr/local/bin 这类通用目录，unshift 到最前会 shadow 受管 git / python 等命令；
+    // 「自定义 > 受管」的优先级只作用于运行时解析（resolveRuntime / MCPB 校验）。
+    const node = await this.resolveRuntime('node');
+    if (node !== null) {
+      const dir = path.dirname(node.command);
+      if (!dirs.includes(dir)) dirs.push(dir);
+    }
     if (dirs.length === 0) return null;
     return dirs.join(platform === 'win32' ? ';' : ':');
+  }
+
+  // --- runtime resolution (MCPB / sandbox / environment page) -----------------
+
+  /**
+   * 解析一个系统运行时的可执行文件：自定义路径（仅 Node，且有效时）> 受管工具链行
+   * > 系统扫描（PATH + 常见目录 + 版本管理器目录）/ 登录 shell PATH 兜底。
+   * 自定义路径无效时不阻断，按原优先级回退自动检测。
+   */
+  async resolveRuntime(kind: RuntimeItem): Promise<ResolvedRuntime | null> {
+    const customPath = kind === 'node' ? await this.#customNodePath() : '';
+    return this.#cachedResolve(kind, customPath);
+  }
+
+  #cachedResolve(kind: RuntimeItem, customPath: string): Promise<ResolvedRuntime | null> {
+    const key = `${kind}\u0000${customPath}`;
+    const cached = this.#runtimeResolutions.get(key);
+    if (cached !== undefined) return cached;
+    const pending = this.#resolveRuntimeWithCustom(kind, customPath).catch(() => null);
+    this.#runtimeResolutions.set(key, pending);
+    return pending;
+  }
+
+  async #resolveRuntimeWithCustom(
+    kind: RuntimeItem,
+    customPath: string,
+  ): Promise<ResolvedRuntime | null> {
+    if (kind === 'node' && customPath.length > 0) {
+      const resolved = resolveCustomExecutable(customPath);
+      if (resolved !== null) return { command: resolved, version: null, source: 'custom' };
+    }
+    const managed = await this.#managedRuntime(kind);
+    if (managed !== null) return managed;
+    return resolveSystemRuntime(kind, {
+      platform: this.#deps.platform ?? process.platform,
+      ...(this.#deps.env !== undefined ? { env: this.#deps.env } : {}),
+      ...(this.#deps.runtimePath !== undefined ? { path: this.#deps.runtimePath } : {}),
+      ...(this.#deps.homeDir !== undefined ? { homeDir: this.#deps.homeDir } : {}),
+      shellProbe: this.#loginShellProbe,
+    });
+  }
+
+  async #managedRuntime(kind: RuntimeItem): Promise<ResolvedRuntime | null> {
+    const row = await this.activeRowFor(kind);
+    if (row === null || row.status !== 'installed') return null;
+    const binDir = this.binDirsForRow(row)[0];
+    if (binDir === undefined) return null;
+    const suffix = (this.#deps.platform ?? process.platform) === 'win32' ? '.exe' : '';
+    const names = kind === 'python' ? ['python3', 'python'] : [kind];
+    for (const name of names) {
+      const candidate = path.join(binDir, `${name}${suffix}`);
+      if (isExecutableFile(candidate)) {
+        return { command: path.resolve(candidate), version: row.version, source: 'managed' };
+      }
+    }
+    return null;
+  }
+
+  async #customNodePath(): Promise<string> {
+    const settings = this.#deps.settings;
+    if (settings === undefined) return '';
+    try {
+      const parsed: Settings = await settings.get();
+      return typeof parsed.customNodePath === 'string' ? parsed.customNodePath.trim() : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * 环境页用的运行时状态（Node / Python / uv）：与 resolveRuntime 同口径，并附
+   * 来源 / 路径 / 版本 / 说明。自定义 Node 路径无效并回退时在 detail 里标明。
+   */
+  async runtimeStatuses(): Promise<EnvRuntimeStatus[]> {
+    const customRaw = await this.#customNodePath();
+    const customInvalid = customRaw.length > 0 && resolveCustomExecutable(customRaw) === null;
+    // 三个运行时并行解析 + 并行探测版本（版本探测已改异步 spawn，不阻塞事件循环）。
+    const resolvedList = await Promise.all(
+      RUNTIME_ITEMS.map(async (item) => ({
+        item,
+        resolved: await this.#cachedResolve(item, item === 'node' ? customRaw : ''),
+      })),
+    );
+    return Promise.all(
+      resolvedList.map(async ({ item, resolved }): Promise<EnvRuntimeStatus> => {
+        if (resolved === null) {
+          return {
+            item,
+            available: false,
+            detail:
+              item === 'node' && customInvalid
+                ? '自定义路径不可用，已回退；未检测到运行时'
+                : '未检测到运行时',
+            path: '',
+            version: null,
+            source: null,
+          };
+        }
+        const version =
+          resolved.source === 'managed' && resolved.version !== null
+            ? resolved.version
+            : await this.#versionForCommand(resolved.command);
+        const baseDetail =
+          resolved.source === 'custom'
+            ? '使用自定义路径'
+            : resolved.source === 'managed'
+              ? '使用受管工具链'
+              : '使用系统检测到的运行时';
+        return {
+          item,
+          available: true,
+          detail:
+            item === 'node' && customInvalid
+              ? `自定义路径不可用，已回退（${baseDetail}）`
+              : baseDetail,
+          path: resolved.command,
+          version,
+          source: resolved.source,
+        };
+      }),
+    );
+  }
+
+  #versionForCommand(command: string): Promise<string | null> {
+    const cached = this.#runtimeVersions.get(command);
+    if (cached !== undefined) return cached;
+    const probe = this.#deps.probeRuntimeVersion ?? probeRuntimeVersion;
+    const pending = Promise.resolve()
+      .then(() => probe(command))
+      .catch(() => null)
+      .then((value) => (typeof value === 'string' ? value : null));
+    this.#runtimeVersions.set(command, pending);
+    return pending;
   }
 
   /** Throttled last_used_at bump (policy builds are per command). */
