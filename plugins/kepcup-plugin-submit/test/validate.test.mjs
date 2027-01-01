@@ -404,7 +404,7 @@ test('connector basic checks and symlink / traversal rejection', async () => {
   }
 });
 
-test('oversized source file produces a warning; relative directory rejected', async () => {
+test('oversized source file no longer warns; relative directory rejected', async () => {
   const tmp = makeTempDir();
   try {
     const dir = path.join(tmp.dir, 'long-source');
@@ -415,7 +415,10 @@ test('oversized source file produces a warning; relative directory rejected', as
     );
     const report = await validatePluginDirectory(dir);
     assert.equal(report.ok, true);
-    assert.ok(hasCheck(report, (c) => c.id === 'plugin.source-lines' && c.severity === 'warn'));
+    assert.equal(
+      hasCheck(report, (c) => c.id === 'plugin.source-lines'),
+      false,
+    );
     await assert.rejects(
       () => validatePluginDirectory('relative/dir'),
       (error) => error.code === 'INVALID_INPUT',

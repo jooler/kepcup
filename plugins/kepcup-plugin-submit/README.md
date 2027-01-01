@@ -83,7 +83,7 @@
 - 登录：`POST /api/v1/auth/sms/send`（`{ phone, clientType, purpose }`）、`POST /api/v1/auth/sms/verify`（`{ phone, code, requestId?, device }`）、`POST /api/v1/auth/refresh`（`{ refreshToken, deviceId? }`）、`POST /api/v1/auth/logout`、`GET /api/v1/me`。
 - 投稿：`POST /api/v1/me/plugins/uploads` → `PUT uploadUrl`（不带 Authorization，原样带 `uploadHeaders`，禁止跟随 3xx）→ `POST /api/v1/me/plugins` 或 `POST /api/v1/me/plugins/{pluginId}/versions`；`GET /api/v1/me/plugins`；`PATCH /api/v1/me/plugins/{pluginId}`；`POST .../withdraw`；`POST .../unpublish`；`POST /api/v1/me/plugins/media`（multipart 字段 `file`）。路径里的 `pluginId` 用 `encodeURIComponent` 编码（`/` → `%2F`）。
 - 元数据（name / description / icon / author / categories / engines / platforms）全部由服务端从 `plugin.json` 抽取，请求不传，也没有 license 字段；新投稿 `tier` 固定 `community`。
-- 包限制：`.kepcup` ZIP ≤200MiB；根 `plugin.json`（≤64KiB、`format_version=1`、id/version 与票据一致、name ≤100、description ≤1000、usage 必填 ≤500、至少一类贡献或 instances）；icon ≤64KiB 且 SVG / PNG 魔数合法；单文件文本源码 ≤5000 行（md / txt / json / yaml 不计）；解压 ≤512MiB；≤5000 个 ZIP 条目；无符号链接 / 路径穿越 / 大小写重名 / ZIP64 / 加密条目。服务端只做结构校验，没有桌面端的 AI 预审。
+- 包限制：`.kepcup` ZIP ≤200MiB；根 `plugin.json`（≤64KiB、`format_version=1`、id/version 与票据一致、name ≤100、description ≤1000、usage 必填 ≤500、至少一类贡献或 instances）；icon ≤64KiB 且 SVG / PNG 魔数合法；解压 ≤512MiB；≤5000 个 ZIP 条目；无符号链接 / 路径穿越 / 大小写重名 / ZIP64 / 加密条目。服务端只做结构校验，没有桌面端的 AI 预审。
 - **存量官方插件**（`owner_user_id` 为空）同 id 申请直传会被 409 拒绝（`plugin id ... is not available`），提交新版本会被 403 拒绝（`PLUGIN_FORBIDDEN`）：不要改用新 id 绕过，需维护者通过 Connect 侧处理。插件会把这些错误映射成可操作的中文提示。
 
 ## 开发者指南工具
@@ -109,7 +109,7 @@
 | `REFRESH_TOKEN_REUSED` / `REFRESH_TOKEN_REVOKED` / `INVALID_REFRESH_TOKEN` | 会话已失效（refresh 被吊销 / 过期），重新登录 |
 | `SMS_RESEND_TOO_SOON` / `SMS_RATE_LIMITED` | 验证码重发间隔 / 限流，按提示等待秒数后重试 |
 | `INVALID_CODE` / `CODE_EXPIRED` / `TOO_MANY_ATTEMPTS` / `ACCOUNT_SUSPENDED` | 验证码错误 / 过期 / 尝试用尽 / 账号冻结 |
-| `PACKAGE_INVALID` / `PLUGIN_PACKAGE_INVALID` / `PLUGIN_PACKAGE_LINE_LIMIT` / `PLUGIN_PACKAGE_TOO_LARGE` | 包结构 / 清单 / 行数 / 体积不合规：先看 `check_plugin_package` 的 errors |
+| `PACKAGE_INVALID` / `PLUGIN_PACKAGE_INVALID` / `PLUGIN_PACKAGE_TOO_LARGE` | 包结构 / 清单 / 体积不合规：先看 `check_plugin_package` 的 errors |
 | `PLUGIN_VERSION_EXISTS` | 版本号已存在（被拒版本也占用），提升版本号重新打包 |
 | `INVALID_REQUEST`（version must be greater…） | 新版本号必须大于当前最高版本 |
 | `PLUGIN_STATE_CONFLICT` | 待审期间重复提交 / 插件 id 不可用（含存量官方条目）/ 状态不允许当前操作 |
@@ -152,7 +152,7 @@ plugins/kepcup-plugin-submit/
     tools.mjs                # 15 个 MCP 工具定义与调度
     connect.mjs              # Connect API 客户端（短信登录 / 串行刷新 / 直传 / 投稿）
     session.mjs              # 本机凭据与待上传票据存储（哈希命名 / 文件锁 / 原子写）
-    package.mjs              # .kepcup 本地预检（ZIP / 清单 / 图标 / 行数 / 体积）
+    package.mjs              # .kepcup 本地预检（ZIP / 清单 / 图标 / 体积）
     validate.mjs             # 插件目录校验 + init 骨架
     guides.mjs               # 内置开发者指南
     zip.mjs                  # 纯 Node ZIP 读写（确定性打包 MCPB）

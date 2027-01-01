@@ -8,10 +8,7 @@ import {
   PLUGIN_MANIFEST_FILE,
   PLUGIN_MANIFEST_MAX_BYTES,
   PLUGIN_PACKAGE_MAX_BYTES,
-  PLUGIN_SOURCE_MAX_LINES,
-  countPluginSourceLines,
   isPluginPackagePath,
-  isPluginTextSourceFile,
   missingDeclaredPluginEntries,
   pluginSubmissionReviewResultSchema,
   type PluginManifest,
@@ -37,7 +34,7 @@ import {
  * 1) 入参必须是用户已打包好的 `.kepcup` 插件包文件（不允许选择插件源码目录 / 文件夹）；
  * 2) 静态预检：体积上限（200MiB）、ZIP 结构（路径越界 / 符号链接 / 重复路径；第三方打包器
  *    写入的目录条目（尾斜杠，如 `dist/`）容忍并跳过，不计入文件统计与声明文件存在性）、
- *    manifest、清单声明的包内文件存在性、「单文件 ≤5000 行」规则，计算 sha256 与大小；
+ *    manifest、清单声明的包内文件存在性，计算 sha256 与大小；
  * 3) 解压到系统临时目录（`os.tmpdir()` 下专属目录）后由独立预审 agent（pi loop 只读
  *    审查解包后的源码，防恶意代码）——不通过或无法完成一律拒绝投稿
  *    （`PLUGIN_REVIEW_BLOCKED` / `PLUGIN_REVIEW_FAILED`）。临时目录无论成功、失败还是
@@ -107,7 +104,7 @@ export interface PluginPackageInspection {
   manifest: PluginManifest;
 }
 
-/** 静态检查一个 `.kepcup` 文件（ZIP 结构 / manifest / 声明文件 / 单文件 ≤5000 行 / sha256）。 */
+/** 静态检查一个 `.kepcup` 文件（ZIP 结构 / manifest / 声明文件 / sha256）。 */
 export async function inspectPluginPackage(filePath: string): Promise<PluginPackageInspection> {
   let info;
   try {
@@ -149,7 +146,7 @@ export async function inspectPluginPackage(filePath: string): Promise<PluginPack
       if (entry.isSymlink)
         throw new AppError('PLUGIN_INVALID', `包内含符号链接，已拒绝：${entry.name}`);
       paths.add(safe, entry.isDirectory, entry.name);
-      // 目录条目只参与安全校验与冲突检测，不计入文件列表 / 行数 / 声明文件存在性。
+      // 目录条目只参与安全校验与冲突检测，不计入文件列表 / 声明文件存在性。
       if (entry.isDirectory) continue;
       entryNames.push(safe);
     }
@@ -172,23 +169,6 @@ export async function inspectPluginPackage(filePath: string): Promise<PluginPack
       throw new AppError(
         'PLUGIN_INVALID',
         `plugin.json 声明的包内文件缺失：${missing.slice(0, 5).join('、')}${missing.length > 5 ? ` 等 ${missing.length} 项` : ''}`,
-      );
-    }
-
-    const violations: string[] = [];
-    for (const entry of zip.entries) {
-      if (entry.isDirectory || entry.size === 0) continue;
-      if (!isPluginTextSourceFile(entry.name)) continue;
-      const text = (await zip.read(entry)).toString('utf8');
-      const lines = countPluginSourceLines(text);
-      if (lines > PLUGIN_SOURCE_MAX_LINES) {
-        violations.push(`${entry.name}（${lines} 行）`);
-      }
-    }
-    if (violations.length > 0) {
-      throw new AppError(
-        'PLUGIN_INVALID',
-        `单文件不能超过 ${PLUGIN_SOURCE_MAX_LINES} 行：${violations.slice(0, 3).join('、')}${violations.length > 3 ? ` 等 ${violations.length} 个文件` : ''}`,
       );
     }
 

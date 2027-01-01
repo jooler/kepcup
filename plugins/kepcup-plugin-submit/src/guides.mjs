@@ -168,12 +168,11 @@ export const GUIDE_TOPICS = [
 2. 编辑 plugin.json 与贡献文件。
 3. \`validate_plugin\` 校验插件目录，直到 0 error（warning 也尽量修掉）。
 4. 打包成 \`.kepcup\`（ZIP）：在 KepCup 仓库内用 \`node packages/app-validator/dist/cli.js pack <dir> --out <file.kepcup>\`；\`pack\` 会按 \`.kepcup-ignore\` 排除开发期文件、跳过 \`.git\` / \`node_modules\` / 旧的 .kepcup、以及非执行型插件的顶层 \`dist/\`。
-5. \`check_plugin_package\` 预检打包好的 .kepcup（sha256 / 体积 / ZIP 结构 / manifest / 图标 / 单文件 ≤5000 行 / 声明的包内文件），必须 ok=true 再投稿。
+5. \`check_plugin_package\` 预检打包好的 .kepcup（sha256 / 体积 / ZIP 结构 / manifest / 图标 / 声明的包内文件），必须 ok=true 再投稿。
 
 ## 包限制（服务端复审同口径）
 
 - .kepcup ≤200MiB；≤5000 个 ZIP 条目；解压后 ≤512MiB；plugin.json ≤64KiB；图标 ≤64KiB 且 SVG / PNG 魔数合法。
-- 文本源码单文件 ≤5000 行（扩展名白名单：ts/tsx/js/jsx/mjs/cjs/mts/cts/py/go/rs/java/kt/kts/swift/rb/php/lua/sh/bash/zsh/ps1/bat/cmd/c/h/cc/cpp/hpp/cs/sql/css/scss/less/html/htm/vue/svelte；md / txt / json / yaml 不计）。
 - README.md 放包根，详情页展示（投稿时作为 readmeMarkdown 上传，≤64KiB）。
 
 ## 本地校验器（validate_plugin）未覆盖项
@@ -232,7 +231,7 @@ MCP 工具调用上限 60 秒：大包（约 20MB 以上）请拆成 \`create_pl
 - [ ] 每个技能目录有 SKILL.md 且 frontmatter 含 name 与 description。
 - [ ] 内嵌 .mcpb 含 manifest.json 且 entry_point 在包内；版本与 plugin.json 一致；user_config 与 instanceFields 镜像。
 - [ ] 敏感字段标 sensitive: true 且无 default；实例模版的必填字段齐全。
-- [ ] 文本源码单文件 ≤5000 行；包 ≤200MiB；没有符号链接 / 路径穿越 / 大小写重名。
+- [ ] 包 ≤200MiB；没有符号链接 / 路径穿越 / 大小写重名。
 - [ ] validate_plugin 0 error；打成 .kepcup 后 check_plugin_package ok=true。
 - [ ] 提交前向用户明确确认：插件 id、版本、名称，以及将提交进入人工审核。
 `,

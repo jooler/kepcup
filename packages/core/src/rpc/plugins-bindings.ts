@@ -264,7 +264,7 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
     ),
     /**
      * 设计 72 §4.3 / §7 第 5 条：投稿前本地预审——入参为已打包好的 .kepcup 插件包文件
-     * （不支持选择文件夹）；静态预检（体积 / ZIP / manifest / 声明文件 / 单文件 ≤5000 行）
+     * （不支持选择文件夹）；静态预检（体积 / ZIP / manifest / 声明文件）
      * 后解压到系统临时目录，由独立预审 agent（pi loop 只读）做防恶意代码审查，并计算
      * sha256 与大小。本地路径在远程端点一律拒绝。
      */

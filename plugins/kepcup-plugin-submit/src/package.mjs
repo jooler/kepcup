@@ -3,9 +3,9 @@
  *
  * 口径对齐：
  * - packages/core/src/plugins/submission-precheck.ts（ZIP 结构 / 路径安全 / 符号链接 / 重复路径 /
- *   声明的包内文件存在性 / 单文件 ≤5000 行 / 清单 schema / usage 必填）；
+ *   声明的包内文件存在性 / 清单 schema / usage 必填）；
  * - apps/connect/internal/pluginmarket/submission_package.go（≤200MiB、≤5000 条目、
- *   解压 ≤512MiB、plugin.json ≤64KiB、icon ≤64KiB 且 SVG/PNG 魔数、源码扩展名白名单与行数）。
+ *   解压 ≤512MiB、plugin.json ≤64KiB、icon ≤64KiB 且 SVG/PNG 魔数）。
  *
  * 这是对 zod 完整 manifest schema 的**精简复刻**：覆盖顶层字段、贡献数组与路径、字段 schema
  * 的通用规则；不覆盖各能力类型的全部专属约束（如 mail / im 专属字段组合、runtime 静态扫描）。
@@ -15,10 +15,8 @@ import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import {
   ALLOWED_PLATFORMS,
-  countTextLines,
   FIELD_KEY_PATTERN,
   ICON_MAX_BYTES,
-  isPluginTextSourceFile,
   isReservedNamespace,
   isUsableIcon,
   isValidPluginId,
@@ -29,8 +27,6 @@ import {
   PACKAGE_MAX_ENTRIES,
   PACKAGE_MAX_UNPACKED_BYTES,
   PLUGIN_INSTANCE_KINDS,
-  SOURCE_LINE_SCAN_MAX_BYTES,
-  SOURCE_MAX_LINES,
   text,
   ToolError,
   hashFile,
@@ -41,7 +37,6 @@ export const DEFAULT_PACKAGE_LIMITS = Object.freeze({
   packageMaxBytes: PACKAGE_MAX_BYTES,
   manifestMaxBytes: MANIFEST_MAX_BYTES,
   iconMaxBytes: ICON_MAX_BYTES,
-  sourceMaxLines: SOURCE_MAX_LINES,
   maxEntries: PACKAGE_MAX_ENTRIES,
   maxUnpackedBytes: PACKAGE_MAX_UNPACKED_BYTES,
 });
@@ -245,8 +240,6 @@ export async function inspectPackageFile(filePath, options = {}) {
     hasRuntime: false,
     entries: { files: 0, directories: 0 },
     unpackedBytes: 0,
-    maxSourceLines: 0,
-    maxSourceLinesFile: null,
     errors,
     warnings,
   };
@@ -396,31 +389,6 @@ export async function inspectPackageFile(filePath, options = {}) {
       // 声明的包内文件存在性
       const declared = missingDeclaredEntries(manifest, files);
       for (const item of declared) errors.push(`plugin.json 声明的包内文件缺失：${item}`);
-      // 单文件 ≤5000 行（文本源码）
-      // 口径说明（与 core `countPluginSourceLines` 一致）：CRLF / CR / LF 都算换行；
-      // 服务端 submission_package.go 只数 `\n`（纯 CR 文件本地会偏严，只误拒不会漏放，保持现状）。
-      for (const [name, entry] of files) {
-        if (!isPluginTextSourceFile(name)) continue;
-        try {
-          const prefix = await zip.readPrefix(entry, SOURCE_LINE_SCAN_MAX_BYTES);
-          const content = prefix.toString('utf8');
-          const lfLines =
-            (content.match(/\n/g)?.length ?? 0) +
-            (content.length > 0 && !content.endsWith('\n') ? 1 : 0);
-          const lines = Math.max(lfLines, countTextLines(content));
-          if (lines > result.maxSourceLines) {
-            result.maxSourceLines = lines;
-            result.maxSourceLinesFile = name;
-          }
-          if (lines > limits.sourceMaxLines) {
-            errors.push(`源码文件超过 ${limits.sourceMaxLines} 行：${name}（${lines} 行）`);
-          }
-        } catch (error) {
-          errors.push(
-            `扫描源码行数失败（${name}）：${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      }
     }
   } finally {
     await zip.close();

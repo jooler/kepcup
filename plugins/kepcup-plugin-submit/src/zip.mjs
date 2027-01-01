@@ -6,7 +6,7 @@
  * 条目路径安全规则与 Connect 服务端 submission_package.go 同口径。
  */
 import { open } from 'node:fs/promises';
-import { createInflateRaw, deflateRawSync, inflateRawSync } from 'node:zlib';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
 const EOCD_SIGNATURE = 0x06054b50;
 const CENTRAL_SIGNATURE = 0x02014b50;
@@ -44,44 +44,6 @@ export function normalizeZipEntryPath(name, allowDirTrailingSlash) {
     }
   }
   return clean;
-}
-
-/** @param {Buffer} comp @param {number} limitBytes @returns {Promise<Buffer>} */
-function inflatePrefix(comp, limitBytes) {
-  return new Promise((resolve, reject) => {
-    const inflate = createInflateRaw();
-    const chunks = [];
-    let total = 0;
-    let settled = false;
-    const finish = (cb) => {
-      if (settled) return;
-      settled = true;
-      cb();
-    };
-    inflate.on('data', (chunk) => {
-      if (settled) return;
-      const remaining = limitBytes - total;
-      if (chunk.length > remaining) {
-        if (remaining > 0) {
-          chunks.push(chunk.subarray(0, remaining));
-          total += remaining;
-        }
-        finish(() => resolve(Buffer.concat(chunks)));
-        inflate.destroy();
-        return;
-      }
-      chunks.push(chunk);
-      total += chunk.length;
-    });
-    inflate.on('end', () => {
-      finish(() => resolve(Buffer.concat(chunks)));
-    });
-    inflate.on('error', (error) => {
-      if (settled) return;
-      finish(() => reject(error));
-    });
-    inflate.end(comp);
-  });
 }
 
 export class ZipArchive {
@@ -259,31 +221,6 @@ export class ZipArchive {
     }
     if (out.length > maxBytes) throw new Error(`条目过大：${entry.name}`);
     return out;
-  }
-
-  /**
-   * 只读取解压后的前 limitBytes 字节（用于大文本源码的行数统计）。
-   * @param {any} entry
-   * @param {number} limitBytes
-   */
-  async readPrefix(entry, limitBytes) {
-    if (entry.method !== 0 && entry.method !== 8) {
-      throw new Error(`不支持的 ZIP 压缩方式（${entry.method}）：${entry.name}`);
-    }
-    if (entry.size === 0) return Buffer.alloc(0);
-    const comp = await this.#readCompressed(entry);
-    if (entry.method === 0) return comp.subarray(0, Math.min(comp.length, limitBytes));
-    if (comp.length === 0) return Buffer.alloc(0);
-    try {
-      return await inflatePrefix(comp, limitBytes);
-    } catch (error) {
-      throw new Error(
-        `解压失败：${entry.name}（${error instanceof Error ? error.message : String(error)}）`,
-        {
-          cause: error,
-        },
-      );
-    }
   }
 
   /** 校验条目字节的 CRC32（可选；测试 / 诊断用）。 @param {any} entry @param {Buffer} data */

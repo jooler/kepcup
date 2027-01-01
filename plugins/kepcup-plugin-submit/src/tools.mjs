@@ -164,7 +164,7 @@ export function createTools(config = {}) {
         `本地预检一个已打包好的 .kepcup 插件包（只读、不联网、不上传）。${entryPrefix}` +
         '校验口径对齐 Connect 服务端与客户端预审：≤200MiB、ZIP 路径安全 / 无符号链接 / 无大小写重名 / ≤5000 条目 / 解压 ≤512MiB、' +
         '根 plugin.json（≤64KiB、format_version=1、id/name/version 合法、usage 必填 ≤500、strict 顶层字段、贡献与实例配对）、' +
-        '声明的包内文件存在性、icon ≤64KiB 且 SVG/PNG 魔数合法、文本源码单文件 ≤5000 行。返回 ok、errors、warnings、sha256 与提取出的 id/version。',
+        '声明的包内文件存在性、icon ≤64KiB 且 SVG/PNG 魔数合法。返回 ok、errors、warnings、sha256 与提取出的 id/version。',
       inputSchema: {
         type: 'object',
         properties: {

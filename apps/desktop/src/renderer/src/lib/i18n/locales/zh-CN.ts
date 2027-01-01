@@ -3039,7 +3039,7 @@ export const zhCN = {
   'plugins.mine.precheckPassed': '预审通过：{id} v{version}（{size}），sha256 {sha}',
   'plugins.mine.precheckReviewSummary': '安全审查：{summary}',
   'plugins.mine.precheckHint':
-    '选择已打包好的 .kepcup 插件包文件（不支持选择文件夹）后先做本地预审：校验 ZIP / manifest / 单文件 ≤5000 行，并解压到临时目录由独立模型做安全审查（防恶意代码），通过后才能投稿。',
+    '选择已打包好的 .kepcup 插件包文件（不支持选择文件夹）后先做本地预审：校验 ZIP / manifest，并解压到临时目录由独立模型做安全审查（防恶意代码），通过后才能投稿。',
   'plugins.mine.packageInvalid': '请选择已打包好的 .kepcup 插件包文件（不支持选择文件夹）',
   'plugins.mine.precheckFailed': '预审未通过：{reason}',
   'plugins.mine.encrypted': '加密插件（下载前需密码解锁）',
@@ -3078,7 +3078,7 @@ export const zhCN = {
   'plugins.mine.draftStatus.passed': '本地审核通过',
   'plugins.mine.draftStatus.failed': '本地审核失败',
   'plugins.mine.draftPrecheckingHint':
-    '正在本地预审（包结构、清单、单文件行数与源码安全审查）。可以关闭此页，预审会在后台继续，完成后回来查看结果。',
+    '正在本地预审（包结构、清单与源码安全审查）。可以关闭此页，预审会在后台继续，完成后回来查看结果。',
   'plugins.mine.draftTargetVersion': '投稿新版本：{id}',
   'plugins.mine.reselectFile': '重新选择文件',
   'plugins.mine.deleteDraft': '删除条目',

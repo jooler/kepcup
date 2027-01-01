@@ -3176,7 +3176,7 @@ export const enUS = {
   'plugins.mine.precheckPassed': 'Precheck passed: {id} v{version} ({size}), sha256 {sha}',
   'plugins.mine.precheckReviewSummary': 'Security review: {summary}',
   'plugins.mine.precheckHint':
-    'Select a packed .kepcup plugin package (folders are not supported) and run the local precheck: it validates the ZIP / manifest / single file ≤5000 lines, extracts to a temporary directory, and runs an independent model security review against malicious code before submitting.',
+    'Select a packed .kepcup plugin package (folders are not supported) and run the local precheck: it validates the ZIP / manifest, extracts to a temporary directory, and runs an independent model security review against malicious code before submitting.',
   'plugins.mine.packageInvalid':
     'Select a packed .kepcup plugin package (folders are not supported)',
   'plugins.mine.precheckFailed': 'Precheck failed: {reason}',
@@ -3219,7 +3219,7 @@ export const enUS = {
   'plugins.mine.draftStatus.passed': 'Local check passed',
   'plugins.mine.draftStatus.failed': 'Local check failed',
   'plugins.mine.draftPrecheckingHint':
-    'Running local precheck (package structure, manifest, file line limits and source safety review). You can close this page; the check keeps running in the background and you can check the result later.',
+    'Running local precheck (package structure, manifest and source safety review). You can close this page; the check keeps running in the background and you can check the result later.',
   'plugins.mine.draftTargetVersion': 'New version for: {id}',
   'plugins.mine.reselectFile': 'Choose another file',
   'plugins.mine.deleteDraft': 'Delete draft',

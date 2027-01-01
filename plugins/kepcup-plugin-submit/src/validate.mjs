@@ -12,7 +12,6 @@ import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/pr
 import path from 'node:path';
 import {
   ICON_MAX_BYTES,
-  isPluginTextSourceFile,
   isReservedNamespace,
   isUsableIcon,
   isValidPluginId,
@@ -21,7 +20,6 @@ import {
   PACKAGE_MAX_ENTRIES,
   PACKAGE_MAX_UNPACKED_BYTES,
   README_MAX_BYTES,
-  SOURCE_MAX_LINES,
   text,
   ToolError,
 } from './lib.mjs';
@@ -637,30 +635,6 @@ export async function validatePluginDirectory(dirPath) {
   ) {
     requireFile(manifest.runtime.entry, 'plugin.files-path', 'runtime 入口');
   }
-  // 源码行数（打包后服务端会拒绝）
-  for (const [rel, info] of files) {
-    if (!isPluginTextSourceFile(rel) || info.size > 8 * 1024 * 1024) continue;
-    try {
-      const content = await readFile(info.abs, 'utf8');
-      const lines = Math.max(
-        (content.match(/\n/g)?.length ?? 0) +
-          (content.length > 0 && !content.endsWith('\n') ? 1 : 0),
-        content.split(/\r\n|\r|\n/).length - (content.endsWith('\n') || content === '' ? 1 : 0),
-      );
-      if (lines > SOURCE_MAX_LINES) {
-        reporter.warn(
-          'plugin.source-lines',
-          `源码文件超过 ${SOURCE_MAX_LINES} 行（投稿打包会被服务端拒绝）：${rel}（${lines} 行）`,
-          {
-            subject: rel,
-          },
-        );
-      }
-    } catch {
-      // ignore
-    }
-  }
-
   return finish({ ...summary, usagePresent: result.usagePresent, hasRuntime: result.hasRuntime });
 }
 

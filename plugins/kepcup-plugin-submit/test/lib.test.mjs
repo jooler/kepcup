@@ -4,12 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  countTextLines,
   devicePlatformOf,
   hashFile,
   isValidPluginId,
   isValidVersion,
-  isPluginTextSourceFile,
   isReservedNamespace,
   isUsableIcon,
   maskPhone,
@@ -120,16 +118,7 @@ test('plugin id / version / namespace helpers', () => {
   assert.equal(isValidVersion('v1.2.3'), false);
 });
 
-test('text source extension whitelist and line counting', () => {
-  assert.equal(isPluginTextSourceFile('src/main.mjs'), true);
-  assert.equal(isPluginTextSourceFile('x/y.PY'), true);
-  assert.equal(isPluginTextSourceFile('README.md'), false);
-  assert.equal(isPluginTextSourceFile('plugin.json'), false);
-  assert.equal(isPluginTextSourceFile('noext'), false);
-  assert.equal(countTextLines(''), 0);
-  assert.equal(countTextLines('a\nb\n'), 2);
-  assert.equal(countTextLines('a\nb'), 2);
-  assert.equal(countTextLines('a\r\nb\rc'), 3);
+test('device platform maps to Connect enum', () => {
   assert.equal(devicePlatformOf('darwin'), 'macos');
   assert.equal(devicePlatformOf('win32'), 'windows');
   assert.equal(devicePlatformOf('linux'), 'linux');

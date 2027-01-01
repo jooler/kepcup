@@ -13,7 +13,7 @@ description: KepCup 插件投稿标准流程：创建/校验插件目录，预�
 - 查规范：`get_plugin_guide`（topic：overview / manifest / contributions / fields-credentials / security / validate-pack / submit-review / checklist）。
 - 校验源码目录：`validate_plugin`，直到 0 error（warning 也尽量修）。
 - 打包 `.kepcup`：在 KepCup 仓库用 `node packages/app-validator/dist/cli.js pack <dir> --out <file.kepcup>`；本插件不负责打包。
-- 预检插件包：`check_plugin_package`（查询包内 plugin.json、图标、声明的包内文件、单文件 ≤5000 行、大小与 ZIP 结构）。必须 `ok: true` 才能投稿。
+- 预检插件包：`check_plugin_package`（查询包内 plugin.json、图标、声明的包内文件、大小与 ZIP 结构）。必须 `ok: true` 才能投稿。
 
 ## 2. 确认登录
 

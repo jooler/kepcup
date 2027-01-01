@@ -21,7 +21,7 @@ import { precheckPluginSubmission } from '../../src/plugins/submission-precheck.
 /**
  * 投稿前本地预审（设计 72 §4.3 / §7 第 5 条）：
  * - 入参只接受已打包好的 `.kepcup` 插件包文件（不允许选择文件夹 / 源码目录）；
- * - 静态预检：sha256 / 大小、ZIP 结构、manifest、声明文件存在性、单文件 ≤5000 行；
+ * - 静态预检：sha256 / 大小、ZIP 结构、manifest、声明文件存在性（源码行数上限已移除）；
  * - 解压到系统临时目录后由独立预审 agent 审查（block 拦截 / 失败 fail-closed），
  *   测试用注入的假 reviewer，不调用真实模型；临时目录无论成败都清理。
  */
@@ -406,51 +406,19 @@ describe('precheckPluginSubmission', () => {
     );
   });
 
-  it('blocks packages with a text source file over 5000 lines', async () => {
+  it('no longer blocks packages with a source file over 5000 lines', async () => {
     const fixture = await buildPluginFixture({
-      dir: tempDir('precheck-lines-'),
-      skills: [{ name: 'demo' }],
-      extraEntries: [{ name: 'skills/big/script.js', data: 'const x = 1;\n'.repeat(5001) }],
-    });
-    await expect(precheckPluginSubmission(fixture.path, passDeps())).rejects.toThrow(
-      '单文件不能超过 5000 行',
-    );
-  });
-
-  it('allows a text source file with exactly 5000 lines', async () => {
-    const fixture = await buildPluginFixture({
-      dir: tempDir('precheck-lines-ok-'),
-      skills: [{ name: 'demo' }],
-      extraEntries: [{ name: 'skills/ok/script.js', data: 'const x = 1;\n'.repeat(5000) }],
-    });
-    await expect(precheckPluginSubmission(fixture.path, passDeps())).resolves.toMatchObject({
-      sizeBytes: expect.any(Number),
-    });
-  });
-
-  it('does not count markdown or json against the source line limit (server whitelist)', async () => {
-    const fixture = await buildPluginFixture({
-      dir: tempDir('precheck-lines-md-'),
+      dir: tempDir('precheck-lines-removed-'),
       skills: [{ name: 'demo' }],
       extraEntries: [
-        { name: 'README.md', data: 'line\n'.repeat(5001) },
-        { name: 'docs/big.json', data: '{"a":1}\n'.repeat(5001) },
+        { name: 'skills/big/script.js', data: 'const x = 1;\n'.repeat(5001) },
+        { name: 'src/big.mts', data: 'const x = 1;\n'.repeat(5001) },
       ],
     });
     await expect(precheckPluginSubmission(fixture.path, passDeps())).resolves.toMatchObject({
+      sizeBytes: expect.any(Number),
       pluginId: expect.any(String),
     });
-  });
-
-  it('rejects source extensions added to the shared server whitelist over 5000 lines', async () => {
-    const fixture = await buildPluginFixture({
-      dir: tempDir('precheck-lines-mts-'),
-      skills: [{ name: 'demo' }],
-      extraEntries: [{ name: 'src/big.mts', data: 'const x = 1;\n'.repeat(5001) }],
-    });
-    await expect(precheckPluginSubmission(fixture.path, passDeps())).rejects.toThrow(
-      '单文件不能超过 5000 行',
-    );
   });
 
   it('fails closed when the review agent errors or no model route is available', async () => {

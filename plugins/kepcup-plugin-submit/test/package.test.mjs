@@ -45,7 +45,6 @@ test('valid package passes precheck and extracts metadata + sha256', async () =>
     const direct = await hashFile(filePath);
     assert.equal(result.sizeBytes, direct.sizeBytes);
     assert.equal(result.sha256, direct.sha256);
-    assert.ok(result.maxSourceLines >= 0);
   } finally {
     tmp.cleanup();
   }
@@ -301,7 +300,7 @@ test('manifest validation catches structural errors and unknown fields', async (
   }
 });
 
-test('declared files, icon, line limits and package limits are enforced', async () => {
+test('declared files, icon and package limits are enforced', async () => {
   const missingSkill = await inspectWith(validPackageEntries({ drop: ['skills/hello/SKILL.md'] }));
   assert.equal(missingSkill.ok, false);
   assert.ok(missingSkill.errors.some((message) => message.includes('SKILL.md')));
@@ -335,25 +334,7 @@ test('declared files, icon, line limits and package limits are enforced', async 
       ],
     }),
   );
-  assert.equal(longSource.ok, false);
-  assert.ok(
-    longSource.errors.some((message) => /5000/.test(message) && message.includes('very-long.js')),
-  );
-
-  const exactSource = await inspectWith(
-    validPackageEntries({
-      extra: [
-        {
-          name: 'src/ok.js',
-          data: Buffer.from(
-            Array.from({ length: 5000 }, (_, index) => `// line ${index}`).join('\n'),
-          ),
-        },
-      ],
-    }),
-  );
-  assert.equal(exactSource.ok, true, JSON.stringify(exactSource.errors));
-  assert.equal(exactSource.maxSourceLines, 5000);
+  assert.equal(longSource.ok, true, JSON.stringify(longSource.errors));
 
   const tooBig = await inspectWith(validPackageEntries(), { limits: { packageMaxBytes: 50 } });
   assert.equal(tooBig.ok, false);

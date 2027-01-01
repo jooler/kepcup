@@ -761,7 +761,7 @@ export function isPluginPackagePath(value: string): boolean {
 /**
  * `plugins.submission.precheck`（设计 72 §4.3 / §7 第 5 条）：投稿前本地预审——入参
  * `path` 为用户已打包好的 `.kepcup` 插件包文件绝对路径（不支持选择文件夹）；校验 ZIP
- * 结构 / manifest / 清单声明文件 / 单文件 ≤5000 行，再解压到临时目录由独立预审 agent
+ * 结构 / manifest / 清单声明文件，再解压到临时目录由独立预审 agent
  * （pi loop）做防恶意代码审查，全部通过后返回 sha256、大小与所选文件名。
  */
 export const pluginsSubmissionPrecheckInputSchema = z.object({

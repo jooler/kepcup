@@ -162,8 +162,6 @@ export const PACKAGE_MAX_UNPACKED_BYTES = 512 * 1024 * 1024;
 export const MANIFEST_MAX_BYTES = 64 * 1024;
 export const ICON_MAX_BYTES = 64 * 1024; // Connect 内联市场图标的原始文件上限
 export const LOCAL_ICON_MAX_BYTES = 256 * 1024; // 本地安装 / 开发校验上限
-export const SOURCE_MAX_LINES = 5000;
-export const SOURCE_LINE_SCAN_MAX_BYTES = 8 * 1024 * 1024;
 export const README_MAX_BYTES = 65_536;
 export const RELEASE_NOTES_MAX_CHARS = 4000;
 export const MEDIA_MAX_BYTES = 10 * 1024 * 1024;
@@ -198,64 +196,6 @@ export function isValidVersion(version) {
 export function isReservedNamespace(id) {
   const namespace = String(id).split('/')[0] ?? '';
   return RESERVED_NAMESPACES.has(namespace.toLowerCase());
-}
-
-/** 与 Connect submission_package.go 的 sourceCodeExts 同一白名单。 */
-const TEXT_SOURCE_EXTENSIONS = new Set([
-  'ts',
-  'tsx',
-  'js',
-  'jsx',
-  'mjs',
-  'cjs',
-  'mts',
-  'cts',
-  'py',
-  'go',
-  'rs',
-  'java',
-  'kt',
-  'kts',
-  'swift',
-  'rb',
-  'php',
-  'lua',
-  'sh',
-  'bash',
-  'zsh',
-  'ps1',
-  'bat',
-  'cmd',
-  'c',
-  'h',
-  'cc',
-  'cpp',
-  'hpp',
-  'cs',
-  'sql',
-  'css',
-  'scss',
-  'less',
-  'html',
-  'htm',
-  'vue',
-  'svelte',
-]);
-
-/** 按扩展名判断是否计入「单文件 ≤5000 行」的文本源码。 @param {string} fileName */
-export function isPluginTextSourceFile(fileName) {
-  const base = String(fileName).split('/').pop() ?? '';
-  const dot = base.lastIndexOf('.');
-  if (dot <= 0 || dot === base.length - 1) return false;
-  return TEXT_SOURCE_EXTENSIONS.has(base.slice(dot + 1).toLowerCase());
-}
-
-/** 文本行数：CRLF / CR / LF 都算换行；末尾换行不额外算一行；空文本 0 行。 @param {string} value */
-export function countTextLines(value) {
-  if (value.length === 0) return 0;
-  const lines = value.split(/\r\n|\r|\n/);
-  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-  return lines.length;
 }
 
 /** 字节数超过上限时截断（用于错误文案里的用户输入）。 @param {string} value @param {number} max */
