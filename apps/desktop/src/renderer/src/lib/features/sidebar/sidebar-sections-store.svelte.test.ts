@@ -36,6 +36,7 @@ function layout(overrides: Partial<SidebarLayout> = {}): SidebarLayout {
     order: ['sec_a', 'unassigned'],
     assignments: { conv_a: 'sec_a' },
     collapsed: {},
+    hiddenEntries: {},
     pinned: {},
     leaders: { sec_a: 'bot_a' },
     connectItems: [],
@@ -260,6 +261,7 @@ describe('SidebarSectionsStore', () => {
     mocks.responses.push({
       layout: layout({
         collapsed: { sec_a: true },
+        hiddenEntries: { sec_a: ['c_im'] },
         connectItems: [
           {
             conversationId: 'c_im',
@@ -292,9 +294,10 @@ describe('SidebarSectionsStore', () => {
     });
     mocks.responses.push({ layout: nextLayout });
     store.assignConnect('c_im', 'sec_a');
-    // 乐观：立即换组并展开目标分组
+    // 乐观：立即换组并展开目标分组（折叠标记 + 隐藏集合一起清）
     expect(store.state.connectItems[0]?.sectionId).toBe('sec_a');
     expect(store.state.collapsed.sec_a).toBeUndefined();
+    expect(store.state.hiddenEntries.sec_a).toBeUndefined();
     await flush();
     expect(mocks.calls.at(-1)).toEqual([
       'sidebar.connect.assign',
@@ -423,5 +426,115 @@ describe('SidebarSectionsStore', () => {
       'sidebar.connect.assign',
     ]);
     expect(store.state.connectItems[0]?.sectionId).toBe('sec_a');
+  });
+
+  it('toggle 按条折叠：提交 hidden 列表；再点展开提交空 hidden；无隐藏条目时不写', async () => {
+    mocks.responses.push({ layout: layout() });
+    const store = new SidebarSectionsStore();
+    await store.start();
+
+    // 没有可隐藏条目（hideIds 为空）→ 不进入折叠，不发写入
+    const before = mocks.calls.length;
+    store.toggle('sec_a', []);
+    await flush();
+    expect(mocks.calls.length).toBe(before);
+    expect(store.state.collapsed.sec_a).toBeUndefined();
+
+    mocks.responses.push({
+      layout: layout({ collapsed: { sec_a: true }, hiddenEntries: { sec_a: ['conv_b'] } }),
+    });
+    store.toggle('sec_a', ['conv_b']);
+    expect(store.state.collapsed.sec_a).toBe(true);
+    expect(store.state.hiddenEntries.sec_a).toEqual(['conv_b']);
+    await flush();
+    expect(mocks.calls.at(-1)).toEqual([
+      'sidebar.sections.collapse',
+      { id: 'sec_a', collapsed: true, hidden: ['conv_b'] },
+    ]);
+
+    mocks.responses.push({ layout: layout() });
+    store.toggle('sec_a', ['conv_b']);
+    expect(store.state.collapsed.sec_a).toBeUndefined();
+    expect(store.state.hiddenEntries.sec_a).toBeUndefined();
+    await flush();
+    expect(mocks.calls.at(-1)).toEqual([
+      'sidebar.sections.collapse',
+      { id: 'sec_a', collapsed: false, hidden: [] },
+    ]);
+  });
+
+  it('reveal 从隐藏集合移除条目；集合清空后同时结束折叠；无变化不发写入', async () => {
+    mocks.responses.push({
+      layout: layout({
+        collapsed: { sec_a: true },
+        hiddenEntries: { sec_a: ['conv_b', 'conv_c'] },
+      }),
+    });
+    const store = new SidebarSectionsStore();
+    await store.start();
+
+    // 不在隐藏集合里的 id：乐观状态不变、不发写入
+    const before = mocks.calls.length;
+    store.reveal('sec_a', ['conv_x']);
+    await flush();
+    expect(mocks.calls.length).toBe(before);
+
+    mocks.responses.push({
+      layout: layout({ collapsed: { sec_a: true }, hiddenEntries: { sec_a: ['conv_c'] } }),
+    });
+    store.reveal('sec_a', ['conv_b']);
+    expect(store.state.hiddenEntries.sec_a).toEqual(['conv_c']);
+    expect(store.state.collapsed.sec_a).toBe(true);
+    await flush();
+    expect(mocks.calls.at(-1)).toEqual([
+      'sidebar.sections.collapse',
+      { id: 'sec_a', collapsed: true, hidden: ['conv_c'] },
+    ]);
+
+    mocks.responses.push({ layout: layout() });
+    store.reveal('sec_a', ['conv_c']);
+    expect(store.state.hiddenEntries.sec_a).toBeUndefined();
+    expect(store.state.collapsed.sec_a).toBeUndefined();
+    await flush();
+    expect(mocks.calls.at(-1)).toEqual([
+      'sidebar.sections.collapse',
+      { id: 'sec_a', collapsed: false, hidden: [] },
+    ]);
+  });
+
+  it('toggle 按 presentIds 交集判折叠：陈旧隐藏 id 不算折叠，点击直接折叠并清掉陈旧 id', async () => {
+    mocks.responses.push({
+      layout: layout({ collapsed: { sec_a: true }, hiddenEntries: { sec_a: ['ghost'] } }),
+    });
+    const store = new SidebarSectionsStore();
+    await store.start();
+    // ghost 不在组内（presentIds 只有 conv_a）：界面是展开态 → 点击应按折叠处理（一次点击生效）
+    mocks.responses.push({
+      layout: layout({ collapsed: { sec_a: true }, hiddenEntries: { sec_a: ['conv_a'] } }),
+    });
+    store.toggle('sec_a', ['conv_a'], ['conv_a']);
+    expect(store.state.hiddenEntries.sec_a).toEqual(['conv_a']);
+    await flush();
+    expect(mocks.calls.at(-1)).toEqual([
+      'sidebar.sections.collapse',
+      { id: 'sec_a', collapsed: true, hidden: ['conv_a'] },
+    ]);
+  });
+
+  it('toggle：只有陈旧隐藏 id 且没有可隐藏条目时，点击顺手把陈旧 id 清掉', async () => {
+    mocks.responses.push({
+      layout: layout({ collapsed: { sec_a: true }, hiddenEntries: { sec_a: ['ghost'] } }),
+    });
+    const store = new SidebarSectionsStore();
+    await store.start();
+    mocks.responses.push({ layout: layout() });
+    store.toggle('sec_a', [], ['conv_a']);
+    expect(store.state.hiddenEntries.sec_a).toBeUndefined();
+    expect(store.state.collapsed.sec_a).toBeUndefined();
+    await flush();
+    expect(mocks.calls.at(-1)).toEqual([
+      'sidebar.sections.collapse',
+      { id: 'sec_a', collapsed: false, hidden: [] },
+    ]);
   });
 });

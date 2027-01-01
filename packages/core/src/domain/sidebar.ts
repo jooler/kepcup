@@ -1,5 +1,6 @@
 import {
   AppError,
+  SIDEBAR_HIDDEN_ENTRIES_MAX,
   SIDEBAR_POSITION_MIN_GAP,
   SIDEBAR_POSITION_STEP,
   SIDEBAR_SECTION_NAME_MAX_CHARS,
@@ -30,8 +31,36 @@ interface SidebarSectionRow {
   collapsed: 0 | 1;
   /** 0099 新增列：该命名分组的负责人 Bot id（未指定恒为 NULL）。 */
   leader_bot_id?: string | null;
+  /** 0104 新增列：折叠状态下隐藏的条目 id（JSON 字符串数组；NULL = 无隐藏）。 */
+  hidden_entries?: string | null;
   created_at: number;
   updated_at: number;
+}
+
+/** 归一隐藏条目 id 列表：去空、去重、限长。 */
+function normalizeHiddenIds(input: readonly unknown[]): string[] {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const item of input) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim();
+    if (id.length === 0 || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+    if (ids.length >= SIDEBAR_HIDDEN_ENTRIES_MAX) break;
+  }
+  return ids;
+}
+
+/** 解析 `sidebar_sections.hidden_entries`：坏 JSON / 非数组当空。 */
+function parseHiddenEntries(raw: string | null | undefined): string[] {
+  if (typeof raw !== 'string' || raw.length === 0) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? normalizeHiddenIds(parsed) : [];
+  } catch {
+    return [];
+  }
 }
 
 interface BotLeaderRow {
@@ -172,9 +201,16 @@ export class SidebarService {
       if (row.pinned === 1) pinned[row.conversation_id] = true;
     }
     const collapsed: Record<string, boolean> = {};
+    const hiddenEntries: Record<string, string[]> = {};
     const leaders: Record<string, string> = {};
     for (const row of sections) {
-      if (row.collapsed === 1) collapsed[row.id] = true;
+      // 按条折叠：collapsed 与 hidden_entries 同置同清；旧版只有 collapsed=1 的行
+      // （升级前整组折叠）没有隐藏集合，按展开处理。
+      const hidden = parseHiddenEntries(row.hidden_entries);
+      if (row.collapsed === 1 && hidden.length > 0) {
+        collapsed[row.id] = true;
+        hiddenEntries[row.id] = hidden;
+      }
       if (
         row.id !== SIDEBAR_UNASSIGNED_ID &&
         row.name !== null &&
@@ -203,6 +239,7 @@ export class SidebarService {
       order: sections.map((row) => row.id),
       assignments,
       collapsed,
+      hiddenEntries,
       pinned,
       leaders,
       connectItems,
@@ -258,6 +295,15 @@ export class SidebarService {
     }
     const now = this.clock.now();
     await this.db.transaction(async (tx) => {
+      const existing = (await tx
+        .prepare(
+          'select section_id from connect_conversation_sidebar where connect_conversation_id = ?',
+        )
+        .get(conversationId)) as { section_id: string } | undefined;
+      if (existing !== undefined && existing.section_id !== target) {
+        // 移出源分组：从源分组的隐藏集合移除该 Connect 会话。
+        await this.#removeHiddenEntry(tx, existing.section_id, conversationId, now);
+      }
       await tx
         .prepare(
           `insert into connect_conversation_sidebar
@@ -269,7 +315,9 @@ export class SidebarService {
         )
         .run(conversationId, target, now, now);
       await tx
-        .prepare('update sidebar_sections set collapsed = 0 where id = ? and collapsed = 1')
+        .prepare(
+          'update sidebar_sections set collapsed = 0, hidden_entries = null where id = ? and (collapsed = 1 or hidden_entries is not null)',
+        )
         .run(target);
     });
     return await this.layout();
@@ -410,7 +458,9 @@ export class SidebarService {
         .get(SIDEBAR_UNASSIGNED_ID)) as { n: number };
       if (remaining.n === 0) {
         await tx
-          .prepare('update sidebar_sections set collapsed = 0, updated_at = ? where id = ?')
+          .prepare(
+            'update sidebar_sections set collapsed = 0, hidden_entries = null, updated_at = ? where id = ?',
+          )
           .run(this.clock.now(), SIDEBAR_UNASSIGNED_ID);
       }
     });
@@ -431,11 +481,27 @@ export class SidebarService {
     return await this.layout();
   }
 
-  async setCollapsed(id: string, collapsed: boolean): Promise<SidebarLayout> {
+  /**
+   * 折叠 / 展开分组（按条折叠）：折叠时写入隐藏条目 id（空集合视为展开，不落折叠
+   * 标记）；展开清空隐藏集合。`collapsed` 与 `hidden_entries` 同置同清。
+   */
+  async setCollapsed(
+    id: string,
+    collapsed: boolean,
+    hidden: readonly string[] = [],
+  ): Promise<SidebarLayout> {
     await this.#sectionOrThrow(id);
+    const ids = collapsed ? normalizeHiddenIds(hidden) : [];
     await this.db
-      .prepare('update sidebar_sections set collapsed = ?, updated_at = ? where id = ?')
-      .run(collapsed ? 1 : 0, this.clock.now(), id);
+      .prepare(
+        'update sidebar_sections set collapsed = ?, hidden_entries = ?, updated_at = ? where id = ?',
+      )
+      .run(
+        ids.length > 0 ? 1 : 0,
+        ids.length > 0 ? JSON.stringify(ids) : null,
+        this.clock.now(),
+        id,
+      );
     return await this.layout();
   }
 
@@ -448,7 +514,9 @@ export class SidebarService {
     await this.db.transaction(async (tx) => {
       await this.#assign(conversationId, target, tx);
       await tx
-        .prepare('update sidebar_sections set collapsed = 0 where id = ? and collapsed = 1')
+        .prepare(
+          'update sidebar_sections set collapsed = 0, hidden_entries = null where id = ? and (collapsed = 1 or hidden_entries is not null)',
+        )
         .run(target);
     });
     return await this.layout();
@@ -527,28 +595,47 @@ export class SidebarService {
     if (!order.includes(SIDEBAR_UNASSIGNED_ID)) order.push(SIDEBAR_UNASSIGNED_ID);
 
     const collapsed = new Set<string>();
-    for (const [id, value] of Object.entries(layout.collapsed)) {
-      if (value === true && order.includes(id)) collapsed.add(id);
+    const hiddenEntries = new Map<string, string[]>();
+    // 折叠事实来源统一为 hiddenEntries（collapsed 由隐藏集合非空推出，与渲染层
+    // normalizeSidebarSections 同口径）：旧版整组折叠只有 collapsed=true、没有隐藏
+    // 集合，无法映射，按展开导入。
+    for (const [id, value] of Object.entries(layout.hiddenEntries ?? {})) {
+      if (!order.includes(id)) continue;
+      if (id === SIDEBAR_UNASSIGNED_ID && sections.length === 0) continue;
+      const hidden = normalizeHiddenIds(Array.isArray(value) ? value : []);
+      if (hidden.length === 0) continue;
+      hiddenEntries.set(id, hidden);
+      collapsed.add(id);
     }
 
     const now = this.clock.now();
     await this.db.transaction(async (tx) => {
       const insert = tx.prepare(
-        'insert into sidebar_sections (id, name, position, collapsed, created_at, updated_at) values (?, ?, ?, ?, ?, ?)',
+        'insert into sidebar_sections (id, name, position, collapsed, hidden_entries, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)',
       );
       for (const [index, id] of order.entries()) {
         const position = POSITION_OPTS.step * (index + 1);
+        const hiddenJson = JSON.stringify(hiddenEntries.get(id) ?? []);
+        const hiddenParam = hiddenEntries.has(id) ? hiddenJson : null;
         if (id === SIDEBAR_UNASSIGNED_ID) {
           await tx
             .prepare(
-              'update sidebar_sections set position = ?, collapsed = ?, updated_at = ? where id = ?',
+              'update sidebar_sections set position = ?, collapsed = ?, hidden_entries = ?, updated_at = ? where id = ?',
             )
-            .run(position, collapsed.has(id) ? 1 : 0, now, id);
+            .run(position, collapsed.has(id) ? 1 : 0, hiddenParam, now, id);
           continue;
         }
         const section = sections.find((entry) => entry.id === id);
         if (section === undefined) continue;
-        await insert.run(id, section.name, position, collapsed.has(id) ? 1 : 0, now, now);
+        await insert.run(
+          id,
+          section.name,
+          position,
+          collapsed.has(id) ? 1 : 0,
+          hiddenParam,
+          now,
+          now,
+        );
       }
 
       const upsert = tx.prepare(
@@ -627,6 +714,8 @@ export class SidebarService {
     // 负责人的私聊被移出所在分组 → 清该组负责人（不跟着跳组）；其他会话移动不影响。
     const oldSection = existing?.section_id ?? SIDEBAR_UNASSIGNED_ID;
     if (oldSection !== target) {
+      // 移出源分组：从源分组的隐藏集合移除该会话（旧 id 不残留，折叠判定与渲染交集一致）。
+      await this.#removeHiddenEntry(db, oldSection, conversationId, now);
       const conv = (await db
         .prepare(
           'select type, direct_bot_id, read_only, owner_principal_id from conversations where id = ?',
@@ -666,6 +755,36 @@ export class SidebarService {
         'update conversation_sidebar set section_id = ?, updated_at = ? where conversation_id = ?',
       )
       .run(target, now, conversationId);
+  }
+
+  /**
+   * 从某分组的隐藏集合移除一个条目（会话被移出源分组时用）：集合空了同时清掉折叠
+   * 标记（collapsed 与 hidden_entries 同置同清）。
+   */
+  async #removeHiddenEntry(
+    db: Database,
+    sectionId: string,
+    entryId: string,
+    now: number,
+  ): Promise<void> {
+    const row = (await db
+      .prepare('select collapsed, hidden_entries from sidebar_sections where id = ?')
+      .get(sectionId)) as { collapsed: 0 | 1; hidden_entries?: string | null } | undefined;
+    if (row === undefined) return;
+    const hidden = parseHiddenEntries(row.hidden_entries);
+    if (!hidden.includes(entryId)) return;
+    const remaining = hidden.filter((id) => id !== entryId);
+    if (remaining.length === 0) {
+      await db
+        .prepare(
+          'update sidebar_sections set collapsed = 0, hidden_entries = null, updated_at = ? where id = ?',
+        )
+        .run(now, sectionId);
+      return;
+    }
+    await db
+      .prepare('update sidebar_sections set hidden_entries = ?, updated_at = ? where id = ?')
+      .run(JSON.stringify(remaining), now, sectionId);
   }
 
   /**

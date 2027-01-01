@@ -3459,7 +3459,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       sidebarSectionsCollapseInputSchema,
       sidebarLayoutOutputSchema,
       async (input) => {
-        const layout = await domain.sidebar.setCollapsed(input.id, input.collapsed);
+        const layout = await domain.sidebar.setCollapsed(input.id, input.collapsed, input.hidden);
         publish('sidebar.changed', { layout });
         return { layout };
       },

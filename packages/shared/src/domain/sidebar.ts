@@ -13,6 +13,9 @@ export const SIDEBAR_UNASSIGNED_ID = 'unassigned';
 /** 分组名称长度上限（code points）。 */
 export const SIDEBAR_SECTION_NAME_MAX_CHARS = 40;
 
+/** 折叠时单个分组可隐藏的条目数上限（隐藏集合的写入校验）。 */
+export const SIDEBAR_HIDDEN_ENTRIES_MAX = 2000;
+
 /** 分组顺序键的步长（与看板 / 工作台同一套分数排序，升序）。 */
 export const SIDEBAR_POSITION_STEP = 1024;
 
@@ -75,8 +78,14 @@ export const sidebarLayoutSchema = z.object({
   order: z.array(z.string().min(1)),
   /** conversationId → 自定义分组 id；缺省 = 未指定。 */
   assignments: z.record(z.string(), z.string().min(1)),
-  /** 值为 true 的分组处于折叠；缺省 = 展开。 */
+  /** 值为 true 的分组处于折叠（按条折叠）；缺省 = 展开。 */
   collapsed: z.record(z.string(), z.boolean()),
+  /**
+   * 折叠状态下被隐藏的条目 id（sectionId → 本地会话 / Connect 会话的 conversationId）。
+   * 与 `collapsed` 同置同清：折叠 = `collapsed` true 且非空，展开 / 隐藏条目全部恢复显示
+   * （删除键或空数组）= `collapsed` false。缺省 `{}` 兼容旧 core / 旧载荷。
+   */
+  hiddenEntries: z.record(z.string(), z.array(z.string().min(1))).default({}),
   /** 置顶的 conversationId（true = 置顶）；缺省 = 未置顶。 */
   pinned: z.record(z.string(), z.boolean()),
   /**

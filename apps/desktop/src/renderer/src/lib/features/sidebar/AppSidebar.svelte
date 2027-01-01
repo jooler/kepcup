@@ -146,6 +146,15 @@
     type MixedSidebarRow,
   } from './sidebar-connect';
   import { hasOpenSidebarMenu, menuFocusTarget } from './sidebar-menu';
+  import {
+    connectFoldSignal,
+    filterFoldedRows,
+    foldHideIds,
+    localFoldSignal,
+    sectionFoldSummary,
+    type FoldSignal,
+  } from './sidebar-fold';
+  import { bindSidebarFoldReveal } from './sidebar-fold-reveal.svelte';
   import { sidebarHidden } from './sidebar-hidden.svelte';
   import {
     connectEntryKey,
@@ -872,9 +881,47 @@
   const mixedGroupsById = $derived(
     new Map(mixedSectionLayout.groups.map((group) => [group.id, group] as const)),
   );
-  /** 某分组内的混排行；没有分组标题时管家并进「未指定」组最前面。 */
+  /**
+   * 折叠判定信号（与行徽标同源）：本地会话看 待确认 / @提及 / 未读（正在看时不算）/
+   * 进行中任务数 / 运行中；Connect 看未读；两者都以「当前打开的会话」为活跃信号。
+   */
+  function foldSignalOfRow(row: MixedSidebarRow<ConversationView>): FoldSignal {
+    if (row.kind === 'connect') {
+      return connectFoldSignal({
+        id: row.id,
+        unreadCount: row.view.unreadCount,
+        active: isConnectRowActive(sidebarSelection, row.view.conversationId),
+      });
+    }
+    const conversation = row.conversation;
+    const taskBotId = activeTaskBotIdOf(conversation);
+    return localFoldSignal({
+      id: row.id,
+      pendingCount: permissions.pendingCountOf(conversation.id),
+      viewing: chat.isViewing(conversation.id),
+      mentionCount: chat.mentionCounts[conversation.id] ?? 0,
+      unreadCount: conversation.unreadCount ?? 0,
+      activeTaskCount: taskBotId === null ? 0 : botActiveTasks.countFor(taskBotId),
+      running: (conversation.runningBotIds?.length ?? 0) > 0,
+      active: activeConversationId === conversation.id,
+    });
+  }
+  // 折叠中的隐藏条目一旦出现显示信号（新消息 / 新任务 / 待确认 / 被打开），立刻从
+  // 隐藏集合移除并落库；已显示的条目之后即使信号消失也不自动折回（只在用户点折叠时
+  // 按当时的信号重算隐藏集合）。写入失败同一条目只自动尝试一次，避免死循环弹 toast。
+  bindSidebarFoldReveal({
+    hiddenEntries: () => sidebarSections.state.hiddenEntries,
+    signalsOf: (sectionId) => (mixedGroupsById.get(sectionId)?.rows ?? []).map(foldSignalOfRow),
+    reveal: (sectionId, ids) => sidebarSections.reveal(sectionId, ids),
+  });
+  /** 某分组内的混排行；折叠时滤掉隐藏条目（图标态不读这里，仍显示全部）；
+   *  没有分组标题时管家并进「未指定」组最前面。 */
   function mixedRowsForGroup(groupId: string): MixedSidebarRow<ConversationView>[] {
-    const mixed = mixedGroupsById.get(groupId)?.rows ?? [];
+    const group = mixedGroupsById.get(groupId);
+    const all = group?.rows ?? [];
+    // 隐藏条目一旦出现显示信号（新消息 / 新任务 / 被打开）立刻显示，不等自动 reveal 的
+    // 落库回来；已显示的条目不会因为信号消失而自动折回（不在隐藏集合里）。
+    const mixed = filterFoldedRows(all, group?.hiddenIds ?? [], foldSignalOfRow);
     if (mixedSectionLayout.showHeaders || groupId !== UNASSIGNED_SECTION_ID) return mixed;
     return [
       ...butlerConversations.map((conversation): MixedSidebarRow<ConversationView> => ({
@@ -1329,7 +1376,15 @@
 
   function onSectionClick(sectionId: string): void {
     if (sectionClickGuard.ignores()) return;
-    sidebarSections.toggle(sectionId);
+    // 折叠：只隐藏没有未读、没有执行中任务、不是当前打开的条目；已有隐藏条目时
+    // 这一次点击是展开（store 里按隐藏集合是否为空判定）。presentIds 用于把「已不在
+    // 组内」的陈旧隐藏 id 不当成折叠态（判定与渲染一致），并在折叠/展开时顺手清掉。
+    const rows = mixedGroupsById.get(sectionId)?.rows ?? [];
+    sidebarSections.toggle(
+      sectionId,
+      foldHideIds(rows.map(foldSignalOfRow)),
+      rows.map((row) => row.id),
+    );
   }
 
   /** 右键「项目详情」（WP6 §4 步骤 6）：进入该项目组并打开内容区的详情页。 */
@@ -2520,6 +2575,10 @@
                     ></div>
                   {:else}
                     {@const rows = mixedRowsForGroup(group.id)}
+                    <!-- 折叠状态与隐藏数取混排投影（同时含本地会话与 Connect 会话的隐藏集合），
+                         sectionLayout 只含本地会话。 -->
+                    {@const mixedGroup = mixedGroupsById.get(group.id)}
+                    {@const foldSummary = sectionFoldSummary(mixedGroup, group.collapsed)}
                     <!-- data-sidebar-section 随克隆带到 body 上的浮动副本，用于克隆样式定界。 -->
                     <div data-sidebar-section class="relative mt-2 rounded-md">
                       {#if sectionLayout.showHeaders}
@@ -2546,7 +2605,7 @@
                           <button
                             type="button"
                             class="flex w-full cursor-grab items-center gap-2 rounded-md px-2 pb-1 text-left text-xs text-muted-foreground select-none"
-                            aria-expanded={!group.collapsed}
+                            aria-expanded={!foldSummary.folded}
                             data-section-header
                             data-section-id={group.id}
                             data-testid={`section-header-${group.id}`}
@@ -2555,18 +2614,18 @@
                             oncontextmenu={(event) => openSectionMenu(event, group.id)}
                           >
                             <span class="min-w-0 flex-1 truncate">{sectionLabel(group.id)}</span>
-                            {#if group.collapsed}
+                            {#if foldSummary.folded}
                               <span
                                 class="shrink-0 tabular-nums"
                                 data-testid={`section-count-${group.id}`}
                               >
-                                {mixedGroupsById.get(group.id)?.count ?? group.count}
+                                {foldSummary.hiddenCount}
                               </span>
                             {/if}
                           </button>
                         {/if}
                       {/if}
-                      {#if !group.collapsed && rows.length > 0}
+                      {#if rows.length > 0}
                         <Sidebar.Menu class={sectionLayout.showHeaders ? 'mt-1' : ''}>
                           {#each rows as row (`${row.kind}:${row.id}`)}
                             {#if row.kind === 'conversation'}

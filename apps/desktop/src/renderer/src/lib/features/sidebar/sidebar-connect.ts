@@ -61,7 +61,10 @@ export interface MixedSidebarGroup<TConversation> {
   rows: MixedSidebarRow<TConversation>[];
   conversations: TConversation[];
   connects: ConnectSidebarView[];
+  /** 分组处于折叠（按条折叠）状态。 */
   collapsed: boolean;
+  /** 当前被隐藏的条目 id（group 内实际存在的，交集）；标题右侧数字统计它。 */
+  hiddenIds: string[];
   count: number;
 }
 
@@ -435,12 +438,21 @@ export function layoutMixedSidebarSections<TConversation extends { id: string }>
     const rows = [...localRows, ...connectRows].sort(
       (a, b) => Number(b.pinned) - Number(a.pinned) || b.activity - a.activity,
     );
+    const rowIds = new Set(rows.map((row) => row.id));
+    // 隐藏集合按分组（本地会话与 Connect 会话共用同一分组、同一隐藏集合），
+    // 只算组内实际存在的条目：已删除 / 已移走的旧 id 不计入标题数字。
+    // 已知边界（S-4）：Connect 未就绪时 connects 为空，隐藏集合里的 Connect id 暂时
+    // 不在 rows 中，交集会少算（甚至暂时判为未折叠）；重连后 Connect 行回来即恢复。
+    const hiddenIds = (normalized.hiddenEntries[group.id] ?? []).filter((entryId) =>
+      rowIds.has(entryId),
+    );
     return {
       id: group.id,
       rows,
       conversations: group.conversations,
       connects: groupConnects,
-      collapsed: group.collapsed,
+      collapsed: hiddenIds.length > 0,
+      hiddenIds,
       count: rows.length,
     };
   });

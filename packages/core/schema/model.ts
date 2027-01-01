@@ -368,6 +368,9 @@ const main: SchemaDef = {
         { name: 'created_at', type: 'timestampMs', notNull: true },
         { name: 'updated_at', type: 'timestampMs', notNull: true },
         { name: 'leader_bot_id', type: 'text' },
+        // 折叠（0104）：折叠状态下被隐藏的条目 id JSON 数组（NULL = 无隐藏条目；
+        // 与 collapsed 同置同清）。条目 id 是本地会话 / Connect 会话的 conversationId。
+        { name: 'hidden_entries', type: 'json' },
       ],
       checks: [{ expression: "(id = 'unassigned') = (name IS NULL)" }],
       indexes: [

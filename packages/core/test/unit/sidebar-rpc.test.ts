@@ -71,8 +71,24 @@ describe('sidebar RPC', () => {
     const collapsed = await call<{ layout: SidebarLayout }>('sidebar.sections.collapse', {
       id: 'ssc_rpc',
       collapsed: true,
+      hidden: [conversationId],
     });
     expect(collapsed.layout.collapsed).toEqual({ ssc_rpc: true });
+    expect(collapsed.layout.hiddenEntries).toEqual({ ssc_rpc: [conversationId] });
+    expect((await layout()).hiddenEntries).toEqual({ ssc_rpc: [conversationId] });
+
+    // 不带 hidden（旧调用方）或空数组：不落入折叠状态
+    const empty = await call<{ layout: SidebarLayout }>('sidebar.sections.collapse', {
+      id: 'ssc_rpc',
+      collapsed: true,
+    });
+    expect(empty.layout.collapsed).toEqual({});
+    expect(empty.layout.hiddenEntries).toEqual({});
+    await call('sidebar.sections.collapse', {
+      id: 'ssc_rpc',
+      collapsed: true,
+      hidden: [conversationId],
+    });
 
     // 用户重新移入会展开目标
     const reassigned = await call<{ layout: SidebarLayout }>('sidebar.assign', {
@@ -80,6 +96,7 @@ describe('sidebar RPC', () => {
       sectionId: 'ssc_rpc',
     });
     expect(reassigned.layout.collapsed).toEqual({});
+    expect(reassigned.layout.hiddenEntries).toEqual({});
 
     const pinned = await call<{ layout: SidebarLayout }>('sidebar.pin', {
       conversationId,
@@ -91,12 +108,17 @@ describe('sidebar RPC', () => {
 
   it('后台清理移回未指定但不展开；删组后会话回到未指定', async () => {
     // 先把「未指定」折叠起来，确认 unassign 不会展开它
-    await call('sidebar.sections.collapse', { id: 'unassigned', collapsed: true });
+    await call('sidebar.sections.collapse', {
+      id: 'unassigned',
+      collapsed: true,
+      hidden: [conversationId],
+    });
     const cleaned = await call<{ layout: SidebarLayout }>('sidebar.unassign', {
       conversationId,
     });
     expect(cleaned.layout.assignments).toEqual({});
     expect(cleaned.layout.collapsed).toEqual({ unassigned: true });
+    expect(cleaned.layout.hiddenEntries).toEqual({ unassigned: [conversationId] });
 
     await call('sidebar.assign', { conversationId, sectionId: 'ssc_rpc' });
     const removed = await call<{ layout: SidebarLayout }>('sidebar.sections.delete', {
@@ -105,6 +127,7 @@ describe('sidebar RPC', () => {
     expect(removed.layout.sections).toEqual([]);
     expect(removed.layout.assignments).toEqual({});
     expect(removed.layout.collapsed).toEqual({});
+    expect(removed.layout.hiddenEntries).toEqual({});
   });
 
   it('Connect 会话映射：sync 入库、assign 移动分组、返回完整投影', async () => {

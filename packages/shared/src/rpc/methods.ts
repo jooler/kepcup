@@ -87,6 +87,7 @@ import {
 } from '../domain/collab.js';
 import { handoverViewSchema } from '../domain/handover.js';
 import {
+  SIDEBAR_HIDDEN_ENTRIES_MAX,
   SIDEBAR_SECTION_NAME_MAX_CHARS,
   sidebarBotGroupSchema,
   sidebarConnectItemKindSchema,
@@ -3182,6 +3183,11 @@ export const sidebarSectionsMoveInputSchema = z.object({
 export const sidebarSectionsCollapseInputSchema = z.object({
   id: z.string().min(1),
   collapsed: z.boolean(),
+  /**
+   * 折叠时被隐藏的条目 id（本地会话 / Connect 会话的 conversationId）；`collapsed`
+   * 为 true 时写入隐藏集合（缺省 = 空）；`collapsed` 为 false（展开）时忽略并清空。
+   */
+  hidden: z.array(z.string().min(1)).max(SIDEBAR_HIDDEN_ENTRIES_MAX).optional(),
 });
 /** 会话归属：sectionId 为 null = 移回「未指定」（用户操作，会展开目标）。 */
 export const sidebarAssignInputSchema = z.object({

@@ -9,6 +9,7 @@ function layout(overrides: Partial<SidebarLayout> = {}): SidebarLayout {
     order: ['sec_a', 'unassigned'],
     assignments: { conv_a: 'sec_a' },
     collapsed: {},
+    hiddenEntries: {},
     pinned: {},
     leaders: { sec_a: 'bot_a' },
     connectItems: [],

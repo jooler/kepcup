@@ -226,6 +226,7 @@ CREATE TABLE sidebar_sections (
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL,
   leader_bot_id TEXT,                      -- 0099：该命名分组的负责人 Bot id（未指定恒 NULL）
+  hidden_entries TEXT,                     -- 0104：按条折叠时被隐藏的条目 id（JSON 数组；NULL = 无隐藏）
   CHECK ((id = 'unassigned') = (name IS NULL))
 );
 CREATE INDEX sidebar_sections_order ON sidebar_sections(position);
@@ -251,6 +252,7 @@ CREATE INDEX conversation_sidebar_section ON conversation_sidebar(section_id);
 - **删会话**：物理删除会话时偏好行随 `ON DELETE CASCADE` 清掉；归档（`archived_at` 非空）的会话保留偏好，恢复后回到原分组。
 - **旧数据**：渲染层 localStorage 键 `kepcup.sidebar.sections.v1` 只在库为空时经 `sidebar.import` 迁入一次（未知会话 / 分组丢弃），成功后渲染层删键。
 - **分组负责人**（0099）：`sidebar_sections.leader_bot_id` 指向负责该命名分组的 Bot（`sidebar_sections_leader` partial unique 保证一个 Bot 至多负责一组）；`sidebar_layout.leaders` 恒输出 `{sectionId: botId}` 映射。移出负责人单聊 / 删除 Bot / 删除其单聊 / 删除分组会清掉标记；归档保留。写入与清理见下文 `bots` 的说明。
+- **按条折叠**（0104）：`sidebar_sections.hidden_entries` 存该分组折叠时被隐藏的条目 id（本地会话 / Connect 会话的 conversationId，JSON 字符串数组）；`collapsed` 与它同置同清（折叠 = `collapsed` 1 + 非空数组，展开 = 0 + NULL，空集合视为展开）；`sidebar_layout.hiddenEntries` 恒输出 `{sectionId: string[]}`（缺省 `{}`）。写入走 `sidebar.sections.collapse { id, collapsed, hidden? }`，写入时去空去重并限 `SIDEBAR_HIDDEN_ENTRIES_MAX`=2000 条；`sidebar.assign` / `sidebar.unassign` / `sidebar.connect.assign` 展开目标（清两者），会话被移出源分组时同时从源分组隐藏集合移除该条目（集合变空一并清折叠标记）；隐藏条目在新消息 / 新任务后由渲染层经同 RPC 从集合中移除（集合变空则 `collapsed` 归 0）。被删条目的旧 id 不单独回填清理，渲染层按「与组内现有条目取交集」计数与过滤，并在下次折叠 / 展开时清掉（写入时丢弃不在组内的陈旧 id）。折叠事实来源统一为 `hiddenEntries`（`collapsed` 由集合非空推出）：渲染层 `normalizeSidebarSections` 与 `sidebar.import` 同口径，旧版整组折叠（只有 `collapsed`、无隐藏集合）按展开导入。迁移 0104 把旧的 `collapsed = 1` 清零（旧整组折叠无法无损映射，升级后按展开显示）。
 
 #### connect_conversation_sidebar（0100）
 

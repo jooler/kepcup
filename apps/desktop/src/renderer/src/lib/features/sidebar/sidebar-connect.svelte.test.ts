@@ -568,11 +568,12 @@ describe('Connect 左栏视图', () => {
     ).toBeNull();
   });
 
-  test('置顶本地对话始终排在同组 Connect 会话之前；折叠状态透传', () => {
+  test('置顶本地对话始终排在同组 Connect 会话之前；折叠隐藏集合透传', () => {
     let state = stateWithConnect([]);
     state = createSection(state, '工作', 'ssc_work')!.state;
     state = assignConnectConversation(state, 'c_human', 'ssc_work');
-    state = toggleSectionCollapsed(state, 'ssc_work');
+    // 折叠：只把 Connect 会话 c_human 归入隐藏集合（隐藏集合可同时含本地会话与 Connect）
+    state = toggleSectionCollapsed(state, 'ssc_work', ['c_human']);
     const views = buildConnectSidebarViews(state, conversations, previews, members, 'u_self');
     const layout = layoutMixedSidebarSections(
       [{ id: 'conv_work', lastMessageAt: 100 }],
@@ -586,8 +587,18 @@ describe('Connect 左栏视图', () => {
     );
     const work = layout.groups.find((g) => g.id === 'ssc_work')!;
     expect(work.collapsed).toBe(true);
+    expect(work.hiddenIds).toEqual(['c_human']);
+    // rows 保持全量（图标态忽略折叠）；隐藏条目由布局使用方按 hiddenIds 过滤
     expect(work.rows.map((row) => row.kind)).toEqual(['conversation', 'connect']);
     expect(work.count).toBe(2);
+    // 隐藏 id 不在本组时不计入 hiddenIds（已删除 / 已移走）
+    const stale = layoutMixedSidebarSections(
+      [{ id: 'conv_work', lastMessageAt: 100 }],
+      views,
+      { ...state, hiddenEntries: { ssc_work: ['c_human', 'ghost'] } },
+      (c) => c.lastMessageAt ?? 0,
+    ).groups.find((g) => g.id === 'ssc_work')!;
+    expect(stale.hiddenIds).toEqual(['c_human']);
   });
 });
 

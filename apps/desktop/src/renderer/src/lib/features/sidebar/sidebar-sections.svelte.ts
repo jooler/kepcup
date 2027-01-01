@@ -15,11 +15,13 @@ import {
   deleteSection,
   emptySidebarSections,
   hasSidebarState,
+  hiddenEntryIds,
   loadSidebarSections,
   moveSectionBefore,
   normalizeSidebarSections,
   renameSection,
   isConversationPinned,
+  revealHiddenEntries,
   togglePinned,
   toggleSectionCollapsed,
   unassignConversation,
@@ -156,11 +158,49 @@ export class SidebarSectionsStore {
     });
   }
 
-  toggle(sectionId: string): void {
-    const next = toggleSectionCollapsed(this.state, sectionId);
+  /**
+   * 点击分组标题：按条折叠 / 展开。折叠时传入本次可隐藏的条目 id（`hideIds`）；
+   * 已有隐藏条目时那么本次是展开。`presentIds` 为分组内当前实际存在的条目 id：
+   * 折叠态按隐藏集合与它的交集判定（陈旧 id 不算折叠，折叠 / 展开时顺手清掉）。
+   * `collapsed` 与 `hidden` 一并提交（同置同清）。
+   */
+  toggle(sectionId: string, hideIds: readonly string[] = [], presentIds?: readonly string[]): void {
+    const before = this.state;
+    const next = toggleSectionCollapsed(before, sectionId, hideIds, presentIds);
+    const beforeHidden = hiddenEntryIds(before, sectionId);
+    const afterHidden = hiddenEntryIds(next, sectionId);
+    // 无变化（没有可隐藏条目、或陈旧 id 本来就不想保留但没有新隐藏）→ 不写库。
+    if (
+      beforeHidden.length === afterHidden.length &&
+      beforeHidden.every((entryId, index) => entryId === afterHidden[index])
+    ) {
+      return;
+    }
     this.#commit(next, {
       method: 'sidebar.sections.collapse',
-      input: { id: sectionId, collapsed: next.collapsed[sectionId] === true },
+      input: {
+        id: sectionId,
+        collapsed: afterHidden.length > 0,
+        hidden: afterHidden,
+      },
+    });
+  }
+
+  /**
+   * 把已隐藏的条目从折叠集合中移除（新消息 / 新任务 / 被打开）：立刻在分组里显示。
+   * 无变化（集合里没有这些 id）时不发写入。
+   */
+  reveal(sectionId: string, ids: readonly string[]): void {
+    const before = this.state;
+    const next = revealHiddenEntries(before, sectionId, ids);
+    if (next === before) return;
+    this.#commit(next, {
+      method: 'sidebar.sections.collapse',
+      input: {
+        id: sectionId,
+        collapsed: hiddenEntryIds(next, sectionId).length > 0,
+        hidden: hiddenEntryIds(next, sectionId),
+      },
     });
   }
 
