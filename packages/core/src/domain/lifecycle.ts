@@ -110,6 +110,15 @@ export interface LifecycleDeps {
         skillCount(botId: string): Promise<number>;
       }
     | undefined;
+  /**
+   * Bot OKR（docs/design/75-bot-okr.md）：删除 Bot 时清掉它的 OKR 行并取消它的空闲提醒计时。
+   * No-op when absent.
+   */
+  okr?:
+    | {
+        prepareBotDeletion(botId: string): void | Promise<void>;
+      }
+    | undefined;
   /** P09 wiki cascades (mutex drop + deletion-dialog count), no-op when absent. */
   wiki?:
     | {
@@ -611,6 +620,15 @@ export class LifecycleService {
       this.deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
         'skills bot cleanup failed',
+      );
+    }
+    // Bot OKR rows / reminder timers follow the bot (avoid recover warning about a deleted bot).
+    try {
+      await this.deps.okr?.prepareBotDeletion(botId);
+    } catch (error) {
+      this.deps.logger.warn(
+        { botId, error: error instanceof Error ? error.message : String(error) },
+        'okr bot cleanup failed',
       );
     }
     await this.deps.bots.markDeleted(botId);

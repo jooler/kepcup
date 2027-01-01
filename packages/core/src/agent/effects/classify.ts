@@ -293,6 +293,16 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   checklist_update: 'local',
   checklist_set_done: 'local',
   checklist_delete: 'local',
+  /**
+   * Bot OKR（右栏任务 tab 顶部，docs/design/75-bot-okr.md）：本机清单状态，不离开本机。
+   */
+  okr_list: 'none',
+  okr_create: 'local',
+  okr_update: 'local',
+  okr_delete: 'local',
+  okr_add_key_result: 'local',
+  okr_update_key_result: 'local',
+  okr_delete_key_result: 'local',
 
   // --- 对话内应用设置：查目录只读；修改 = 本机设置写入 / 出卡（回执卡可撤销）---
   settings_search: 'none',

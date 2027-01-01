@@ -1258,6 +1258,44 @@ function workflowRulesSection(toolNames: readonly string[] | undefined, isTurn: 
 }
 
 /**
+ * Bot OKR 规则段（bare `<okr_rules>`，docs/design/75-bot-okr.md）：按本轮工具面的 okr_* 工具门控
+ * （所有 Bot 的对话轮与任务轮都有；外部智能体没有这些工具时整段不出现）。
+ */
+function okrRulesSection(toolNames: readonly string[] | undefined): string {
+  if (toolNames === undefined) return '';
+  const has = (name: string): boolean => toolNames.includes(name);
+  if (!has('okr_create') && !has('okr_list')) return '';
+  const lines: string[] = [
+    'OKR（显示在右栏「任务」tab 顶部）用于跟踪多阶段任务的进度：一个目标（goal）拆成若干个可勾选的关键结果（key result）。',
+  ];
+  if (has('okr_create')) {
+    lines.push(
+      '规划多阶段任务时，先调用 okr_create 创建 OKR（目标 + 若干具体、可验证的关键结果），把整个长任务拆成关键结果逐个推进；一次性的小任务不要创建 OKR。',
+    );
+  }
+  if (has('okr_list')) {
+    lines.push(
+      '用 okr_list 查看当前目标与关键结果（含 id 与完成状态）；更新、勾选、删除前先用它拿 id。',
+    );
+  }
+  const ops: string[] = [];
+  if (has('okr_update_key_result')) {
+    ops.push(
+      '每完成一个关键结果，立刻用 okr_update_key_result 把对应关键结果标为已完成（done: true）；全部关键结果完成后目标会自动变为已完成',
+    );
+  }
+  if (has('okr_add_key_result')) ops.push('拆出新阶段用 okr_add_key_result 加关键结果');
+  if (has('okr_update')) ops.push('okr_update 改目标标题');
+  if (has('okr_delete_key_result')) ops.push('okr_delete_key_result 删关键结果');
+  if (has('okr_delete')) ops.push('okr_delete 删整个目标（不可恢复）');
+  if (ops.length > 0) lines.push(`维护：${ops.join('；')}。`);
+  lines.push(
+    '当你手头的任务清空 30 秒且还有未完成的关键结果时，你会收到一条「OKR 提醒」：收到后先用 okr_list 查看状态，再决定下一步——继续派发任务推进未完成的关键结果，或在确实无法继续时向用户说明。',
+  );
+  return lines.join('\n');
+}
+
+/**
  * 工作台待办清单规则段（bare `<checklist_rules>`）：按本轮工具面的 checklist_* 工具门控
  * （所有 Bot 的对话轮与任务轮都有；外部智能体没有这些工具时整段不出现）。
  */
@@ -2147,6 +2185,8 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     section('workflow_rules', workflowRulesSection(input.availableToolNames, isTurn)),
     // 工作台待办清单（「待办」tab）：按本轮工具面的 checklist_* 门控（所有 Bot；缺省不注入）。
     section('checklist_rules', checklistRulesSection(input.availableToolNames)),
+    // Bot OKR（右栏任务 tab 顶部）：按本轮工具面的 okr_* 门控（所有 Bot；缺省不注入）。
+    section('okr_rules', okrRulesSection(input.availableToolNames)),
     // 语音对话模式（53 号修订 v3）：只影响对话轮的回复形态，任务轮不注入。
     section(
       'voice_conversation',

@@ -275,6 +275,7 @@ import type { TriggerToolFacade } from '../tools/trigger-tools.js';
 import type { WatchToolFacade } from '../tools/watch-tools.js';
 import { WORKBENCH_OWN_READ_TOOLS, type WorkbenchToolFacade } from '../tools/workbench-tools.js';
 import type { ChecklistToolFacade } from '../tools/checklist-tools.js';
+import type { OkrToolFacade } from '../tools/okr-tools.js';
 import { applyProfileChanges } from '../memory/service.js';
 import type { RetrievalAudience } from '../memory/retrieve.js';
 import {
@@ -390,6 +391,12 @@ export interface OrchestratorWatchFacade extends WatchToolFacade {
  * 的放弃分支）：Bot 据此得知用户放弃了配置，给出新的反馈。
  */
 export const SETUP_DISMISSED_EVENT = 'task_setup_dismissed';
+
+/**
+ * 空闲 30 秒 OKR 提醒（docs/design/75-bot-okr.md）：Bot 任务清零 30 秒后仍有未
+ * 完成的关键结果时注入的内部事件（`internal: true`，不作为对话内容展示）。
+ */
+export const OKR_REMINDER_EVENT = 'okr_reminder';
 
 /** D140-1: per-file detail carried on a settled task's TaskChanges (capped). */
 const TASK_CHANGES_FILES_MAX = 50;
@@ -655,6 +662,11 @@ export interface OrchestratorDeps {
    * checklist_* 工具（缺省 = 不注册）。
    */
   checklist?: ChecklistToolFacade | undefined;
+  /**
+   * Bot OKR（右栏任务 tab 顶部，docs/design/75-bot-okr.md，lazy facade from start.ts）：
+   * 所有 Bot 的 okr_* 工具（缺省 = 不注册）。
+   */
+  okr?: OkrToolFacade | undefined;
   /**
    * Current board-card facts for a card conversation's prompt (D103 §7.1).
    * Read on every run so an edited card is what the bot sees. Null when the
@@ -3125,6 +3137,29 @@ export class Orchestrator {
       internal: true,
       ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
     });
+  }
+
+  /**
+   * 空闲 30 秒 OKR 提醒（docs/design/75-bot-okr.md）：与监看提醒同一条内部事件通道
+   * （不向 UI 推送；免打扰时段停放到结束）。返回是否投递成功。
+   */
+  async deliverOkrReminderToBot(input: {
+    botId: string;
+    conversationId: string;
+    text: string;
+    /** 62.11 C13：目标的归属主体（团队层）；缺省 = 现状。 */
+    ownerPrincipalId?: string | null;
+  }): Promise<boolean> {
+    return await this.deliverEventToBot(
+      input.botId,
+      input.conversationId,
+      OKR_REMINDER_EVENT,
+      input.text,
+      {
+        internal: true,
+        ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
+      },
+    );
   }
 
   /**
@@ -6756,6 +6791,7 @@ export class Orchestrator {
           : {}),
         ...(this.#deps.schedule !== undefined ? { schedule: this.#deps.schedule } : {}),
         ...(this.#deps.checklist !== undefined ? { checklist: this.#deps.checklist } : {}),
+        ...(this.#deps.okr !== undefined ? { okr: this.#deps.okr } : {}),
         ...(this.#deps.watch !== undefined ? { watch: this.#deps.watch } : {}),
         ...(this.#deps.trigger !== undefined ? { trigger: this.#deps.trigger } : {}),
         ...(this.#deps.mail !== undefined

@@ -176,6 +176,7 @@ function scannedBuiltinToolNames(): string[] {
       'ssh-tools.ts',
       'workbench-tools.ts',
       'checklist-tools.ts',
+      'okr-tools.ts',
       'workflow-tools.ts',
     ].map((file) => path.join(root, 'tools', file)),
     path.join(root, 'wiki', 'maintenance-tools.ts'),

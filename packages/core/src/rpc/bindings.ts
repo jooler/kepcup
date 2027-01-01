@@ -417,6 +417,15 @@ import {
   checklistUpdateInputSchema,
   checklistSetDoneInputSchema,
   checklistItemOutputSchema,
+  okrListInputSchema,
+  okrListOutputSchema,
+  okrCreateInputSchema,
+  okrUpdateInputSchema,
+  okrGoalIdInputSchema,
+  okrAddKeyResultInputSchema,
+  okrUpdateKeyResultInputSchema,
+  okrDeleteKeyResultInputSchema,
+  okrGoalOutputSchema,
   memosMoveOutputSchema,
   todosMoveInputSchema,
   todosMoveOutputSchema,
@@ -488,6 +497,7 @@ import type { WatchService } from '../watch/service.js';
 import type { TriggerService } from '../trigger/service.js';
 import type { MemoService } from '../workbench/memo-service.js';
 import type { ChecklistService } from '../workbench/checklist-service.js';
+import type { OkrService } from '../okr/okr-service.js';
 import type { TodoService } from '../workbench/todo-service.js';
 import type { BoardService } from '../board/board-service.js';
 import { currentCaller } from './caller.js';
@@ -3449,6 +3459,59 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       }),
     ),
 
+    // Bot OKR（右栏任务 tab 顶部，docs/design/75-bot-okr.md）：62.11 C13 归属口径同备忘 / 待办
+    // ——按调用者归属，无调用者 = 单用户现状（不过滤、不校验）。
+    'okr.list': method(okrListInputSchema, okrListOutputSchema, async (input) => {
+      const principalId = callerPrincipal();
+      return await requireOkrs(services).list({
+        botId: input.botId,
+        ...(input.scope !== undefined ? { scope: input.scope } : {}),
+        ...(principalId !== null ? { ownerPrincipalId: principalId } : {}),
+      });
+    }),
+    'okr.create': method(okrCreateInputSchema, okrGoalOutputSchema, async (input) => ({
+      goal: await requireOkrs(services).create({
+        botId: input.botId,
+        title: input.title,
+        ...(input.keyResults !== undefined ? { keyResults: input.keyResults } : {}),
+        ownerPrincipalId: callerPrincipal(),
+      }),
+    })),
+    'okr.update': method(okrUpdateInputSchema, okrGoalOutputSchema, async (input) => ({
+      goal: await requireOkrs(services).update(
+        input.goalId,
+        { title: input.title },
+        callerPrincipal(),
+      ),
+    })),
+    'okr.delete': method(okrGoalIdInputSchema, okrGoalOutputSchema, async (input) => ({
+      goal: await requireOkrs(services).delete(input.goalId, callerPrincipal()),
+    })),
+    'okr.addKeyResult': method(okrAddKeyResultInputSchema, okrGoalOutputSchema, async (input) => ({
+      goal: await requireOkrs(services).addKeyResult(input.goalId, input.title, callerPrincipal()),
+    })),
+    'okr.updateKeyResult': method(
+      okrUpdateKeyResultInputSchema,
+      okrGoalOutputSchema,
+      async (input) => ({
+        goal: await requireOkrs(services).updateKeyResult(
+          input.keyResultId,
+          {
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.done !== undefined ? { done: input.done } : {}),
+          },
+          callerPrincipal(),
+        ),
+      }),
+    ),
+    'okr.deleteKeyResult': method(
+      okrDeleteKeyResultInputSchema,
+      okrGoalOutputSchema,
+      async (input) => ({
+        goal: await requireOkrs(services).deleteKeyResult(input.keyResultId, callerPrincipal()),
+      }),
+    ),
+
     // --- 辅助阅读便签（main.db stickies；删除对话随 conversations FK 级联）。
     // 62.11 C13：归属只作用于 scope='global' 行（创建落调用者、列表按调用者
     // 过滤、按 id 写操作校验）；会话作用域便签照旧。无调用者 = 现状。 ---
@@ -3890,6 +3953,11 @@ function requireMemos(services: CoreServices): MemoService {
 function requireChecklists(services: CoreServices): ChecklistService {
   if (!services.checklists) throw new AppError('NOT_IMPLEMENTED', '工作台待办服务未就绪');
   return services.checklists;
+}
+
+function requireOkrs(services: CoreServices): OkrService {
+  if (!services.okrs) throw new AppError('NOT_IMPLEMENTED', 'Bot OKR 服务未就绪');
+  return services.okrs;
 }
 
 function requireWatches(services: CoreServices): WatchService {

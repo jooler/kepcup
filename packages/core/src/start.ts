@@ -208,6 +208,9 @@ import { ScheduleService } from './schedule/service.js';
 import { MemoService } from './workbench/memo-service.js';
 import { ChecklistService, createChecklistWorkbenchLink } from './workbench/checklist-service.js';
 import { ChecklistStore } from './workbench/checklist-store.js';
+import { OkrService } from './okr/okr-service.js';
+import { OkrStore } from './okr/okr-store.js';
+import { OkrIdleMonitor } from './okr/okr-idle-monitor.js';
 import { TodoService } from './workbench/todo-service.js';
 import { BoardService } from './board/board-service.js';
 import { BoardStore } from './board/board-store.js';
@@ -249,6 +252,7 @@ import type {
 import type { ScheduleToolFacade } from './tools/schedule-tools.js';
 import type { WorkbenchToolFacade } from './tools/workbench-tools.js';
 import type { ChecklistToolFacade } from './tools/checklist-tools.js';
+import type { OkrToolFacade } from './tools/okr-tools.js';
 import {
   createBrowserHostRpc,
   type BrowserHostRpc,
@@ -856,6 +860,8 @@ export interface CoreServices {
   memos: MemoService | null;
   /** 工作台待办清单（「待办」tab；null while locked / errored）. */
   checklists: ChecklistService | null;
+  /** Bot OKR（右栏任务 tab 顶部；null while locked / errored）. */
+  okrs: OkrService | null;
   /** W7 确定性监看 (null while locked / errored). */
   watches: WatchService | null;
   /** D146 条件触发器 (null while locked / errored). */
@@ -1032,6 +1038,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
   const wikiLintTimerRef: { timer: NodeJS.Timeout | null } = { timer: null };
   /** Holder for the share intake daily sweep timer (D94 §6.7). */
   const shareSweepTimerRef: { timer: NodeJS.Timeout | null } = { timer: null };
+  /** Holder so services.close() can dispose the OKR idle monitor created later. */
+  const okrMonitorRef: { monitor: OkrIdleMonitor | null } = { monitor: null };
   /** Set by close() so late best-effort callbacks stop touching dead resources. */
   const servicesClosed: { closed: boolean } = { closed: false };
   const env = options.env ?? process.env;
@@ -1327,6 +1335,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     board: null,
     memos: null,
     checklists: null,
+    okrs: null,
     watches: null,
     mail: null,
     im: null,
@@ -1483,6 +1492,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       } catch {
         // MCP servers may already be gone; nothing to do.
       }
+      okrMonitorRef.monitor?.dispose();
+      okrMonitorRef.monitor = null;
       services.agentsService?.dispose();
       services.agents?.host.dispose();
       // D125 P2：杀掉全部执行型插件进程（在 run DB / main DB 关闭之前）。
@@ -2789,6 +2800,22 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         checklistService!.setDone(id, done, ownerPrincipalId),
       delete: async (id, ownerPrincipalId) => checklistService!.delete(id, ownerPrincipalId),
     };
+    // Bot OKR（右栏任务 tab 顶部）：所有 Bot、对话轮与任务轮都有的 okr_* 工具。
+    let okrService: OkrService | null = null;
+    const okrFacade: OkrToolFacade = {
+      list: async (input) => okrService!.list(input),
+      create: async (input) => okrService!.create(input),
+      update: async (id, patch, ownerPrincipalId, botId) =>
+        okrService!.update(id, patch, ownerPrincipalId, botId),
+      delete: async (id, ownerPrincipalId, botId) =>
+        okrService!.delete(id, ownerPrincipalId, botId),
+      addKeyResult: async (goalId, title, ownerPrincipalId, botId) =>
+        okrService!.addKeyResult(goalId, title, ownerPrincipalId, botId),
+      updateKeyResult: async (keyResultId, patch, ownerPrincipalId, botId) =>
+        okrService!.updateKeyResult(keyResultId, patch, ownerPrincipalId, botId),
+      deleteKeyResult: async (keyResultId, ownerPrincipalId, botId) =>
+        okrService!.deleteKeyResult(keyResultId, ownerPrincipalId, botId),
+    };
     const workbenchTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     const workbenchFacade: WorkbenchToolFacade = {
       isButler: async (botId) => (await bots.get(botId))?.systemRole === 'butler',
@@ -3716,6 +3743,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       todos: todoFacade,
       workbench: workbenchFacade,
       checklist: checklistFacade,
+      okr: okrFacade,
       cardContext: async (conversationId) =>
         (await boardService?.cardContext(conversationId)) ?? null,
       settingsCatalog,
@@ -3855,6 +3883,40 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       }),
     });
     checklistService = checklists;
+    // Bot OKR（右栏任务 tab 顶部，docs/design/75-bot-okr.md）：目标 / 关键结果服务 +
+    // 空闲 30 秒提醒状态机（任务清零后计时；关键结果 / 状态变化重置计时）。
+    let okrMonitor: OkrIdleMonitor | null = null;
+    const okrs = new OkrService({
+      store: new OkrStore(mainDb, clock),
+      clock,
+      logger,
+      publish: publishEvent,
+      onChanged: (botId) => okrMonitor?.noteOkrChanged(botId),
+    });
+    okrService = okrs;
+    okrMonitor = new OkrIdleMonitor({
+      okr: okrs,
+      runs,
+      conversations,
+      deliver: async (input) => await orchestrator.deliverOkrReminderToBot(input),
+      // 该 Bot 在该对话还有进行中的对话轮（用户刚发消息 / Bot 正在回复）时不插入提醒。
+      isConversationBusy: (botId, conversationId) =>
+        !orchestrator.isMailboxIdle(botId, conversationId),
+      logger,
+    });
+    okrMonitorRef.monitor = okrMonitor;
+    events.on('task.updated', (payload) => {
+      const task = (payload as { task?: { botId?: string | null; state?: string } } | null)?.task;
+      if (task !== undefined && typeof task.state === 'string') {
+        okrMonitor?.noteTaskView({ botId: task.botId ?? null, state: task.state });
+      }
+    });
+    void okrMonitor.recover().catch((error: unknown) => {
+      logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'okr idle monitor startup recovery failed',
+      );
+    });
     // A schedule cancelled / ended outside the todo flows (the receipt's cancel button, a
     // deleted conversation's cascade) leaves its todo `scheduled` without a schedule: reconcile.
     // Only workbench rows matter, and a burst of events in one tick collapses into one pass.
@@ -4718,6 +4780,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         prepareBotDeletion: async (botId) => memory.prepareBotDeletion(botId),
         memoryItemCount: async (botId) => memory.memoryItemCount(botId),
       },
+      // Bot OKR：删除 Bot 时清掉它的 OKR 行并取消它的空闲提醒计时。
+      okr: {
+        prepareBotDeletion: async (botId) => {
+          okrMonitorRef.monitor?.forgetBot(botId);
+          await okrs.deleteByBot(botId);
+        },
+      },
       skills: {
         prepareBotDeletion: async (botId) => skills.prepareBotDeletion(botId),
         skillCount: async (botId) => skills.skillCount(botId),
@@ -5461,6 +5530,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     services.board = board;
     services.memos = memos;
     services.checklists = checklists;
+    services.okrs = okrs;
     services.watches = watches;
     services.triggers = triggers;
     services.mail = mail;

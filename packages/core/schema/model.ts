@@ -990,6 +990,53 @@ CREATE TRIGGER messages_touch_updated_at
       ],
     },
     {
+      name: 'okr_goals',
+      columns: [
+        { name: 'id', type: 'text', primaryKey: true },
+        { name: 'bot_id', type: 'text', notNull: true },
+        { name: 'conversation_id', type: 'text' },
+        { name: 'title', type: 'text', notNull: true },
+        {
+          name: 'status',
+          type: 'text',
+          notNull: true,
+          check: "status IN ('active', 'completed')",
+        },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+        { name: 'updated_at', type: 'timestampMs', notNull: true },
+        { name: 'completed_at', type: 'timestampMs' },
+        { name: 'owner_principal_id', type: 'text' },
+        { name: 'last_reminded_at', type: 'timestampMs' },
+      ],
+      indexes: [
+        { name: 'okr_goals_bot', columns: ['bot_id'] },
+        { name: 'okr_goals_owner', columns: ['owner_principal_id'] },
+        { name: 'okr_goals_order', expressions: ['status', 'created_at DESC', 'id DESC'] },
+      ],
+    },
+    {
+      name: 'okr_key_results',
+      columns: [
+        { name: 'id', type: 'text', primaryKey: true },
+        { name: 'goal_id', type: 'text', notNull: true },
+        { name: 'title', type: 'text', notNull: true },
+        {
+          name: 'done',
+          type: 'bool01',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+        },
+        { name: 'done_at', type: 'timestampMs' },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+        { name: 'updated_at', type: 'timestampMs', notNull: true },
+        { name: 'owner_principal_id', type: 'text' },
+      ],
+      indexes: [
+        { name: 'okr_key_results_goal', columns: ['goal_id'] },
+        { name: 'okr_key_results_owner', columns: ['owner_principal_id'] },
+      ],
+    },
+    {
       name: 'permission_modes',
       columns: [
         {

@@ -449,6 +449,8 @@ export const INTERNAL_SYSTEM_EVENTS: ReadonlySet<string> = new Set([
   // D92 T1a：用户停止了协作回合（episode_stopped）——只进 Bot 的上下文，
   // 用户看到的是自己点过的停止按钮，不再需要一条消息。
   'episode_stopped',
+  // Bot OKR 空闲提醒（docs/design/75-bot-okr.md）：任务清零 30 秒后注入 Bot 的内部事件。
+  'okr_reminder',
   // D157 回传：配对会话里的回复回到发起方最初发问的对话（内部事件，用户不直接看到，
   // 发起方据此在用户对话里反馈）。
   BOT_REPLY_EVENT,
@@ -1071,6 +1073,16 @@ export const CHECKLIST_TITLE_MAX_CHARS = 200;
 export const CHECKLIST_NOTES_MAX_CHARS = 2000;
 /** Max characters of the checklist list search query (same cap as message search). */
 export const CHECKLIST_QUERY_MAX_CHARS = 200;
+
+// --- Bot OKR（右栏任务 tab 的目标 / 关键结果，docs/design/75-bot-okr.md） -------
+/** Max characters of an OKR goal title (code points). */
+export const OKR_GOAL_TITLE_MAX_CHARS = 200;
+/** Max characters of an OKR key result title (code points). */
+export const OKR_KEY_RESULT_TITLE_MAX_CHARS = 200;
+/** Max key results attached to one goal. */
+export const OKR_KEY_RESULTS_MAX = 20;
+/** Idle delay after a bot's task queue clears before checking its unfinished OKR. */
+export const OKR_IDLE_REMINDER_DELAY_MS = 30_000;
 
 // --- Project board (D103, docs/design/50-project-board.md §5) -------------------
 /** Columns per project. */

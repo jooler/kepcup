@@ -4788,6 +4788,39 @@ export const checklistItemSchema = z.object({
 });
 export type ChecklistItem = z.infer<typeof checklistItemSchema>;
 
+// --- Bot OKR（右栏 Bot 面板「任务」tab 顶部；docs/design/75-bot-okr.md） ------------
+
+/** Goal state: active until every key result is done (a goal with no key results stays active). */
+export const okrGoalStatusSchema = z.enum(['active', 'completed']);
+export type OkrGoalStatus = z.infer<typeof okrGoalStatusSchema>;
+
+/** One key result of an OKR goal (main.db okr_key_results). */
+export const okrKeyResultSchema = z.object({
+  id: z.string(),
+  goalId: z.string(),
+  title: z.string(),
+  done: z.boolean(),
+  /** Completion time (UTC ms); null while open. */
+  doneAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type OkrKeyResult = z.infer<typeof okrKeyResultSchema>;
+
+/** An OKR goal with its key results inlined (main.db okr_goals). */
+export const okrGoalSchema = z.object({
+  id: z.string(),
+  botId: z.string(),
+  title: z.string(),
+  status: okrGoalStatusSchema,
+  /** Completion time (UTC ms); null while active. */
+  completedAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  keyResults: z.array(okrKeyResultSchema),
+});
+export type OkrGoal = z.infer<typeof okrGoalSchema>;
+
 /** Per bot / loop type / local day usage aggregate (usage.summary RPC). */
 export const usageSummaryEntrySchema = z.object({
   botId: z.string().nullable(),

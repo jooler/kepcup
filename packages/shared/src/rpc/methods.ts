@@ -304,6 +304,7 @@ import {
   memoSchema,
   memoGroupSchema,
   checklistItemSchema,
+  okrGoalSchema,
   scheduleEntrySchema,
   scheduleSchema,
   settingsSchema,
@@ -429,6 +430,9 @@ import {
   GIT_MUTATION_MAX_PATHS,
   CHECKLIST_NOTES_MAX_CHARS,
   CHECKLIST_TITLE_MAX_CHARS,
+  OKR_GOAL_TITLE_MAX_CHARS,
+  OKR_KEY_RESULTS_MAX,
+  OKR_KEY_RESULT_TITLE_MAX_CHARS,
   MEMO_BODY_MAX_CHARS,
   MEMO_GROUP_TITLE_MAX_CHARS,
   PROJECT_GOAL_MAX_CHARS,
@@ -3195,6 +3199,39 @@ export const checklistSetDoneInputSchema = z.object({
   done: z.boolean(),
 });
 export const checklistItemOutputSchema = z.object({ item: checklistItemSchema });
+// --- Bot OKR（右栏 Bot 面板「任务」tab，docs/design/75-bot-okr.md） -----------------
+export const okrListInputSchema = z.object({
+  botId: z.string().min(1),
+  /** all（默认）= 全部目标；active = 只看进行中；done = 只看已完成。 */
+  scope: z.enum(['all', 'active', 'done']).optional(),
+});
+export const okrListOutputSchema = z.object({
+  goals: z.array(okrGoalSchema),
+  /** 已完成目标总数（轻量 COUNT，不随 scope 变化）。 */
+  doneCount: z.number(),
+});
+export const okrKeyResultTitleSchema = z.string().trim().min(1).max(OKR_KEY_RESULT_TITLE_MAX_CHARS);
+export const okrCreateInputSchema = z.object({
+  botId: z.string().min(1),
+  title: z.string().trim().min(1).max(OKR_GOAL_TITLE_MAX_CHARS),
+  keyResults: z.array(okrKeyResultTitleSchema).max(OKR_KEY_RESULTS_MAX).optional(),
+});
+export const okrGoalIdInputSchema = z.object({ goalId: z.string().min(1) });
+export const okrUpdateInputSchema = z.object({
+  goalId: z.string().min(1),
+  title: z.string().trim().min(1).max(OKR_GOAL_TITLE_MAX_CHARS),
+});
+export const okrAddKeyResultInputSchema = z.object({
+  goalId: z.string().min(1),
+  title: okrKeyResultTitleSchema,
+});
+export const okrUpdateKeyResultInputSchema = z.object({
+  keyResultId: z.string().min(1),
+  title: okrKeyResultTitleSchema.optional(),
+  done: z.boolean().optional(),
+});
+export const okrDeleteKeyResultInputSchema = z.object({ keyResultId: z.string().min(1) });
+export const okrGoalOutputSchema = z.object({ goal: okrGoalSchema });
 
 // --- watches (W7) -------------------------------------------------------------------
 export const watchesListInputSchema = z.object({
@@ -4610,6 +4647,19 @@ export const rpcMethodSchemas = {
     output: checklistItemOutputSchema,
   },
   'checklist.delete': { input: checklistIdInputSchema, output: checklistItemOutputSchema },
+  'okr.list': { input: okrListInputSchema, output: okrListOutputSchema },
+  'okr.create': { input: okrCreateInputSchema, output: okrGoalOutputSchema },
+  'okr.update': { input: okrUpdateInputSchema, output: okrGoalOutputSchema },
+  'okr.delete': { input: okrGoalIdInputSchema, output: okrGoalOutputSchema },
+  'okr.addKeyResult': { input: okrAddKeyResultInputSchema, output: okrGoalOutputSchema },
+  'okr.updateKeyResult': {
+    input: okrUpdateKeyResultInputSchema,
+    output: okrGoalOutputSchema,
+  },
+  'okr.deleteKeyResult': {
+    input: okrDeleteKeyResultInputSchema,
+    output: okrGoalOutputSchema,
+  },
   'todos.move': { input: todosMoveInputSchema, output: todosMoveOutputSchema },
 
   // W7 确定性监看：右侧面板列表与对话内监看卡。
@@ -5681,6 +5731,13 @@ export const APP_METHODS = [
   'checklist.update',
   'checklist.setDone',
   'checklist.delete',
+  'okr.list',
+  'okr.create',
+  'okr.update',
+  'okr.delete',
+  'okr.addKeyResult',
+  'okr.updateKeyResult',
+  'okr.deleteKeyResult',
   'todos.move',
   'watches.list',
   'watches.get',

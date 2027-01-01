@@ -83,6 +83,8 @@
 
 | [74-bot-workflows.md](74-bot-workflows.md) | 数字员工工作流与右栏「产物」tab（**P0 已实施（2027-01-01，按 §3.7 推荐默认落地）；P1（后端 + 桌面端编辑 / 运行历史 / 版本面板）已实现；P2 未做**；现状基于 v0.6.38 工作树实测）：Bot 把固定流程固化成人类可读的 `workflow.md`（YAML 步骤：script / llm / tool）+ `scripts/`，存于 `bots/{id}/home/workflows/{slug}/`；core `WorkflowService` 宿主状态机按步骤执行（脚本走沙箱命令与同一套审批/黑名单，llm 走路由，tool 走工具网关），运行复用任务体系（`loop_type='workflow'`，任务卡/取消/并发/用量）；Bot 工具 `workflow_list/get/save/delete/run`；右栏「组件」tab 改名「产物」，二级页面含 组件、工作流（未来可扩展分类），组件沿用 `widgets.list/runCard/delete`，工作流新 RPC `workflows.list/get/run/delete`；含现状实测、存储取舍、权限边界、P0–P2 分期（P0 约 3–4 人日）与 9 条待拍板点 |
 
+| [75-bot-okr.md](75-bot-okr.md) | Bot OKR（目标 - 关键结果）与空闲 30 秒提醒（**已实现（后端 2027-01-01，shared + core + 迁移 + Bot 工具 + 系统提示词 + 空闲提醒 + team-server 策略；桌面端 2027-01-02，右栏任务 tab 顶部 OKR 区 / 关键结果二级页 / 已完成目标条目）；现状基于 v0.6.38 工作树实测）：多阶段任务用目标 + 可勾选关键结果跟踪进度，放右栏「任务」tab 顶部；迁移 main 0106 / PG 0018（`okr_goals` + `okr_key_results`，`last_reminded_at` 防重复提醒）；状态派生（全部关键结果完成 → completed，任一未完成 / 无关键结果 → active）；RPC `okr.list/create/update/delete/addKeyResult/updateKeyResult/deleteKeyResult` + 事件 `okr.changed`；Bot 工具 `okr_*` 七个（所有 Bot、对话轮与任务轮）；`<okr_rules>` 系统提示词段；空闲 30 秒状态机（任务清零后计时、新任务活动 / OKR 变更重置与重新允许提醒、重启恢复不重复）；team-server 放行（同 checklist 口径，owner-scoped） |
+
 ## 尚未讨论（暂不入文档）
 
 - 暂无

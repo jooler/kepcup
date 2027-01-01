@@ -294,6 +294,23 @@ export const checklistChangedPayloadSchema = z.object({
   ownerPrincipalId: z.string().optional(),
 });
 
+/**
+ * A bot OKR goal or one of its key results was created / updated / ticked /
+ * deleted (右栏 Bot 面板「任务」tab 顶部，docs/design/75-bot-okr.md). The
+ * renderer re-pulls `okr.list` for the bot either way.
+ */
+export const okrChangedPayloadSchema = z.object({
+  /** The goal affected (absent when the change is not tied to one goal). */
+  goalId: z.string().optional(),
+  /** The bot whose OKR changed. */
+  botId: z.string().optional(),
+  /**
+   * 62.11 C13：该目标的归属主体（团队层据此只下发给归属成员的连接）。
+   * 无归属（单用户现状）= 字段不出现。
+   */
+  ownerPrincipalId: z.string().optional(),
+});
+
 // --- P09 events (docs/dev/phases/P09-wiki.md) ----------------------------------
 
 /**
@@ -571,6 +588,7 @@ export const rpcEventSchemas = {
   'board.changed': boardChangedPayloadSchema,
   'memos.changed': memosChangedPayloadSchema,
   'checklist.changed': checklistChangedPayloadSchema,
+  'okr.changed': okrChangedPayloadSchema,
   wiki_ingested: wikiIngestedPayloadSchema,
   wiki_changed: wikiChangedPayloadSchema,
   'mcp.server_status': mcpServerStatusPayloadSchema,

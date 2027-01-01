@@ -194,6 +194,8 @@ describe('0073 tool_usage_ledger migration', () => {
       db.exec('drop table if exists delegation_followups;');
       // 0105（工作台待办清单）新表同位置摘除，否则回放 0105 会因表已存在失败。
       db.exec('drop table if exists checklist_items;');
+      // 0106（Bot OKR）新表同位置摘除。
+      db.exec('drop table if exists okr_key_results; drop table if exists okr_goals;');
       // 0103（委派附件）挂在 delegations 的增量列同位置摘除，否则回拨重放 0103 会因列已存在失败。
       db.exec('alter table delegations drop column attachments_json;');
       db.pragma('user_version = 72');
