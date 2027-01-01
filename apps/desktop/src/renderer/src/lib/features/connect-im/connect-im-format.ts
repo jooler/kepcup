@@ -215,6 +215,39 @@ export function systemMessageInfo(payloadJson: string | null): SystemMessageInfo
   }
 }
 
+/** 官方账号「插件审核通过并上架」通知的 payload.event 取值（messageType 复用 text）。 */
+export const PLUGIN_REVIEW_APPROVED_EVENT = 'plugin_review_approved';
+
+export interface OfficialPluginReviewApproval {
+  pluginId: string;
+  pluginName: string | null;
+  version: string | null;
+  reviewId: string | null;
+  approvedAt: string | null;
+}
+
+/**
+ * 解析官方账号消息里的「插件审核通过并上架」通知：
+ * senderType==='official' && messageType==='text'，payload.event === 'plugin_review_approved'
+ * 且 pluginId 非空；非法 JSON / 缺字段 / 其他 event / 非官方或非 text 消息一律返回 null。
+ */
+export function parseOfficialPluginReviewApproval(
+  message: Pick<MessageRecord, 'senderType' | 'messageType' | 'payloadJson'>,
+): OfficialPluginReviewApproval | null {
+  if (message.senderType !== 'official' || message.messageType !== 'text') return null;
+  const payload = parseSystemPayload(message.payloadJson);
+  if (payload.event !== PLUGIN_REVIEW_APPROVED_EVENT) return null;
+  const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId.trim() : '';
+  if (pluginId === '') return null;
+  return {
+    pluginId,
+    pluginName: typeof payload.pluginName === 'string' ? payload.pluginName : null,
+    version: typeof payload.version === 'string' ? payload.version : null,
+    reviewId: typeof payload.reviewId === 'string' ? payload.reviewId : null,
+    approvedAt: typeof payload.approvedAt === 'string' ? payload.approvedAt : null,
+  };
+}
+
 /** 会话列表最后一条消息摘要。 */
 export function messageSummary(message: MessageRecord | null): string {
   if (message === null) return '';

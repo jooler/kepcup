@@ -42,6 +42,7 @@ import {
   selfJoinedSeq,
   visibleMessagesForMember,
 } from './connect-im-format';
+import { OfficialPluginReviewNotice } from './connect-im-official-plugin-notice';
 import {
   applyMessageToConversation,
   applyMessagesToPreviews,
@@ -83,6 +84,9 @@ const SYSTEM_PREVIEW_WINDOW = 20;
 /** 水位之后的增量扫描：每页条数（getMessages 上限 200）与单次 loadLocal 最多扫描页数。 */
 const SYSTEM_SCAN_PAGE_LIMIT = 100;
 const SYSTEM_SCAN_MAX_PAGES = 10;
+/** resync / 首次同步后补扫官方会话新消息：每页条数与单会话最多扫描页数。 */
+const OFFICIAL_NOTICE_SCAN_PAGE_LIMIT = 100;
+const OFFICIAL_NOTICE_SCAN_MAX_PAGES = 5;
 
 function isSystemMessage(message: MessageRecord): boolean {
   return message.senderType === 'system' || message.messageType === 'system';
@@ -218,6 +222,8 @@ export class ConnectImState {
   #detailRevision = new SvelteMap<string, number>();
   /** 已扫描过系统消息窗口的会话 lastSeq：未变化时只取 1 条预览，不重复拉 20 条窗口。 */
   #lastScannedSeq = new SvelteMap<string, number>();
+  /** 官方「插件审核通过」通知 → 市场 / 「我的插件」刷新（同一消息只触发一次）。 */
+  readonly #officialPluginNotice = new OfficialPluginReviewNotice();
   /** 消息加载序号：只允许最新一次 loadCurrentMessages 写回结果（避免旧响应 / 刷新详情覆盖在途更早页加载）。 */
   #messagesLoadSeq = 0;
   #highlightTimer: ReturnType<typeof setTimeout> | null = null;
@@ -499,6 +505,7 @@ export class ConnectImState {
     this.#lastSystemPreview.clear();
     this.#detailRevision.clear();
     this.#lastScannedSeq.clear();
+    this.#officialPluginNotice.reset();
     this.#imageRequested.clear();
     for (const timer of this.#progressTimers.values()) clearInterval(timer);
     this.#progressTimers.clear();
@@ -1013,6 +1020,9 @@ export class ConnectImState {
     }
     const chat = this.#chat;
     if (chat === null) return;
+    // 打开会话会拉一次该会话最新消息：记下本地 seq 水位，只把本次新增的官方审核通过消息交给通知。
+    const beforeLastSeq =
+      this.conversations.find((item) => item.conversationId === conversationId)?.lastSeq ?? 0;
     try {
       await chat.syncConversation({ conversationId });
     } catch {
@@ -1021,6 +1031,12 @@ export class ConnectImState {
     await this.loadCurrentMessages();
     await this.markSelectedRead();
     const conversation = this.activeConversation;
+    if (conversation !== null && conversation.type === 'official') {
+      const fresh = this.messages.filter(
+        (message) => message.seq !== null && message.seq > beforeLastSeq,
+      );
+      void this.#officialPluginNotice.handleMessages(fresh);
+    }
     if (
       conversation !== null &&
       conversation.type === 'group' &&
@@ -1239,6 +1255,47 @@ export class ConnectImState {
     }
   }
 
+  /**
+   * 全量同步 / 首次同步（resynced 或旧主进程无增量回执）后补扫官方会话的新消息：
+   * 只处理 lastSeq 超过同步前本地水位（baselineLastSeq）的官方会话，且只取 seq > 基线的消息，
+   * 避免重启 / resync 后对历史旧消息反复触发市场刷新。
+   */
+  async #scanOfficialPluginNotices(
+    chat: PlatformChatApi,
+    baselineLastSeq: ReadonlyMap<string, number>,
+    generation: number,
+  ): Promise<void> {
+    const targets = this.conversations.filter(
+      (conversation) =>
+        conversation.type === 'official' &&
+        conversation.lastSeq > (baselineLastSeq.get(conversation.conversationId) ?? 0),
+    );
+    for (const conversation of targets) {
+      const conversationId = conversation.conversationId;
+      let cursor = baselineLastSeq.get(conversationId) ?? 0;
+      for (let pageIndex = 0; pageIndex < OFFICIAL_NOTICE_SCAN_MAX_PAGES; pageIndex += 1) {
+        let page: { items: MessageRecord[]; hasMore: boolean };
+        try {
+          page = await chat.getMessages({
+            conversationId,
+            afterSeq: cursor,
+            limit: OFFICIAL_NOTICE_SCAN_PAGE_LIMIT,
+          });
+        } catch {
+          break;
+        }
+        if (generation !== this.#generation) return;
+        void this.#officialPluginNotice.handleMessages(page.items);
+        let maxSeq = cursor;
+        for (const item of page.items) {
+          if (item.seq !== null && item.seq > maxSeq) maxSeq = item.seq;
+        }
+        if (maxSeq <= cursor || !page.hasMore || maxSeq >= conversation.lastSeq) break;
+        cursor = maxSeq;
+      }
+    }
+  }
+
   /** 增量同步后是否需要补一次会话级刷新（元数据 / 未知会话 / 群系统消息）。 */
   #needsMetadataRefresh(changed: readonly MessageRecord[], metadataChanged: boolean): boolean {
     if (metadataChanged) return true;
@@ -1263,6 +1320,10 @@ export class ConnectImState {
         this.#syncQueued = false;
         this.syncing = true;
         try {
+          // 同步前本地各会话的 seq 水位：全量重建（resync）后据此只补扫本次新增的官方消息。
+          const baselineLastSeq = new SvelteMap(
+            this.conversations.map((item) => [item.conversationId, item.lastSeq]),
+          );
           const syncResult = await chat.sync();
           if (generation !== this.#generation) return;
           if (syncResult?.resynced === true) {
@@ -1282,6 +1343,8 @@ export class ConnectImState {
             // 增量同步：只合并本次变动的消息，不整表 loadLocal / 不重取消息窗口。
             this.#applyIncomingMessages(changedMessages ?? []);
             if (generation !== this.#generation) return;
+            // 官方账号的「插件审核通过」通知：刷新市场与「我的插件」审核态。
+            void this.#officialPluginNotice.handleMessages(changedMessages ?? []);
             // 会话 / 成员元数据变更、未知会话的新消息、系统消息才补一次会话级刷新。
             if (
               this.#needsMetadataRefresh(
@@ -1297,6 +1360,9 @@ export class ConnectImState {
             }
           } else {
             await this.loadLocal();
+            if (generation !== this.#generation) return;
+            // 全量重建 / 无增量回执：只补扫本地水位之后官方会话的新消息。
+            await this.#scanOfficialPluginNotices(chat, baselineLastSeq, generation);
             if (generation !== this.#generation) return;
             if (this.selectedConversationId !== null) {
               await this.loadCurrentMessages(undefined, { preserveJumpWindow: true });
