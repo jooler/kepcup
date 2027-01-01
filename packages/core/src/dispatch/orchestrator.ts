@@ -6706,6 +6706,12 @@ export class Orchestrator {
                 });
                 return result;
               },
+              runBackground: async (runInput) =>
+                await this.#runWorkflowBackgroundTool({
+                  identity: runInput.identity,
+                  workflowId: runInput.workflowId,
+                  ...(runInput.inputs !== undefined ? { inputs: runInput.inputs } : {}),
+                }),
             }
           : undefined;
       const toolDeps: ResponseToolDeps = {
@@ -9483,6 +9489,10 @@ export class Orchestrator {
     conversationId: string;
     workflowId: string;
     inputs?: Record<string, WorkflowInputValue> | undefined;
+    /** D74 P1：由排期 / 触发器动作发起时带上的触发原因（计入每日主动上限）。 */
+    triggerReason?: 'scheduled' | 'trigger' | undefined;
+    /** 归属主体（排期 / 触发器归属随行）。 */
+    principalId?: string | null | undefined;
   }): Promise<{ taskId: string; runId: string }> {
     const workflows = this.#deps.workflows;
     if (workflows == null) throw new AppError('NOT_IMPLEMENTED', '工作流模块未就绪');
@@ -9496,7 +9506,10 @@ export class Orchestrator {
     const child = await workflows.createWorkflowRun({
       botId: input.botId,
       conversationId: input.conversationId,
+      workflowId: input.workflowId,
       parentRunId: null,
+      ...(input.triggerReason !== undefined ? { triggerReason: input.triggerReason } : {}),
+      ...(input.principalId !== undefined ? { principalId: input.principalId } : {}),
     });
     // 预建子 run 的 id 写进任务标记：执行时按 id 复用（不靠 parent_run_id 反查，避免
     // setParent 与任务启动的竞态导致执行体再建一条子 run）。
@@ -9505,6 +9518,7 @@ export class Orchestrator {
       inputs: input.inputs ?? {},
       runId: child.runId,
     };
+    let taskId: string;
     try {
       const identity: RunIdentity = {
         runId: child.runId,
@@ -9518,8 +9532,7 @@ export class Orchestrator {
         sourceMessageIds: [],
         writes: true,
       });
-      await this.#deps.runs.setParent(child.runId, started.taskId);
-      return { taskId: started.taskId, runId: child.runId };
+      taskId = started.taskId;
     } catch (error) {
       await this.#deps.runs
         .update(child.runId, {
@@ -9528,6 +9541,188 @@ export class Orchestrator {
         })
         .catch(() => {});
       throw error;
+    }
+    // 任务已建：之后任何失败都不能再抛回作业层（否则作业重试会再建一条任务 + 子 run，
+    // 工作流步骤重复执行）。setParent 只是加速关联，#startWorkflowHandle 执行时会兜底补写。
+    try {
+      await this.#deps.runs.setParent(child.runId, taskId);
+    } catch (error) {
+      this.#deps.logger.warn(
+        {
+          taskId,
+          runId: child.runId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'workflow child run parent link failed (will be set at execution time)',
+      );
+    }
+    return { taskId, runId: child.runId };
+  }
+
+  /**
+   * P1：校验一个工作流是否能以给定输入运行（schedule / trigger 创建动作时预检）。
+   * 不抛异常，返回可读错误。
+   */
+  async validateWorkflowRun(input: {
+    botId: string;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue> | undefined;
+  }): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
+    const workflows = this.#deps.workflows;
+    if (workflows == null) return { ok: false, error: '工作流模块未就绪' };
+    try {
+      const { workflow } = await workflows.readWorkflow(input.botId, input.workflowId);
+      const validation = await workflows.validateRunInputs(
+        input.botId,
+        input.workflowId,
+        input.inputs,
+      );
+      if (!validation.ok) return { ok: false, error: validation.error };
+      return { ok: true, name: workflow.name || input.workflowId };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * P1：提交后台运行工作流（入队 `workflow_run` 作业）。作业只负责用任务体系建一条
+   * 工作流任务（`startWorkflowTask`），执行与副作用由该任务 run 承担——作业本身不
+   * 重复执行步骤，失败重试也不会重复跑已启动的任务。
+   */
+  async enqueueWorkflowRun(input: {
+    botId: string;
+    conversationId: string;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue> | undefined;
+  }): Promise<{ jobId: string }> {
+    const workflows = this.#deps.workflows;
+    if (workflows == null) throw new AppError('NOT_IMPLEMENTED', '工作流模块未就绪');
+    const validation = await workflows.validateRunInputs(
+      input.botId,
+      input.workflowId,
+      input.inputs,
+    );
+    if (!validation.ok) throw new AppError('INVALID_INPUT', validation.error);
+    const jobId = await this.#deps.jobs.enqueue({
+      type: 'workflow_run',
+      botId: input.botId,
+      conversationId: input.conversationId,
+      payload: { workflowId: input.workflowId, inputs: input.inputs ?? {} },
+      priority: 2,
+    });
+    return { jobId };
+  }
+
+  /** jobs-runner `workflow_run` 分支：用任务体系启动工作流任务（不在此执行步骤）。 */
+  async runWorkflowJob(job: JobRow): Promise<void> {
+    let payload: { workflowId?: unknown; inputs?: unknown };
+    try {
+      payload = JSON.parse(job.payload_json) as { workflowId?: unknown; inputs?: unknown };
+    } catch {
+      this.#deps.logger.warn({ jobId: job.id }, 'workflow_run job with malformed payload');
+      return;
+    }
+    if (typeof payload.workflowId !== 'string' || payload.workflowId.length === 0) {
+      this.#deps.logger.warn({ jobId: job.id }, 'workflow_run job missing workflowId');
+      return;
+    }
+    if (job.bot_id === null || job.conversation_id === null) {
+      this.#deps.logger.warn({ jobId: job.id }, 'workflow_run job missing bot / conversation');
+      return;
+    }
+    const inputs: Record<string, WorkflowInputValue> = {};
+    if (
+      payload.inputs !== null &&
+      typeof payload.inputs === 'object' &&
+      !Array.isArray(payload.inputs)
+    ) {
+      for (const [key, value] of Object.entries(payload.inputs as Record<string, unknown>)) {
+        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+          inputs[key] = value;
+        }
+      }
+    }
+    try {
+      await this.startWorkflowTask({
+        botId: job.bot_id,
+        conversationId: job.conversation_id,
+        workflowId: payload.workflowId,
+        ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
+      });
+    } catch (error) {
+      // 一律不重试（不 rethrow）：startWorkflowTask 若在任务已建之后失败，作业重试会
+      // 再建一条任务 + 子 run，同一工作流的步骤 / 副作用会重复执行。失败记日志，并在
+      // 对话里落一条可见提示（之前只 warn，用户与模型都以为已在后台运行）。
+      const message = error instanceof Error ? error.message : String(error);
+      this.#deps.logger.warn(
+        { jobId: job.id, workflowId: payload.workflowId, error: message },
+        'workflow_run job failed (not retried)',
+      );
+      if (!(await this.#conversationExists(job.conversation_id))) return;
+      try {
+        await this.#appendSystemMessage(
+          job.conversation_id,
+          'host_notice',
+          `后台运行工作流「${payload.workflowId}」未能启动：${message}`,
+        );
+      } catch (notifyError) {
+        this.#deps.logger.warn(
+          {
+            jobId: job.id,
+            error: notifyError instanceof Error ? notifyError.message : String(notifyError),
+          },
+          'workflow_run job failure notice failed',
+        );
+      }
+    }
+  }
+
+  async #conversationExists(conversationId: string): Promise<boolean> {
+    try {
+      return (await this.#deps.conversations.get(conversationId)) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  /** `workflow_run` 工具的后台分支：入队后台作业并返回回执。 */
+  async #runWorkflowBackgroundTool(input: {
+    identity: RunIdentity;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue> | undefined;
+  }): Promise<ToolResult> {
+    const botId = input.identity.botId;
+    const conversationId = input.identity.conversationId;
+    if (botId === null) {
+      return { ok: false, content: '当前没有员工身份，不能运行工作流', errorCode: 'INVALID_INPUT' };
+    }
+    if (conversationId === null) {
+      return { ok: false, content: '后台运行工作流需要对话上下文', errorCode: 'INVALID_INPUT' };
+    }
+    try {
+      const { jobId } = await this.enqueueWorkflowRun({
+        botId,
+        conversationId,
+        workflowId: input.workflowId,
+        ...(input.inputs !== undefined ? { inputs: input.inputs } : {}),
+      });
+      return {
+        ok: true,
+        content: `已提交后台运行工作流 \`${input.workflowId}\`（作业 ${jobId}）：宿主会创建一条工作流任务（任务列表可见、可取消、占任务并发），完成后按任务结果回到本对话，无需等待。`,
+      };
+    } catch (error) {
+      if (error instanceof AppError) {
+        return {
+          ok: false,
+          content: `工作流无法运行：${error.message}`,
+          errorCode: error.code,
+        };
+      }
+      return {
+        ok: false,
+        content: `工作流无法运行：${error instanceof Error ? error.message : String(error)}`,
+        errorCode: 'WORKFLOW_FAILED',
+      };
     }
   }
 
@@ -9621,6 +9816,7 @@ export class Orchestrator {
               await workflows.createWorkflowRun({
                 botId: input.botId,
                 conversationId: input.conversationId,
+                workflowId: input.workflowSpec.workflowId,
                 parentRunId: input.identity.runId,
               })
             ).runId;
@@ -9756,6 +9952,7 @@ export class Orchestrator {
         await workflows.createWorkflowRun({
           botId,
           conversationId: input.conversationId,
+          workflowId: input.workflowId,
           parentRunId: input.identity.runId,
         })
       ).runId;
@@ -9796,6 +9993,7 @@ export class Orchestrator {
       status: result.status,
       ...(result.error !== undefined ? { error: result.error } : {}),
       ...(result.failedStepId !== undefined ? { failedStepId: result.failedStepId } : {}),
+      ...(result.failedSteps !== undefined ? { failedSteps: result.failedSteps } : {}),
     });
   }
 

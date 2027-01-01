@@ -160,8 +160,18 @@ import {
   workflowsGetOutputSchema,
   workflowsListInputSchema,
   workflowsListOutputSchema,
+  workflowsRestoreVersionInputSchema,
+  workflowsRestoreVersionOutputSchema,
   workflowsRunInputSchema,
   workflowsRunOutputSchema,
+  workflowsRunsInputSchema,
+  workflowsRunsOutputSchema,
+  workflowsSaveInputSchema,
+  workflowsSaveOutputSchema,
+  workflowsVersionGetInputSchema,
+  workflowsVersionGetOutputSchema,
+  workflowsVersionsInputSchema,
+  workflowsVersionsOutputSchema,
 } from '../domain/workflows.js';
 import {
   microAppsAiCancelInputSchema,
@@ -3990,6 +4000,22 @@ export const rpcMethodSchemas = {
   'workflows.get': { input: workflowsGetInputSchema, output: workflowsGetOutputSchema },
   'workflows.run': { input: workflowsRunInputSchema, output: workflowsRunOutputSchema },
   'workflows.delete': { input: workflowsDeleteInputSchema, output: workflowsDeleteOutputSchema },
+  // D74 P1 桌面端编辑：保存 workflow.md（与 Bot 工具 workflow_save 同一实现）。
+  'workflows.save': { input: workflowsSaveInputSchema, output: workflowsSaveOutputSchema },
+  // D74 P1：运行历史 / 版本快照（es-git）。
+  'workflows.runs': { input: workflowsRunsInputSchema, output: workflowsRunsOutputSchema },
+  'workflows.versions': {
+    input: workflowsVersionsInputSchema,
+    output: workflowsVersionsOutputSchema,
+  },
+  'workflows.versionGet': {
+    input: workflowsVersionGetInputSchema,
+    output: workflowsVersionGetOutputSchema,
+  },
+  'workflows.restoreVersion': {
+    input: workflowsRestoreVersionInputSchema,
+    output: workflowsRestoreVersionOutputSchema,
+  },
   // 右栏「产物 → 报告」（2027-01-01）：按 Bot 列出对话里发出的 report 展示卡（时间倒序）。
   'present.listReports': {
     input: presentListReportsInputSchema,
@@ -5319,6 +5345,11 @@ export const APP_METHODS = [
   'workflows.get',
   'workflows.run',
   'workflows.delete',
+  'workflows.save',
+  'workflows.runs',
+  'workflows.versions',
+  'workflows.versionGet',
+  'workflows.restoreVersion',
   'present.listReports',
   'microApps.preflight',
   'microApps.ai.chat',

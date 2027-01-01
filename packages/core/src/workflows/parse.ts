@@ -7,6 +7,7 @@ import {
   WORKFLOW_LLM_MAX_CHARS_LIMIT,
   WORKFLOW_NAME_MAX_CHARS,
   WORKFLOW_STEPS_MAX,
+  WORKFLOW_STEP_RETRIES_MAX,
   WORKFLOW_STEP_TOOL_WHITELIST,
   WORKFLOW_STEP_TIMEOUT_MAX_MS,
   WORKFLOW_TIMEOUT_DEFAULT_MS,
@@ -30,7 +31,17 @@ import {
 
 export type WorkflowStepType = 'script' | 'llm' | 'tool';
 
-export interface WorkflowScriptStep {
+/** P1 步骤控制流（三种步骤共用）：`when` 真值才执行、`on_error` 失败策略、`retries` 重试次数。 */
+interface WorkflowStepControl {
+  /** 模板字符串；渲染后为空 / false / 0 时跳过该步（缺省 = 总执行）。 */
+  when?: string;
+  /** 失败策略（缺省 stop）；continue 记录失败并继续后续步骤。 */
+  onError?: 'stop' | 'continue';
+  /** 失败后的重试次数（0–3，缺省 0；只重跑该步，不重跑已完成步骤）。 */
+  retries?: number;
+}
+
+export interface WorkflowScriptStep extends WorkflowStepControl {
   id: string;
   name: string;
   type: 'script';
@@ -40,7 +51,7 @@ export interface WorkflowScriptStep {
   timeoutMs?: number;
 }
 
-export interface WorkflowLlmStep {
+export interface WorkflowLlmStep extends WorkflowStepControl {
   id: string;
   name: string;
   type: 'llm';
@@ -48,7 +59,7 @@ export interface WorkflowLlmStep {
   maxChars: number;
 }
 
-export interface WorkflowToolStep {
+export interface WorkflowToolStep extends WorkflowStepControl {
   id: string;
   name: string;
   type: 'tool';
@@ -94,6 +105,9 @@ const STEP_KEYS = new Set([
   'prompt',
   'max_chars',
   'tool',
+  'when',
+  'on_error',
+  'retries',
 ]);
 
 const TEMPLATE_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
@@ -463,6 +477,39 @@ function parseWorkflowOrThrow(source: string, slug: string): ParsedWorkflow {
       inputNames,
       earlierStepIds: new Set(stepIds),
     };
+    // P1 控制流字段（三种步骤共用）：校验后按需写入每一步。
+    let when: string | undefined;
+    if (item['when'] !== undefined) {
+      const rawWhen = asString(item['when'], `${where}.when`, source);
+      if (rawWhen.trim().length === 0) fail(`${where}.when 不能为空`);
+      validateTemplateExprs(rawWhen, { ...stepContext, field: `${where}.when` });
+      when = rawWhen;
+    }
+    let onError: 'stop' | 'continue' | undefined;
+    if (item['on_error'] !== undefined) {
+      if (item['on_error'] !== 'stop' && item['on_error'] !== 'continue') {
+        fail(`${where}.on_error 只能是 stop（默认，失败即停）或 continue（记录失败并继续）`);
+      }
+      onError = item['on_error'];
+    }
+    let retries: number | undefined;
+    if (item['retries'] !== undefined) {
+      const value = item['retries'];
+      if (
+        typeof value !== 'number' ||
+        !Number.isInteger(value) ||
+        value < 0 ||
+        value > WORKFLOW_STEP_RETRIES_MAX
+      ) {
+        fail(`${where}.retries 必须是 0–${WORKFLOW_STEP_RETRIES_MAX} 的整数`);
+      }
+      retries = value;
+    }
+    const control: WorkflowStepControl = {
+      ...(when !== undefined ? { when } : {}),
+      ...(onError !== undefined ? { onError } : {}),
+      ...(retries !== undefined ? { retries } : {}),
+    };
     if (type === 'script') {
       for (const key of ['prompt', 'max_chars', 'tool'] as const) {
         if (item[key] !== undefined) fail(`script 步骤不支持字段 \`${key}\`（${where} ${stepId}）`);
@@ -496,6 +543,7 @@ function parseWorkflowOrThrow(source: string, slug: string): ParsedWorkflow {
         stepTimeout = value;
       }
       steps.push({
+        ...control,
         id: stepId,
         name: stepName,
         type: 'script',
@@ -524,7 +572,7 @@ function parseWorkflowOrThrow(source: string, slug: string): ParsedWorkflow {
         }
         maxChars = value;
       }
-      steps.push({ id: stepId, name: stepName, type: 'llm', prompt, maxChars });
+      steps.push({ ...control, id: stepId, name: stepName, type: 'llm', prompt, maxChars });
     } else {
       for (const key of ['run', 'cwd', 'prompt', 'max_chars'] as const) {
         if (item[key] !== undefined) fail(`tool 步骤不支持字段 \`${key}\`（${where} ${stepId}）`);
@@ -555,6 +603,7 @@ function parseWorkflowOrThrow(source: string, slug: string): ParsedWorkflow {
         stepTimeout = value;
       }
       steps.push({
+        ...control,
         id: stepId,
         name: stepName,
         type: 'tool',
@@ -575,6 +624,17 @@ function parseWorkflowOrThrow(source: string, slug: string): ParsedWorkflow {
     steps,
     body: split.body,
   };
+}
+
+/**
+ * P1 `when` 条件的真值判断：渲染后的字符串去掉首尾空白后为空、`false`（不分大小写）或
+ * `0` 视为假，其它非空为真（设计稿 §3.1.2）。
+ */
+export function isWorkflowWhenTruthy(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return false;
+  if (trimmed === '0') return false;
+  return trimmed.toLowerCase() !== 'false';
 }
 
 /** 一步的摘要（右栏列表 / 详情与 `workflow_get` 用）。 */

@@ -6,7 +6,9 @@ import {
   SCHEDULE_OFFER_DECLINE_WINDOW_MS,
   SCHEDULE_OFFER_EVENT,
   describeScheduleWhen,
+  parseWorkflowActionNote,
   scheduleDisplayTitle,
+  workflowActionNoteText,
   type BotProfile,
   type Message,
   type Schedule,
@@ -608,7 +610,8 @@ export class ScheduleService {
       id: row.id,
       botId: row.botId,
       title: scheduleDisplayTitle(row),
-      note: row.note,
+      // 展示用的快照：剥离工作流动作标记（含 inputs），不把原始 marker 落到卡片里。
+      note: workflowActionNoteText(row.note),
       kind: row.kind,
       runAt: row.runAt,
       cron: row.cron,
@@ -629,6 +632,9 @@ export class ScheduleService {
     }
     if (status === 'cancelled') return `定时任务「${title}」（${when}）已取消`;
     if (status === 'done') return `定时任务「${title}」（${when}）已完成`;
+    if (parseWorkflowActionNote(row.note) !== null) {
+      return `已设置定时任务「${title}」：${when}（到点运行工作流）`;
+    }
     return row.origin === 'commitment'
       ? `记下了：${when}提醒「${title}」`
       : `已设置定时任务「${title}」：${when}`;
@@ -1221,6 +1227,52 @@ export class ScheduleService {
         return;
       }
 
+      // D74 P1：note 带工作流动作标记时，到点走任务体系运行工作流（与右栏运行同一套），
+      // 不唤醒对话轮。启动失败记日志并在对话里落一条可见提示（不再静默），并照常推进排期
+      // （不让 cron 每 15 分钟重试卡死）。
+      const workflowAction = parseWorkflowActionNote(row.note);
+      if (workflowAction !== null) {
+        try {
+          await this.#deps.orchestrator.startWorkflowTask({
+            botId,
+            conversationId: row.conversationId,
+            workflowId: workflowAction.spec.workflowId,
+            inputs: workflowAction.spec.inputs,
+            // 计入每日主动上限（与普通排期触发同一口径）。
+            triggerReason: 'scheduled',
+            principalId: row.ownerPrincipalId ?? null,
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.#deps.logger.warn(
+            {
+              scheduleId: row.id,
+              workflowId: workflowAction.spec.workflowId,
+              error: message,
+            },
+            'scheduled workflow run failed to start',
+          );
+          try {
+            await this.#deps.orchestrator.appendHostSystemMessage?.(
+              row.conversationId,
+              `定时任务「${scheduleDisplayTitle(row)}」到点未能运行工作流「${workflowAction.spec.workflowId}」：${message}`,
+            );
+          } catch {
+            // 提示落库失败不影响排期推进
+          }
+        }
+        await this.store.update(row.id, { lastFiredAt: now });
+        if (row.kind === 'once') {
+          await this.#setStatus(row, 'done');
+        } else {
+          await this.store.update(row.id, {
+            nextFireAt: nextCronFireAt(row.cron ?? '', row.timezone, now),
+          });
+        }
+        await this.#reload();
+        return;
+      }
+
       const lateByMs = now - fireAt;
       const commitmentContent =
         row.commitmentId !== null
@@ -1293,7 +1345,10 @@ export class ScheduleService {
            and created_at >= ? and created_at < ?
            ${principalId != null && principalId.length > 0 ? 'and principal_id = ?' : ''}
            and (output_message_ids_json is not null and output_message_ids_json != '[]'
-                or status in ('queued', 'running', 'waiting_approval', 'waiting_lease'))`,
+                or status in ('queued', 'running', 'waiting_approval', 'waiting_lease')
+                -- D74 P1：带工作流动作的排期直接起 workflow 子 run（不走对话轮，无 output 消息）；
+                -- 它完成后会在对话里落一条任务结果卡，同样计入当天的主动配额。
+                or (loop_type = 'workflow' and status in ('completed', 'failed')))`,
       )
       .get(
         ...(principalId != null && principalId.length > 0
@@ -1466,6 +1521,22 @@ export class ScheduleService {
     }
     if (row.botId === target.botId) throw new AppError('INVALID_INPUT', '任务已经属于该员工');
     await this.#assertFireable(target.botId, target.conversationId);
+    // D74 P1：带工作流动作的排期随 note 一起移交，接手方必须有可运行的同一工作流；
+    // 缺的话拒绝移交（否则到点只会反复静默失败）。
+    const workflowAction = parseWorkflowActionNote(row.note);
+    if (workflowAction !== null) {
+      const check = await this.#deps.orchestrator.validateWorkflowRun({
+        botId: target.botId,
+        workflowId: workflowAction.spec.workflowId,
+        inputs: workflowAction.spec.inputs,
+      });
+      if (!check.ok) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `目标员工没有可运行的工作流「${workflowAction.spec.workflowId}」（${check.error}）：先让目标员工有这份工作流再移交`,
+        );
+      }
+    }
     const handedOverTo = { botId: target.botId, name: target.botName };
     // The handover keeps the owner only while the target chat still sees that principal.
     // Looked up before the transaction: it reads conversations through a root handle.

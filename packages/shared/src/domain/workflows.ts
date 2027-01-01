@@ -20,6 +20,11 @@ export const WORKFLOW_SCRIPTS_MAX_FILES = 50;
 export const WORKFLOW_SCRIPT_MAX_BYTES = 2 * 1024 * 1024;
 /** 单个工作流的步骤上限（P0 线性顺序）。 */
 export const WORKFLOW_STEPS_MAX = 20;
+/** 步骤级重试次数上限（不含首次执行：最多额外重试 3 次）。 */
+export const WORKFLOW_STEP_RETRIES_MAX = 3;
+/** 步骤 `on_error` 的两种取值：`stop`（默认，失败即停）与 `continue`（记录失败并继续）。 */
+export const WORKFLOW_ON_ERROR_MODES = ['stop', 'continue'] as const;
+export type WorkflowOnError = (typeof WORKFLOW_ON_ERROR_MODES)[number];
 /** 整次工作流的默认时限（10 分钟）与上限（60 分钟）。 */
 export const WORKFLOW_TIMEOUT_DEFAULT_MS = 600_000;
 export const WORKFLOW_TIMEOUT_MAX_MS = 3_600_000;
@@ -131,6 +136,12 @@ export const workflowStepSummarySchema = z.object({
   type: z.string(),
   /** 一句话摘要：脚本命令 / 工具名 / prompt 首行。 */
   summary: z.string(),
+  /** P1：步骤级条件（模板字符串，真值才执行；缺省 = 总执行）。 */
+  when: z.string().optional(),
+  /** P1：失败策略（缺省 stop = 失败即停；continue = 记录失败并继续）。 */
+  onError: z.enum(WORKFLOW_ON_ERROR_MODES).optional(),
+  /** P1：失败后的重试次数（0–3，缺省 0）。 */
+  retries: z.number().int().optional(),
 });
 export type WorkflowStepSummary = z.infer<typeof workflowStepSummarySchema>;
 
@@ -167,6 +178,159 @@ export const workflowsDeleteInputSchema = z.object({
   workflowId: z.string().min(1),
 });
 export const workflowsDeleteOutputSchema = z.object({ ok: z.boolean() });
+
+/**
+ * `workflows.save`（P1 桌面端编辑 / 另存）：保存 workflow.md 完整文本，与 Bot 工具
+ * `workflow_save`（`workflowSaveInputSchema`，id 用 snake_case）同一实现。定义不合法
+ * 不是抛错，而是返回 `{ ok: false, valid: false, error }`（旧文件保留不动）。
+ */
+export const workflowsSaveInputSchema = z.object({
+  botId: z.string().min(1),
+  workflowId: z.string().min(1),
+  content: z.string(),
+});
+export type WorkflowsSaveInput = z.infer<typeof workflowsSaveInputSchema>;
+
+export const workflowsSaveOutputSchema = workflowSaveOutputSchema;
+export type WorkflowsSaveOutput = WorkflowSaveOutput;
+
+// --- P1：运行历史（从 runs 表按 workflowId 聚合，不建新表、零迁移）---------------
+
+export const workflowRunHistoryItemSchema = z.object({
+  runId: z.string(),
+  /** 父任务 run id（由任务体系触发时；直接工具调用为空）。 */
+  taskId: z.string().nullable(),
+  status: z.string(),
+  createdAt: z.number(),
+  startedAt: z.number().nullable(),
+  finishedAt: z.number().nullable(),
+  /** 失败 / 取消原因摘要（已脱敏，≤2000 字）；成功为 null。 */
+  errorSummary: z.string().nullable(),
+  conversationId: z.string().nullable(),
+});
+export type WorkflowRunHistoryItem = z.infer<typeof workflowRunHistoryItemSchema>;
+
+export const workflowsRunsInputSchema = z.object({
+  botId: z.string().min(1),
+  workflowId: z.string().min(1),
+  limit: z.number().int().min(1).max(100).optional(),
+  /** 键集游标（上一页最后一行的 createdAt + runId），取严格更旧的行。 */
+  before: z.object({ createdAt: z.number(), runId: z.string().min(1) }).optional(),
+});
+
+export const workflowsRunsOutputSchema = z.object({
+  runs: z.array(workflowRunHistoryItemSchema),
+  hasMore: z.boolean(),
+});
+export type WorkflowsRunsOutput = z.infer<typeof workflowsRunsOutputSchema>;
+
+// --- P1：版本快照（es-git，`bots/{botId}/home/workflows/.git`）-----------------
+
+export const workflowVersionSchema = z.object({
+  commit: z.string(),
+  message: z.string(),
+  createdAt: z.number(),
+  /** 是否最近一次触及该工作流的版本（最新一条提交；同一列表里有且只有一条为 true）。 */
+  current: z.boolean(),
+});
+export type WorkflowVersion = z.infer<typeof workflowVersionSchema>;
+
+export const workflowsVersionsInputSchema = z.object({
+  botId: z.string().min(1),
+  workflowId: z.string().min(1),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+export const workflowsVersionsOutputSchema = z.object({ versions: z.array(workflowVersionSchema) });
+export type WorkflowsVersionsOutput = z.infer<typeof workflowsVersionsOutputSchema>;
+
+export const workflowsVersionGetInputSchema = z.object({
+  botId: z.string().min(1),
+  workflowId: z.string().min(1),
+  commit: z.string().min(1),
+});
+export const workflowsVersionGetOutputSchema = z.object({
+  workflowId: z.string(),
+  commit: z.string(),
+  content: z.string(),
+  createdAt: z.number(),
+});
+export type WorkflowsVersionGetOutput = z.infer<typeof workflowsVersionGetOutputSchema>;
+
+export const workflowsRestoreVersionInputSchema = workflowsVersionGetInputSchema;
+export const workflowsRestoreVersionOutputSchema = z.object({
+  ok: z.boolean(),
+  /** 回滚产生的新版本 commit。 */
+  commit: z.string(),
+  workflowId: z.string(),
+});
+
+// --- P1：定时任务 / 触发器「到点运行工作流」的动作标记 ----------------------------
+//
+// 不新增表 / 列（零迁移）：动作以一行 HTML 注释形式嵌在 schedule / trigger 的 note
+// 开头，人类阅读与 Markdown 渲染时不可见；触发时由 ScheduleService / TriggerService
+// 解析出来，走与右栏运行同一套任务系统（`orchestrator.startWorkflowTask`）。
+
+export const WORKFLOW_ACTION_MARKER_PREFIX = '<!--kepcup-run-workflow:';
+export const WORKFLOW_ACTION_MARKER_SUFFIX = '-->';
+
+export interface WorkflowActionSpec {
+  workflowId: string;
+  inputs: Record<string, WorkflowInputValue>;
+}
+
+/** 构造带工作流动作标记的 note（标记在第一行，后面是给人 / 模型看的说明文字）。 */
+export function buildWorkflowActionNote(spec: WorkflowActionSpec, text = ''): string {
+  const cleanText = text.trim();
+  const marker = `${WORKFLOW_ACTION_MARKER_PREFIX}${JSON.stringify({
+    workflowId: spec.workflowId,
+    inputs: spec.inputs,
+  })}${WORKFLOW_ACTION_MARKER_SUFFIX}`;
+  return cleanText.length > 0 ? `${marker}\n${cleanText}` : marker;
+}
+
+/**
+ * 解析 note 开头的工作流动作标记：不是动作 note 或标记损坏返回 null。
+ * 返回的 `text` 是去掉标记后的说明文字。
+ */
+export function parseWorkflowActionNote(
+  note: string,
+): { spec: WorkflowActionSpec; text: string } | null {
+  const trimmed = note.replace(/^\uFEFF/, '');
+  if (!trimmed.startsWith(WORKFLOW_ACTION_MARKER_PREFIX)) return null;
+  const lineEnd = trimmed.indexOf('\n');
+  const firstLine = lineEnd === -1 ? trimmed : trimmed.slice(0, lineEnd);
+  const rest = lineEnd === -1 ? '' : trimmed.slice(lineEnd + 1).trim();
+  if (!firstLine.endsWith(WORKFLOW_ACTION_MARKER_SUFFIX)) return null;
+  const json = firstLine.slice(
+    WORKFLOW_ACTION_MARKER_PREFIX.length,
+    firstLine.length - WORKFLOW_ACTION_MARKER_SUFFIX.length,
+  );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  const workflowId = record['workflowId'];
+  if (typeof workflowId !== 'string' || !isValidWorkflowId(workflowId)) return null;
+  const rawInputs = record['inputs'];
+  const inputs: Record<string, WorkflowInputValue> = {};
+  if (rawInputs !== null && typeof rawInputs === 'object' && !Array.isArray(rawInputs)) {
+    for (const [key, value] of Object.entries(rawInputs as Record<string, unknown>)) {
+      const checked = workflowInputValueSchema.safeParse(value);
+      if (checked.success) inputs[key] = checked.data;
+    }
+  }
+  return { spec: { workflowId, inputs }, text: rest };
+}
+
+/** 去掉 note 开头的工作流动作标记（展示用）。 */
+export function workflowActionNoteText(note: string): string {
+  const parsed = parseWorkflowActionNote(note);
+  return parsed === null ? note : parsed.text;
+}
 
 /** 步骤类型的白名单工具（设计稿 §3.1.2）：`tool` 步骤只能调用这些工具。 */
 export const WORKFLOW_STEP_TOOL_WHITELIST = [

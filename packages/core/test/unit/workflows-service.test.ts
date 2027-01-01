@@ -1,7 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import type { WorkflowLastRun, WorkflowRunHistoryItem } from '@kepcup/shared';
 import type { SandboxNetworkPolicy } from '../../src/sandbox/types.js';
 import type { AgentEngine, RunIdentity, ToolResult } from '../../src/agent/types.js';
 import type { GatewayExecRequest, GatewayExecResult } from '../../src/gateway/index.js';
@@ -13,6 +23,7 @@ import {
   type WorkflowServiceDeps,
   type WorkflowUsageSink,
 } from '../../src/workflows/service.js';
+import { commitWorkflowsTree } from '../../src/workflows/versions.js';
 
 const base = mkdtempSync(path.join(tmpdir(), 'kepcup-workflow-svc-'));
 afterAll(() => {
@@ -27,6 +38,8 @@ interface FakeRuns {
   created: Array<Record<string, unknown>>;
   updates: Array<{ id: string; patch: Record<string, unknown> }>;
   steps: Array<{ runId: string; type: string; payload: unknown }>;
+  latestRuns: Map<string, WorkflowLastRun>;
+  history: WorkflowRunHistoryItem[];
   runs: WorkflowServiceDeps['runs'];
 }
 
@@ -34,10 +47,14 @@ function makeFakeRuns(): FakeRuns {
   const created: FakeRuns['created'] = [];
   const updates: FakeRuns['updates'] = [];
   const steps: FakeRuns['steps'] = [];
+  const latestRuns = new Map<string, WorkflowLastRun>();
+  const history: WorkflowRunHistoryItem[] = [];
   return {
     created,
     updates,
     steps,
+    latestRuns,
+    history,
     runs: {
       create: async (input) => {
         const row = { id: `run_wf_${created.length + 1}`, ...input };
@@ -55,6 +72,11 @@ function makeFakeRuns(): FakeRuns {
       get: async () => null,
       listActiveByParent: async () => [],
       setParent: async () => {},
+      latestWorkflowRuns: async () => new Map(latestRuns),
+      workflowRunHistory: async (_botId, _workflowId, opts) => ({
+        runs: history.slice(0, opts.limit),
+        hasMore: history.length > opts.limit,
+      }),
     },
   };
 }
@@ -355,6 +377,7 @@ describe('WorkflowService 执行', () => {
     const child = await h.service.createWorkflowRun({
       botId: BOT,
       conversationId: CONV,
+      workflowId: 'greet',
       parentRunId: TASK_IDENTITY.runId,
     });
     const result = await h.service.execute({
@@ -374,14 +397,18 @@ describe('WorkflowService 执行', () => {
     expect(h.execs).toHaveLength(1);
     expect(h.execs[0]!.identity).toEqual(TASK_IDENTITY);
     expect(h.execs[0]!.req.network).toEqual(NETWORK);
-    expect(h.runs.steps.map((step) => step.type)).toEqual(['tool_call', 'tool_result']);
+    expect(h.runs.steps.map((step) => step.type)).toEqual(['system', 'tool_call', 'tool_result']);
     expect(h.runs.steps[0]!.payload).toMatchObject({
+      kind: 'workflow_start',
+      workflowId: 'greet',
+    });
+    expect(h.runs.steps[1]!.payload).toMatchObject({
       toolCallId: 'wf_hello',
       toolName: 'workflow_script',
       title: 'hello',
       args: { run: 'node scripts/hi.mjs' },
     });
-    expect(h.runs.steps[1]!.payload).toMatchObject({ ok: true });
+    expect(h.runs.steps[2]!.payload).toMatchObject({ ok: true });
     expect(h.runs.updates.map((entry) => entry.patch['status'])).toEqual(['running', 'completed']);
     // tmp 目录已清理
     const tmp = path.join(workflowsRootDir(h.paths, BOT), '.runs', child.runId);
@@ -405,6 +432,7 @@ describe('WorkflowService 执行', () => {
     const child = await h.service.createWorkflowRun({
       botId: BOT,
       conversationId: CONV,
+      workflowId: 'pipeline',
       parentRunId: TASK_IDENTITY.runId,
     });
     const progress: string[] = [];
@@ -451,11 +479,15 @@ describe('WorkflowService 执行', () => {
         costUsd: 0.02,
       }),
     ]);
-    // 六个步骤（3 步 × call/result）
-    expect(h.runs.steps).toHaveLength(6);
-    expect(h.runs.steps[1]!.payload).toMatchObject({ toolCallId: 'wf_collect' });
-    expect(h.runs.steps[2]!.payload).toMatchObject({ toolName: 'workflow_llm' });
-    expect(h.runs.steps[4]!.payload).toMatchObject({ toolName: 'write' });
+    // 1 条 workflow_start 标记 + 六个步骤（3 步 × call/result）
+    expect(h.runs.steps).toHaveLength(7);
+    expect(h.runs.steps[0]!.payload).toMatchObject({
+      kind: 'workflow_start',
+      workflowId: 'pipeline',
+    });
+    expect(h.runs.steps[2]!.payload).toMatchObject({ toolCallId: 'wf_collect' });
+    expect(h.runs.steps[3]!.payload).toMatchObject({ toolName: 'workflow_llm' });
+    expect(h.runs.steps[5]!.payload).toMatchObject({ toolName: 'write' });
   });
 
   it('LLM 输出按 max_chars 截断', async () => {
@@ -737,5 +769,411 @@ steps:
     expect(result.ok).toBe(true);
     expect(seenTmp).toBe(path.join(workflowsRootDir(h.paths, BOT), '.runs', 'run_wf_tmp'));
     expect(existsSync(seenTmp)).toBe(false);
+  });
+});
+
+describe('P1 步骤控制流', () => {
+  it('when 假值跳过步骤（记 skipped、不执行）', async () => {
+    const h = makeHarness();
+    const flow = `---
+id: cond
+inputs:
+  - name: mode
+    default: "0"
+steps:
+  - id: first
+    type: script
+    run: echo one
+  - id: second
+    type: script
+    run: echo two
+    when: "{{inputs.mode}}"
+  - id: third
+    type: script
+    run: echo three
+    when: "{{inputs.mode}}"
+---
+`;
+    expect((await h.service.save(BOT, 'cond', flow)).ok).toBe(true);
+    h.setExec(async (req) => ({
+      exitCode: 0,
+      stdout: `ran:${req.command}`,
+      stderr: '',
+      timedOut: false,
+      violations: [],
+      policyApplied: true,
+    }));
+    const result = await h.service.execute({
+      botId: BOT,
+      conversationId: CONV,
+      workflowId: 'cond',
+      runId: 'run_cond_1',
+      executorIdentity: TASK_IDENTITY,
+      network: NETWORK,
+      signal: new AbortController().signal,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.summary).toContain('echo one');
+    expect(h.execs).toHaveLength(1);
+    // second / third 的 when 都为假：各记一条 system skipped。
+    const skipped = h.runs.steps.filter(
+      (step) =>
+        step.type === 'system' && (step.payload as { status?: string }).status === 'skipped',
+    );
+    expect(skipped).toHaveLength(2);
+    expect(skipped.map((step) => (step.payload as { workflowStep?: string }).workflowStep)).toEqual(
+      ['second', 'third'],
+    );
+
+    // mode 改为 1：三步都执行
+    h.execs.length = 0;
+    const result2 = await h.service.execute({
+      botId: BOT,
+      conversationId: CONV,
+      workflowId: 'cond',
+      inputs: { mode: '1' },
+      runId: 'run_cond_2',
+      executorIdentity: TASK_IDENTITY,
+      network: NETWORK,
+      signal: new AbortController().signal,
+    });
+    expect(result2.ok).toBe(true);
+    expect(h.execs).toHaveLength(3);
+  });
+
+  it('on_error: continue 记录失败步骤并继续，结果标注失败步骤', async () => {
+    const h = makeHarness();
+    const flow = `---
+id: partial
+steps:
+  - id: boom
+    type: script
+    run: echo fail-step
+    on_error: continue
+  - id: after
+    type: script
+    run: echo after-step
+---
+`;
+    expect((await h.service.save(BOT, 'partial', flow)).ok).toBe(true);
+    h.setExec(async (req) => ({
+      exitCode: req.command.includes('fail-step') ? 2 : 0,
+      stdout: req.command.includes('fail-step') ? '' : 'AFTER-OK',
+      stderr: req.command.includes('fail-step') ? 'STDERR-SECRET' : '',
+      timedOut: false,
+      violations: [],
+      policyApplied: true,
+    }));
+    const result = await h.service.execute({
+      botId: BOT,
+      conversationId: CONV,
+      workflowId: 'partial',
+      runId: 'run_partial_1',
+      executorIdentity: TASK_IDENTITY,
+      network: NETWORK,
+      signal: new AbortController().signal,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      status: 'completed',
+      failedSteps: ['boom'],
+    });
+    expect(result.summary).toContain('AFTER-OK');
+    expect(result.summary).toContain('on_error: continue');
+    expect(result.summary).toContain('boom');
+    expect(h.execs).toHaveLength(2);
+    const failedStep = h.runs.steps.find(
+      (step) =>
+        step.type === 'system' &&
+        (step.payload as { status?: string }).status === 'failed_continued',
+    );
+    expect(failedStep?.payload).toMatchObject({ workflowStep: 'boom' });
+  });
+
+  it('retries：只重跑失败步骤，成功后后续步骤照常（已完成步骤不重跑）', async () => {
+    const h = makeHarness();
+    const flow = `---
+id: retry
+steps:
+  - id: ok1
+    type: script
+    run: echo ok1
+  - id: flaky
+    type: script
+    run: echo flaky
+    retries: 2
+  - id: ok2
+    type: script
+    run: echo ok2
+---
+`;
+    expect((await h.service.save(BOT, 'retry', flow)).ok).toBe(true);
+    let flakyCalls = 0;
+    let ok1Calls = 0;
+    h.setExec(async (req) => {
+      if (req.command.includes('echo ok1')) ok1Calls += 1;
+      if (req.command.includes('echo flaky')) {
+        flakyCalls += 1;
+        if (flakyCalls < 3) {
+          return {
+            exitCode: 1,
+            stdout: '',
+            stderr: `fail-${flakyCalls}`,
+            timedOut: false,
+            violations: [],
+            policyApplied: true,
+          };
+        }
+      }
+      return {
+        exitCode: 0,
+        stdout: `ok:${req.command}`,
+        stderr: '',
+        timedOut: false,
+        violations: [],
+        policyApplied: true,
+      };
+    });
+    const result = await h.service.execute({
+      botId: BOT,
+      conversationId: CONV,
+      workflowId: 'retry',
+      runId: 'run_retry_1',
+      executorIdentity: TASK_IDENTITY,
+      network: NETWORK,
+      signal: new AbortController().signal,
+    });
+    expect(result).toMatchObject({ ok: true, status: 'completed' });
+    expect(ok1Calls).toBe(1);
+    expect(flakyCalls).toBe(3);
+    const callIds = h.runs.steps
+      .filter((step) => step.type === 'tool_call')
+      .map((step) => (step.payload as { toolCallId?: string }).toolCallId);
+    expect(callIds).toEqual(['wf_ok1', 'wf_flaky', 'wf_flaky_r2', 'wf_flaky_r3', 'wf_ok2']);
+    const retrying = h.runs.steps.filter(
+      (step) =>
+        step.type === 'system' && (step.payload as { status?: string }).status === 'retrying',
+    );
+    expect(retrying).toHaveLength(2);
+  });
+
+  it('retries 用尽后失败（默认 on_error: stop）', async () => {
+    const h = makeHarness();
+    const flow = `---
+id: retry-fail
+steps:
+  - id: bad
+    type: script
+    run: echo bad
+    retries: 1
+  - id: never
+    type: script
+    run: echo never
+---
+`;
+    expect((await h.service.save(BOT, 'retry-fail', flow)).ok).toBe(true);
+    let badCalls = 0;
+    h.setExec(async (req) => {
+      if (req.command.includes('echo bad')) badCalls += 1;
+      return {
+        exitCode: req.command.includes('echo bad') ? 1 : 0,
+        stdout: '',
+        stderr: 'always-fail',
+        timedOut: false,
+        violations: [],
+        policyApplied: true,
+      };
+    });
+    const result = await h.service.execute({
+      botId: BOT,
+      conversationId: CONV,
+      workflowId: 'retry-fail',
+      runId: 'run_retry_2',
+      executorIdentity: TASK_IDENTITY,
+      network: NETWORK,
+      signal: new AbortController().signal,
+    });
+    expect(result).toMatchObject({ ok: false, status: 'failed', failedStepId: 'bad' });
+    expect(badCalls).toBe(2);
+    expect(h.execs.some((entry) => entry.req.command.includes('echo never'))).toBe(false);
+  });
+});
+
+describe('P1 运行历史与版本快照', () => {
+  it('list 附带 lastRun；history 委派 runs 查询', async () => {
+    const h = makeHarness();
+    await seed(h, 'greet');
+    h.runs.latestRuns.set('greet', {
+      runId: 'run_wf_9',
+      status: 'completed',
+      finishedAt: 1234,
+      conversationId: CONV,
+    });
+    const list = await h.service.list(BOT);
+    expect(list[0]!.lastRun).toEqual({
+      runId: 'run_wf_9',
+      status: 'completed',
+      finishedAt: 1234,
+      conversationId: CONV,
+    });
+    h.runs.history.push({
+      runId: 'run_wf_9',
+      taskId: 'run_task_9',
+      status: 'completed',
+      createdAt: 1000,
+      startedAt: 1001,
+      finishedAt: 1234,
+      errorSummary: null,
+      conversationId: CONV,
+    });
+    const page = await h.service.history(BOT, 'greet', { limit: 1 });
+    expect(page.runs).toHaveLength(1);
+    expect(page.runs[0]!.runId).toBe('run_wf_9');
+    await expect(h.service.history(BOT, 'Bad_Id')).rejects.toThrow(/不合法/);
+  });
+
+  it('版本快照：保存后提交、列出 / 读取旧版本、回滚生成新版本', async () => {
+    const h = makeHarness();
+    const v1 = SCRIPT_FLOW;
+    const v2 = SCRIPT_FLOW.replace('description: 打招呼', 'description: 打个招呼 v2');
+    expect((await h.service.save(BOT, 'greet', v1)).ok).toBe(true);
+    expect((await h.service.save(BOT, 'greet', v2)).ok).toBe(true);
+    const versions = await h.service.versions(BOT, 'greet');
+    expect(versions).toHaveLength(2);
+    expect(versions[0]!.current).toBe(true);
+    expect(versions[0]!.message).toBe('save greet');
+    expect(versions[1]!.current).toBe(false);
+    const old = await h.service.versionGet(BOT, 'greet', versions[1]!.commit);
+    expect(old.content).toBe(v1);
+    expect(old.createdAt).toBeGreaterThan(0);
+
+    const restored = await h.service.restoreVersion(BOT, 'greet', versions[1]!.commit);
+    expect(restored.ok).toBe(true);
+    expect(restored.commit).not.toBe(versions[1]!.commit);
+    const after = await h.service.get(BOT, 'greet');
+    expect(after.content).toBe(v1);
+    const versionsAfter = await h.service.versions(BOT, 'greet');
+    expect(versionsAfter).toHaveLength(3);
+    expect(versionsAfter[0]!.message).toContain('restore greet to');
+  });
+
+  it('版本接口：不存在 commit / .git 是符号链接时拒绝（防逃逸）', async () => {
+    const h = makeHarness();
+    await seed(h, 'greet');
+    await expect(h.service.versionGet(BOT, 'greet', 'deadbeef')).rejects.toThrow(/不存在/);
+    // 把 .git 换成指向外部的符号链接 → 版本查询直接拒绝。
+    const root = workflowsRootDir(h.paths, BOT);
+    rmSync(path.join(root, '.git'), { recursive: true, force: true });
+    const outside = path.join(h.paths.home, 'outside-git');
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, path.join(root, '.git'));
+    await expect(h.service.versions(BOT, 'greet')).rejects.toThrow(/符号链接|版本库/);
+  });
+
+  it('B-I4：current 唯一——回滚到旧内容后只有最新提交为 current，restore 消息用规范 oid', async () => {
+    const h = makeHarness();
+    expect((await h.service.save(BOT, 'greet', SCRIPT_FLOW)).ok).toBe(true);
+    const v2 = SCRIPT_FLOW.replace('description: 打招呼', 'description: 打个招呼 v2');
+    expect((await h.service.save(BOT, 'greet', v2)).ok).toBe(true);
+    const before = await h.service.versions(BOT, 'greet');
+    expect(before).toHaveLength(2);
+    const restored = await h.service.restoreVersion(BOT, 'greet', before[1]!.commit);
+    expect(restored.ok).toBe(true);
+    const after = await h.service.versions(BOT, 'greet');
+    expect(after).toHaveLength(3);
+    expect(after.filter((version) => version.current)).toHaveLength(1);
+    expect(after[0]!.current).toBe(true);
+    expect(after[0]!.commit).toBe(restored.commit);
+    expect(after[0]!.message).toBe(`restore greet to ${before[1]!.commit.slice(0, 10)}`);
+    expect((await h.service.get(BOT, 'greet')).content).toBe(SCRIPT_FLOW);
+  });
+
+  it('A-I1：restoreVersion 失败可回滚——目标版本带符号链接脚本时报错，工作树保持原样', async () => {
+    const h = makeHarness();
+    expect((await h.service.save(BOT, 'greet', SCRIPT_FLOW)).ok).toBe(true);
+    const root = workflowsRootDir(h.paths, BOT);
+    const dir = workflowDirFor(h.paths, BOT, 'greet');
+    const scriptsDir = path.join(dir, 'scripts');
+    mkdirSync(scriptsDir, { recursive: true });
+    writeFileSync(path.join(scriptsDir, 'hi.mjs'), 'console.log(1)\n');
+    const outsideFile = path.join(h.paths.home, 'outside-secret.sh');
+    writeFileSync(outsideFile, 'echo secret\n');
+    // 绕过 save 的 inspectScripts，直接造一个带符号链接脚本的提交。
+    symlinkSync(outsideFile, path.join(scriptsDir, 'link.sh'));
+    const badCommit = await commitWorkflowsTree(root, 'bad snapshot');
+    expect(badCommit).not.toBeNull();
+    // 工作树恢复成有效且未提交的 v3。
+    rmSync(path.join(scriptsDir, 'link.sh'));
+    const v3 = SCRIPT_FLOW.replace('description: 打招呼', 'description: v3-good');
+    writeFileSync(path.join(dir, 'workflow.md'), v3, 'utf8');
+    await expect(h.service.restoreVersion(BOT, 'greet', badCommit!)).rejects.toThrow(/符号链接/);
+    const after = await h.service.get(BOT, 'greet');
+    expect(after.valid).toBe(true);
+    expect(after.content).toBe(v3);
+    expect(existsSync(path.join(scriptsDir, 'link.sh'))).toBe(false);
+    // 备份目录不残留（.runs/ 下）。
+    const runsDir = path.join(root, '.runs');
+    if (existsSync(runsDir)) {
+      expect(readdirSync(runsDir).filter((name) => name.startsWith('restore-backup-'))).toEqual([]);
+    }
+  });
+
+  it('A-I3：并发 save 与 restoreVersion 串行——保存的内容不会被回滚覆盖', async () => {
+    const h = makeHarness();
+    expect((await h.service.save(BOT, 'greet', SCRIPT_FLOW)).ok).toBe(true);
+    const v2 = SCRIPT_FLOW.replace('description: 打招呼', 'description: v2');
+    expect((await h.service.save(BOT, 'greet', v2)).ok).toBe(true);
+    const versions = await h.service.versions(BOT, 'greet');
+    const v3 = SCRIPT_FLOW.replace('description: 打招呼', 'description: v3-after-restore');
+    const restoring = h.service.restoreVersion(BOT, 'greet', versions[1]!.commit);
+    const saving = h.service.save(BOT, 'greet', v3);
+    const [restored, saved] = await Promise.all([restoring, saving]);
+    expect(restored.ok).toBe(true);
+    expect(saved.ok).toBe(true);
+    expect((await h.service.get(BOT, 'greet')).content).toBe(v3);
+  });
+
+  it('S1：.git 是悬空符号链接时 save / delete / versions / versionGet / restoreVersion 均拒绝', async () => {
+    const h = makeHarness();
+    await seed(h, 'greet');
+    const root = workflowsRootDir(h.paths, BOT);
+    rmSync(path.join(root, '.git'), { recursive: true, force: true });
+    // 悬空：目标不存在（existsSync 对它是 false）。
+    symlinkSync(path.join(h.paths.home, 'dangling-target'), path.join(root, '.git'));
+    const saved = await h.service.save(BOT, 'greet', SCRIPT_FLOW);
+    expect(saved.ok).toBe(false);
+    expect(saved.error).toMatch(/版本库|符号链接/);
+    await expect(h.service.delete(BOT, 'greet')).rejects.toThrow(/版本库|符号链接/);
+    await expect(h.service.versions(BOT, 'greet')).rejects.toThrow(/版本库|符号链接/);
+    await expect(h.service.versionGet(BOT, 'greet', 'deadbeef')).rejects.toThrow(/版本库|符号链接/);
+    await expect(h.service.restoreVersion(BOT, 'greet', 'deadbeef')).rejects.toThrow(
+      /版本库|符号链接/,
+    );
+    // 工作流本身仍可读（未被破坏）。
+    expect((await h.service.get(BOT, 'greet')).valid).toBe(true);
+  });
+
+  it('B-I1：createWorkflowRun 把 triggerReason / principalId 写进子 run', async () => {
+    const h = makeHarness();
+    const { runId } = await h.service.createWorkflowRun({
+      botId: BOT,
+      conversationId: CONV,
+      workflowId: 'greet',
+      triggerReason: 'scheduled',
+      principalId: 'prin_1',
+    });
+    expect(runId).toBe('run_wf_1');
+    expect(h.runs.created[0]).toMatchObject({
+      loopType: 'workflow',
+      triggerReason: 'scheduled',
+      principalId: 'prin_1',
+    });
+    await h.service.createWorkflowRun({
+      botId: BOT,
+      conversationId: CONV,
+      workflowId: 'greet',
+    });
+    expect(h.runs.created[1]).toMatchObject({ triggerReason: null });
+    expect(h.runs.created[1]).not.toHaveProperty('principalId');
   });
 });

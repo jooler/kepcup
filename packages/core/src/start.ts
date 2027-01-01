@@ -2828,6 +2828,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       contextSection: async (botId, conversationId) =>
         (await scheduleService?.contextSection(botId, conversationId)) ?? '',
       displayTitle: async (scheduleId) => (await scheduleService?.displayTitle(scheduleId)) ?? null,
+      validateWorkflowAction: async (input) => await orchestrator.validateWorkflowRun(input),
     };
     // W7: the watch service is constructed after the orchestrator (alerts
     // wake turns through its mailboxes); the tool facade delegates lazily.
@@ -2867,6 +2868,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         triggerService!.fireabilityWarnings(botId, conversationId),
       contextSection: async (botId, conversationId) =>
         (await triggerService?.contextSection(botId, conversationId)) ?? '',
+      validateWorkflowAction: async (input) => await orchestrator.validateWorkflowRun(input),
     };
     // D73 P3 §7.5: MCP Apps cards (tool results with `_meta.ui.resourceUri`) + UI-initiated calls.
     const appUi = new McpAppUiService({

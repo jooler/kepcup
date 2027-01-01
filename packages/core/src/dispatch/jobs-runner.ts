@@ -443,6 +443,11 @@ export class JobsRunner {
         }
         await this.#deps.triggers.runFireJob(job);
         return;
+      case 'workflow_run':
+        // D74 P1：后台运行工作流——作业只负责用任务体系建一条工作流任务（任务卡 /
+        // 可取消 / 占任务并发），步骤执行由任务 run 承担（自身失败重试不重复副作用）。
+        await this.#deps.orchestrator.runWorkflowJob(job);
+        return;
       case 'watch_alert':
         // W7: the edge was committed with this job (dedupe watch:{id}:{seq}:{hash});
         // the alert card + the bot's wake are posted here, idempotently.
@@ -556,6 +561,8 @@ export class JobsRunner {
     if (job.type === 'handover_copy') return 'host:handover_copy';
     // D92 T1b WP10: same for wiki_remove_source — a file/git-only action.
     if (job.type === 'wiki_remove_source') return 'host:wiki_remove_source';
+    // D74 P1: workflow_run 只入队 / 启动任务，不直接调模型，不占模型 provider 名额。
+    if (job.type === 'workflow_run') return 'host:workflow_run';
     const purpose = JOB_PURPOSES[job.type];
     const router = this.#deps.router;
     if (purpose !== undefined && router !== undefined) {

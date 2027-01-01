@@ -11,6 +11,7 @@ import {
   TRIGGER_STORM_BOOT_THRESHOLD,
   TRIGGER_STORM_WINDOW_MS,
   TRIGGER_TITLE_MAX_CHARS,
+  parseWorkflowActionNote,
   triggerDisplayTitle,
   type Trigger,
   type TriggerEntry,
@@ -335,15 +336,30 @@ export class TriggerService {
       return;
     }
 
-    await this.#deps.orchestrator.deliverTriggerToBot({
-      botId: row.botId,
-      conversationId: row.conversationId,
-      triggerId: row.id,
-      triggerKind: row.kind,
-      title: triggerDisplayTitle(row),
-      note: row.note,
-      ...(row.ownerPrincipalId != null ? { ownerPrincipalId: row.ownerPrincipalId } : {}),
-    });
+    // D74 P1：note 带工作流动作标记时，触发动作走任务体系运行工作流（与右栏运行同一套，
+    // 不唤醒对话轮）。启动失败抛给 #fire 的 catch → #fail 退避。
+    const workflowAction = parseWorkflowActionNote(row.note);
+    if (workflowAction !== null) {
+      await this.#deps.orchestrator.startWorkflowTask({
+        botId: row.botId,
+        conversationId: row.conversationId,
+        workflowId: workflowAction.spec.workflowId,
+        inputs: workflowAction.spec.inputs,
+        // 计入触发器自己的每日 / 每小时唤醒上限（与普通触发同一口径）。
+        triggerReason: 'trigger',
+        principalId: row.ownerPrincipalId ?? null,
+      });
+    } else {
+      await this.#deps.orchestrator.deliverTriggerToBot({
+        botId: row.botId,
+        conversationId: row.conversationId,
+        triggerId: row.id,
+        triggerKind: row.kind,
+        title: triggerDisplayTitle(row),
+        note: row.note,
+        ...(row.ownerPrincipalId != null ? { ownerPrincipalId: row.ownerPrincipalId } : {}),
+      });
+    }
     await this.store.update(row.id, {
       lastFiredAt: now,
       fireCount: row.fireCount + 1,
@@ -385,7 +401,9 @@ export class TriggerService {
            and created_at >= ? and created_at <= ?
            ${principalId != null && principalId.length > 0 ? 'and principal_id = ?' : ''}
            and (output_message_ids_json is not null and output_message_ids_json != '[]'
-                or status in ('queued', 'running', 'waiting_approval', 'waiting_lease'))`,
+                or status in ('queued', 'running', 'waiting_approval', 'waiting_lease')
+                -- D74 P1：带工作流动作的触发器直接起 workflow 子 run（完成后落一条任务结果卡），同样计入。
+                or (loop_type = 'workflow' and status in ('completed', 'failed')))`,
       )
       .get(
         ...(principalId != null && principalId.length > 0
@@ -545,6 +563,22 @@ export class TriggerService {
       return publicTrigger(row);
     }
     await this.#assertFireable(target.botId, target.conversationId);
+    // D74 P1：带工作流动作的触发器随 note 改归属，接手方必须有可运行的同一工作流；
+    // 缺的话拒绝移交（否则每次启动只会反复失败直至暂停）。
+    const workflowAction = parseWorkflowActionNote(row.note);
+    if (workflowAction !== null) {
+      const check = await this.#deps.orchestrator.validateWorkflowRun({
+        botId: target.botId,
+        workflowId: workflowAction.spec.workflowId,
+        inputs: workflowAction.spec.inputs,
+      });
+      if (!check.ok) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `目标员工没有可运行的工作流「${workflowAction.spec.workflowId}」（${check.error}）：先让目标员工有这份工作流再移交`,
+        );
+      }
+    }
     const updated = await this.store.reassign(id, target);
     if (updated === null) throw new AppError('NOT_FOUND', `触发器 ${id} 不存在`);
     this.#publishChanged(updated);

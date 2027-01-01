@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -5,6 +6,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -32,7 +34,11 @@ import {
   type WorkflowInputValue,
   type WorkflowsGetOutput,
   type WorkflowsListItem,
+  type WorkflowsRunsOutput,
   type WorkflowStepSummary,
+  type WorkflowsVersionGetOutput,
+  type WorkflowVersion,
+  type WorkflowLastRun,
 } from '@kepcup/shared';
 import type { AgentEngine, RunIdentity, ToolResult } from '../agent/types.js';
 import type { LlmRouter } from '../agent/llm-router.js';
@@ -46,6 +52,7 @@ import { untrustedBlock } from '../infra/data-boundary.js';
 import { truncateToBudget } from '../agent/tokens.js';
 import type { ToolOutputSpill } from '../agent/tool-output-spill.js';
 import {
+  isWorkflowWhenTruthy,
   parseWorkflow,
   renderWorkflowArgs,
   renderWorkflowTemplate,
@@ -56,6 +63,16 @@ import {
   type WorkflowStep,
   type WorkflowTemplateContext,
 } from './parse.js';
+import {
+  assertWorkflowRepoBoundary,
+  checkoutWorkflowVersionTree,
+  commitWorkflowsTree,
+  commitWorkflowsTreeIfRepoExists,
+  listWorkflowVersions,
+  readWorkflowVersionContent,
+  workflowHeadCommit,
+} from './versions.js';
+import { KeyedMutex } from '../infra/keyed-mutex.js';
 
 /**
  * Bot 工作流服务（docs/design/74-bot-workflows.md §3.2–§3.3，P0）。
@@ -93,7 +110,16 @@ export interface WorkflowServiceDeps {
   runs: Pick<
     RunsService,
     'create' | 'update' | 'appendStep' | 'get' | 'listActiveByParent' | 'setParent'
-  >;
+  > & {
+    /** P1：某 Bot 每个工作流的最近一次运行（按 runs 表的 workflow_start 标记聚合）。 */
+    latestWorkflowRuns?(botId: string): Promise<Map<string, WorkflowLastRun>>;
+    /** P1：单个工作流的运行历史（键集分页）。 */
+    workflowRunHistory?(
+      botId: string,
+      workflowId: string,
+      opts: { limit: number; before?: { createdAt: number; runId: string } },
+    ): Promise<WorkflowsRunsOutput>;
+  };
   usage?: WorkflowUsageSink | undefined;
   secrets?: { redact(text: string): string } | undefined;
   clock: Clock;
@@ -121,6 +147,8 @@ export interface WorkflowRunOutcome {
   summary: string;
   error?: string;
   failedStepId?: string;
+  /** P1：`on_error: continue` 时失败但被跳过继续的步骤 id 列表。 */
+  failedSteps?: string[];
 }
 
 export interface WorkflowExecuteInput {
@@ -395,6 +423,8 @@ const LLM_STEP_SYSTEM_PROMPT = [
 
 export class WorkflowService {
   readonly #deps: WorkflowServiceDeps;
+  /** 同一 Bot 的版本库读写串行（es-git 索引不是并发安全的）。 */
+  readonly #gitMutex = new KeyedMutex();
 
   constructor(deps: WorkflowServiceDeps) {
     this.#deps = deps;
@@ -402,6 +432,32 @@ export class WorkflowService {
 
   #redact(text: string): string {
     return this.#deps.secrets?.redact(text) ?? text;
+  }
+
+  /** 版本快照提交（best-effort：失败只记日志，不影响保存 / 删除 / 运行）；须在 #gitMutex 内调用。 */
+  async #commitSnapshotLocked(botId: string, root: string, message: string): Promise<void> {
+    try {
+      await commitWorkflowsTree(root, message, this.#deps.logger);
+    } catch (error) {
+      this.#deps.logger?.warn(
+        { botId, error: error instanceof Error ? error.message : String(error) },
+        'workflow version snapshot commit failed',
+      );
+    }
+  }
+
+  /** 运行前把 Bot 直接编辑过的文件纳入快照（无版本库时不新建）。 */
+  async #commitSnapshotIfRepo(botId: string, root: string, message: string): Promise<void> {
+    try {
+      await this.#gitMutex.run(botId, async () => {
+        await commitWorkflowsTreeIfRepoExists(root, message, this.#deps.logger);
+      });
+    } catch (error) {
+      this.#deps.logger?.warn(
+        { botId, error: error instanceof Error ? error.message : String(error) },
+        'workflow version snapshot (pre-run) failed',
+      );
+    }
   }
 
   // --- 读取 / 列表 ---------------------------------------------------------
@@ -415,6 +471,10 @@ export class WorkflowService {
     } catch {
       return [];
     }
+    const lastRuns =
+      this.#deps.runs.latestWorkflowRuns !== undefined
+        ? await this.#deps.runs.latestWorkflowRuns(botId)
+        : new Map<string, WorkflowLastRun>();
     const items: WorkflowsListItem[] = [];
     for (const entry of entries) {
       if (entry.name === WORKFLOW_RUNS_DIR) continue;
@@ -422,7 +482,10 @@ export class WorkflowService {
       if (!isValidWorkflowId(entry.name)) continue;
       const mdPath = path.join(root, entry.name, 'workflow.md');
       if (!existsSync(mdPath)) continue;
-      items.push(await this.#listItem(botId, entry.name));
+      const item = await this.#listItem(botId, entry.name);
+      const lastRun = lastRuns.get(entry.name);
+      if (lastRun !== undefined) item.lastRun = lastRun;
+      items.push(item);
     }
     items.sort((a, b) => a.workflowId.localeCompare(b.workflowId));
     return items;
@@ -563,7 +626,16 @@ export class WorkflowService {
   }
 
   #stepSummary(step: WorkflowStep): WorkflowStepSummary {
-    return { id: step.id, name: step.name, type: step.type, summary: summarizeStep(step) };
+    const summary: WorkflowStepSummary = {
+      id: step.id,
+      name: step.name,
+      type: step.type,
+      summary: summarizeStep(step),
+    };
+    if (step.when !== undefined) summary.when = step.when;
+    if (step.onError !== undefined) summary.onError = step.onError;
+    if (step.retries !== undefined) summary.retries = step.retries;
+    return summary;
   }
 
   /** 校验一次运行的输入（RPC / 工具入口先校验，避免建出注定失败的任务 / 运行）。 */
@@ -633,6 +705,9 @@ export class WorkflowService {
     let root: string;
     try {
       root = assertWorkflowsRoot(this.#deps.paths, botId);
+      // `.git` 必须是根下的真实目录（悬空符号链接也算存在）：不合规时直接拒绝保存，
+      // 不写盘（否则写后快照永远静默失败）。
+      assertWorkflowRepoBoundary(root);
     } catch (error) {
       return {
         ok: false,
@@ -641,74 +716,79 @@ export class WorkflowService {
         error: error instanceof Error ? error.message : String(error),
       };
     }
-    const dir = workflowDirFor(this.#deps.paths, botId, workflowId);
-    const mdPath = path.join(dir, 'workflow.md');
-    const existed = existsSync(dir);
-    try {
-      mkdirSync(root, { recursive: true, mode: WORKFLOW_DIR_MODE });
-      if (existsSync(dir)) assertWorkflowDirInside(root, dir);
-      else mkdirSync(dir, { recursive: true, mode: WORKFLOW_DIR_MODE });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return { ok: false, workflowId, valid: false, error: error.message };
-      }
-      return {
-        ok: false,
-        workflowId,
-        valid: false,
-        error: `无法创建工作流目录：${error instanceof Error ? error.message : String(error)}`,
-      };
-    }
-    if (!existed) {
-      const count = (await this.list(botId)).length;
-      if (count >= WORKFLOWS_PER_BOT_MAX) {
-        try {
-          rmSync(dir, { recursive: true, force: true });
-        } catch {
-          // ignore cleanup failure
+    // 工作树写盘与版本提交都在同一 Bot 级互斥区内：与 restoreVersion（会清空并检出工作流
+    // 目录）互斥，避免回滚期间落地的保存被旧版本覆盖（静默丢写）。
+    return await this.#gitMutex.run(botId, async () => {
+      const dir = workflowDirFor(this.#deps.paths, botId, workflowId);
+      const mdPath = path.join(dir, 'workflow.md');
+      const existed = existsSync(dir);
+      try {
+        mkdirSync(root, { recursive: true, mode: WORKFLOW_DIR_MODE });
+        if (existsSync(dir)) assertWorkflowDirInside(root, dir);
+        else mkdirSync(dir, { recursive: true, mode: WORKFLOW_DIR_MODE });
+      } catch (error) {
+        if (error instanceof AppError) {
+          return { ok: false, workflowId, valid: false, error: error.message };
         }
         return {
           ok: false,
           workflowId,
           valid: false,
-          error: `每个 Bot 最多 ${WORKFLOWS_PER_BOT_MAX} 个工作流，已达上限`,
+          error: `无法创建工作流目录：${error instanceof Error ? error.message : String(error)}`,
         };
       }
-    }
-    for (const step of parsed.workflow.steps) {
-      if (step.type !== 'script') continue;
+      if (!existed) {
+        const count = (await this.list(botId)).length;
+        if (count >= WORKFLOWS_PER_BOT_MAX) {
+          try {
+            rmSync(dir, { recursive: true, force: true });
+          } catch {
+            // ignore cleanup failure
+          }
+          return {
+            ok: false,
+            workflowId,
+            valid: false,
+            error: `每个 Bot 最多 ${WORKFLOWS_PER_BOT_MAX} 个工作流，已达上限`,
+          };
+        }
+      }
+      for (const step of parsed.workflow.steps) {
+        if (step.type !== 'script') continue;
+        try {
+          validateScriptRun(step.run, { cwd: step.cwd, workflowDir: dir, source: content });
+        } catch (error) {
+          return {
+            ok: false,
+            workflowId,
+            valid: false,
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
+      const scripts = inspectScripts(dir);
+      if (scripts.error !== null) {
+        return { ok: false, workflowId, valid: false, error: scripts.error };
+      }
       try {
-        validateScriptRun(step.run, { cwd: step.cwd, workflowDir: dir, source: content });
+        if (existsSync(mdPath)) {
+          const stats = lstatSync(mdPath);
+          if (stats.isSymbolicLink() || !stats.isFile()) {
+            return { ok: false, workflowId, valid: false, error: 'workflow.md 必须是普通文件' };
+          }
+        }
+        writeFileSync(mdPath, content, { encoding: 'utf8', mode: 0o600 });
       } catch (error) {
         return {
           ok: false,
           workflowId,
           valid: false,
-          error: error instanceof Error ? error.message : String(error),
+          error: `写入 workflow.md 失败：${error instanceof Error ? error.message : String(error)}`,
         };
       }
-    }
-    const scripts = inspectScripts(dir);
-    if (scripts.error !== null) {
-      return { ok: false, workflowId, valid: false, error: scripts.error };
-    }
-    try {
-      if (existsSync(mdPath)) {
-        const stats = lstatSync(mdPath);
-        if (stats.isSymbolicLink() || !stats.isFile()) {
-          return { ok: false, workflowId, valid: false, error: 'workflow.md 必须是普通文件' };
-        }
-      }
-      writeFileSync(mdPath, content, { encoding: 'utf8', mode: 0o600 });
-    } catch (error) {
-      return {
-        ok: false,
-        workflowId,
-        valid: false,
-        error: `写入 workflow.md 失败：${error instanceof Error ? error.message : String(error)}`,
-      };
-    }
-    return { ok: true, workflowId, valid: true };
+      await this.#commitSnapshotLocked(botId, root, `save ${workflowId}`);
+      return { ok: true, workflowId, valid: true };
+    });
   }
 
   async delete(botId: string, workflowId: string): Promise<boolean> {
@@ -716,36 +796,193 @@ export class WorkflowService {
       throw new AppError('INVALID_INPUT', `工作流 id \`${workflowId}\` 不合法`);
     }
     const root = assertWorkflowsRoot(this.#deps.paths, botId);
-    const dir = workflowDirFor(this.#deps.paths, botId, workflowId);
-    if (!existsSync(dir)) return false;
-    assertWorkflowDirInside(root, dir);
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch (error) {
-      throw new AppError(
-        'INTERNAL',
-        `删除工作流失败：${error instanceof Error ? error.message : String(error)}`,
-      );
+    assertWorkflowRepoBoundary(root);
+    return await this.#gitMutex.run(botId, async () => {
+      const dir = workflowDirFor(this.#deps.paths, botId, workflowId);
+      if (!existsSync(dir)) return false;
+      assertWorkflowDirInside(root, dir);
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (error) {
+        throw new AppError(
+          'INTERNAL',
+          `删除工作流失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      await this.#commitSnapshotLocked(botId, root, `delete ${workflowId}`);
+      return true;
+    });
+  }
+
+  // --- P1：运行历史 / 版本快照 -------------------------------------------------
+
+  /** `workflows.runs`：单个工作流的运行历史（键集分页，数据来自 runs 表）。 */
+  async history(
+    botId: string,
+    workflowId: string,
+    opts: { limit?: number; before?: { createdAt: number; runId: string } } = {},
+  ): Promise<WorkflowsRunsOutput> {
+    if (!isValidWorkflowId(workflowId)) {
+      throw new AppError('INVALID_INPUT', `工作流 id \`${workflowId}\` 不合法`);
     }
-    return true;
+    if (this.#deps.runs.workflowRunHistory === undefined) {
+      return { runs: [], hasMore: false };
+    }
+    return await this.#deps.runs.workflowRunHistory(botId, workflowId, {
+      limit: opts.limit ?? 20,
+      ...(opts.before !== undefined ? { before: opts.before } : {}),
+    });
+  }
+
+  /** `workflows.versions`：触及该工作流的版本（最新在前）。 */
+  async versions(botId: string, workflowId: string, limit = 20): Promise<WorkflowVersion[]> {
+    if (!isValidWorkflowId(workflowId)) {
+      throw new AppError('INVALID_INPUT', `工作流 id \`${workflowId}\` 不合法`);
+    }
+    const root = assertWorkflowsRoot(this.#deps.paths, botId);
+    return await listWorkflowVersions(root, workflowId, limit);
+  }
+
+  /** `workflows.versionGet`：读某版本里的 workflow.md 原文（不触碰工作树）。 */
+  async versionGet(
+    botId: string,
+    workflowId: string,
+    commit: string,
+  ): Promise<WorkflowsVersionGetOutput> {
+    if (!isValidWorkflowId(workflowId)) {
+      throw new AppError('INVALID_INPUT', `工作流 id \`${workflowId}\` 不合法`);
+    }
+    const root = assertWorkflowsRoot(this.#deps.paths, botId);
+    const version = await readWorkflowVersionContent(root, workflowId, commit);
+    return {
+      workflowId,
+      commit: version.commit,
+      content: version.content,
+      createdAt: version.createdAt,
+    };
+  }
+
+  /**
+   * `workflows.restoreVersion`：把某版本的工作流目录恢复为新提交（不改写历史）。
+   * 恢复前校验该版本定义合法；检查 / 检出都在版本库互斥锁内。**失败可回滚**：旧目录先
+   * 挪到 `.runs/` 下的备份（gitignore，不进版本库），检出 + 校验通过才提交并删备份；
+   * 检出抛错或检出后的定义不可用（符号链接脚本 / 超限等）时还原旧目录，工作树保持原样。
+   */
+  async restoreVersion(
+    botId: string,
+    workflowId: string,
+    commit: string,
+  ): Promise<{ ok: boolean; commit: string; workflowId: string }> {
+    if (!isValidWorkflowId(workflowId)) {
+      throw new AppError('INVALID_INPUT', `工作流 id \`${workflowId}\` 不合法`);
+    }
+    return await this.#gitMutex.run(botId, async () => {
+      const root = assertWorkflowsRoot(this.#deps.paths, botId);
+      const version = await readWorkflowVersionContent(root, workflowId, commit);
+      // 与 save 同等的预检：大小上限先拒，不碰工作树。
+      if (Buffer.byteLength(version.content, 'utf8') > WORKFLOW_MD_MAX_BYTES) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `该版本内容不合法，不能回滚：workflow.md 超过 ${WORKFLOW_MD_MAX_BYTES} 字节上限`,
+        );
+      }
+      const parsed = parseWorkflow(version.content, workflowId);
+      if (!parsed.ok) {
+        throw new AppError('INVALID_INPUT', `该版本内容不合法，不能回滚：${parsed.error}`);
+      }
+      const dir = workflowDirFor(this.#deps.paths, botId, workflowId);
+      const hadExisting = existsSync(dir);
+      if (hadExisting) assertWorkflowDirInside(root, dir);
+      const runsDir = path.join(root, WORKFLOW_RUNS_DIR);
+      const backupDir = path.join(runsDir, `restore-backup-${randomBytes(6).toString('hex')}`);
+      let backedUp = false;
+      let worktreeTouched = false;
+      try {
+        if (hadExisting) {
+          mkdirSync(runsDir, { recursive: true, mode: WORKFLOW_DIR_MODE });
+          renameSync(dir, backupDir);
+          backedUp = true;
+        }
+        worktreeTouched = true;
+        await checkoutWorkflowVersionTree(root, workflowId, version.commit);
+        const loaded = this.#loadParsed(dir, workflowId);
+        if (!loaded.ok) {
+          throw new AppError('INVALID_INPUT', `回滚后的工作流不可用：${loaded.error}`);
+        }
+      } catch (error) {
+        try {
+          if (worktreeTouched && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+          if (backedUp) renameSync(backupDir, dir);
+        } catch (restoreError) {
+          this.#deps.logger?.warn(
+            {
+              botId,
+              workflowId,
+              error: restoreError instanceof Error ? restoreError.message : String(restoreError),
+            },
+            'workflow restore rollback failed',
+          );
+        }
+        if (error instanceof AppError) throw error;
+        throw new AppError(
+          'INTERNAL',
+          `回滚失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      const next = await commitWorkflowsTree(
+        root,
+        `restore ${workflowId} to ${version.commit.slice(0, 10)}`,
+        this.#deps.logger,
+      );
+      if (backedUp) {
+        try {
+          rmSync(backupDir, { recursive: true, force: true });
+        } catch {
+          // 备份在 .runs/ 下（已 gitignore），清不掉也不影响工作树
+        }
+      }
+      const head = next ?? (await workflowHeadCommit(root)) ?? version.commit;
+      return { ok: true, commit: head, workflowId };
+    });
   }
 
   // --- 运行行（子 run）------------------------------------------------------
 
-  /** 为一次工作流运行创建子 run 行（`loop_type='workflow'`）。 */
+  /**
+   * 为一次工作流运行创建子 run 行（`loop_type='workflow'`），并把 workflowId 作为
+   * 第一条 `system` 步骤落进 run_steps（P1 运行历史按它把 run 归到工作流，零迁移）。
+   */
   async createWorkflowRun(input: {
     botId: string | null;
     conversationId: string | null;
+    workflowId: string;
     parentRunId?: string | null;
+    /** D74 P1：由排期 / 触发器动作发起的运行带上 triggerReason（计入每日主动上限）。 */
+    triggerReason?: 'scheduled' | 'trigger' | null;
+    /** 归属主体（排期 / 触发器归属随行）。 */
+    principalId?: string | null;
   }): Promise<{ runId: string }> {
     const row = await this.#deps.runs.create({
       botId: input.botId,
       conversationId: input.conversationId,
       loopType: 'workflow',
-      triggerReason: null,
+      triggerReason: input.triggerReason ?? null,
       triggerMessageIds: [],
       parentRunId: input.parentRunId ?? null,
+      ...(input.principalId !== undefined ? { principalId: input.principalId } : {}),
     });
+    try {
+      await this.#deps.runs.appendStep({
+        runId: row.id,
+        type: 'system',
+        payload: { kind: 'workflow_start', workflowId: input.workflowId },
+      });
+    } catch (error) {
+      this.#deps.logger?.warn(
+        { runId: row.id, error: error instanceof Error ? error.message : String(error) },
+        'workflow run marker step append failed',
+      );
+    }
     return { runId: row.id };
   }
 
@@ -810,6 +1047,8 @@ export class WorkflowService {
       );
     }
     const inputValues = resolved.values;
+    // 运行前把 Bot 直接用 write / bash 改过的定义与脚本纳入版本快照（best-effort）。
+    await this.#commitSnapshotIfRepo(input.botId, root, `run ${input.workflowId}`);
 
     await this.#deps.runs.update(runId, { status: 'running' }).catch(() => {});
     const tmpDir = path.join(root, WORKFLOW_RUNS_DIR, runId);
@@ -832,6 +1071,7 @@ export class WorkflowService {
     };
     const deadline = this.#deps.clock.now() + workflow.timeoutMs;
     let failedStepId: string | undefined;
+    const failedSteps: string[] = [];
 
     try {
       for (const [index, step] of workflow.steps.entries()) {
@@ -841,61 +1081,111 @@ export class WorkflowService {
             `工作流「${workflow.name}」已取消（步骤 ${step.id} 之前）`,
           );
         }
-        const remaining = deadline - this.#deps.clock.now();
-        if (remaining <= 0) {
-          failedStepId = step.id;
-          const error = `工作流超时（${workflow.timeoutMs}ms），停在步骤 \`${step.id}\`（${step.name}）`;
-          return await settle(
-            'failed',
-            `工作流「${workflow.name}」失败：${error}`,
-            error,
-            failedStepId,
-          );
+        // P1：步骤级 when 条件（模板渲染后按真值判断；假则跳过并记 skipped）。
+        if (step.when !== undefined) {
+          let conditionValue = '';
+          try {
+            conditionValue = this.#redact(renderWorkflowTemplate(step.when, baseContext));
+          } catch (error) {
+            conditionValue = '';
+            this.#deps.logger?.warn(
+              {
+                runId,
+                stepId: step.id,
+                error: error instanceof Error ? error.message : String(error),
+              },
+              'workflow step when render failed; treating as false',
+            );
+          }
+          if (!isWorkflowWhenTruthy(conditionValue)) {
+            stepStatus.set(step.id, 'skipped');
+            input.onProgress?.(
+              `工作流步骤 ${index + 1}/${workflow.steps.length}：${step.name}（跳过）`,
+            );
+            await this.#safeAppendStep(runId, 'system', {
+              workflowStep: step.id,
+              status: 'skipped',
+              ...(step.when !== undefined ? { when: step.when } : {}),
+            });
+            continue;
+          }
         }
-        const stepTimeoutMs = Math.min(stepTimeoutOf(step) ?? remaining, remaining);
         input.onProgress?.(`工作流步骤 ${index + 1}/${workflow.steps.length}：${step.name}`);
-        const callId = `wf_${step.id}`;
         const toolName =
           step.type === 'tool'
             ? step.tool
             : step.type === 'script'
               ? 'workflow_script'
               : 'workflow_llm';
-        await this.#safeAppendStep(runId, 'tool_call', {
-          toolCallId: callId,
-          toolName,
-          args: step.type === 'script' ? { run: step.run } : step.type === 'tool' ? step.args : {},
-          title: step.name,
-        });
-        const linked = linkAbort(input.signal, stepTimeoutMs);
-        let outcome: StepOutcome;
-        try {
-          outcome = await raceStepWithSignal(
-            this.#runStep({
-              step,
-              workflow,
-              dir,
-              tmpDir,
-              baseContext,
-              botId: input.botId,
-              conversationId: input.conversationId,
-              runId,
-              executorIdentity: input.executorIdentity,
-              network: input.network,
-              signal: linked.signal,
-              timedOut: linked.timedOut,
-              invokeTool: input.invokeTool,
-              onProgress: input.onProgress,
+        const maxAttempts = 1 + (step.retries ?? 0);
+        let outcome: StepOutcome = { ok: false, error: '步骤未执行' };
+        let succeeded = false;
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          if (input.signal.aborted) {
+            return await settle('cancelled', `工作流「${workflow.name}」已取消（步骤 ${step.id}）`);
+          }
+          const remaining = deadline - this.#deps.clock.now();
+          if (remaining <= 0) {
+            failedStepId = step.id;
+            const error = `工作流超时（${workflow.timeoutMs}ms），停在步骤 \`${step.id}\`（${step.name}）`;
+            return await settle(
+              'failed',
+              `工作流「${workflow.name}」失败：${error}`,
+              error,
+              failedStepId,
+            );
+          }
+          const stepTimeoutMs = Math.min(stepTimeoutOf(step) ?? remaining, remaining);
+          const callId = attempt === 1 ? `wf_${step.id}` : `wf_${step.id}_r${attempt}`;
+          await this.#safeAppendStep(runId, 'tool_call', {
+            toolCallId: callId,
+            toolName,
+            args:
+              step.type === 'script' ? { run: step.run } : step.type === 'tool' ? step.args : {},
+            title: step.name,
+            ...(attempt > 1 ? { attempt } : {}),
+          });
+          const linked = linkAbort(input.signal, stepTimeoutMs);
+          try {
+            outcome = await raceStepWithSignal(
+              this.#runStep({
+                step,
+                workflow,
+                dir,
+                tmpDir,
+                baseContext,
+                botId: input.botId,
+                conversationId: input.conversationId,
+                runId,
+                executorIdentity: input.executorIdentity,
+                network: input.network,
+                signal: linked.signal,
+                timedOut: linked.timedOut,
+                invokeTool: input.invokeTool,
+                onProgress: input.onProgress,
+                toolCallId: callId,
+                spill: input.spill,
+              }),
+              linked.signal,
+              linked.timedOut,
+            );
+          } finally {
+            linked.dispose();
+          }
+          if (outcome.ok) {
+            const output = this.#redact(outcome.output).trim();
+            stepOutputs.set(step.id, output);
+            stepStatus.set(step.id, 'completed');
+            await this.#safeAppendStep(runId, 'tool_result', {
               toolCallId: callId,
-              spill: input.spill,
-            }),
-            linked.signal,
-            linked.timedOut,
-          );
-        } finally {
-          linked.dispose();
-        }
-        if (!outcome.ok) {
+              toolName,
+              ok: true,
+              content: output,
+              ...(attempt > 1 ? { attempt } : {}),
+            });
+            succeeded = true;
+            break;
+          }
           await this.#safeAppendStep(runId, 'tool_result', {
             toolCallId: callId,
             toolName,
@@ -904,12 +1194,40 @@ export class WorkflowService {
             ...(outcome.cancelled === true
               ? { errorCode: 'CANCELLED' }
               : { errorCode: 'WORKFLOW_STEP_FAILED' }),
+            ...(attempt > 1 ? { attempt } : {}),
           });
           if (outcome.cancelled === true || input.signal.aborted) {
             return await settle('cancelled', `工作流「${workflow.name}」已取消（步骤 ${step.id}）`);
           }
+          if (attempt < maxAttempts) {
+            input.onProgress?.(
+              `工作流步骤 ${index + 1}/${workflow.steps.length}：${step.name} 第 ${attempt} 次失败，重试（${attempt}/${maxAttempts - 1}）`,
+            );
+            await this.#safeAppendStep(runId, 'system', {
+              workflowStep: step.id,
+              status: 'retrying',
+              attempt,
+              errorSummary: truncateFailureOutput(this.#redact(outcome.error)),
+            });
+          }
+        }
+        if (!succeeded) {
+          const failureText = outcome.ok ? '步骤未成功执行' : outcome.error;
+          const error = `步骤 \`${step.id}\`（${step.name}）失败：${truncateFailureOutput(this.#redact(failureText))}`;
+          if (step.onError === 'continue') {
+            failedSteps.push(step.id);
+            stepStatus.set(step.id, 'failed');
+            await this.#safeAppendStep(runId, 'system', {
+              workflowStep: step.id,
+              status: 'failed_continued',
+              errorSummary: truncateFailureOutput(this.#redact(failureText)),
+            });
+            input.onProgress?.(
+              `工作流步骤 ${index + 1}/${workflow.steps.length}：${step.name} 失败（已按 on_error: continue 继续）`,
+            );
+            continue;
+          }
           failedStepId = step.id;
-          const error = `步骤 \`${step.id}\`（${step.name}）失败：${truncateFailureOutput(this.#redact(outcome.error))}`;
           return await settle(
             'failed',
             `工作流「${workflow.name}」失败：${error}`,
@@ -917,23 +1235,28 @@ export class WorkflowService {
             failedStepId,
           );
         }
-        // 步骤输出（模板上下文 / LLM prompt / 后续步骤 / run_steps）一律先脱敏。
-        const output = this.#redact(outcome.output).trim();
-        stepOutputs.set(step.id, output);
-        stepStatus.set(step.id, 'completed');
-        await this.#safeAppendStep(runId, 'tool_result', {
-          toolCallId: callId,
-          toolName,
-          ok: true,
-          content: output,
-        });
       }
-      const lastStep = workflow.steps[workflow.steps.length - 1]!;
-      const summary = truncateSummary(
-        (stepOutputs.get(lastStep.id) ?? '').trim(),
-        WORKFLOW_RUN_SUMMARY_MAX_CHARS,
-      );
-      return await settle('completed', summary);
+      // P1 汇总：最后一个成功执行步骤的输出；on_error continue 的失败步骤标注在结果里。
+      let summaryText = '';
+      for (let index = workflow.steps.length - 1; index >= 0; index -= 1) {
+        const stepId = workflow.steps[index]!.id;
+        if (stepStatus.get(stepId) === 'completed') {
+          summaryText = (stepOutputs.get(stepId) ?? '').trim();
+          break;
+        }
+      }
+      if (summaryText.length === 0) {
+        summaryText =
+          failedSteps.length > 0 ? '（没有成功执行的步骤输出）' : '（所有步骤均被跳过）';
+      }
+      const failureNote =
+        failedSteps.length > 0
+          ? `\n\n（以下步骤失败但已按 on_error: continue 继续：${failedSteps.join('、')}）`
+          : '';
+      const budget = Math.max(1, WORKFLOW_RUN_SUMMARY_MAX_CHARS - failureNote.length);
+      const summary = `${truncateSummary(summaryText, budget)}${failureNote}`;
+      const completed = await settle('completed', summary);
+      return failedSteps.length > 0 ? { ...completed, failedSteps: [...failedSteps] } : completed;
     } finally {
       try {
         rmSync(tmpDir, { recursive: true, force: true });
@@ -945,7 +1268,7 @@ export class WorkflowService {
 
   async #safeAppendStep(
     runId: string,
-    type: 'tool_call' | 'tool_result',
+    type: 'tool_call' | 'tool_result' | 'system',
     payload: unknown,
   ): Promise<void> {
     try {

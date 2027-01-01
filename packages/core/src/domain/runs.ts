@@ -11,6 +11,9 @@ import {
   type RunStepType,
   type SetupRequirement,
   type TriggerReason,
+  type WorkflowLastRun,
+  type WorkflowRunHistoryItem,
+  type WorkflowsRunsOutput,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
 import {
@@ -730,6 +733,92 @@ export class RunsService {
               : 0,
       )
       .slice(0, limit);
+  }
+
+  /**
+   * D74 P1：某 Bot 每个工作流的最近一次运行（`workflows.list` 的 `lastRun`）。
+   * 归属依据是 workflow run 的第一条 `system` 步骤（`kind: 'workflow_start'` 带
+   * workflowId，零迁移）；同一 workflow 取最新一条，SQL 窗口函数一次取回。
+   */
+  async latestWorkflowRuns(botId: string): Promise<Map<string, WorkflowLastRun>> {
+    const workflowIdExpr = sqlJsonText(this.db.dialect, 's.payload_json', '$.workflowId');
+    const kindExpr = sqlJsonText(this.db.dialect, 's.payload_json', '$.kind');
+    const rows = (await this.db
+      .prepare(
+        `select r.id, r.status, r.ended_at, r.conversation_id, ${workflowIdExpr} as workflow_id,
+                row_number() over (partition by ${workflowIdExpr} order by r.created_at desc, r.id desc) as rn
+           from runs r join run_steps s on s.run_id = r.id
+          where r.loop_type = 'workflow' and r.bot_id = ? and s.type = 'system'
+            and ${kindExpr} = 'workflow_start'`,
+      )
+      .all(botId)) as Array<{
+      id: string;
+      status: string;
+      ended_at: number | null;
+      conversation_id: string | null;
+      workflow_id: string | null;
+      rn: number | string;
+    }>;
+    const map = new Map<string, WorkflowLastRun>();
+    for (const row of rows) {
+      if (Number(row.rn) !== 1 || row.workflow_id === null) continue;
+      map.set(row.workflow_id, {
+        runId: row.id,
+        status: row.status,
+        finishedAt: row.ended_at,
+        conversationId: row.conversation_id,
+      });
+    }
+    return map;
+  }
+
+  /**
+   * D74 P1：单个工作流的运行历史（键集分页，最新在前）。数据来自 runs 表 +
+   * workflow_start 标记步骤；不建新表、零迁移。
+   */
+  async workflowRunHistory(
+    botId: string,
+    workflowId: string,
+    opts: { limit: number; before?: { createdAt: number; runId: string } },
+  ): Promise<WorkflowsRunsOutput> {
+    const workflowIdExpr = sqlJsonText(this.db.dialect, 's.payload_json', '$.workflowId');
+    const kindExpr = sqlJsonText(this.db.dialect, 's.payload_json', '$.kind');
+    const limit = Math.max(1, Math.min(100, Math.floor(opts.limit)));
+    const clauses = [
+      "r.loop_type = 'workflow'",
+      'r.bot_id = ?',
+      "s.type = 'system'",
+      `${kindExpr} = 'workflow_start'`,
+      `${workflowIdExpr} = ?`,
+    ];
+    const params: Array<string | number> = [botId, workflowId];
+    if (opts.before !== undefined) {
+      clauses.push('(r.created_at < ? or (r.created_at = ? and r.id < ?))');
+      params.push(opts.before.createdAt, opts.before.createdAt, opts.before.runId);
+    }
+    const rows = (await this.db
+      .prepare(
+        `select r.* from runs r join run_steps s on s.run_id = r.id
+          where ${clauses.join(' and ')}
+          order by r.created_at desc, r.id desc limit ?`,
+      )
+      .all(...params, limit + 1)) as RunRow[];
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    const runs: WorkflowRunHistoryItem[] = page.map((row) => {
+      const run = rowToRun(row);
+      return {
+        runId: run.id,
+        taskId: run.parentRunId,
+        status: run.status,
+        createdAt: run.createdAt,
+        startedAt: run.startedAt,
+        finishedAt: run.endedAt,
+        errorSummary: run.error !== null ? run.error.slice(0, 2000) : null,
+        conversationId: run.conversationId,
+      };
+    });
+    return { runs, hasMore };
   }
 
   async listActiveByConversation(conversationId: string): Promise<Run[]> {

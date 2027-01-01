@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { workflowActionNoteText } from './workflows.js';
 import { TRIGGER_NOTE_MAX_CHARS, TRIGGER_TITLE_MAX_CHARS } from '../constants.js';
 
 /**
@@ -73,6 +74,6 @@ export const TRIGGER_CARD_TYPE = 'trigger';
 export function triggerDisplayTitle(row: Pick<Trigger, 'title' | 'note'>): string {
   const title = row.title.trim();
   if (title.length > 0) return title;
-  const flat = row.note.replace(/\s+/g, ' ').trim();
+  const flat = workflowActionNoteText(row.note).replace(/\s+/g, ' ').trim();
   return flat.length > 24 ? `${flat.slice(0, 24)}…` : flat;
 }

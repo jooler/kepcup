@@ -2028,13 +2028,16 @@ export async function buildResponseTools(input: {
   const widgetTools =
     deps.widgets !== undefined ? buildWidgetTools({ identity, widgets: deps.widgets }) : [];
 
-  // Bot 工作流（D74）：任务面五个工具；对话轮只给只读的 workflow_list / workflow_get。
+  // Bot 工作流（D74）：任务面五个工具；对话轮给只读两件套 + workflow_run（P1：
+  // 对话轮只能 background 派后台任务，同步运行仅任务轮）。后台事务由
+  // BACKGROUND_DENIED_* 再裁掉 workflow_run / save / delete。
   const workflowTools =
     deps.workflows !== undefined
       ? buildWorkflowTools({
           identity,
           workflows: deps.workflows,
           includeWrites: identity.loopType === 'task',
+          includeRun: true,
         })
       : [];
 

@@ -3068,6 +3068,10 @@ export const jobTypeSchema = z.enum([
   // D146：条件触发的持久作业（去重键 trigger_fire:{triggerId}:boot:{bootId}）。
   // 与 schedule_fire 同构：入队即持久、崩溃可恢复、幂等。
   'trigger_fire',
+  // D74 P1：`workflow_run` 工具（background: true / 对话轮）或定时任务 / 触发器
+  // 提交的后台工作流运行：作业只负责用任务体系建一条工作流任务（startWorkflowTask），
+  // 执行本身由任务 run 承担，因此作业完成后不重复副作用。
+  'workflow_run',
 ]);
 export type JobType = z.infer<typeof jobTypeSchema>;
 

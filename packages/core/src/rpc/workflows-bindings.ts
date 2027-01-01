@@ -7,8 +7,18 @@ import {
   workflowsGetOutputSchema,
   workflowsListInputSchema,
   workflowsListOutputSchema,
+  workflowsRestoreVersionInputSchema,
+  workflowsRestoreVersionOutputSchema,
   workflowsRunInputSchema,
   workflowsRunOutputSchema,
+  workflowsRunsInputSchema,
+  workflowsRunsOutputSchema,
+  workflowsSaveInputSchema,
+  workflowsSaveOutputSchema,
+  workflowsVersionGetInputSchema,
+  workflowsVersionGetOutputSchema,
+  workflowsVersionsInputSchema,
+  workflowsVersionsOutputSchema,
 } from '@kepcup/shared';
 import type { CoreServices } from '../start.js';
 import type { RpcMethodSpec } from './server.js';
@@ -60,6 +70,39 @@ export function bindWorkflowsMethods(services: CoreServices): {
         workflowsDeleteInputSchema,
         workflowsDeleteOutputSchema,
         async (input) => ({ ok: await wf().delete(input.botId, input.workflowId) }),
+      ),
+      // 与 Bot 工具 `workflow_save` 同一实现：校验 / 路径守卫 / 每 Bot 上限 / 版本快照；
+      // 校验失败不抛错，返回 `{ ok: false, valid: false, error }`（旧文件保留）。
+      'workflows.save': method(
+        workflowsSaveInputSchema,
+        workflowsSaveOutputSchema,
+        async (input) => await wf().save(input.botId, input.workflowId, input.content),
+      ),
+      'workflows.runs': method(
+        workflowsRunsInputSchema,
+        workflowsRunsOutputSchema,
+        async (input) =>
+          await wf().history(input.botId, input.workflowId, {
+            ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            ...(input.before !== undefined ? { before: input.before } : {}),
+          }),
+      ),
+      'workflows.versions': method(
+        workflowsVersionsInputSchema,
+        workflowsVersionsOutputSchema,
+        async (input) => ({
+          versions: await wf().versions(input.botId, input.workflowId, input.limit ?? 20),
+        }),
+      ),
+      'workflows.versionGet': method(
+        workflowsVersionGetInputSchema,
+        workflowsVersionGetOutputSchema,
+        async (input) => await wf().versionGet(input.botId, input.workflowId, input.commit),
+      ),
+      'workflows.restoreVersion': method(
+        workflowsRestoreVersionInputSchema,
+        workflowsRestoreVersionOutputSchema,
+        async (input) => await wf().restoreVersion(input.botId, input.workflowId, input.commit),
       ),
     },
   };

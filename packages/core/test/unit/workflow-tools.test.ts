@@ -75,6 +75,14 @@ describe('buildWorkflowTools：挂在哪个面', () => {
       'workflow_delete',
       'workflow_run',
     ]);
+    expect(
+      buildWorkflowTools({
+        identity: turn,
+        workflows: facade(),
+        includeWrites: false,
+        includeRun: true,
+      }).map((t) => t.name),
+    ).toEqual(['workflow_list', 'workflow_get', 'workflow_run']);
   });
 
   it('buildResponseTools：有 workflows 门面时按任务面 / 对话轮挂载', async () => {
@@ -104,7 +112,8 @@ describe('buildWorkflowTools：挂在哪个面', () => {
     expect(turnNames).toContain('workflow_list');
     expect(turnNames).toContain('workflow_get');
     expect(turnNames).not.toContain('workflow_save');
-    expect(turnNames).not.toContain('workflow_run');
+    // P1：对话轮可用 workflow_run（只能后台）。
+    expect(turnNames).toContain('workflow_run');
     const taskNames = await namesOf(task);
     for (const name of [
       'workflow_list',
@@ -237,6 +246,49 @@ describe('workflow 工具行为', () => {
     expect(result.errorCode).toBe('NOT_FOUND');
   });
 
+  it('P1 workflow_run：任务轮 background=true 走 runBackground；对话轮强制后台', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const bgFacade = () =>
+      facade({
+        run: async () => ({ ok: true, content: 'sync' }),
+        runBackground: async (input) => {
+          calls.push({
+            loop: input.identity.loopType,
+            workflowId: input.workflowId,
+            inputs: input.inputs ?? null,
+          });
+          return { ok: true, content: '已提交后台' };
+        },
+      });
+    const taskTool = pick(
+      buildWorkflowTools({ identity: task, workflows: bgFacade(), includeWrites: true }),
+      'workflow_run',
+    );
+    const bg = await taskTool.execute(
+      { workflow_id: 'w1', inputs: { week: 'W02' }, background: true },
+      ctx(),
+    );
+    expect(bg).toEqual({ ok: true, content: '已提交后台' });
+    expect(calls[0]).toEqual({ loop: 'task', workflowId: 'w1', inputs: { week: 'W02' } });
+
+    const turnTool = pick(
+      buildWorkflowTools({
+        identity: turn,
+        workflows: bgFacade(),
+        includeWrites: false,
+        includeRun: true,
+      }),
+      'workflow_run',
+    );
+    const turnBg = await turnTool.execute({ workflow_id: 'w1' }, ctx());
+    expect(turnBg.ok).toBe(true);
+    expect(calls[1]).toEqual({ loop: 'turn', workflowId: 'w1', inputs: null });
+    const turnSync = await turnTool.execute({ workflow_id: 'w1', background: false }, ctx());
+    expect(turnSync.ok).toBe(false);
+    expect(turnSync.errorCode).toBe('INVALID_INPUT');
+    expect(calls).toHaveLength(2);
+  });
+
   it('workflow_run：转发 workflow_id / inputs / signal，progress 回调接线', async () => {
     let seen: { workflowId: string; inputs: unknown; signal: AbortSignal } | null = null;
     const sink: { fn: ((text: string) => void) | null } = { fn: null };
@@ -301,6 +353,15 @@ describe('formatWorkflowRunResult', () => {
     expect(failed.ok).toBe(false);
     expect(failed.errorCode).toBe('WORKFLOW_FAILED');
     expect(failed.content).toContain('步骤 collect');
+    const partial = formatWorkflowRunResult({
+      ok: true,
+      summary: '输出',
+      failedSteps: ['boom'],
+      runId: 'run_wf_p',
+      status: 'completed',
+    });
+    expect(partial.ok).toBe(true);
+    expect(partial.content).toContain('部分步骤失败但已继续：boom');
     const cancelled = formatWorkflowRunResult({
       ok: false,
       summary: 'c',
@@ -393,11 +454,11 @@ describe('<workflow_rules>（按工具面门控）', () => {
       conversation: conversation(),
       timeZone: 'Asia/Shanghai',
       now: new Date(0),
-      availableToolNames: ['workflow_list', 'workflow_get'],
+      availableToolNames: ['workflow_list', 'workflow_get', 'workflow_run'],
     });
     expect(turnPrompt).toContain('<workflow_rules>');
     expect(turnPrompt).toContain(
-      '当前是对话轮：只读查看工作流；新建、修改、运行工作流用 start_task 派任务',
+      '当前是对话轮：只读查看工作流，或用 workflow_run(background: true) 派后台任务运行',
     );
   });
 });

@@ -42,6 +42,15 @@ export interface WorkflowToolFacade {
     signal: AbortSignal;
     progress: (text: string) => void;
   }): Promise<ToolResult>;
+  /**
+   * P1：提交后台运行（`background: true` / 对话轮）：入队 `workflow_run` 作业，
+   * 由作业用任务体系创建一条工作流任务（任务卡 / 可取消 / 占并发），立即返回回执。
+   */
+  runBackground?(input: {
+    identity: RunIdentity;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue>;
+  }): Promise<ToolResult>;
 }
 
 const workflowInputsParam = Type.Optional(
@@ -57,10 +66,16 @@ function requireBotId(identity: RunIdentity): string | null {
 export function buildWorkflowTools(input: {
   identity: RunIdentity;
   workflows: WorkflowToolFacade;
-  /** 只在任务轮注册写 / 跑工具；对话轮只给只读两件套。 */
+  /** 只在任务轮注册写工具（save / delete）；对话轮只给只读两件套。 */
   includeWrites: boolean;
+  /**
+   * P1：是否注册 `workflow_run`（对话轮也可用，但只能 background 派后台任务）。
+   * 缺省跟随 includeWrites（兼容既有调用）。
+   */
+  includeRun?: boolean;
 }): ToolDefinition[] {
   const { identity, workflows, includeWrites } = input;
+  const includeRun = includeWrites || input.includeRun === true;
 
   const listTool: ToolDefinition = {
     name: WORKFLOW_LIST_TOOL,
@@ -159,7 +174,6 @@ export function buildWorkflowTools(input: {
   };
 
   const tools: ToolDefinition[] = [listTool, getTool];
-  if (!includeWrites) return tools;
 
   const saveTool: ToolDefinition<{ workflow_id?: string; content?: string }> = {
     name: WORKFLOW_SAVE_TOOL,
@@ -234,18 +248,47 @@ export function buildWorkflowTools(input: {
   const runTool: ToolDefinition<{
     workflow_id?: string;
     inputs?: Record<string, WorkflowInputValue>;
+    background?: boolean;
   }> = {
     name: WORKFLOW_RUN_TOOL,
     description:
-      '运行一个工作流并同步等待结果：按 workflow.md 的 steps 顺序执行脚本 / LLM / 工具步骤，失败即停（fail-fast）。脚本走沙箱与审批（与 bash 同路径），工具步骤走原工具。返回最后一步的输出摘要（≤4000 字）或失败步骤与原因。运行期间会阻塞到结束；要后台运行请让用户从右栏手动运行。',
+      '运行一个工作流：按 workflow.md 的 steps 顺序执行脚本 / LLM / 工具步骤。任务轮默认同步等待结果（失败即停，on_error: continue 的步骤失败后会继续并在结果标注）；传 background: true 则提交后台运行（用任务体系建工作流任务，出任务卡、可取消、占并发，立即返回回执，结果作为任务结果回来）。对话轮只能用后台方式（默认 background: true）。脚本走沙箱与审批（与 bash 同路径），工具步骤走原工具；同步结果返回摘要（≤4000 字）或失败步骤与原因。',
     parameters: Type.Object({
       workflow_id: Type.String({ description: '工作流 id' }),
       inputs: workflowInputsParam,
+      background: Type.Optional(
+        Type.Boolean({
+          description:
+            'true = 提交后台运行（不阻塞，任务体系创建任务卡）；缺省：任务轮同步等待，对话轮强制后台。',
+        }),
+      ),
     }),
     execute: async (params, ctx) => {
       const workflowId = (params.workflow_id ?? '').trim();
       if (workflowId === '') {
         return { ok: false, content: '需要提供 workflow_id', errorCode: 'INVALID_INPUT' };
+      }
+      const isTurn = identity.loopType === 'turn';
+      if (isTurn && params.background === false) {
+        return {
+          ok: false,
+          content: '对话轮不能同步等待工作流运行：请用 background: true（默认）提交后台任务。',
+          errorCode: 'INVALID_INPUT',
+        };
+      }
+      if (params.background === true || isTurn) {
+        if (workflows.runBackground === undefined) {
+          return {
+            ok: false,
+            content: '当前执行环境不支持后台运行工作流',
+            errorCode: 'NOT_IMPLEMENTED',
+          };
+        }
+        return await workflows.runBackground({
+          identity,
+          workflowId,
+          ...(params.inputs !== undefined ? { inputs: params.inputs } : {}),
+        });
       }
       return await workflows.run({
         identity,
@@ -257,7 +300,9 @@ export function buildWorkflowTools(input: {
     },
   };
 
-  return [...tools, saveTool, deleteTool, runTool];
+  if (includeWrites) tools.push(saveTool as ToolDefinition, deleteTool as ToolDefinition);
+  if (includeRun) tools.push(runTool as ToolDefinition);
+  return tools;
 }
 
 /** 汇总一次运行失败 / 成功给模型的文本（≤4000 字）。 */
@@ -266,6 +311,7 @@ export function formatWorkflowRunResult(result: {
   summary: string;
   error?: string;
   failedStepId?: string;
+  failedSteps?: string[];
   runId: string;
   status: string;
 }): ToolResult {
@@ -274,9 +320,13 @@ export function formatWorkflowRunResult(result: {
       result.summary.length <= WORKFLOW_RUN_SUMMARY_MAX_CHARS
         ? result.summary
         : `${result.summary.slice(0, WORKFLOW_RUN_SUMMARY_MAX_CHARS)}\n…（已截断）`;
+    const partial =
+      result.failedSteps !== undefined && result.failedSteps.length > 0
+        ? `（部分步骤失败但已继续：${result.failedSteps.join('、')}）`
+        : '';
     return {
       ok: true,
-      content: `工作流运行完成（runId: ${result.runId}）：\n${untrustedBlock(summary)}`,
+      content: `工作流运行完成${partial}（runId: ${result.runId}）：\n${untrustedBlock(summary)}`,
     };
   }
   if (result.status === 'cancelled') {

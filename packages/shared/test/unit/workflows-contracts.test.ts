@@ -9,15 +9,35 @@ import {
   isValidWorkflowId,
   loopTypeSchema,
   rpcMethodSchemas,
+  buildWorkflowActionNote,
+  jobTypeSchema,
+  parseWorkflowActionNote,
+  workflowActionNoteText,
   workflowsDeleteInputSchema,
   workflowsGetInputSchema,
   workflowsListInputSchema,
+  workflowsRestoreVersionInputSchema,
   workflowsRunInputSchema,
+  workflowsRunsInputSchema,
+  workflowsSaveInputSchema,
+  workflowsSaveOutputSchema,
+  workflowsVersionGetInputSchema,
+  workflowsVersionsInputSchema,
 } from '../../src/index.js';
 
 describe('D74 工作流契约', () => {
-  it('四个 RPC 方法进入 APP_METHODS 并注册 schema', () => {
-    for (const name of ['workflows.list', 'workflows.get', 'workflows.run', 'workflows.delete']) {
+  it('工作流 RPC 方法进入 APP_METHODS 并注册 schema（P0 + P1）', () => {
+    for (const name of [
+      'workflows.list',
+      'workflows.get',
+      'workflows.run',
+      'workflows.delete',
+      'workflows.save',
+      'workflows.runs',
+      'workflows.versions',
+      'workflows.versionGet',
+      'workflows.restoreVersion',
+    ]) {
       expect(APP_METHODS).toContain(name);
       expect(rpcMethodSchemas[name]).toBeDefined();
     }
@@ -95,5 +115,82 @@ describe('D74 工作流契约', () => {
     ]) {
       expect(WORKFLOW_STEP_TOOL_WHITELIST as readonly string[]).not.toContain(denied);
     }
+  });
+});
+
+describe('D74 P1 工作流契约', () => {
+  it('workflows.save 输入校验与输出形状（与前端 WorkflowSaveOutput 一致）', () => {
+    expect(
+      workflowsSaveInputSchema.safeParse({ botId: 'b', workflowId: 'w', content: '' }).success,
+    ).toBe(true);
+    expect(
+      workflowsSaveInputSchema.safeParse({ botId: '', workflowId: 'w', content: 'x' }).success,
+    ).toBe(false);
+    expect(
+      workflowsSaveInputSchema.safeParse({ botId: 'b', workflowId: '', content: 'x' }).success,
+    ).toBe(false);
+    expect(workflowsSaveInputSchema.safeParse({ botId: 'b', workflowId: 'w' }).success).toBe(false);
+    expect(
+      workflowsSaveOutputSchema.safeParse({ ok: false, workflowId: 'w', valid: false, error: '坏' })
+        .success,
+    ).toBe(true);
+    expect(
+      workflowsSaveOutputSchema.safeParse({ ok: true, workflowId: 'w', valid: true }).success,
+    ).toBe(true);
+  });
+
+  it('运行历史 / 版本 RPC 的输入校验', () => {
+    expect(workflowsRunsInputSchema.safeParse({ botId: 'b', workflowId: 'w' }).success).toBe(true);
+    expect(
+      workflowsRunsInputSchema.safeParse({
+        botId: 'b',
+        workflowId: 'w',
+        limit: 20,
+        before: { createdAt: 10, runId: 'run_1' },
+      }).success,
+    ).toBe(true);
+    expect(
+      workflowsRunsInputSchema.safeParse({ botId: 'b', workflowId: 'w', limit: 101 }).success,
+    ).toBe(false);
+    expect(
+      workflowsVersionsInputSchema.safeParse({ botId: 'b', workflowId: 'w', limit: 10 }).success,
+    ).toBe(true);
+    expect(
+      workflowsVersionGetInputSchema.safeParse({ botId: 'b', workflowId: 'w', commit: 'abc' })
+        .success,
+    ).toBe(true);
+    expect(
+      workflowsRestoreVersionInputSchema.safeParse({ botId: 'b', workflowId: 'w', commit: '' })
+        .success,
+    ).toBe(false);
+  });
+
+  it('JobType 含 workflow_run', () => {
+    expect(jobTypeSchema.safeParse('workflow_run').success).toBe(true);
+  });
+
+  it('工作流动作 note 标记：构造 / 解析 / 展示文本', () => {
+    const note = buildWorkflowActionNote(
+      { workflowId: 'weekly-report', inputs: { week: 'W01', n: 1, ok: true } },
+      '生成周报',
+    );
+    expect(note.startsWith('<!--kepcup-run-workflow:')).toBe(true);
+    const parsed = parseWorkflowActionNote(note);
+    expect(parsed).toEqual({
+      spec: { workflowId: 'weekly-report', inputs: { week: 'W01', n: 1, ok: true } },
+      text: '生成周报',
+    });
+    expect(workflowActionNoteText(note)).toBe('生成周报');
+    // 普通 note / 损坏标记 / 非法 id 都不识别为动作。
+    expect(parseWorkflowActionNote('普通说明')).toBeNull();
+    expect(parseWorkflowActionNote('<!--kepcup-run-workflow:{bad}-->')).toBeNull();
+    expect(
+      parseWorkflowActionNote('<!--kepcup-run-workflow:{"workflowId":"Bad_Id"}-->'),
+    ).toBeNull();
+    // 只接受首行标记（中间出现的标记不是动作）。
+    expect(
+      parseWorkflowActionNote('说明\n<!--kepcup-run-workflow:{"workflowId":"w"}-->'),
+    ).toBeNull();
+    expect(workflowActionNoteText('普通说明')).toBe('普通说明');
   });
 });

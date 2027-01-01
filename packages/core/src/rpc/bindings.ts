@@ -466,6 +466,7 @@ import {
   mediaUnderstandImageInputSchema,
   mediaUnderstandImageOutputSchema,
   mergePatchOnto,
+  workflowActionNoteText,
   isArchivedConversation,
   type Conversation,
   type MemoryItem,
@@ -3227,13 +3228,13 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'schedules.list': method(schedulesListInputSchema, schedulesListOutputSchema, async (input) => {
       // 62.11 C13：有调用者时列表按调用者过滤；无调用者 = 现状。
       const principalId = callerPrincipal();
-      return {
-        schedules:
-          (await services.schedules?.listEntries(
-            input.conversationId,
-            principalId !== null ? principalId : undefined,
-          )) ?? [],
-      };
+      const schedules =
+        (await services.schedules?.listEntries(
+          input.conversationId,
+          principalId !== null ? principalId : undefined,
+        )) ?? [];
+      // D74 P1：下发给 UI 的 note 剥离工作流动作标记（含 inputs），存储里的原文供执行用。
+      return { schedules: schedules.map((entry) => stripWorkflowNote(entry)) };
     }),
     'schedules.cancel': method(
       schedulesCancelInputSchema,
@@ -3565,28 +3566,35 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // --- triggers (D146)。62.11 C13：按调用者归属（同 watches 口径）。 ---
     'triggers.list': method(triggersListInputSchema, triggersListOutputSchema, async (input) => {
       const principalId = callerPrincipal();
-      return {
-        triggers:
-          (await services.triggers?.listEntries(
-            input.conversationId,
-            principalId !== null ? principalId : undefined,
-          )) ?? [],
-      };
+      const triggers =
+        (await services.triggers?.listEntries(
+          input.conversationId,
+          principalId !== null ? principalId : undefined,
+        )) ?? [];
+      // D74 P1：同 schedules.list，RPC 出口剥离工作流动作标记。
+      return { triggers: triggers.map((entry) => stripWorkflowNote(entry)) };
     }),
-    'triggers.get': method(triggerIdInputSchema, triggerGetOutputSchema, async (input) => ({
-      trigger: (await services.triggers?.get(input.id)) ?? null,
-    })),
+    'triggers.get': method(triggerIdInputSchema, triggerGetOutputSchema, async (input) => {
+      const trigger = (await services.triggers?.get(input.id)) ?? null;
+      return { trigger: trigger === null ? null : stripWorkflowNote(trigger) };
+    }),
     'triggers.pause': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
       const triggers = requireTriggers(services);
-      return { trigger: await triggers.pause(input.id, callerPrincipal()) };
+      return {
+        trigger: stripWorkflowNote(await triggers.pause(input.id, callerPrincipal())),
+      };
     }),
     'triggers.resume': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
       const triggers = requireTriggers(services);
-      return { trigger: await triggers.resume(input.id, callerPrincipal()) };
+      return {
+        trigger: stripWorkflowNote(await triggers.resume(input.id, callerPrincipal())),
+      };
     }),
     'triggers.cancel': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
       const triggers = requireTriggers(services);
-      return { trigger: await triggers.cancel(input.id, callerPrincipal()) };
+      return {
+        trigger: stripWorkflowNote(await triggers.cancel(input.id, callerPrincipal())),
+      };
     }),
 
     // --- W8 共享浏览器资料 ---------------------------------------------------
@@ -3836,6 +3844,15 @@ async function watchAfterMutation(
 function requireTriggers(services: CoreServices): TriggerService {
   if (!services.triggers) throw new AppError('NOT_IMPLEMENTED', '触发器服务未就绪');
   return services.triggers;
+}
+
+/**
+ * D74 P1：RPC 出口的展示对象剔除 note 开头的工作流动作标记（`<!--kepcup-run-workflow:{…}-->`，
+ * 含 inputs）；存储里的原始 note 不动（执行时靠它解析动作）。schedules / triggers 共用。
+ */
+function stripWorkflowNote<T extends { note: string }>(entry: T): T {
+  const stripped = workflowActionNoteText(entry.note);
+  return stripped === entry.note ? entry : { ...entry, note: stripped };
 }
 
 /** D94: 分享接收服务（Share Extension 投递与失败恢复）。 */

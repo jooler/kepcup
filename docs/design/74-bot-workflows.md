@@ -1,6 +1,9 @@
 # 74 数字员工工作流（Bot Workflows）与右栏「产物」tab
 
-> 状态：**P0 后端（shared + core）已实现（2027-01-01，按 §3.7 全部「推荐」默认落地）**；右栏「产物」tab 等桌面端 UI 另派任务实现；P1 / P2 未动。已实现要点：`packages/shared/src/domain/workflows.ts`（常量 / schema / 4 个 RPC、`loopType` 加 `workflow`）、`packages/core/src/workflows/`（`parse.ts` 解析校验模板、`service.ts` 文件存储与执行、`marker.ts` 任务标记）、`tools/workflow-tools.ts`（5 个工具）、`rpc/workflows-bindings.ts`、`bot-home.ts` 清空保留 `workflows/`。与设计稿的已知差异：① `workflows.list` 的 `lastRun` 字段 P0 留空（schema 可选，未从 runs 聚合）；② script 步骤经 `gateway.exec` 以 `cd <工作流目录> &&` 前缀执行（命令串形式，不经 shell 拼接 `run` 之外的部分；`args` 逐项单引号转义）；③ 工作流任务的 `workflow` 子 run 在 RPC 时预建、run id 写进任务标记（执行体按 id 复用，不靠 `parent_run_id` 反查）；任务未执行即被停止时由 `onSettled` 兜底结算，手动重试/重启找不到活动子 run 才新建一条；④ 任务路径的 `workflow_run` 走嵌套同步执行，不进调度器名额。现状章节基于 v0.6.38 工作树实测（HEAD `7c577f4a`）。
+> 状态：**P0（shared + core + 桌面端「产物」tab）与 P1 后端（shared + core + team-server 策略）已实现（2027-01-01）**；P1 桌面端 UI（详情编辑 / 运行历史与版本面板）另派任务；P2 未动。P1 后端已实现：① 步骤控制流 `when`（模板真值：空 / false / 0 为假）/ `on_error: stop|continue`（默认 stop）/ `retries`（0–3，只重跑失败步骤）；② `workflow_run` 的 `background: true` 与 `workflow_run` 后台作业（`jobs.enqueue({ type: 'workflow_run' })`，作业只建工作流任务，不重复副作用）且对话轮可直接用 `workflow_run`（强制后台）；③ 运行历史 `workflows.runs` 与 `workflows.list.lastRun`（从 `runs` 表 + workflow_start 标记步骤聚合，零迁移）；④ 版本快照（`bots/{botId}/home/workflows/.git`，es-git；`workflows.versions` / `workflows.versionGet` / `workflows.restoreVersion`）；⑤ schedule / trigger 联动（note 开头的 HTML 注释动作标记 + `schedule` / `trigger_create` 的 `workflow_id` / `workflow_inputs`，到点 / 触发走 `orchestrator.startWorkflowTask` 同一套任务系统，零迁移）。详见 §3.5.5。
+>
+> P0 已实现要点：`packages/shared/src/domain/workflows.ts`（常量 / schema / RPC、`loopType` 加 `workflow`）、`packages/core/src/workflows/`（`parse.ts` 解析校验模板、`service.ts` 文件存储与执行、`marker.ts` 任务标记）、`tools/workflow-tools.ts`、`rpc/workflows-bindings.ts`、`bot-home.ts` 清空保留 `workflows/`。与设计稿的已知差异：① P0 时 `workflows.list` 的 `lastRun` 留空——P1 已补齐；② script 步骤经 `gateway.exec` 以 `cd <工作流目录> &&` 前缀执行（命令串形式，不经 shell 拼接 `run` 之外的部分；`args` 逐项单引号转义）；③ 工作流任务的 `workflow` 子 run 在 RPC 时预建、run id 写进任务标记（执行体按 id 复用，不靠 `parent_run_id` 反查）；任务未执行即被停止时由 `onSettled` 兜底结算，手动重试/重启找不到活动子 run 才新建一条；④ 任务路径的 `workflow_run` 走嵌套同步执行，不进调度器名额。现状章节基于 v0.6.38 工作树实测（HEAD `7c577f4a`）。
+>
 >
 > 用户原话（2027-01-01 16:17）：
 > - 「在当前系统中，增加一个 给数字员工（Bot）使用的 工作流 功能，我的目的是，让 Bot 可以将有固定处理流程的事务，以工作流的形式固化下来，再次执行的时候，能够直接调用工作流处理」
@@ -229,7 +232,7 @@ steps:                       # P0：顺序线性，最多 20 步
 | `tool` | `tool`（白名单工具名）、`args`（模板对象） | 经工具网关调用一个 Bot 工具（与模型调用完全同路径：审批 / 效果分类 / 污点 / 台账） | 同原工具 |
 
 - **模板**：`{{inputs.<name>}}`、`{{steps.<id>.output}}`、`{{steps.<id>.status}}`、`{{vars.tmp}}`（每次运行一个临时目录，位于 `bots/{botId}/home/workflows/.runs/{runId}/`，运行结束清理 / 24h GC）。替换只发生在**参数值**里；脚本的 `run` 字段与工具名不可模板化。
-- **控制流**：P0 **不做**条件与循环；P1 加 `when: "{{steps.x.status}}"`（仅支持真值判断）与 `on_error: stop | continue`（默认 `stop`）；循环一律交给脚本内部实现。
+- **控制流（P1 已实现）**：步骤级可选 `when: "{{steps.x.status}}"`（模板渲染后真值判断：空 / `false` / `0` 视为假，跳过该步并记 `skipped`）、`on_error: stop | continue`（默认 `stop`，`continue` 记录失败步骤并继续，最终结果标注失败步骤）、`retries`（0–3，默认 0；只重跑失败步骤）。循环一律交给脚本内部实现。存量 P0 定义完全兼容。
 - **输出**：整次运行结果 = 最后一个成功步骤的 `output`（并可汇总 `steps`）；`workflow_run` 回给模型 ≤ 4000 字（超出截断并标注），完整输出落 run steps / 任务结果。
 - **`tool` 步骤白名单（P0）**：`read` / `ls` / `find` / `grep` / `write` / `edit` / `bash` / `web_search` / `web_fetch` / `present` / `send_message` / `remember` / `recall_memory` / `wiki_search` / `wiki_read`；**排除**：`workflow_run`（防递归）、`ask_user`（交互卡，阻塞工作流）、`start_task` / `delegate_to_bot` / `relay_to_bot` / `message_bot`（派生任务与跨 Bot 协作留给调用方任务）、`widget_craft`（制作 loop 太重，需要时 P1 再开）。白名单外工具在保存期即报错。
 
@@ -321,18 +324,19 @@ steps:
 | `workflow_get` | `{ workflow_id }` | `workflow.md` 原文（≤ 截断）+ 解析后的步骤摘要；原文按**不可信**包裹（来自文件 / Bot 自己写的脚本） | 对话轮 + 任务轮 | `none` |
 | `workflow_save` | `{ workflow_id, content }`（完整 `workflow.md` 文本） | 校验结果 / 错误详情 | 任务轮 | `local` |
 | `workflow_delete` | `{ workflow_id }` | 成功 / 不存在 | 任务轮 | `local` |
-| `workflow_run` | `{ workflow_id, inputs?, background? }` | 运行回执（成功：输出摘要 + runId；失败：失败步骤与原因） | 任务轮 | `local`（步骤各自记账） |
+| `workflow_run` | `{ workflow_id, inputs?, background? }` | 运行回执（成功：输出摘要 + runId；失败：失败步骤与原因） | 任务轮；对话轮（P1：仅后台，默认 `background: true`，显式 false 报错） | `local`（步骤各自记账） |
 
-- 注册位置：`packages/core/src/tools/workflow-tools.ts`（新），在 `tools/index.ts` 挂载：任务面拼入；对话轮只加 `workflow_list` / `workflow_get`（只读）；两者都进 `settings/context.ts` 的 `UNTRUSTED_TOOLS`（`workflow_get` 返回文件内容、`workflow_run` 返回脚本 / LLM 输出），`workflow_save` 可入 `TRUSTED_TOOLS`（只回校验回执）；`effects/classify.ts` 登记五者；后台拒绝清单加 `workflow_save` / `workflow_delete` / `workflow_run`（与 `widget_craft` 同口径，P1 再议）。系统提示词里在工具说明处补一段「工作流何时用」并按 `availableToolNames` 门控（`system-prompt.ts` 现有模式；同时把新工具名补进 `:813/:822` 的「本轮工具面没有…」兜底列表）。
+- 注册位置：`packages/core/src/tools/workflow-tools.ts`，在 `tools/index.ts` 挂载：任务面拼入五个工具；对话轮加 `workflow_list` / `workflow_get`（只读）与 **`workflow_run`（P1：只能后台，默认 `background: true`，显式 false 报错）**；全部进 `settings/context.ts` 的 `UNTRUSTED_TOOLS`（`workflow_save` 除外，在 `TRUSTED_TOOLS`）；`effects/classify.ts` 登记五者；**后台事务拒绝清单仍裁掉 `workflow_save` / `workflow_delete` / `workflow_run`**（后台轮不能让后台任务再派生任务）。系统提示词 `<workflow_rules>` 按 `availableToolNames` 门控（含 P1 字段与后台语义；`:813/:822` 兜底列表仍列这三者——后台事务工具面没有它们）。
 - **调用方权限**：`workflow_list` / `workflow_get` / `workflow_run` 只对「本 Bot 的工作流」生效（工具面天然绑定 `identity.botId`）；不能读别的 Bot 的目录。
 
 #### 3.3.2 运行宿主：`WorkflowService` + `loop_type='workflow'` 的运行
 
 - 新增 `WorkflowService`（`packages/core/src/workflows/service.ts`）：扫描 / 解析 / 校验 / 保存 / 删除 / 运行编排。运行编排是一个宿主状态机（**不是** LLM 循环）：逐步骤执行，步骤间不通模型规划。
 - 每次运行创建一条 **run**：`loop_type='workflow'`（`packages/core/src/agent/types.ts` 的 loop 类型联合需加 `workflow`；`llm-router.ts` 加 `workflow` 用途映射到 Bot 主模型 / `background_main`），`parent_run_id` = 调用它的任务 run（工具触发时）；`runs` 也在 `usage_ledger` 记 `loop_type='workflow'`，因此「用量」页可按工作流看消耗。
-- **两条触发路径**：
+- **三条触发路径**：
   1. **Bot 工具 `workflow_run`**（任务内）：同步执行——当前任务 run 等它结束拿结果（嵌套 run，与 `widget_authoring` 阶段 run 同构：不进调度器名额、取消父 run 级联取消）。继承调用任务的 cwd / 写租约 / grants / 会话。`background: true`（P1）改为 `jobs.enqueue({ type: 'workflow_run' })` 后台作业。
   2. **右栏「运行」**（RPC `workflows.run { botId, workflowId, conversationId, inputs }`）：走任务体系建一条**任务**（`TaskHost`，标题 = 工作流名，source = 右栏），run `loop_type='workflow'`，出现在任务 tab 与左栏任务徽标；这样天然获得任务卡、取消、并发上限、事件推送；`conversationId` 决定 cwd（绑定 workdir 则 workdir，否则 home）与结果落点。**任务循环不调模型**：宿主注册了「直接执行工作流」的 run 类型，orchestrator 只装配 cwd / 权限 / 事件与步骤执行器。
+  3. **对话轮后台 `workflow_run`**（P1）：对话轮强制 `background: true` → 入队 `workflow_run` 后台作业 → 经路径 2 的 `startWorkflowTask` 建同一套工作流任务（结果按任务结果回到对话）。
 - **步骤执行**：
   - `script`：宿主用沙箱后端在 `cwd` 下执行（默认工作流目录，`cwd: run` 则 run 根目录），超时杀进程；stdout/stderr 落 run steps（脱敏后，`SecretsService.redact`）；退出码非 0 = 失败。
   - `llm`：调用 `LlmRouter` 解析的模型（同一 run 的模型路由），单次调用（无工具），输出落 run steps；`usage_ledger` 记 `loop_type='workflow'`。
@@ -340,7 +344,7 @@ steps:
 - **并发 / 超时 / 失败**：
   - `workflow_run` 嵌套在任务里：跟随任务的调度名额；右栏运行：占全局任务并发（`general.task-concurrency`，见 `8cf624db`）。
   - 工作流级 `timeout_ms`（默认 10 分钟，上限 60 分钟）与步骤级超时；超时 = 当前步骤中止 + run 置 `failed`（错误说明指出超时的步骤）。
-  - 失败默认停（fail-fast）：报错带步骤 id + 脱敏后的错误输出开头 2000 字；已完成步骤的输出保留在 run steps。P1 加 `on_error: continue` 与重试次数。
+  - 失败默认停（fail-fast）：报错带步骤 id + 脱敏后的错误输出开头 2000 字；已完成步骤的输出保留在 run steps。P1 已加 `on_error: continue` 与 `retries` 重试次数；`when` 为假的步骤记 `skipped`（不执行、输出为空）。
   - 取消：`runs.cancel` / `tasks.cancel` 级联 → 中止当前命令 / 忽略后续步骤。
 - **结果去向**：任务结束写结果摘要（最后一个步骤输出 ≤ 4000 字，超出截断）；任务卡「完成 / 失败」；`workflow_run` 同步路径直接把摘要回给模型。不新增消息类型。
 
@@ -417,7 +421,7 @@ steps:
   - `…` 菜单：删除（确认弹框「删除工作流「X」？会删除定义与脚本，不可恢复」，`workflows.delete`）；`readOnly` 隐藏。
   - 空态：一句话「还没有工作流。在对话里让 Bot 把固定流程保存成工作流，或直接编辑 `bots/{id}/home/workflows/` 下的文件。」
 - RPC（`packages/shared/src/rpc/methods.ts` + `core/src/rpc/workflows-bindings.ts`）：
-  - `workflows.list { botId }`、`workflows.get { botId, workflowId }`（返回 `workflow.md` 原文 + 解析结果）、`workflows.run { botId, workflowId, conversationId, inputs? }`（返回 `{ taskId?, runId }`）、`workflows.delete { botId, workflowId }`；
+  - `workflows.list { botId }`、`workflows.get { botId, workflowId }`（返回 `workflow.md` 原文 + 解析结果）、`workflows.run { botId, workflowId, conversationId, inputs? }`（返回 `{ taskId?, runId }`）、`workflows.delete { botId, workflowId }`、`workflows.save { botId, workflowId, content }`（P1 桌面端编辑 / 另存：与 Bot 工具 `workflow_save` 同一实现，返回 `{ ok, workflowId, valid, error? }`，定义不合法不写入、旧文件保留）；
   - 事件（可选 P1）：`workflows.updated { botId }` 用于任务结束后刷新列表；P0 用任务事件 + 手动刷新即可。
 - i18n（同位置同序，zh-CN / en-US）：`rightPanel.tabArtifacts`（产物 / Artifacts）、`rightPanel.artifactWidgets`（组件 / Widgets）、`rightPanel.artifactWorkflows`（工作流 / Workflows）、`rightPanel.artifactReports`（报告 / Reports）、`artifactsTab.*`（计数、错误）、`workflowsTab.*`（空态、步骤数、参数数、运行、运行中、查看原文、无效原因、删除确认、已开始运行等）、`reportsTab.*`（空态、读取失败、重试、加载更多、查看报告、来源会话）。沿用现有 `widgetsTab.*` key 不动（组件子页继续用）。
 
@@ -429,12 +433,21 @@ steps:
 - UI：`BotReportsTab.svelte` 列表卡片（`ChartColumn` 图标 + 标题 + 摘要 + 时间 · 来源会话），每页 30 条 + 「加载更多」；错误有重试，空态一句提示。点击 → `reportViewer.show(host: 'panel', session: null)`；由 `ChatsArea` 在对话 pane 的覆盖层栈里渲染**同一个** `ReportViewer`（宽屏并排 z-40 只盖对话 pane、不盖右栏；宽屏中窄抽屉形态在 wide 容器挂 z-[35] 覆盖层、右边界让出 `PANEL_DRAWER_WIDTH` 抽屉列；窄屏右栏本身是全屏层，由 `BotReportsTab` 在 `Portal` 里盖满整窗）。`ChatView` 始终常驻底层（`inert` + `aria-hidden`，不卸载），关闭浮层即瞬间恢复对话、不重建。该文档不绑定会话、不参与 park / restore / 失效判定；关闭（Esc / 关闭按钮）、离开报告分类、换 Bot / 换会话 / 卸载时收起。
 - 已知边界：`BotReportsTab` 只在右栏内渲染浮层；关掉右栏或切换到其它 tab 即关闭（不保留会话间状态）。
 
+### 3.5.5 P1 后端实现（2027-01-01，零迁移）
+
+- **步骤控制流**（`packages/core/src/workflows/parse.ts` / `service.ts`）：`when`（模板渲染后按 `isWorkflowWhenTruthy` 判真值）、`on_error`（`stop` / `continue`）、`retries`（0–3）。重试只重跑当前步骤（每次尝试独立 `tool_call` / `tool_result` 记录）；`on_error: continue` 时把失败步骤收进 `WorkflowRunOutcome.failedSteps`，最终摘要末尾标注失败步骤，结果仍为 `completed`。
+- **后台运行**：`workflow_run` 新增 `background?: boolean`；`background: true` 或对话轮调用时入队 `jobs.enqueue({ type: 'workflow_run', payload: { workflowId, inputs } })`（`domain/jobs` 的 `JobType` 新增 `workflow_run`）。`JobsRunner` 的 `workflow_run` 分支只调 `orchestrator.runWorkflowJob` → `startWorkflowTask` 建一条工作流任务（任务卡 / 可取消 / 占并发 / 结果按任务结果回来），执行本身由任务 run 承担。**作业一律不重试**（`runWorkflowJob` 捕获全部错误后不 rethrow）：`startWorkflowTask` 若在任务已建之后失败，重试会再建一条任务 + 子 run、重复执行步骤与副作用；`startWorkflowTask` 里 `#taskHost.start` 成功后 `runs.setParent` 失败只 warn（`#startWorkflowHandle` 执行时按任务标记兜底补写 parent）。失败时记 warn 日志并在会话里落一条 `host_notice` 可见提示（「后台运行工作流「x」未能启动：…」），不再静默。对话轮后台派出的任务不计 `TASK_START_MAX_PER_TURN`（每条任务身份是全新子 run；受全局 / 每对话任务并发上限约束）。`workflow_run` 进入对话轮工具面，但对话轮强制后台；后台事务（`runs.background`）仍由 `BACKGROUND_DENIED_*` 裁掉。
+- **运行历史（零迁移）**：每次 `WorkflowService.createWorkflowRun` 给 `loop_type='workflow'` 子 run 追加第一条 `system` 步骤 `{ kind: 'workflow_start', workflowId }`；`RunsService.latestWorkflowRuns(botId)`（窗口函数）驱动 `workflows.list.lastRun`，`RunsService.workflowRunHistory`（键集分页 + `workflowId` 过滤）驱动 `workflows.runs { botId, workflowId, limit?, before? }` → `{ runs: [{ runId, taskId, status, createdAt, startedAt, finishedAt, errorSummary, conversationId }], hasMore }`。
+- **版本快照（es-git）**：`packages/core/src/workflows/versions.ts` 在 `bots/{botId}/home/workflows/.git` 做线性提交（`.runs/` 经 `.gitignore` 排除；`.git` 必须是工作流根下的真实目录，防符号链接逃逸——存在性一律用 lstat 判定，悬空符号链接同样拒绝；**同一 Bot 的版本库读写（`save` / `delete` 的工作树写删 + commit、运行前提交、`restoreVersion`）全在 `KeyedMutex` 内串行**，避免回滚检出期间落地的保存被旧版本覆盖）。`save` / `delete` 后提交，运行前若仓库已存在则把 Bot 直接编辑的脏改动顺手提交；commit 消息只用 `save/delete/run/restore <workflowId>`（不含内容 / 密钥；restore 用解析后的完整 oid 前 10 位）。RPC：`workflows.versions { botId, workflowId, limit? }` → `{ versions: [{ commit, message, createdAt, current }] }`（只列触及该工作流目录的提交；`current` = 最新一次触及该工作流的提交，列表里有且只有一条，不按子树内容相等判定）、`workflows.versionGet { botId, workflowId, commit }` → `{ workflowId, commit, content, createdAt }`（只读 git 对象库，不碰工作树；拒绝 symlink blob；`commit` 返回解析后的完整 oid）、`workflows.restoreVersion { botId, workflowId, commit }` → `{ ok, commit, workflowId }`（回滚前预检该版本 `workflow.md` 大小与可解析；先把旧目录挪到 `.runs/` 下的备份、检出目标子树并 `#loadParsed` 复检（符号链接脚本 / 超限等），通过才提交并删备份；任何失败都还原旧目录，工作树保持原样）。桌面端编辑 / 另存走 `workflows.save { botId, workflowId, content }` → `{ ok, workflowId, valid, error? }`（P1 桌面端「编辑 / 另存为」入口；与 `workflow_save` 工具同一 service 实现，校验 / 路径守卫 / 每 Bot 50 个上限 / 版本快照一致）。
+- **schedule / trigger 联动（零迁移）**：不新增表 / 列。`shared/domain/workflows.ts` 提供 `buildWorkflowActionNote` / `parseWorkflowActionNote`：动作以首行 HTML 注释 `<!--kepcup-run-workflow:{"workflowId":"…","inputs":{…}}-->` 存在 `schedules.note` / `triggers.note`（存储里的原始 note 保留标记供执行解析；**RPC 出口统一剥离**：`schedules.list`、`triggers.list` / `get` / `pause` / `resume` / `cancel` 返回的 `note` 经 `workflowActionNoteText` 去掉标记与 inputs，排期回执快照的 `note` 同样剥离；`scheduleDisplayTitle` / `triggerDisplayTitle` / `list_schedules` 照旧剥离）。`schedule` 工具与 `trigger_create` 新增可选 `workflow_id` + `workflow_inputs`（`note` 改为可选，至少填其一）；创建前经 `orchestrator.validateWorkflowRun` 预检工作流与输入，默认标题「运行工作流 {name}」，总 note 仍受限 500 字。触发时：`ScheduleService.#fire` 在既有护栏（主动开关 / 免打扰 / 每日上限）通过后解析动作，`TriggerService.#fire` 在既有计数 / 护栏通过后解析动作，均改调 `orchestrator.startWorkflowTask`（与右栏运行同一套任务系统），不再唤醒对话轮；**每日主动上限同口径计数**：动作发起的 workflow 子 run 带 `trigger_reason='scheduled'`（trigger 侧 `'trigger'`）与 `principal_id` = 归属主体，其 `completed` / `failed`（在途按排队 / 运行中预留）同样计入 `sentProactiveCount` / `sentCount`。schedule 动作启动失败记 warn 并在会话里落一条 `host_notice` 可见提示（不再静默），仍照常推进排期（cron 不卡死）；trigger 动作失败走既有失败退避。**移交**（`transferTo`）：带工作流动作的排期 / 触发器先经 `validateWorkflowRun` 校验目标 Bot 有可运行的同一工作流，没有则拒绝移交（`INVALID_INPUT`，说明原因），不再随 note 静默复制。
+- **已知遗留**：P1 桌面端 UI（工作流文本编辑 / 运行历史 / 版本列表与回滚入口）尚未实现；工作流动作只挂在 `schedule` / `trigger_create` 工具，`offer_schedule` 与 butler routine 暂未开放 `workflow_id`；版本快照的 commit 时间按秒取当前时钟（非注入 clock）；`workflows.runs` / `versions` / `versionGet` / `restoreVersion` / `save` 在 team-server 均为 deny（本机 only，策略见 `apps/team-server/server/src/policy/method-policy.ts`）。
+
 ### 3.6 F. 分阶段计划与工作量
 
 | 阶段 | 范围 | 改动面 | 估算 |
 |---|---|---|---|
 | **P0 最小可用** | 模型（`workflow.md` 解析 / 校验 / 模板 / 3 种步骤）+ 文件存储扫描（home/workflows，清空 home 排除）+ `WorkflowService` 执行（嵌套 run，loop_type=`workflow`）+ 5 个工具 + RPC 4 个 + 右栏「产物」tab（首页 + 组件子页迁移 + 工作流列表 / 详情 / 运行 / 删除）+ i18n + 单测 | `packages/shared`（schema / 常量 / RPC 方法 / loop 类型）、`packages/core`（`workflows/`、`tools/workflow-tools.ts`、`tools/index.ts`、`effects/classify.ts`、`settings/context.ts`、`llm-router.ts`、`agent/types.ts`、`orchestrator.ts`、`start.ts`、`rpc/workflows-bindings.ts`、`infra/paths.ts`、`home` 清空逻辑）、`apps/desktop`（`RightPanel.svelte`、`panel-tab-persist.ts`、`BotArtifactsTab.svelte`、`BotWorkflowsTab.svelte`、`artifacts-categories.ts`、i18n、相关测试；`BotWidgetsTab` 基本不动）、`docs/dev/04-agent-runtime.md` 工具目录 + 本设计状态行 | **3–4 人日**（含测试） |
-| **P1 打磨** | 工作流详情编辑（右栏简单文本编辑 / 另存）；`when` / `on_error` / 重试；`background` 运行与 `workflow_run` job；与 schedule / trigger 联动（「到点/收到告警时运行工作流」）；运行历史（从 runs 聚合或 `workflow_stats` 表：main 0105 / PG 17）；版本快照（es-git，复用 skills）；`workflow_run` 在对话轮直接派后台任务 | core + desktop + 可选迁移 | **2–3 人日** |
+| **P1 打磨** | 工作流详情编辑（右栏简单文本编辑 / 另存）；`when` / `on_error` / 重试；`background` 运行与 `workflow_run` job；与 schedule / trigger 联动（「到点/收到告警时运行工作流」）；运行历史（从 runs 聚合，零迁移）；版本快照（es-git，复用 skills）；`workflow_run` 在对话轮直接派后台任务。**后端已实现（§3.5.5，2027-01-01）；桌面端编辑 / 历史 / 版本 UI 待做** | core + desktop（+ team-server 策略） | **2–3 人日** |
 | **P2 生态** | 工作流导出 / 导入（`.kepworkflow` 包或复用 `.kepcup` 打包）；D48 Bot 模板导出包含工作流；D88 移交适配器（`handover/adapters/workflow.ts`）；team-server 投影（`workflows.*` 策略 + `loop_type='workflow'` 服务端运行）与成员可见性；右栏工作流分类内搜索 / 标签 | core + desktop + `apps/team-server`（嵌套仓）+ 可能新迁移（team 0018） | **3–5 人日** |
 
 ### 3.7 G. 需用户拍板的点

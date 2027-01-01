@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   findLineOf,
+  isWorkflowWhenTruthy,
   parseWorkflow,
   renderWorkflowArgs,
   renderWorkflowTemplate,
@@ -646,5 +647,127 @@ describe('模板渲染与工具函数', () => {
         maxChars: 8000,
       }),
     ).toBe('first line');
+  });
+});
+
+describe('P1 步骤控制流字段（when / on_error / retries）', () => {
+  it('解析 when / on_error / retries 并保留模板校验', () => {
+    const workflow = expectOk(`---
+inputs:
+  - name: run_extra
+    default: "0"
+steps:
+  - id: first
+    type: script
+    run: echo hi
+  - id: second
+    type: script
+    run: echo bye
+    when: "{{steps.first.status}}"
+    on_error: continue
+    retries: 2
+  - id: third
+    type: llm
+    prompt: "{{inputs.run_extra}}"
+    when: "{{inputs.run_extra}}"
+    on_error: stop
+    retries: 0
+---
+`);
+    expect(workflow.steps[0]!.when).toBeUndefined();
+    expect(workflow.steps[0]!.onError).toBeUndefined();
+    expect(workflow.steps[0]!.retries).toBeUndefined();
+    expect(workflow.steps[1]).toMatchObject({
+      when: '{{steps.first.status}}',
+      onError: 'continue',
+      retries: 2,
+    });
+    expect(workflow.steps[2]).toMatchObject({
+      when: '{{inputs.run_extra}}',
+      onError: 'stop',
+      retries: 0,
+    });
+  });
+
+  it('when 为空 / 非法模板表达式报错；只能引用已声明 inputs 与前面的步骤', () => {
+    expectError(
+      `---
+steps:
+  - {id: s1, type: script, run: "echo hi", when: "  "}
+---
+`,
+      'when 不能为空',
+    );
+    expectError(
+      `---
+steps:
+  - {id: s1, type: script, run: "echo hi", when: "{{inputs.missing}}"}
+---
+`,
+      '未声明的输入参数',
+    );
+    expectError(
+      `---
+steps:
+  - {id: s1, type: script, run: "echo hi", when: "{{steps.s2.status}}"}
+  - {id: s2, type: script, run: "echo hi"}
+---
+`,
+      '只能引用前面已定义的步骤',
+    );
+  });
+
+  it('on_error 只能是 stop / continue', () => {
+    expectError(
+      `---
+steps:
+  - {id: s1, type: script, run: "echo hi", on_error: retry}
+---
+`,
+      '只能是 stop',
+    );
+  });
+
+  it('retries 必须是 0–3 的整数', () => {
+    expectError(
+      `---
+steps:
+  - {id: s1, type: script, run: "echo hi", retries: 4}
+---
+`,
+      '0–3',
+    );
+    expectError(
+      `---
+steps:
+  - {id: s1, type: script, run: "echo hi", retries: -1}
+---
+`,
+      '0–3',
+    );
+    expectError(
+      `---
+steps:
+  - {id: s1, type: script, run: "echo hi", retries: 1.5}
+---
+`,
+      '0–3',
+    );
+    expect(
+      expectOk(`---
+steps:
+  - {id: s1, type: script, run: "echo hi", retries: 3}
+---
+`).steps[0]!.retries,
+    ).toBe(3);
+  });
+
+  it('isWorkflowWhenTruthy：空 / false / 0 为假，其它非空为真', () => {
+    for (const falsy of ['', '   ', 'false', 'FALSE', '0', ' 0 ']) {
+      expect(isWorkflowWhenTruthy(falsy), falsy).toBe(false);
+    }
+    for (const truthy of ['completed', 'failed', '1', 'true', 'yes', '0.5']) {
+      expect(isWorkflowWhenTruthy(truthy), truthy).toBe(true);
+    }
   });
 });
