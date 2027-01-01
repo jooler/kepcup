@@ -8,6 +8,7 @@ import { MemoryService, type MemoryServiceDeps } from '../../src/memory/service.
 import type { MediaService } from '../../src/media/service.js';
 import type { RerankResult } from '../../src/media/types.js';
 import { resolvePaths } from '../../src/infra/paths.js';
+import { RETRIEVAL_RERANK_TOP_N } from '../../src/memory/retrieve.js';
 
 /**
  * M4.5 P2: MemoryService.rerank is the core half of the worker's
@@ -65,11 +66,14 @@ function configuredSettings(): SettingsState {
   };
 }
 
-type RerankCall = (input: {
-  query: string;
-  documents: string[];
-  topN?: number;
-}) => Promise<RerankResult>;
+type RerankCall = (
+  input: {
+    query: string;
+    documents: string[];
+    topN?: number;
+  },
+  usage?: unknown,
+) => Promise<RerankResult>;
 
 function mediaWith(rerank: RerankCall | undefined): MediaService {
   return (rerank === undefined ? {} : { rerank }) as unknown as MediaService;
@@ -235,6 +239,33 @@ describe('MemoryService.rerank', () => {
     expect(warnings).toHaveLength(1);
     expect(JSON.stringify(warnings)).not.toContain(secret);
     expect(JSON.stringify(warnings)).not.toContain('查询正文');
+    await service.closeAll();
+  });
+
+  it('delegates truncation / caching to MediaService and caps top_n at 8', async () => {
+    const calls: Array<{ query: string; documents: string[]; topN?: number }> = [];
+    const usages: unknown[] = [];
+    const documents = Array.from({ length: 12 }, (_, i) => `${'甲'.repeat(1000)}-${String(i)}`);
+    const longQuery = '问'.repeat(2000);
+    const service = serviceWith({
+      media: mediaWith((input, usage) => {
+        calls.push(input);
+        usages.push(usage);
+        return Promise.resolve({
+          results: documents.map((_, i) => ({ index: i, score: 1 - i * 0.01 })),
+        });
+      }),
+    });
+    await service.rerank(longQuery, documents);
+    expect(calls).toHaveLength(1);
+    // 截断 / 候选条数 / top_n 封顶都在 MediaService.rerank 内统一生效：这里原样
+    // 透传正文，只把 top_n 收到 RETRIEVAL_RERANK_TOP_N（≤ 8）。
+    expect(calls[0]!.query).toBe(longQuery);
+    expect(calls[0]!.documents).toEqual(documents);
+    expect(calls[0]!.topN).toBe(RETRIEVAL_RERANK_TOP_N);
+    expect(RETRIEVAL_RERANK_TOP_N).toBe(8);
+    // 显式 memory.rerank（worker op）无 run / bot 归属：只记 loopType。
+    expect(usages[0]).toEqual({ loopType: 'memory' });
     await service.closeAll();
   });
 });

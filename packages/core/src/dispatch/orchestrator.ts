@@ -873,6 +873,8 @@ export type OrchestratorMemoryFacade = Omit<
     principalScoped?: boolean;
     /** Optional precomputed audience override (host-provided). */
     audience?: RetrievalAudience;
+    /** 本次注入所属的 run（重排用量归因）。 */
+    runId?: string | null;
   }): Promise<string>;
   /** Registers the post-run reflection job (dedupe run:{runId}). */
   registerReflection(input: {
@@ -6493,7 +6495,7 @@ export class Orchestrator {
               memoryFacade.writeMemory(botId, conversationId, input),
             // C11 / C12：工具链路把本次运行主体带下去（检索受众、写入归属、
             // 画像桶）；单用户（无主体）= 旧行为。
-            recall: (botId, conversationId, query, kind, principalId) =>
+            recall: (botId, conversationId, query, kind, principalId, _principalScoped, options) =>
               memoryFacade.recall(
                 botId,
                 conversationId,
@@ -6501,6 +6503,7 @@ export class Orchestrator {
                 kind,
                 principalId,
                 this.#deps.principals !== undefined,
+                options,
               ),
             getUserProfile: (opts) => memoryFacade.getUserProfile(opts),
             profileCard: (principalKey) => memoryFacade.profileCard(principalKey),
@@ -7003,6 +7006,8 @@ export class Orchestrator {
               // C12：受众由 service 从运行主体推导（owner 兜底；null = 现状全量）。
               principalId: runPrincipalId,
               ...(this.#deps.principals !== undefined ? { principalScoped: true } : {}),
+              // 重排用量归因到本次 run（未配置重排模型 / 未触发重排时无影响）。
+              runId,
             }),
           }
         : {

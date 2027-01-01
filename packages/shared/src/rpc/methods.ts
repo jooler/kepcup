@@ -391,6 +391,10 @@ import {
   MEMO_BODY_MAX_CHARS,
   MEMO_GROUP_TITLE_MAX_CHARS,
   PROJECT_GOAL_MAX_CHARS,
+  RERANK_DOCUMENT_MAX_CHARS,
+  RERANK_MAX_DOCUMENTS,
+  RERANK_MAX_TOP_N,
+  RERANK_QUERY_MAX_CHARS,
   TASK_INSTRUCTION_MAX_CHARS,
   TODO_NOTES_MAX_CHARS,
   TODO_TITLE_MAX_CHARS,
@@ -1303,10 +1307,14 @@ export const mediaTranscribeSpeechOutputSchema = z.object({ text: z.string() });
 export const mediaRerankInputSchema = z.object({
   /** 省略时用 capabilityModels.rerank 的模型。 */
   model: z.string().min(1).optional(),
-  query: z.string().min(1).max(20_000),
-  documents: z.array(z.string().max(100_000)).min(1).max(200),
-  /** 只返回前 N 条；缺省全部返回。 */
-  topN: z.number().int().min(1).max(200).optional(),
+  /** 上限与 core `MediaService.rerank` 的截断 / 封顶同值（shared constants）。 */
+  query: z.string().min(1).max(RERANK_QUERY_MAX_CHARS),
+  documents: z
+    .array(z.string().max(RERANK_DOCUMENT_MAX_CHARS))
+    .min(1)
+    .max(RERANK_MAX_DOCUMENTS),
+  /** 只返回前 N 条；缺省取上限（RERANK_MAX_TOP_N）。 */
+  topN: z.number().int().min(1).max(RERANK_MAX_TOP_N).optional(),
 });
 export const mediaRerankOutputSchema = z.object({
   results: z.array(

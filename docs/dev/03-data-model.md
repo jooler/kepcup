@@ -432,7 +432,7 @@ CREATE TABLE usage_ledger (
 CREATE INDEX usage_by_bot_day ON usage_ledger(bot_id, created_at);
 ```
 
-媒体调用（`MediaService`：embed / rerank / 图片理解 / 语音转写与合成 / 图片与视频生成）成功后各记一行：一次调用一行，`provider` = 厂商 id，`model` = 实际模型 id，token 为 0（适配器暂不上报）、`cost_usd` 为 NULL；次数按行统计，`usage.summary` 的 `calls` 即行数。无所属 run 的调用（记忆、语音输入）`run_id` 取 `media_` 前缀的合成 id。连通性测试（`testCapability`）不记账。
+媒体调用（`MediaService`：embed / rerank / 图片理解 / 语音转写与合成 / 图片与视频生成）成功后各记一行：一次调用一行，`provider` = 厂商 id，`model` = 实际模型 id，`cost_usd` 为 NULL；rerank 解析厂商响应里的 `usage` 把 token 记入 `input_tokens`（未上报时记 0），其余适配器暂不上报、token 记 0；次数按行统计，`usage.summary` 的 `calls` 即行数。重排命中进程内缓存（同 query / 候选正文 / top_n / 模型端点）或合流到同 key 在途请求时不发厂商请求、不另记行。rerank 的用量归属：run 注入与 `recall_memory` 工具透传所属 bot / 会话 / run；显式 `memory.rerank` 与 `media.rerank` RPC 无归属，`run_id` 取 `media_` 前缀的合成 id（`loop_type = memory`）；麦克风语音输入等其它无所属 run 的调用同样取合成 id。连通性测试（`testCapability`）不记账。
 
 ### tool_usage_ledger（main 0073）
 

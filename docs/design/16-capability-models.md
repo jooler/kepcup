@@ -142,7 +142,7 @@ core 侧 `media/` 每家厂商一个适配器，实现厂商无关的 `VendorAda
 | 方法 | 能力 | 语义 |
 |---|---|---|
 | `embed(ctx, model, texts)` | embedding | 文本向量，返回与输入同序的 `number[][]` |
-| `rerank?(ctx, model, params)` | rerank | `query + documents[] → [{index, score}]`，按 score 降序 |
+| `rerank?(ctx, model, params)` | rerank | `query + documents[] → [{index, score}]`（按 score 降序）+ 可选 `usage`（厂商上报的 token，记账用） |
 | `understandImage?(ctx, model, params)` | multimodal | 图片理解（视觉问答），返回文本 |
 | `transcribeSpeech?(ctx, model, params)` | asr | 语音转文本 |
 | `synthesizeSpeech?(ctx, model, params)` | tts | 文本转语音（base64） |
@@ -171,11 +171,11 @@ core 侧 `media/` 每家厂商一个适配器，实现厂商无关的 `VendorAda
 
 ### 重排（rerank）
 
-统一契约：`{query, documents[], topN?}` → `results: [{index, score}]`（index 为输入文档下标，score 降序）。检索场景一次候选 ≤ 20 条，远低于各家上限。
+统一契约：`{query, documents[], topN?}` → `results: [{index, score}]`（index 为输入文档下标，score 降序），可带 `usage: {inputTokens?, totalTokens?}`（厂商响应里的 `usage.total_tokens` / `input_tokens`，由 `media/rerank.ts` 解析后进用量账本）。检索场景一次候选 ≤ 20 条，远低于各家上限。
 
 | 厂商 | 端点 | 请求体 | 响应 | 备注 |
 |---|---|---|---|---|
-| 百炼 | `POST {apiRoot}/api/v1/services/rerank/text-rerank/text-rerank` | `{model, input: {query, documents}, parameters: {top_n, return_documents: false}}` | `output.results[].{index, relevance_score}` | 模型 `gte-rerank-v2`、`qwen3.7-text-rerank`；上限 500 条/请求；`qwen3-rerank` 走独立的兼容式 `/reranks` 端点，暂不适配。官方文档域名已切至 `{业务空间}.cn-beijing.maas.aliyuncs.com`——baseUrl 覆盖以 `/compatible-mode/v1` 结尾时 apiRoot 推导仍成立 |
+| 百炼 | `POST {apiRoot}/api/v1/services/rerank/text-rerank/text-rerank` | `{model, input: {query, documents}, parameters: {top_n, return_documents: false}}` | `output.results[].{index, relevance_score}`、`usage.{total_tokens, input_tokens}` | 模型 `gte-rerank-v2`、`qwen3.7-text-rerank`；上限 500 条/请求；`qwen3-rerank` 走独立的兼容式 `/reranks` 端点，暂不适配。官方文档域名已切至 `{业务空间}.cn-beijing.maas.aliyuncs.com`——baseUrl 覆盖以 `/compatible-mode/v1` 结尾时 apiRoot 推导仍成立 |
 
 火山方舟数据面**没有** rerank 接口与 rerank 模型（官方模型列表与 API 手册均无；重排能力在 VikingDB 向量库，属异构产品与鉴权体系），能力矩阵不开放；不要凭模型命名规律推测 rerank 型号。
 
@@ -334,12 +334,19 @@ interface RealtimeProtocol {
 
 [04-memory.md](04-memory.md) 的混合检索在 RRF 融合后增加可选重排：融合 top-20 的条目以 `content` 为文档、检索问句为 query 调用 `media.rerank`，按重排结果取最终条数；未配置或调用失败时保持 RRF 顺序（重排永远不阻断检索）。更换重排模型不影响向量索引——重排不产生向量。
 
+**成本控制（2027-01-01）**：
+- **阈值前置**：kind 等廉价过滤全部落在重排之前；过滤后的候选数 ≥ `min(topK + RETRIEVAL_RERANK_MIN_MARGIN, RETRIEVAL_RERANK_CANDIDATES)`（默认 topK=8、余量 4 → 至少 12 条；阈值封顶在候选上限 20，topK > 16 时仍会在候选拿满 20 条时重排）才调用重排，否则直接用 RRF 本地排序。
+- **入参截断与 top_n（统一下沉到 `MediaService.rerank`）**：所有调用方（记忆检索 / 显式 `memory.rerank` / `media.rerank` RPC）走同一入口——query 截断到 `RERANK_QUERY_MAX_CHARS = 512`、每条文档截断到 `RERANK_DOCUMENT_MAX_CHARS = 300`、只送前 `RERANK_MAX_DOCUMENTS = 20` 条文档、`top_n` 封顶 `RERANK_MAX_TOP_N = 8`（缺省也取上限）；返回的 `results[].index` 仍指向调用方原始文档下标。这四个常量是单一事实源（`shared/constants.ts`），`media.rerank` RPC 的入参 schema 用同值直接拒绝越界（query ≤ 512、单文档 ≤ 300、文档数 1–20、topN ≤ 8）。
+- **反思路径关闭重排**：`reflection` 循环调 `memory.recall(..., { skipRerank: true })` 只走本地排序；run 注入与 `recall_memory` 工具仍可重排（受阈值约束）。
+- **进程内缓存与并发合流**：LRU 200 条 / TTL 10 分钟（`media/rerank-cache.ts`，`MediaService` 持有，RPC 与记忆检索共用）。键 = 截断后 query 哈希 + 候选文档（截断后正文，顺序敏感）哈希 + top_n + 模型端点（实例 id + 模型 id + 生效 baseUrl）；正文变化或换模型 / 换端点必然换键。命中不请求厂商、不重复记账（命中结果不带 `usage`）；同 key 并发请求合流为一次厂商调用、只记一次账。`MediaService.clearRerankCache()` / `rerankCacheStats()` 供清理与诊断。
+- **用量记账**：百炼 rerank 响应 `usage`（`total_tokens` 优先；为 0 或缺失时退回 `input_tokens`，非数值 / 负数视为未上报）解析为 `RerankResult.usage`，`MediaService` 记入 `usage_ledger.input_tokens`（`loop_type = memory`）；未上报 usage 时仍记 0。归属：run 注入与 `recall_memory` 工具把本次 bot / 会话 / run 透传进用量上下文；显式 `memory.rerank`（worker op，无归属）与 `media.rerank` RPC（绑定层固定 `{ loopType: 'memory' }`，不再是不记账的旁路）取 `media_` 前缀的合成 runId、bot / 会话为空。
+
 ## 新增厂商适配指南
 
 1. `shared/domain/vendors.ts`：`vendorIdSchema` 增加厂商 id，登记 `VendorDescriptor`（名称、默认兼容根、apiRoot、**能力矩阵**、各能力预置模型、控制台地址）。
 2. `core/media/adapters/`：实现 `VendorAdapter`，只挂该厂商提供的能力方法（image / video
    不在内置引擎承载范围，DEV-133）；共享工具在 `media/embeddings.ts`（OpenAI 兼容向量）、
-   `media/vision.ts`（OpenAI 兼容图片理解）、`media/rerank.ts`（重排响应解析）。
+   `media/vision.ts`（OpenAI 兼容图片理解）、`media/rerank.ts`（重排响应 / usage 解析与入参截断）。
 3. `core/media/service.ts` 的 `ADAPTERS` 表登记一行。
 4. 单元测试：适配器端点/载荷/响应解析（`media-adapters.test.ts`）+ 网关路由（`media-service.test.ts`）。
 

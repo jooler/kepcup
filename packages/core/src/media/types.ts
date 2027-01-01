@@ -244,8 +244,16 @@ export interface RerankParams {
   topN?: number;
 }
 
+/** 重排消耗的 token（厂商响应 usage；重排无生成输出，两者通常相等）。 */
+export interface RerankUsage {
+  inputTokens?: number;
+  totalTokens?: number;
+}
+
 export interface RerankResult {
   results: Array<{ index: number; score: number }>;
+  /** 厂商上报的 usage；未上报时省略（记账仍按 0 token 一行）。 */
+  usage?: RerankUsage;
 }
 
 /** 图片理解（视觉问答）：images 为 URL / data URI。 */

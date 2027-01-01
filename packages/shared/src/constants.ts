@@ -56,6 +56,19 @@ export const PERSONA_TOKEN_BUDGET = 800;
 export const MY_STATE_TOKEN_BUDGET = 300;
 /** Relevant-memory token budget. */
 export const RELEVANT_MEMORY_TOKEN_BUDGET = 600;
+/**
+ * 重排（rerank）入参上限（成本控制，docs/design/16-capability-models.md「重排（rerank）」）：
+ * query 是整轮消息 + 最近上下文的拼接，documents 是记忆条目全文（单条可达 2000 字）；
+ * 不截断时单次 rerank 的 token 会被放大数倍，而长文本对相关性排序的边际收益很低。
+ * 单一事实源：`media.rerank` RPC 的入参 schema 直接拒绝越界值；进程内调用方
+ * （记忆检索 / 显式 memory.rerank）由 `MediaService.rerank` 按同值截断 / 封顶。
+ */
+export const RERANK_QUERY_MAX_CHARS = 512;
+export const RERANK_DOCUMENT_MAX_CHARS = 300;
+/** 单次送入重排的候选文档上限（检索侧候选上限 RETRIEVAL_RERANK_CANDIDATES 同为 20）。 */
+export const RERANK_MAX_DOCUMENTS = 20;
+/** 单次返回（top_n）上限，与注入记忆的 top-K（MEMORY_TOPK）对齐。 */
+export const RERANK_MAX_TOP_N = 8;
 /** Wiki topic index token budget. */
 export const WIKI_TOPICS_TOKEN_BUDGET = 200;
 /** Skills list token budget. */

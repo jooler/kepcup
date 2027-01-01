@@ -1016,7 +1016,10 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         services.media!.transcribeSpeech(input, { loopType: 'voice_input' }),
     ),
     'media.rerank': method(mediaRerankInputSchema, mediaRerankOutputSchema, async (input) =>
-      services.media!.rerank(input),
+      // M4.5 P2 worker op `memory.rerank` 的 RPC 半边：无对话 / run 归属，用量记在
+      // memory 循环类型下（与记忆检索重排同一记账口径；token 按厂商 usage 入账）。
+      // 截断 / top_n 上限 / 缓存 / 并发合流都在 MediaService.rerank 内统一生效。
+      services.media!.rerank(input, { loopType: 'memory' }),
     ),
     'media.understandImage': method(
       mediaUnderstandImageInputSchema,

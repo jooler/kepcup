@@ -24,6 +24,21 @@ import { dashscopeAdapter } from './adapters/dashscope.js';
 import { volcengineAdapter } from './adapters/volcengine.js';
 import { openAICompatibleAdapter } from './adapters/openai-compatible.js';
 import { buildSilentWavBase64, buildSolidPngDataUri, PROBE_AUDIO_MIME } from './test-probe.js';
+import {
+  RERANK_DOCUMENT_MAX_CHARS,
+  RERANK_MAX_DOCUMENTS,
+  RERANK_MAX_TOP_N,
+  RERANK_QUERY_MAX_CHARS,
+  rerankUsageInputTokens,
+  truncateRerankText,
+} from './rerank.js';
+import {
+  RERANK_CACHE_MAX_ENTRIES,
+  RERANK_CACHE_TTL_MS,
+  RerankCache,
+  rerankCacheKey,
+  type RerankCacheStats,
+} from './rerank-cache.js';
 import type {
   ImageGenerationParams,
   ImageGenerationResult,
@@ -215,6 +230,12 @@ export class MediaService {
    * 恒走全局槽位路径——未装任何能力模型插件的环境行为与从前逐字节一致。
    */
   #entrySource: MediaEntrySource | undefined;
+  /**
+   * 重排结果缓存（单点持有：记忆检索与 media.rerank RPC 共用；命中不请求厂商、
+   * 不重复记账）。与 #rerankInFlight 配合：同 key 并发请求合流到同一次调用。
+   */
+  readonly #rerankCache: RerankCache;
+  readonly #rerankInFlight = new Map<string, Promise<RerankResult>>();
 
   constructor(deps: {
     settings: SettingsService;
@@ -231,6 +252,10 @@ export class MediaService {
     this.#usage = deps.usage;
     this.#fetchImpl = deps.fetchImpl;
     this.#webSocketImpl = deps.webSocketImpl;
+    this.#rerankCache = new RerankCache({
+      maxEntries: RERANK_CACHE_MAX_ENTRIES,
+      ttlMs: RERANK_CACHE_TTL_MS,
+    });
   }
 
   /** D124：接入条目仓库（插件装配后调用一次；全局槽位路径不受影响）。 */
@@ -362,6 +387,15 @@ export class MediaService {
   /**
    * rerank / embedTexts 不走条目路径（60 号 §10 Q4：embedding / rerank 条目本期
    * 不消费——记忆管线绑定全局槽位），保持原签名与语义。
+   *
+   * 成本控制收敛在这一入口（对所有调用方一致：记忆检索 / 显式 memory.rerank /
+   * `media.rerank` RPC）：
+   * - query 截断到 RERANK_QUERY_MAX_CHARS、每条文档截断到 RERANK_DOCUMENT_MAX_CHARS；
+   * - 只送前 RERANK_MAX_DOCUMENTS 条文档；top_n 封顶 RERANK_MAX_TOP_N（缺省也取上限）；
+   * - 同一（截断后 query + 候选正文 + top_n + 模型端点）命中进程内缓存直接返回，
+   *   不请求厂商也不记账；同 key 并发请求合流为一次调用、只记一次账；
+   * - 返回的 `results[].index` 仍指向调用方原始 documents 的下标；缓存命中时结果
+   *   不带 `usage`（未发生厂商调用）。
    */
   async rerank(
     input: RerankParams & { model?: string },
@@ -370,13 +404,58 @@ export class MediaService {
     const resolved = await this.#resolve('rerank', input.model);
     const fn = resolved.adapter.rerank;
     if (fn === undefined) throw this.#unsupported(resolved, 'rerank');
-    const result = await fn(resolved.context, resolved.modelId, {
-      query: input.query,
-      documents: input.documents,
-      topN: input.topN,
+    const documents = input.documents
+      .slice(0, RERANK_MAX_DOCUMENTS)
+      .map((document) => truncateRerankText(document, RERANK_DOCUMENT_MAX_CHARS));
+    const query = truncateRerankText(input.query, RERANK_QUERY_MAX_CHARS);
+    const topN =
+      documents.length === 0
+        ? 0
+        : Math.max(1, Math.min(input.topN ?? RERANK_MAX_TOP_N, RERANK_MAX_TOP_N, documents.length));
+    const key = rerankCacheKey({
+      query,
+      documents,
+      topN,
+      // 模型端点（实例 + 模型 + 生效 baseUrl）入键：同一模型换端点不复用旧排序。
+      model: `${resolved.instanceId}:${resolved.modelId}:${resolved.context.baseUrl}`,
     });
-    await this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
-    return result;
+    const cached = this.#rerankCache.get(key);
+    if (cached !== null) return { results: cached };
+    const inflight = this.#rerankInFlight.get(key);
+    if (inflight !== undefined) {
+      const shared = await inflight;
+      return { results: shared.results.map((row) => ({ ...row })) };
+    }
+    const pending = (async (): Promise<RerankResult> => {
+      const result = await fn(resolved.context, resolved.modelId, { query, documents, topN });
+      const rerankTokens = rerankUsageInputTokens(result.usage);
+      await this.#recordUsage(
+        resolved.instanceId,
+        resolved.modelId,
+        usage,
+        resolved.entry,
+        rerankTokens > 0 ? { inputTokens: rerankTokens } : undefined,
+      );
+      return result;
+    })();
+    this.#rerankInFlight.set(key, pending);
+    try {
+      const result = await pending;
+      this.#rerankCache.set(key, result.results);
+      return { results: result.results.map((row) => ({ ...row })) };
+    } finally {
+      this.#rerankInFlight.delete(key);
+    }
+  }
+
+  /** 重排缓存统计（诊断 / 测试；命中不重复计费）。 */
+  rerankCacheStats(): RerankCacheStats {
+    return this.#rerankCache.stats();
+  }
+
+  /** 清空重排缓存并重置统计（设置变更 / 测试用）。 */
+  clearRerankCache(): void {
+    this.#rerankCache.clear();
   }
 
   async understandImage(
@@ -751,17 +830,20 @@ export class MediaService {
   // --- 用量 ----------------------------------------------------------------
 
   /**
-   * 一次成功调用 = 账本一行（次数按行统计，不新增列）。适配器目前不上报
-   * token，故 token 记 0、费用留空；失败的调用不记；记账失败只打日志，绝不
-   * 影响调用结果。provider 记实例 id（与对话侧 pi 注册表的 provider 一致）；
-   * D124 条目命中时改记插件 id，并写 capability / model_entry_id 两列
-   * （'{pluginId}/{entryId}'）——全局槽位路径两列为 NULL（迁移 0075）。
+   * 一次成功调用 = 账本一行（次数按行统计，不新增列）。多数适配器目前不上报
+   * token，故 token 记 0；重排已解析厂商 usage 并把输入 token 记入
+   * inputTokens（见 rerank 入口）。费用留空；失败的调用不记；记账失败只打
+   * 日志，绝不影响调用结果。provider 记实例 id（与对话侧 pi 注册表的
+   * provider 一致）；D124 条目命中时改记插件 id，并写 capability /
+   * model_entry_id 两列（'{pluginId}/{entryId}'）——全局槽位路径两列为 NULL
+   * （迁移 0075）。
    */
   async #recordUsage(
     provider: string,
     modelId: string,
     usage: MediaUsageContext | null | undefined,
     entry?: ResolvedProvider['entry'],
+    tokens?: { inputTokens?: number; outputTokens?: number },
   ): Promise<void> {
     if (this.#usage === undefined || usage === undefined || usage === null) return;
     try {
@@ -778,8 +860,8 @@ export class MediaService {
             }
           : { provider }),
         model: modelId,
-        inputTokens: 0,
-        outputTokens: 0,
+        inputTokens: tokens?.inputTokens ?? 0,
+        outputTokens: tokens?.outputTokens ?? 0,
         costUsd: null,
       });
     } catch (error) {
