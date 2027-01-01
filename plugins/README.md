@@ -20,7 +20,8 @@ plugins/
   im-<id>/             即时通讯插件（D107）：instances: ['im'] + 一份 im 贡献
   dashscope/           阿里云百炼（D124）：instances: ['capability-model'] + 13 条模型条目
   volcengine-ark/      火山方舟（D124）：instances: ['capability-model'] + 3 条模型条目
-  dashscope-t2i/       Qwen-Image 3.0 文生图（D125 执行型，1.2.1 起去试点命名）：runtime 段 + 自带代码 + 1 条 image 条目
+  dashscope-t2i/       Qwen-Image 文生图（D125 执行型，1.2.1 起去试点命名）：runtime 段 + 自带代码 + 2 条 image 条目（qwen-image-3.5 / qwen-image-3.0）
+  dashscope-z-image/   Z-Image Turbo 文生图（D125 执行型）：runtime 段 + 自带代码 + 1 条 image 条目（z-image-turbo）
   mcp-aliyun-ops/      阿里云运维（mcpb 实例模版 + 技能）：多账号 AK，默认全部动作权限（由 AccessKey 的 RAM 策略决定），固定 11 个 OpenAPI / CLI 工具
   mcp-kepcup-cloud-console/  KepCup Cloud 运营台（mcpb 实例模版 + 技能）：多账号运营 API Key，固定地址 console.inkcop.com，内置 71 个可勾选运营端点目录
   mcp-kepcup-cloud-portal/   KepCup Cloud 用户门户（mcpb 实例模版 + 技能）：多账号门户 API Key，固定地址 portal.inkcop.com，内置 90 个可勾选门户端点目录

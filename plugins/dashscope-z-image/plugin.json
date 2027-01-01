@@ -1,0 +1,53 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/dashscope-z-image",
+  "name": "Z-Image Turbo 文生图",
+  "icon": "icon.svg",
+  "version": "1.0.0",
+  "description": "阿里云百炼 Z-Image Turbo 文生图官方插件：轻量快速文生图模型（z-image-turbo），通过宿主 generate_image 按提示词同步生成 1 张 PNG（经宿主网络白名单访问 dashscope.aliyuncs.com），产物下载与落附件在应用侧完成。",
+  "usage": "安装后在插件详情「账号实例」添加百炼账号并填入 API Key（百炼控制台 bailian.console.aliyun.com 创建），再到 Bot 详情展开本插件卡片勾选「百炼 Z-Image Turbo（文生图）」条目；勾选后该 Bot 的 generate_image 即可走本插件。未填 Key 时调用会提示补配。仅支持文生图（固定 1 张、不支持参考图 / 负向提示词 / 图像编辑）；默认尺寸 1024*1024，可在插件清单的条目 params 里调整 size（总像素 512*512–2048*2048）与 prompt_extend（默认 false，开启按「思考」档计费）。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://kepcup.com",
+  "engines": {
+    "kepcup": ">=0.5.14"
+  },
+  "instances": ["capability-model"],
+  "runtime": {
+    "entry": "dist/main.js",
+    "hostApi": "^1",
+    "network": {
+      "allow": ["dashscope.aliyuncs.com"]
+    },
+    "timeouts": {
+      "media.generateImage": 300000
+    },
+    "instanceFields": [
+      {
+        "key": "apiKey",
+        "type": "string",
+        "title": "百炼 API Key",
+        "description": "阿里云百炼控制台（bailian.console.aliyun.com）创建的 API Key；只保存在本机，调用时由应用注入插件进程",
+        "required": true,
+        "sensitive": true
+      }
+    ]
+  },
+  "contributions": {
+    "capabilityModels": [
+      {
+        "id": "z-image-turbo",
+        "capability": "image",
+        "model": "z-image-turbo",
+        "displayName": "百炼 Z-Image Turbo（文生图）",
+        "description": "百炼 z-image-turbo 同步文生图：轻量快速、支持中英文字渲染，一次固定生成 1 张 PNG。支持尺寸（总像素 512*512–2048*2048，默认 1024*1024）、种子与提示词智能改写（默认关闭）；不支持参考图 / 图像编辑 / 负向提示词 / 水印，也没有步数参数。生成结果 URL 保留 24 小时，应用会立即下载保存。",
+        "params": {
+          "size": "1024*1024",
+          "prompt_extend": false
+        }
+      }
+    ]
+  }
+}

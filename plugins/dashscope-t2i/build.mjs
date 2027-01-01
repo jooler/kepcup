@@ -19,6 +19,9 @@ const esbuild = requireFromDesktop('esbuild');
 await esbuild.build({
   entryPoints: [path.join(here, 'src', 'main.ts')],
   outfile: path.join(here, 'dist', 'main.js'),
+  // 固定工作目录：esbuild 生成的模块路径注释相对 absWorkingDir，固定到仓库根
+  // 才能保证任意 cwd 下构建出逐字节相同的 dist/main.js。
+  absWorkingDir: repoRoot,
   bundle: true,
   platform: 'node',
   format: 'esm',
