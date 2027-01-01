@@ -1195,7 +1195,7 @@ type PresignOptions struct {
 
 **桌面左栏**
 
-- 入口位置：**设置 → KepCup Connect 顶层分区**（2027-01-01 起独立为设置顶层条目，位于「个人资料」下方；桌面端点 + `platform.connectAccount` 可用即显示，窄屏设置同样出现，不再限开发环境）——内部左右布局，左栏条目「账户」（第一，登录 / 账号资料）、「我的插件」（第二，复刻扩展中心「我的」）；左栏不设 Connect 入口项（`connect-im-nav` 已移除）；左栏只混排 Connect 会话条目。
+- 入口位置：**设置 → KepCup Connect 顶层分区**（2027-01-01 起独立为设置顶层条目，位于「个人资料」下方；桌面端点 + `platform.connectAccount` 可用即显示，窄屏设置同样出现，不再限开发环境）——内部左右布局，左栏条目「账户」（第一，登录 / 账号资料）、「我的插件」（第二，原扩展中心「我的」页签已移除，此处为唯一入口）；左栏不设 Connect 入口项（`connect-im-nav` 已移除）；左栏只混排 Connect 会话条目。
 - `features/sidebar/sidebar-connect.ts`（纯逻辑）：`buildConnectSidebarViews` 从 `chat-store` 会话 + 映射表构造视图；`layoutMixedSidebarSections` 将 Connect 会话按映射表 `sectionId` 归入同一批分组，与本地对话按「置顶优先、其次最后活跃时间倒序」混排（同时刻本地在前）；`connectSidebarSyncItems` 生成同步载荷。
 - 类型标记：`itemKind` 在展开态渲染为名字左侧的小图标（真人 `User` / 数字员工 `Bot` / 官方 `BadgeCheck`，无底色 / 阴影），图标模式为头像左下角角标；`data-testid="connect-kind-badge"`、`data-connect-kind` 供测试。
 - 类型标记范围：只有 Connect 条目带显式 `itemKind`（`human` / `bot` / `official`；`bot` 目前为前向预留，取决于服务端是否提供 Bot 会话）；本地对话行不落库标记，只按会话类型在渲染层归类，并在条目根节点加低成本的 `data-item-kind` 属性（`bot`：Bot 对话，含 `direct` / `bot_direct` / `card` / `remote_delegation`；`user`：团队成员 `dm`；`group`：项目组 `project`），供后续按类型处理与测试定位。
@@ -1852,5 +1852,5 @@ type PresignOptions struct {
 - **布局**：分区内部左右两栏——左侧条目列表（图标 + 名称 + 选中态，由 `connect-settings-entries.ts` 注册表驱动，后续可继续追加条目），右侧对应内容。
 - **条目**（当前两项）：
   1. **账户**（第一项，默认选中）：原个人资料里的 Connect 登录与账号资料展示 / 修改，复用 `ConnectAccountPanel.svelte`（手机验证码 + 第三方 OAuth 登录、头像裁切上传、昵称 / 简介编辑、退出登录；RPC 与主进程 `platform.connectAccount` 不变）。
-  2. **我的插件**（第二项）：复用扩展中心「我的」组件 `ExtensionMine.svelte`（已上架 / 审核中 / 待投稿 / 失败四个页签、本地预审、投稿与审核轮询）；扩展中心「我的」页签保留，两处共用同一组件。
+  2. **我的插件**（第二项）：复用原扩展中心「我的」组件 `ExtensionMine.svelte`（已上架 / 审核中 / 待投稿 / 失败四个页签、本地预审、投稿与审核轮询）；扩展中心「我的」页签已于 2027-01-01 移除，本条目为唯一入口。
 - **文案**：分区名与条目名走 i18n（`settings.navConnect` = KepCup Connect、`settings.connectEntryAccount` = 账户、`settings.connectEntryMyPlugins` = 我的插件）；提示文案中的旧路径「设置 → 个人资料 → KepCup Connect」统一更新为「设置 → KepCup Connect → 账户」。

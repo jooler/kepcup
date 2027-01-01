@@ -2,7 +2,8 @@ import type { ConnectSchema, ReadmeMediaTransferResult } from '@kepcup/shared';
 
 /**
  * `window.kepcup.platform.connectPlugins` 的渲染层访问口（主进程
- * `src/main/connect-plugin-market.ts` 实现）：扩展中心「我的」tab 的投稿 / 管理端点。
+ * `src/main/connect-plugin-market.ts` 实现）：「设置 → KepCup Connect → 我的插件」的
+ * 投稿 / 管理端点（原扩展中心「我的」tab，2027-01-01 迁入 Connect 设置）。
  * token 永不出主进程；错误约定同 connectAccount（reject 的 Error.message 是 JSON 载荷，
  * 用 `parseConnectAccountError` 解析）。
  */

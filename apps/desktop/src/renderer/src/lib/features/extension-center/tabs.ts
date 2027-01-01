@@ -1,7 +1,7 @@
 import type { PluginSummary } from '@kepcup/shared';
 
 /**
- * 扩展中心（原技能市场）的分组：市场 / 待安装 / 已安装（插件）/ 更新 / 本机技能 / 我的 / 设置。
+ * 扩展中心（原技能市场）的分组：市场 / 待安装 / 已安装（插件）/ 更新 / 本机技能 / 设置。
  * 纯函数，便于单测；shell store、各入口（`openExtensionCenter(tab)`）与设置页共用。
  *
  * D105 P4 收敛：技能 / 连接 / MCP / 邮件由插件贡献、安装后自动确认类别
@@ -16,32 +16,27 @@ import type { PluginSummary } from '@kepcup/shared';
  * 全部更新 / 检查更新，有更新数量角标。页签紧跟「已安装」——从已安装（看全部）进到
  * 更新（看可更新项）最顺，也不打断市场 / 待安装的既有顺序。
  *
- * 「我的」页签（设计 72 §7 第 2 条）：展示本人投稿 / 已上架 / 被拒绝 / 已下架插件
- * （托管到期时间）、投稿入口、编辑、撤回投稿、自主下架、投稿新版本（Connect 用户
- * 端点 Bearer）。
- *
  * 「设置」页签（设置并页后新增）：原设置「插件」分区（供应链与更新设置）并入
  * 扩展中心；旧设置深链 `plugins` 由 shell 改开本页签。
  *
- * 「我的」「设置」在 tab 条上作为一组靠右端相邻展示（`EXTENSION_CENTER_RIGHT_GROUP_TABS`）；
- * 它们在 DOM 与方向键循环里仍按本数组顺序（… → local → mine → settings）。
+ * 原「我的」页签（本人插件投稿与管理）已迁出：内容全部移到「设置 → KepCup Connect →
+ * 我的插件」，扩展中心不再保留该页签（2027-01-01）。`resolveExtensionCenterTarget`
+ * 对旧值 / 未知页签统一回退到默认页签「已安装」，不出现空白页。
+ *
+ * 「设置」在 tab 条上靠右端展示（`EXTENSION_CENTER_RIGHT_GROUP_TABS`，组首加 `ml-auto`）。
  */
 export type ExtensionCenterTab =
-  'market' | 'pending' | 'installed' | 'updates' | 'local' | 'mine' | 'settings';
+  'market' | 'pending' | 'installed' | 'updates' | 'local' | 'settings';
 
 // prettier-ignore
 // settings-ui-scan.ts parses the array below with a regex; keep it a single-line literal.
-export const EXTENSION_CENTER_TABS: readonly ExtensionCenterTab[] = ['market', 'pending', 'installed', 'updates', 'local', 'mine', 'settings'];
+export const EXTENSION_CENTER_TABS: readonly ExtensionCenterTab[] = ['market', 'pending', 'installed', 'updates', 'local', 'settings'];
 
 /**
- * 页签条右端的管理组（「我的」+「设置」）：视觉上靠右相邻成一组，与左侧内容分组隔开。
- * 仅组首（`mine`）渲染时加 `ml-auto` 推到行右端；组尾（`settings`）紧跟其后。
- * 两条都加 `ml-auto` 会平分左侧空隙，把组内间距也撑开，两者不再相邻。
+ * 页签条右端的页签组（当前只有「设置」）：视觉上与左侧内容分组隔开，组首渲染时加
+ * `ml-auto` 推到行右端。保留为数组是为了后续再加靠右页签时只需在此追加。
  */
-export const EXTENSION_CENTER_RIGHT_GROUP_TABS: readonly ExtensionCenterTab[] = [
-  'mine',
-  'settings',
-];
+export const EXTENSION_CENTER_RIGHT_GROUP_TABS: readonly ExtensionCenterTab[] = ['settings'];
 
 /** 该页签是否为右侧管理组的组首（页签条里唯一加 `ml-auto` 的页签）。 */
 export function isExtensionCenterRightGroupLead(tab: ExtensionCenterTab): boolean {
@@ -156,7 +151,14 @@ export function resolveExtensionCenterTarget(
   if (legacy !== undefined) {
     return { tab: 'installed', filter: legacy, systemCard: tab === 'localCollab' };
   }
-  return { tab: tab as ExtensionCenterTab, filter: 'all', systemCard: false };
+  // 已移除的页签（如旧「我的」mine）或任意未知值回退到默认页签「已安装」，
+  // 避免选中状态落到不存在的页签导致空白页 / 页签条无选中项。
+  const valid = (EXTENSION_CENTER_TABS as readonly string[]).includes(tab);
+  return {
+    tab: valid ? (tab as ExtensionCenterTab) : 'installed',
+    filter: 'all',
+    systemCard: false,
+  };
 }
 
 /** WAI-ARIA tabs 的键盘导航：左右方向键循环，Home / End 到两端；其他键返回 null（不处理）。 */

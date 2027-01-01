@@ -217,8 +217,8 @@ test('plugins market: without a published index the market shows a failed-sync b
     // 市场是第一个页签。
     const tabs = dialog.locator('[data-testid^="extension-center-tab-"]');
     await expect(tabs.first()).toHaveAttribute('data-testid', 'extension-center-tab-market');
-    // D105 P4 收敛后加「待安装」「更新」「本机技能」「我的」与「设置」页签，共七个（mine / settings 在行右端）。
-    await expect(tabs).toHaveCount(7);
+    // D105 P4 收敛后加「待安装」「更新」「本机技能」与「设置」页签，共六个（settings 在行右端；原「我的」页签已迁到设置里的 KepCup Connect）。
+    await expect(tabs).toHaveCount(6);
     await dialog.locator('[data-testid="extension-center-tab-market"]').click();
 
     const status = dialog.locator('[data-testid="plugins-market-status"]');

@@ -2,7 +2,7 @@ import type { PluginSubmissionDraft } from '@kepcup/shared';
 import type { MyPlugin } from '../connect-account/platform-connect-plugins';
 
 /**
- * 扩展中心 →「我的」的分组页签与条目归桶（纯函数，便于单测）。
+ * 「设置 → KepCup Connect → 我的插件」的分组页签与条目归桶（纯函数，便于单测；原扩展中心「我的」）。
  *
  * 三个子页签（用户 2027-01-01 需求）：已上架 / 审核中 / 待投稿 / 失败。
  * - 已上架：服务端已接受的插件（`published`、`unpublished`；`unpublished` 仍在此页签，

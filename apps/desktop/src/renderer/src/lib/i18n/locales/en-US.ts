@@ -2817,7 +2817,6 @@ export const enUS = {
   'extensionCenter.tabs.updates': 'Updates',
   'extensionCenter.tabs.settings': 'Settings',
   'extensionCenter.tabs.local': 'Local skills',
-  'extensionCenter.tabs.mine': 'Mine',
   'extensionCenter.local.intro':
     'Scans skills installed on this machine (npx skills add puts them under ~/.agents/skills). Scanning only reads files and never executes code; enabling materializes a read-only copy, scripts run only in the sandbox, and only the description reaches the digital employee prompt.',
   'extensionCenter.local.rootExists': 'Found',

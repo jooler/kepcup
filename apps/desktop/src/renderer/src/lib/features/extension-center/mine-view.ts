@@ -11,7 +11,8 @@ import { isPendingReview, sortDrafts, type ReviewTransition } from './mine-tabs'
 export { isPluginPackagePath };
 
 /**
- * 扩展中心「我的」tab 的纯视图逻辑（设计 72 §7 第 2 条）：状态标签、可用动作、
+ * 「设置 → KepCup Connect → 我的插件」的纯视图逻辑（设计 72 §7 第 2 条；原扩展中心
+ * 「我的」tab，2027-01-01 迁入 Connect 设置）：状态标签、可用动作、
  * 排序、托管到期时间格式化、投稿表单校验与本地待投稿条目的增删合并。组件只负责界面
  * 状态，判断都在这里，便于单测。
  */

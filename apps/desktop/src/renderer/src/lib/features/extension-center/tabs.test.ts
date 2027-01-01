@@ -10,6 +10,7 @@ import {
   pluginFocusContentView,
   pluginMatchesExtensionFilter,
   resolveExtensionCenterTarget,
+  type ExtensionCenterTarget,
   type PluginFilterFacts,
 } from './tabs';
 
@@ -21,18 +22,23 @@ describe('extensionTabForKey', () => {
     // 「待安装」页签：下载完成、等待用户确认安装的市场插件；
     // 「更新」页签：有更新的已安装插件聚合页（紧跟已安装）；
     // 「本机技能」页签：~/.agents/skills 等的静态扫描结果；
-    // 「我的」页签（设计 72 §7）：本人插件投稿与管理；
-    // 「设置」页签：原设置「插件」分区并入扩展中心；
-    // 两者视觉上同组靠右，但 DOM 顺序与键盘循环仍按本数组（… → mine → settings）。
+    // 「设置」页签：原设置「插件」分区并入扩展中心（靠右端展示）；
+    // 原「我的」页签已迁到「设置 → KepCup Connect → 我的插件」，扩展中心不再保留。
     expect(EXTENSION_CENTER_TABS).toEqual([
       'market',
       'pending',
       'installed',
       'updates',
       'local',
-      'mine',
       'settings',
     ]);
+  });
+
+  it('不再有「我的」页签：页签条与主体都不渲染 mine / ExtensionMine', () => {
+    expect(EXTENSION_CENTER_TABS).not.toContain('mine');
+    expect(BODY).not.toContain('ExtensionMine');
+    expect(BODY).not.toContain("tab === 'mine'");
+    expect(BODY).not.toContain('extensionCenter.tabs.mine');
   });
 
   it('cycles with the arrow keys and jumps with Home / End', () => {
@@ -40,11 +46,9 @@ describe('extensionTabForKey', () => {
     expect(extensionTabForKey('pending', 'ArrowRight')).toBe('installed');
     expect(extensionTabForKey('installed', 'ArrowRight')).toBe('updates');
     expect(extensionTabForKey('updates', 'ArrowRight')).toBe('local');
-    expect(extensionTabForKey('local', 'ArrowRight')).toBe('mine');
-    expect(extensionTabForKey('mine', 'ArrowRight')).toBe('settings');
+    expect(extensionTabForKey('local', 'ArrowRight')).toBe('settings');
     expect(extensionTabForKey('settings', 'ArrowRight')).toBe('market');
-    expect(extensionTabForKey('settings', 'ArrowLeft')).toBe('mine');
-    expect(extensionTabForKey('mine', 'ArrowLeft')).toBe('local');
+    expect(extensionTabForKey('settings', 'ArrowLeft')).toBe('local');
     expect(extensionTabForKey('local', 'ArrowLeft')).toBe('updates');
     expect(extensionTabForKey('updates', 'ArrowLeft')).toBe('installed');
     expect(extensionTabForKey('installed', 'ArrowLeft')).toBe('pending');
@@ -62,13 +66,12 @@ describe('extensionTabForKey', () => {
   });
 });
 
-describe('右侧管理组（我的 / 设置）', () => {
-  it('组尾两项相邻且顺序为 mine → settings，与前一项 local 不混组', () => {
-    expect(EXTENSION_CENTER_TABS.slice(-2)).toEqual(['mine', 'settings']);
-    expect(EXTENSION_CENTER_RIGHT_GROUP_TABS).toEqual(EXTENSION_CENTER_TABS.slice(-2));
-    expect(EXTENSION_CENTER_RIGHT_GROUP_TABS).toEqual(['mine', 'settings']);
-    expect(isExtensionCenterRightGroupLead('mine')).toBe(true);
-    expect(isExtensionCenterRightGroupLead('settings')).toBe(false);
+describe('右侧管理组（设置）', () => {
+  it('settings 是最后一项且为右侧组唯一成员，与前一项 local 不混组', () => {
+    expect(EXTENSION_CENTER_TABS.slice(-1)).toEqual(['settings']);
+    expect(EXTENSION_CENTER_RIGHT_GROUP_TABS).toEqual(EXTENSION_CENTER_TABS.slice(-1));
+    expect(EXTENSION_CENTER_RIGHT_GROUP_TABS).toEqual(['settings']);
+    expect(isExtensionCenterRightGroupLead('settings')).toBe(true);
     expect(isExtensionCenterRightGroupLead('local')).toBe(false);
   });
 
@@ -200,6 +203,19 @@ describe('resolveExtensionCenterTarget', () => {
 
   it('ignores unknown anchors', () => {
     expect(resolveExtensionCenterTarget('installed', 'default-models')).toEqual({
+      tab: 'installed',
+      filter: 'all',
+      systemCard: false,
+    });
+  });
+
+  it('已移除的「我的」/ 未知页签归一化回默认页签 installed（不落空白页）', () => {
+    expect(resolveExtensionCenterTarget('mine' as ExtensionCenterTarget)).toEqual({
+      tab: 'installed',
+      filter: 'all',
+      systemCard: false,
+    });
+    expect(resolveExtensionCenterTarget('nope' as ExtensionCenterTarget)).toEqual({
       tab: 'installed',
       filter: 'all',
       systemCard: false,

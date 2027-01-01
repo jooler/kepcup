@@ -2699,7 +2699,6 @@ export const zhCN = {
   'extensionCenter.tabs.updates': '更新',
   'extensionCenter.tabs.settings': '设置',
   'extensionCenter.tabs.local': '本机技能',
-  'extensionCenter.tabs.mine': '我的',
   'extensionCenter.local.intro':
     '扫描本机已安装的通用技能（npx skills add 装到 ~/.agents/skills 等位置）。扫描只读文件、不执行任何代码；启用后物化为只读副本，脚本只在沙箱里执行，数字员工提示词里只出现技能描述。',
   'extensionCenter.local.rootExists': '已找到',

@@ -363,15 +363,16 @@ describe('UI coverage (§4.3 测试一 / 测试二 shared 部分)', () => {
     // 「更新」页签：有更新的已安装插件聚合页（对象管理，不是设置）。
     // 「设置」页签：原设置「插件」分区并入扩展中心后的落点。
     // 「本机技能」页签：~/.agents/skills 等本机已装技能的静态扫描结果。
+    // 原「我的」页签已迁到「设置 → KepCup Connect → 我的插件」，扩展中心不再有该页签。
     expect(scan.extensionCenterTabs).toEqual([
       'market',
       'pending',
       'installed',
       'updates',
       'local',
-      'mine',
       'settings',
     ]);
+    expect(scan.extensionCenterTabs).not.toContain('mine');
     expect(scan.botPanelTabs).toEqual(
       expect.arrayContaining(['profile', 'skills', 'access', 'schedules']),
     );

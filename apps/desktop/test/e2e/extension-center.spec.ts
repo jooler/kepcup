@@ -129,7 +129,7 @@ test('extension center: groups, no free-form URL in 连接, full MCP management 
     await expect(dialog.locator('[data-testid="mcp-new-kind"]')).toHaveCount(0);
     await expect(dialog.locator('[data-testid^="mcp-server-plg_"]')).toBeVisible();
 
-    // 键盘：方向键在七页签间循环（market → pending → installed → updates → local → mine → settings → market）。
+    // 键盘：方向键在六页签间循环（market → pending → installed → updates → local → settings → market）。
     await dialog.locator('[data-testid="extension-center-tab-installed"]').press('ArrowRight');
     await expect(dialog.locator('[data-testid="extension-center-tab-updates"]')).toHaveAttribute(
       'aria-selected',
@@ -141,11 +141,6 @@ test('extension center: groups, no free-form URL in 连接, full MCP management 
       'true',
     );
     await dialog.locator('[data-testid="extension-center-tab-local"]').press('ArrowRight');
-    await expect(dialog.locator('[data-testid="extension-center-tab-mine"]')).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
-    await dialog.locator('[data-testid="extension-center-tab-mine"]').press('ArrowRight');
     await expect(dialog.locator('[data-testid="extension-center-tab-settings"]')).toHaveAttribute(
       'aria-selected',
       'true',

@@ -5016,7 +5016,7 @@ export const rpcMethodSchemas = {
     input: pluginsSubmissionPrecheckInputSchema,
     output: pluginsSubmissionPrecheckOutputSchema,
   },
-  // 本地待投稿条目（扩展中心 → 我的 → 待投稿）：列表 / 新建或重新选择文件并后台预审 / 删除。
+  // 本地待投稿条目（设置 → KepCup Connect → 我的插件 → 待投稿）：列表 / 新建或重新选择文件并后台预审 / 删除。
   'plugins.submission.drafts.list': {
     input: voidInput,
     output: pluginsSubmissionDraftsListOutputSchema,

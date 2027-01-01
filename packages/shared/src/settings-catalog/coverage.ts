@@ -27,12 +27,6 @@ export interface ExcludedSettingLocation {
  */
 export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   {
-    kind: 'extension-tab',
-    id: 'mine',
-    reason:
-      '设计 72 §7：扩展中心「我的」页签是本人插件投稿与对象管理（状态 / 编辑 / 下架），不是设置项',
-  },
-  {
     kind: 'anchor',
     id: 'agent-*',
     reason: 'AgentCard 按智能体生成的动态锚点；由 agents.external 经分区锚点 agents 覆盖',

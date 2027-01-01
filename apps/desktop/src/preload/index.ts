@@ -267,7 +267,7 @@ const api = {
         ipcRenderer.invoke('platform:connectAccount:cancelOAuth'),
     },
     /**
-     * 扩展中心「我的」tab（设计 72 §3.2）：Connect 插件投稿 / 管理端点。token 永不出
+     * 「设置 → KepCup Connect → 我的插件」（设计 72 §3.2，原扩展中心「我的」tab）：Connect 插件投稿 / 管理端点。token 永不出
      * 主进程；投稿直传由主进程读本地文件计算 sha256 并 PUT 预签名 OSS 地址。
      * 错误约定同 connectAccount：reject 的 Error.message 是 `JSON.stringify({code,message})`。
      */

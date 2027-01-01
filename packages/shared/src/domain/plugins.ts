@@ -803,7 +803,7 @@ export const pluginsSubmissionPrecheckOutputSchema = z.object({
 export type PluginsSubmissionPrecheckOutput = z.infer<typeof pluginsSubmissionPrecheckOutputSchema>;
 
 /**
- * 本地待投稿条目（扩展中心 → 我的 → 待投稿）的类型定义。「投稿新插件 / 投稿新版本 /
+ * 本地待投稿条目（设置 → KepCup Connect → 我的插件 → 待投稿）的类型定义。「投稿新插件 / 投稿新版本 /
  * 失败后重新选择文件」都会在原主进程（core）建一条本地条目并立刻在后台跑预审：
  * 用户离开详情页、切 tab 或关闭页面都不中断预审；条目状态落盘（重启仍在），预审被
  * 应用重启打断的条目在下次启动按 `failed` 处理（可重新选择文件）。删除条目只丢掉
