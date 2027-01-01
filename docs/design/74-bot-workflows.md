@@ -386,7 +386,7 @@ steps:
 └─ 配置     （不变）
 ```
 
-- 实现：新建 `BotArtifactsTab.svelte`（`RightPanel.svelte:1107-1115` 的渲染点换成它），内部 `let view = $state<'home' | 'widgets' | 'workflows'>('home')`；切换对话 / Bot 时 `$effect` 重置为 `home`（或按需仅记住本会话内的位置——不持久化，与配置 detail 页一致）。子页头部用现有 `DetailHeader.svelte`（返回箭头 + 标题，点击返回 `home`）。首页每行样式复用 `MenuRow.svelte` / 配置首页的行样式（左图标 + 标题 + 右侧 `ChevronRight` + 计数）。
+- 实现：新建 `BotArtifactsTab.svelte`（`RightPanel.svelte:1107-1115` 的渲染点换成它），内部 `let view = $state<'home' | 'widgets' | 'workflows' | 'reports'>('home')`；切换对话 / Bot 时 `$effect` 重置为 `home`（或按需仅记住本会话内的位置——不持久化，与配置 detail 页一致）。子页头部用现有 `DetailHeader.svelte`（返回箭头 + 标题，点击返回 `home`）。首页每行样式复用 `MenuRow.svelte` / 配置首页的行样式（左图标 + 标题 + 右侧 `ChevronRight` + 计数）。
 - 分类注册表（可扩展点）：新增 `artifacts-categories.ts`（仿 `bot-config-menu.ts`）：
 
   ```ts
@@ -419,7 +419,15 @@ steps:
 - RPC（`packages/shared/src/rpc/methods.ts` + `core/src/rpc/workflows-bindings.ts`）：
   - `workflows.list { botId }`、`workflows.get { botId, workflowId }`（返回 `workflow.md` 原文 + 解析结果）、`workflows.run { botId, workflowId, conversationId, inputs? }`（返回 `{ taskId?, runId }`）、`workflows.delete { botId, workflowId }`；
   - 事件（可选 P1）：`workflows.updated { botId }` 用于任务结束后刷新列表；P0 用任务事件 + 手动刷新即可。
-- i18n（同位置同序，zh-CN / en-US）：`rightPanel.tabArtifacts`（产物 / Artifacts）、`rightPanel.artifactWidgets`（组件 / Widgets）、`rightPanel.artifactWorkflows`（工作流 / Workflows）、`artifactsTab.*`（计数、错误）、`workflowsTab.*`（空态、步骤数、参数数、运行、运行中、查看原文、无效原因、删除确认、已开始运行等）。沿用现有 `widgetsTab.*` key 不动（组件子页继续用）。
+- i18n（同位置同序，zh-CN / en-US）：`rightPanel.tabArtifacts`（产物 / Artifacts）、`rightPanel.artifactWidgets`（组件 / Widgets）、`rightPanel.artifactWorkflows`（工作流 / Workflows）、`rightPanel.artifactReports`（报告 / Reports）、`artifactsTab.*`（计数、错误）、`workflowsTab.*`（空态、步骤数、参数数、运行、运行中、查看原文、无效原因、删除确认、已开始运行等）、`reportsTab.*`（空态、读取失败、重试、加载更多、查看报告、来源会话）。沿用现有 `widgetsTab.*` key 不动（组件子页继续用）。
+
+#### 3.5.4 报告子页 `BotReportsTab.svelte`（2027-01-01 追加）
+
+- 需求：Bot 在对话里用 `present` 发的 **report 展示卡**（`messages` 中 `kind='card'`、`cardType='present'`、`present.kind='report'`、`present.botId`=发卡 Bot）在「产物」首页增加「报告」分类：按时间倒序列出（新在前），点击查看，效果与在对话里点报告卡一致。
+- 数据：`present.listReports { botId, limit?, before?: { createdAt, messageId } }` → `{ reports: PresentReportListItem[], total, hasMore }`；条目 = 卡消息 id / seq、来源会话 id 与标题、`createdAt`、`report: { title, summary, sections, conclusion? }`。SQL 走 `json_extract`（双语法 helper）过滤 + `created_at desc, id desc` 键集分页；`status='recalled'`、非法 / 损坏卡跳过；`botId` 只认 `present.botId`（存量无 botId 的旧卡不归属）。
+- 权限：`present.listReports` 在 team-server 策略表里 `deny`（团队端无报告投影），所以「报告」分类与「工作流」一样 `localOnly=true`：团队来源隐藏。调用带主体时（`currentCaller`）按主体可见会话过滤。
+- UI：`BotReportsTab.svelte` 列表卡片（`ChartColumn` 图标 + 标题 + 摘要 + 时间 · 来源会话），每页 30 条 + 「加载更多」；错误有重试，空态一句提示。点击 → `reportViewer.show(host: 'panel', session: null)`；`BotReportsTab` 在 `Portal` 里以 `fixed inset-y-0 right-0 z-50` 覆盖层渲染**同一个** `ReportViewer`（宽屏 `left = 左栏宽`，盖中部 + 右栏，左栏保持可见；窄屏盖满整窗）。该文档不绑定会话、不参与 park / restore / 失效判定；关闭（Esc / 关闭按钮）、离开报告分类、换 Bot / 换会话 / 卸载时收起。
+- 已知边界：`BotReportsTab` 只在右栏内渲染浮层；关掉右栏或切换到其它 tab 即关闭（不保留会话间状态）。
 
 ### 3.6 F. 分阶段计划与工作量
 

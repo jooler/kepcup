@@ -505,6 +505,7 @@ import { bindPluginsMethods } from './plugins-bindings.js';
 import { bindAppsUiMethods } from './apps-ui-bindings.js';
 import { bindWidgetsUiMethods } from './widgets-ui-bindings.js';
 import { bindWorkflowsMethods } from './workflows-bindings.js';
+import { bindPresentMethods } from './present-bindings.js';
 import { bindMicroAppsMethods } from './micro-apps-bindings.js';
 import { bindFilesPreviewMethods } from './files-preview-bindings.js';
 import { bindAppsConnectionMethods } from './apps-connections-bindings.js';
@@ -2734,6 +2735,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     ...bindWidgetsUiMethods(services).app,
     // D74 Bot 工作流（docs/design/74-bot-workflows.md）：右栏「产物 → 工作流」。
     ...bindWorkflowsMethods(services).app,
+    // 右栏「产物 → 报告」（2027-01-01）：按 Bot 列出对话里发出的 report 展示卡。
+    ...bindPresentMethods(services).app,
     // D112 微应用：microApps.preflight（能力可用性预检）。
     ...bindMicroAppsMethods(services).app,
     // kepcup-file 目录预览（docs/design/47）：为 HTML 文件卡开 files.previewSession。

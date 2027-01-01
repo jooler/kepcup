@@ -113,7 +113,7 @@ test('git tab lists changes, commits, shows graph and opens diffs', async () => 
     await expect(gitTab).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-testid="right-panel-tabs"] button')).toHaveText([
       '任务',
-      '组件',
+      '产物',
       'Git',
       '配置',
     ]);

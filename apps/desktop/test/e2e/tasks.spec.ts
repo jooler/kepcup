@@ -475,8 +475,9 @@ test('inject dock steers a running task; bot detail tabs list its tasks', async 
     await expect(page.locator('[data-testid="task-run-view"]')).toBeVisible({ timeout: 15_000 });
     await page.locator('[data-testid="task-run-back"]').click();
 
-    // 组件 tab: no widgets yet → the empty state.
-    await page.locator('[data-testid="right-panel-tab-widgets"]').click();
+    // 产物 tab → 组件分类: no widgets yet → the empty state.
+    await page.locator('[data-testid="right-panel-tab-artifacts"]').click();
+    await page.locator('[data-testid="artifact-category-widgets"]').click();
     await expect(page.locator('[data-testid="bot-widgets-tab-empty"]')).toBeVisible({
       timeout: 15_000,
     });

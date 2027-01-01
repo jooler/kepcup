@@ -2,7 +2,7 @@
   import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
-  import { X, Monitor, Pencil, Info, Blocks, ListTodo, GitBranch } from '@lucide/svelte';
+  import { X, Monitor, Pencil, Info, Package, ListTodo, GitBranch } from '@lucide/svelte';
   import type { BotProfile, GitStatusResult } from '@kepcup/shared';
   import { t, errorText, type MessageKey } from '$lib/i18n';
   import { connections, type SourceId } from '$lib/rpc/connections.svelte';
@@ -32,7 +32,7 @@
     type BotConfigSection,
   } from '$lib/features/bot-panel/bot-config-sections';
   import BotMenu from './BotMenu.svelte';
-  import BotWidgetsTab from './BotWidgetsTab.svelte';
+  import BotArtifactsTab from './BotArtifactsTab.svelte';
   import BotTasksPanel from './BotTasksPanel.svelte';
   import BotGitTab from './BotGitTab.svelte';
   import MemberContactPanel from './MemberContactPanel.svelte';
@@ -231,10 +231,10 @@
     | { kind: 'watches' };
   let detail = $state<PanelDetail | null>(null);
   let workdirSelector = $state<WorkdirSelector | null>(null);
-  /** tab 条的固定顺序（任务 / 组件 / Git / 配置）与图标。 */
+  /** tab 条的固定顺序（任务 / 产物 / Git / 配置）与图标。 */
   const PANEL_TABS: Array<{ id: PanelTab; icon: typeof Info }> = [
     { id: 'tasks', icon: ListTodo },
-    { id: 'widgets', icon: Blocks },
+    { id: 'artifacts', icon: Package },
     { id: 'git', icon: GitBranch },
     { id: 'detail', icon: Info },
   ];
@@ -254,7 +254,7 @@
   /** 各 tab 的文案键（tab 条）。 */
   const TAB_LABEL_KEYS: Record<PanelTab, MessageKey> = {
     detail: 'rightPanel.tabDetail',
-    widgets: 'rightPanel.tabWidgets',
+    artifacts: 'rightPanel.tabArtifacts',
     tasks: 'rightPanel.tabTasks',
     git: 'rightPanel.tabGit',
   };
@@ -1104,13 +1104,14 @@
             />
           {/key}
         </div>
-      {:else if viewTab === 'widgets'}
-        <!-- 组件 tab（D117）：卡片直运行 + 「…」菜单 + 详情下钻。 -->
+      {:else if viewTab === 'artifacts'}
+        <!-- 产物 tab（D74）：首屏分类（组件 / 工作流）+ 各自二级页；团队来源隐藏工作流。 -->
         <div class="flex min-h-0 flex-1 flex-col p-4">
-          <BotWidgetsTab
+          <BotArtifactsTab
             botId={bot.id}
             conversationId={conversation?.id}
             source={panelSource}
+            teamMode={teamConversation}
             readOnly={teamConversation}
           />
         </div>

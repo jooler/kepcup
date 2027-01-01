@@ -72,7 +72,11 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
     reason:
       '配置页的「详情」二级目录（低频配置项的入口页）本身不是设置页；具体配置项由 profile 各 section 的锚点覆盖',
   },
-  { kind: 'bot-panel-tab', id: 'widgets', reason: '员工自制组件是产出物，不是设置' },
+  {
+    kind: 'bot-panel-tab',
+    id: 'artifacts',
+    reason: '员工「产物」页签（组件 / 工作流 / 报告）是产出物，不是设置',
+  },
   {
     kind: 'bot-panel-tab',
     id: 'tasks',

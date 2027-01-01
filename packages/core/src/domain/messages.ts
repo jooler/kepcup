@@ -24,7 +24,12 @@ import {
   type AskUserMode,
   type CollabClientRef,
   type ConversationCompaction,
+  PRESENT_DATA_SCHEMAS,
+  PRESENT_REPORTS_DEFAULT_LIMIT,
+  PRESENT_REPORTS_MAX_LIMIT,
+  presentCardSchema,
   type PresentCard,
+  type PresentReportPayload,
   type WidgetCard,
 } from '@kepcup/shared';
 import { segmentForFts, segmentTerms } from '../infra/text-segment.js';
@@ -2043,6 +2048,109 @@ export class MessagesService {
     ).n;
   }
 
+  /**
+   * 右栏「产物 → 报告」：按发卡 Bot（`present.botId`）列出对话里的 report 展示卡，
+   * 时间倒序（新在前），键集分页（created_at desc, id desc）。被撤回的卡不算；
+   * 数据损坏 / 不是合法 report 的卡从 `reports` 跳过（`total` 是 SQL 候选卡计数，
+   * 极端损坏时可能比列表多）。`conversationIds` 非 null 时只统计 / 返回这些会话
+   * （团队部署按调用主体可见范围过滤）。
+   */
+  async listPresentReports(
+    botId: string,
+    options: ListPresentReportsOptions = {},
+    db: Database = this.db,
+  ): Promise<{ reports: PresentReportRecord[]; total: number; hasMore: boolean }> {
+    const limit = Math.max(
+      1,
+      Math.min(PRESENT_REPORTS_MAX_LIMIT, options.limit ?? PRESENT_REPORTS_DEFAULT_LIMIT),
+    );
+    const dialect = db.dialect;
+    const base: string[] = [
+      `m.kind = 'card'`,
+      `m.status != 'recalled'`,
+      `${sqlJsonText(dialect, 'm.content_json', '$.cardType')} = 'present'`,
+      `${sqlJsonText(dialect, 'm.content_json', '$.present.kind')} = 'report'`,
+      `${sqlJsonText(dialect, 'm.content_json', '$.present.botId')} = ?`,
+    ];
+    const baseParams: unknown[] = [botId];
+    if (options.conversationIds !== undefined && options.conversationIds !== null) {
+      if (options.conversationIds.length === 0) return { reports: [], total: 0, hasMore: false };
+      base.push(`m.conversation_id in (${options.conversationIds.map(() => '?').join(', ')})`);
+      baseParams.push(...options.conversationIds);
+    }
+    const totalRow = (await db
+      .prepare(`select count(*) as n from messages m where ${base.join(' and ')}`)
+      .get(...baseParams)) as { n: number } | undefined;
+    const total = Number(totalRow?.n ?? 0);
+
+    const selectRows = async (
+      before: { createdAt: number; messageId: string } | undefined,
+      batch: number,
+    ): Promise<
+      Array<{
+        message_id: string;
+        conversation_id: string;
+        seq: number;
+        created_at: number;
+        content_json: string;
+        conversation_title: string | null;
+      }>
+    > => {
+      const where = [...base];
+      const params = [...baseParams];
+      if (before !== undefined) {
+        where.push('(m.created_at < ? or (m.created_at = ? and m.id < ?))');
+        params.push(before.createdAt, before.createdAt, before.messageId);
+      }
+      return (await db
+        .prepare(
+          `select m.id as message_id, m.conversation_id as conversation_id, m.seq as seq, ` +
+            `m.created_at as created_at, m.content_json as content_json, c.title as conversation_title ` +
+            `from messages m left join conversations c on c.id = m.conversation_id ` +
+            `where ${where.join(' and ')} order by m.created_at desc, m.id desc limit ?`,
+        )
+        .all(...params, batch)) as Array<{
+        message_id: string;
+        conversation_id: string;
+        seq: number;
+        created_at: number;
+        content_json: string;
+        conversation_title: string | null;
+      }>;
+    };
+
+    // 数据损坏的卡在 JS 层校验时跳过：按原始行分扫描直到凑满一页或确认没有更多，
+    // 避免整页都是损坏卡时「加载更多」拿不到游标 / 游标停滞。
+    const reports: PresentReportRecord[] = [];
+    let hasMore = false;
+    let scanBefore = options.before;
+    const batch = Math.max(limit + 1, 50);
+    for (;;) {
+      const rows = await selectRows(scanBefore, batch);
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        const report = reportPayloadFromCardJson(row.content_json);
+        if (report === null) continue;
+        if (reports.length >= limit) {
+          hasMore = true;
+          break;
+        }
+        reports.push({
+          messageId: row.message_id,
+          messageSeq: row.seq,
+          conversationId: row.conversation_id,
+          conversationTitle: row.conversation_title ?? '',
+          createdAt: row.created_at,
+          report,
+        });
+      }
+      if (hasMore || rows.length < batch) break;
+      const last = rows[rows.length - 1]!;
+      scanBefore = { createdAt: last.created_at, messageId: last.message_id };
+    }
+    return { reports, total, hasMore };
+  }
+
   /** Maps rows and loads each message's attachments; read-only, so the loads run in parallel. */
   async #withAttachments(rows: readonly MessageRow[], db: Database): Promise<Message[]> {
     return await Promise.all(
@@ -2070,4 +2178,45 @@ export class MessagesService {
       createdAt: r['created_at'] as number,
     }));
   }
+}
+
+/** 「产物 → 报告」列表条目（与 shared `presentReportListItemSchema` 同形）。 */
+export interface PresentReportRecord {
+  messageId: string;
+  messageSeq: number;
+  conversationId: string;
+  conversationTitle: string;
+  createdAt: number;
+  report: PresentReportPayload;
+}
+
+export interface ListPresentReportsOptions {
+  limit?: number;
+  before?: { createdAt: number; messageId: string };
+  /** 可访问会话白名单；null / 缺省 = 不限制（本机单用户）。 */
+  conversationIds?: readonly string[] | null;
+}
+
+/** 从 present 卡消息的 content_json 抽出可读报告；不是合法 report 卡返回 null。 */
+function reportPayloadFromCardJson(contentJson: string): PresentReportPayload | null {
+  let content: unknown;
+  try {
+    content = JSON.parse(contentJson);
+  } catch {
+    return null;
+  }
+  if (content === null || typeof content !== 'object') return null;
+  const present = (content as { present?: unknown }).present;
+  if (present === undefined) return null;
+  const card = presentCardSchema.safeParse(present);
+  if (!card.success || card.data.kind !== 'report') return null;
+  const parsed = PRESENT_DATA_SCHEMAS.report.safeParse(card.data.data);
+  if (!parsed.success) return null;
+  const data = parsed.data;
+  return {
+    title: card.data.title,
+    summary: data.summary,
+    sections: data.sections.map((section) => ({ heading: section.heading, body: section.body })),
+    ...(data.conclusion !== undefined ? { conclusion: data.conclusion } : {}),
+  };
 }

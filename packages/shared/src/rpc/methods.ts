@@ -150,6 +150,10 @@ import {
   widgetsUiStorageOutputSchema,
 } from '../domain/widgets-ui.js';
 import {
+  presentListReportsInputSchema,
+  presentListReportsOutputSchema,
+} from '../domain/present.js';
+import {
   workflowsDeleteInputSchema,
   workflowsDeleteOutputSchema,
   workflowsGetInputSchema,
@@ -3986,6 +3990,11 @@ export const rpcMethodSchemas = {
   'workflows.get': { input: workflowsGetInputSchema, output: workflowsGetOutputSchema },
   'workflows.run': { input: workflowsRunInputSchema, output: workflowsRunOutputSchema },
   'workflows.delete': { input: workflowsDeleteInputSchema, output: workflowsDeleteOutputSchema },
+  // 右栏「产物 → 报告」（2027-01-01）：按 Bot 列出对话里发出的 report 展示卡（时间倒序）。
+  'present.listReports': {
+    input: presentListReportsInputSchema,
+    output: presentListReportsOutputSchema,
+  },
   // D112 微应用（docs/design/55-bot-micro-app-runtime.md）：能力面专属入口（预检 / 诊断 / 管理）。
   'microApps.preflight': {
     input: microAppsPreflightInputSchema,
@@ -5310,6 +5319,7 @@ export const APP_METHODS = [
   'workflows.get',
   'workflows.run',
   'workflows.delete',
+  'present.listReports',
   'microApps.preflight',
   'microApps.ai.chat',
   'microApps.ai.sessionCreate',

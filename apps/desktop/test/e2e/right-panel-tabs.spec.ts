@@ -56,7 +56,7 @@ async function openRightPanel(page: Page): Promise<void> {
   await expect(page.locator('[data-testid="right-panel"]')).toBeVisible({ timeout: 15_000 });
 }
 
-type PanelTabId = 'detail' | 'widgets' | 'tasks';
+type PanelTabId = 'detail' | 'artifacts' | 'tasks';
 
 function panelTab(page: Page, id: PanelTabId) {
   return page.locator(`[data-testid="right-panel-tab-${id}"]`);
@@ -80,14 +80,14 @@ test('bot detail remembers the active tab per conversation across switches, remo
     await createBotAndOpenChat(page, '标签甲');
     await openRightPanel(page);
     await expectActiveTab(page, 'tasks');
-    await panelTab(page, 'widgets').click();
-    await expectActiveTab(page, 'widgets');
+    await panelTab(page, 'artifacts').click();
+    await expectActiveTab(page, 'artifacts');
 
-    // 面板重新挂载（收起 → 展开）：仍停在组件 tab。
+    // 面板重新挂载（收起 → 展开）：仍停在产物 tab。
     await page.locator('[data-testid="right-panel-hide"]').click();
     await expect(page.locator('[data-testid="right-panel"]')).toHaveCount(0, { timeout: 15_000 });
     await openRightPanel(page);
-    await expectActiveTab(page, 'widgets');
+    await expectActiveTab(page, 'artifacts');
 
     // 另一个对话没有记录：默认任务；在它上面打开配置。
     await createBotAndOpenChat(page, '标签乙');
@@ -96,13 +96,13 @@ test('bot detail remembers the active tab per conversation across switches, remo
     await panelTab(page, 'detail').click();
     await expectActiveTab(page, 'detail');
 
-    // 切回甲恢复组件，再切到乙恢复配置——各记各的。
+    // 切回甲恢复产物，再切到乙恢复配置——各记各的。
     await openConversationByName(page, '标签甲');
-    await expectActiveTab(page, 'widgets');
+    await expectActiveTab(page, 'artifacts');
     await openConversationByName(page, '标签乙');
     await expectActiveTab(page, 'detail');
     await openConversationByName(page, '标签甲');
-    await expectActiveTab(page, 'widgets');
+    await expectActiveTab(page, 'artifacts');
 
     // 重启后回到上次查看的对话（甲），tab 同样恢复。
     await app.close();
@@ -115,7 +115,7 @@ test('bot detail remembers the active tab per conversation across switches, remo
       timeout: 15_000,
     });
     await openRightPanel(page);
-    await expectActiveTab(page, 'widgets');
+    await expectActiveTab(page, 'artifacts');
   } finally {
     if (app !== null) await app.close().catch(() => {});
     await llm.stop();

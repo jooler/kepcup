@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   defaultPanelTab,
   loadPanelTab,
+  normalizePanelTab,
   PANEL_TAB_MAX_CONVERSATIONS,
   PANEL_TAB_ORDER,
   PANEL_TAB_STORAGE_KEY,
@@ -25,14 +26,15 @@ function fakeStorage(initial: Record<string, string> = {}): PanelTabStorage & {
 
 describe('right panel tab persistence', () => {
   it('pins the tab order with tasks first, configuration last, and excludes removed tabs', () => {
-    expect(PANEL_TAB_ORDER).toEqual(['tasks', 'widgets', 'git', 'detail']);
-    // Bot 详情的 tab 列表不含已移除的「文件夹」与「便签」tab。
+    expect(PANEL_TAB_ORDER).toEqual(['tasks', 'artifacts', 'git', 'detail']);
+    // Bot 详情的 tab 列表不含已移除的「文件夹」与「便签」tab，且「组件」已改名「产物」（D74）。
     expect(PANEL_TAB_ORDER as readonly string[]).not.toContain('files');
     expect(PANEL_TAB_ORDER as readonly string[]).not.toContain('notes');
-    expect(visiblePanelTabs('direct')).toEqual(['tasks', 'widgets', 'git', 'detail']);
+    expect(PANEL_TAB_ORDER as readonly string[]).not.toContain('widgets');
+    expect(visiblePanelTabs('direct')).toEqual(['tasks', 'artifacts', 'git', 'detail']);
     // Git 由 RightPanel 按仓库可用性动态过滤，所有对话类型顺序一致。
     for (const type of ['direct', 'project', 'card', 'bot_direct', 'dm', null]) {
-      expect(visiblePanelTabs(type)).toEqual(['tasks', 'widgets', 'git', 'detail']);
+      expect(visiblePanelTabs(type)).toEqual(['tasks', 'artifacts', 'git', 'detail']);
     }
     // 默认落点：第一个可用 tab（「任务」），不再落已移至末位的配置（detail）。
     expect(defaultPanelTab('direct')).toBe('tasks');
@@ -43,10 +45,24 @@ describe('right panel tab persistence', () => {
   it('records one tab per conversation', () => {
     const storage = fakeStorage();
     savePanelTab(storage, 'c1', 'tasks');
-    savePanelTab(storage, 'c2', 'widgets');
+    savePanelTab(storage, 'c2', 'artifacts');
     expect(loadPanelTab(storage, 'c1')).toBe('tasks');
-    expect(loadPanelTab(storage, 'c2')).toBe('widgets');
+    expect(loadPanelTab(storage, 'c2')).toBe('artifacts');
     expect(loadPanelTab(storage, 'missing')).toBeNull();
+  });
+
+  it('normalizes the legacy widgets tab id to artifacts (D74 rename)', () => {
+    expect(normalizePanelTab('widgets')).toBe('artifacts');
+    expect(normalizePanelTab('artifacts')).toBe('artifacts');
+    expect(normalizePanelTab('tasks')).toBe('tasks');
+    expect(normalizePanelTab('bogus')).toBeNull();
+    expect(normalizePanelTab(123)).toBeNull();
+    const storage = fakeStorage({
+      [PANEL_TAB_STORAGE_KEY]: JSON.stringify({ legacy: 'widgets', fresh: 'artifacts' }),
+    });
+    expect(loadPanelTab(storage, 'legacy')).toBe('artifacts');
+    expect(loadPanelTab(storage, 'fresh')).toBe('artifacts');
+    expect(restorePanelTab(storage, 'legacy', 'direct')).toBe('artifacts');
   });
 
   it('supports the git tab and drops unknown tab ids', () => {
@@ -89,10 +105,10 @@ describe('right panel tab persistence', () => {
   it('overwrites the same conversation without touching the others', () => {
     const storage = fakeStorage();
     savePanelTab(storage, 'c1', 'tasks');
-    savePanelTab(storage, 'c2', 'widgets');
+    savePanelTab(storage, 'c2', 'artifacts');
     savePanelTab(storage, 'c1', 'detail');
     expect(loadPanelTab(storage, 'c1')).toBe('detail');
-    expect(loadPanelTab(storage, 'c2')).toBe('widgets');
+    expect(loadPanelTab(storage, 'c2')).toBe('artifacts');
   });
 
   it('treats corrupted or unknown data as empty', () => {
@@ -116,9 +132,9 @@ describe('right panel tab persistence', () => {
       savePanelTab(storage, `c${index}`, 'tasks');
     }
     // 重新访问 c0：刷新顺序，最久未访问变成 c1。
-    savePanelTab(storage, 'c0', 'widgets');
+    savePanelTab(storage, 'c0', 'artifacts');
     savePanelTab(storage, 'overflow', 'git');
-    expect(loadPanelTab(storage, 'c0')).toBe('widgets');
+    expect(loadPanelTab(storage, 'c0')).toBe('artifacts');
     expect(loadPanelTab(storage, 'c1')).toBeNull();
     expect(loadPanelTab(storage, 'overflow')).toBe('git');
   });
