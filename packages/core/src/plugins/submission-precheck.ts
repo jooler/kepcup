@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   AppError,
@@ -9,7 +10,9 @@ import {
   PLUGIN_PACKAGE_MAX_BYTES,
   PLUGIN_SOURCE_MAX_LINES,
   countPluginSourceLines,
+  isPluginPackagePath,
   isPluginTextSourceFile,
+  missingDeclaredPluginEntries,
   pluginSubmissionReviewResultSchema,
   type PluginManifest,
   type PluginSubmissionReviewResult,
@@ -18,7 +21,6 @@ import {
 import { extractZip, ZipArchive, safeEntryPath, type ZipErrorFactory } from '@kepcup/package-guard';
 import type { LlmRoute } from '../agent/llm-router.js';
 import { parsePluginManifestText } from './manifest-loader.js';
-import { packPluginSourceDirectory } from './submission-pack.js';
 import {
   formatPluginReviewBlockedMessage,
   runPluginSubmissionReview,
@@ -26,18 +28,47 @@ import {
 
 /**
  * 投稿前本地预审（设计 72 §4.3 / §7 第 5 条）：
- * 1) 入参可为插件源码目录（本地打包成 `.kepcup` 缓存在 `{cacheDir}/plugin-submission/`）
- *    或既有 `.kepcup` 包文件（向后兼容）；
- * 2) 静态预检：体积上限（200MiB）、ZIP 结构（路径越界 / 符号链接 / 重复路径）、manifest、
- *    「单文件 ≤5000 行」规则，计算 sha256 与大小；
- * 3) 独立预审 agent（pi loop 只读审查解包后的源码，防恶意代码）——不通过或无法完成一律
- *    拒绝投稿（`PLUGIN_REVIEW_BLOCKED` / `PLUGIN_REVIEW_FAILED`）。不修改用户所选目录。
+ * 1) 入参必须是用户已打包好的 `.kepcup` 插件包文件（不允许选择插件源码目录 / 文件夹）；
+ * 2) 静态预检：体积上限（200MiB）、ZIP 结构（路径越界 / 目录条目 / 符号链接 / 重复路径）、
+ *    manifest、清单声明的包内文件存在性、「单文件 ≤5000 行」规则，计算 sha256 与大小；
+ * 3) 解压到系统临时目录（`os.tmpdir()` 下专属目录）后由独立预审 agent（pi loop 只读
+ *    审查解包后的源码，防恶意代码）——不通过或无法完成一律拒绝投稿
+ *    （`PLUGIN_REVIEW_BLOCKED` / `PLUGIN_REVIEW_FAILED`）。临时目录无论成功、失败还是
+ *    被拦截都在 finally 中清理（强杀遗留的超 24h 残留由下一次预审顺手清理）；不修改
+ *    用户所选的 `.kepcup` 文件。
  */
 const zipError: ZipErrorFactory = (message) => new AppError('PLUGIN_INVALID', message);
 
+/** 临时解包目录前缀（`os.tmpdir()` 下的专属目录，precheck 结束 / 过期清理按此前缀识别）。 */
+const TEMP_DIR_PREFIX = 'kepcup-plugin-submission-';
+/** 被强杀 / 断电遗留的临时解包目录的保留时长：超过即由下一次预审顺手清理。 */
+const STALE_TEMP_DIR_MS = 24 * 60 * 60 * 1000;
+
+/** 清理上次崩溃 / 强杀遗留的过期解包目录（只动本前缀且超过 24h 的目录）。 */
+async function cleanupStaleTempDirs(tempParent: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(tempParent);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - STALE_TEMP_DIR_MS;
+  for (const name of names) {
+    if (!name.startsWith(TEMP_DIR_PREFIX)) continue;
+    const target = path.join(tempParent, name);
+    try {
+      const info = await stat(target);
+      if (!info.isDirectory() || info.mtimeMs >= cutoff) continue;
+      await rm(target, { recursive: true, force: true });
+    } catch {
+      // 单个残留目录清理失败不影响本次预审。
+    }
+  }
+}
+
 export interface SubmissionPrecheckDeps {
-  /** 应用缓存目录（`AppPaths.cacheDir`）；打包产物与临时解包目录落在此处下。 */
-  cacheDir: string;
+  /** 可选：覆盖临时解包目录的父目录（缺省系统临时目录 `os.tmpdir()`；测试可注入）。 */
+  tempParentDir?: string;
   /** 解析独立预审 agent 的模型路由；null 或缺失 = 没有可用模型（fail-closed）。 */
   resolveRoute?: () => Promise<LlmRoute | null>;
   /** 测试注入：替换独立预审 agent 的运行器（缺省走真实 pi loop）。 */
@@ -61,7 +92,7 @@ export interface PluginPackageInspection {
   manifest: PluginManifest;
 }
 
-/** 静态检查一个 `.kepcup` 文件（ZIP 结构 / manifest / 单文件 ≤5000 行 / sha256）。 */
+/** 静态检查一个 `.kepcup` 文件（ZIP 结构 / manifest / 声明文件 / 单文件 ≤5000 行 / sha256）。 */
 export async function inspectPluginPackage(filePath: string): Promise<PluginPackageInspection> {
   let info;
   try {
@@ -93,6 +124,7 @@ export async function inspectPluginPackage(filePath: string): Promise<PluginPack
   const zip = await ZipArchive.open(filePath, { error: zipError, label: '.kepcup' });
   try {
     const names = new Set<string>();
+    const entryNames: string[] = [];
     for (const entry of zip.entries) {
       // 与服务端 normalizeZipEntryPath 同口径：目录条目（尾斜杠）与空路径段一律拒绝，
       // 否则本地预审 PASS、上传后才被 Connect 以 PLUGIN_PACKAGE_INVALID 拒绝。
@@ -110,6 +142,7 @@ export async function inspectPluginPackage(filePath: string): Promise<PluginPack
       const key = safe.toLowerCase();
       if (names.has(key)) throw new AppError('PLUGIN_INVALID', `包内有重复路径：${entry.name}`);
       names.add(key);
+      entryNames.push(safe);
     }
     const manifestEntry = zip.entries.find((entry) => entry.name === PLUGIN_MANIFEST_FILE);
     if (manifestEntry === undefined) {
@@ -124,6 +157,14 @@ export async function inspectPluginPackage(filePath: string): Promise<PluginPack
     const manifest = parsePluginManifestText((await zip.read(manifestEntry)).toString('utf8'), {
       requireUsage: true,
     });
+
+    const missing = missingDeclaredPluginEntries(manifest, entryNames);
+    if (missing.length > 0) {
+      throw new AppError(
+        'PLUGIN_INVALID',
+        `plugin.json 声明的包内文件缺失：${missing.slice(0, 5).join('、')}${missing.length > 5 ? ` 等 ${missing.length} 项` : ''}`,
+      );
+    }
 
     const violations: string[] = [];
     for (const entry of zip.entries) {
@@ -158,15 +199,16 @@ export async function inspectPluginPackage(filePath: string): Promise<PluginPack
   }
 }
 
-/** 解包 `.kepcup` 到临时目录并运行独立预审 agent；结束后清理临时目录。 */
+/** 解包 `.kepcup` 到系统临时目录并运行独立预审 agent；无论成败都清理临时目录。 */
 async function reviewExtractedPackage(
   packagePath: string,
   deps: SubmissionPrecheckDeps,
   manifest: PluginManifest,
 ): Promise<PluginSubmissionReviewResult> {
-  const reviewBase = path.join(deps.cacheDir, 'plugin-submission');
-  await mkdir(reviewBase, { recursive: true });
-  const rootDir = await mkdtemp(path.join(reviewBase, 'review-'));
+  const tempParent = deps.tempParentDir ?? tmpdir();
+  await mkdir(tempParent, { recursive: true });
+  await cleanupStaleTempDirs(tempParent);
+  const rootDir = await mkdtemp(path.join(tempParent, TEMP_DIR_PREFIX));
   try {
     const zip = await ZipArchive.open(packagePath, { error: zipError, label: '.kepcup' });
     try {
@@ -199,38 +241,35 @@ async function reviewExtractedPackage(
   }
 }
 
-/** 投稿本地预审完整流程：目录打包（如有需要）→ 静态预检 → 独立 agent 安全审查。 */
+/** 投稿本地预审完整流程：静态预检所选 `.kepcup` → 解压到临时目录 → 独立 agent 安全审查。 */
 export async function precheckPluginSubmission(
   inputPath: string,
   deps: SubmissionPrecheckDeps,
 ): Promise<PluginsSubmissionPrecheckOutput> {
   if (typeof inputPath !== 'string' || !path.isAbsolute(inputPath)) {
-    throw new AppError('INVALID_INPUT', '请提供插件源码目录或插件包的绝对路径');
+    throw new AppError('INVALID_INPUT', '请提供 .kepcup 插件包文件的绝对路径');
   }
   let info;
   try {
     info = await lstat(inputPath);
   } catch {
-    throw new AppError('NOT_FOUND', `找不到路径：${inputPath}`);
+    throw new AppError('NOT_FOUND', `找不到文件：${inputPath}`);
   }
   if (info.isSymbolicLink()) {
     throw new AppError('PLUGIN_INVALID', '所选路径不能是符号链接');
   }
-
-  let packagePath: string;
-  let fileNameHint: string | null = null;
   if (info.isDirectory()) {
-    const packed = await packPluginSourceDirectory(inputPath, { cacheDir: deps.cacheDir });
-    packagePath = packed.path;
-    fileNameHint = packed.fileName;
-  } else if (info.isFile()) {
-    packagePath = inputPath;
-  } else {
-    throw new AppError('PLUGIN_INVALID', '所选路径既不是目录也不是文件');
+    throw new AppError('PLUGIN_INVALID', '请选择已打包好的 .kepcup 插件包文件，不支持选择文件夹');
+  }
+  if (!info.isFile()) {
+    throw new AppError('PLUGIN_INVALID', '所选路径不是文件');
+  }
+  if (!isPluginPackagePath(inputPath)) {
+    throw new AppError('PLUGIN_INVALID', '请选择 .kepcup 插件包文件');
   }
 
-  const inspected = await inspectPluginPackage(packagePath);
-  const reviewResult = await reviewExtractedPackage(packagePath, deps, inspected.manifest);
+  const inspected = await inspectPluginPackage(inputPath);
+  const reviewResult = await reviewExtractedPackage(inputPath, deps, inspected.manifest);
   if (reviewResult.verdict === 'block') {
     throw new AppError('PLUGIN_REVIEW_BLOCKED', formatPluginReviewBlockedMessage(reviewResult), {
       review: reviewResult,
@@ -238,7 +277,7 @@ export async function precheckPluginSubmission(
   }
 
   return {
-    fileName: fileNameHint ?? inspected.fileName,
+    fileName: inspected.fileName,
     sizeBytes: inspected.sizeBytes,
     sha256: inspected.sha256,
     pluginId: inspected.pluginId,
@@ -246,7 +285,6 @@ export async function precheckPluginSubmission(
     name: inspected.name,
     description: inspected.description,
     author: inspected.author,
-    packagePath,
     review: reviewResult,
   };
 }

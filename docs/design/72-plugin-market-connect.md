@@ -101,11 +101,13 @@ Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再�
 
 - 上限 200MiB（`209715200` 字节）；`sha256` 必须与上传内容一致；必须是合法 `.kepcup` ZIP 且含合法 `plugin.json`（复用服务端现有插件校验逻辑，如无则新建最小校验器）。
 - 「单文件 ≤5000 行」：服务端对包内文本源码文件做复审（超限拒绝 400 `PLUGIN_PACKAGE_LINE_LIMIT`）；客户端预审同步新增该规则，两侧使用同一源码扩展名白名单（仅源码扩展名计入；md / txt / json / yaml 等文档与配置不计）。
-- 客户端投稿选择「插件源码目录」（或兼容旧 `.kepcup` 文件）：core 按与 `kepcup-app pack` 相同的排除规则（`.git` / `node_modules` / `.DS_Store` / `*.kepcup` / `.kepcup-ignore`；顶层 `dist/` 视为打包产物目录默认忽略，仅当 `plugin.json` 的 `runtime.entry` 位于 `dist/` 之下时保留；包内只写文件条目、不写目录条目）本地打包为 `.kepcup`（缓存于 `~/.kepcup/cache/plugin-submission/`，不执行插件目录内构建脚本）；静态预检通过后再由独立预审 agent（复用内置 pi loop，只读 read/ls/grep，无写/执行/联网）按内置预审标准检查解包源码是否含恶意代码，结构化结论 `pass` / `block`；block 级发现抛 `PLUGIN_REVIEW_BLOCKED`，模型不可用 / 调用失败 / 无有效结论抛 `PLUGIN_REVIEW_FAILED`（均 fail-closed 禁止投稿）。
-  - 缓存目录：按内容寻址 `<sha256>.kepcup`，命中时校验内容哈希，不一致则原子重写；每次打包顺手清理 >24h 的旧缓存并最多保留最近 20 个包。
-  - 打包校验与 `kepcup-app pack` 的差异：客户端只做 ZIP 结构 / manifest schema / 清单声明的包内文件存在性 / 单文件 ≤5000 行（不强制 `plugin.icon`，也不产出 warn / info 报告），完整市场规则由 `kepcup-app validate --plugin` 与服务端复审兜底。
-  - 预审 agent 隔离与限额：每次运行生成随机 nonce 的 `<untrusted_…>` 边界标签并转义不可信文本里的闭合标签前缀，manifest 字段用 JSON 编码；`submit_review` 首次提交定局（同轮后续调用忽略）；grep 累计扫描预算 5000 文件 / 64MiB，超限 fail-closed 中止；60 轮 / 300 秒超时。
-  - 投稿上传票据的 `fileName` 使用预审返回的可读文件名（如 `io.a__demo-1.0.0.kepcup`），不再退化为 `<sha256>.kepcup`。
+- 客户端投稿只接受「已打包好的 `.kepcup` 插件包文件」（不允许选择文件夹 / 源码目录；文件选择器限定 `.kepcup` 后缀）。本地预审：静态预检（ZIP 结构 / manifest schema / 清单声明的包内文件存在性 / 单文件 ≤5000 行，路径与服务端口径一致）后，把 `.kepcup` 解压到系统临时目录（`os.tmpdir()` 下的 `kepcup-plugin-submission-*` 专属目录；无论成功 / 失败 / 拦截都在 finally 清理，不修改用户所选文件），再由独立预审 agent（复用内置 pi loop，只读 read/ls/grep，无写/执行/联网）按内置预审标准检查解包源码是否含恶意代码，结构化结论 `pass` / `block`；block 级发现抛 `PLUGIN_REVIEW_BLOCKED`，模型不可用 / 调用失败 / 无有效结论抛 `PLUGIN_REVIEW_FAILED`（均 fail-closed 禁止投稿）。
+  - 客户端不再从源码目录打包（打包由作者的 `kepcup-app pack` 完成）；`kepcup-app pack` 的排除规则（`.git` / `node_modules` / `.DS_Store` / `*.kepcup` / `.kepcup-ignore`；顶层 `dist/` 视为打包产物目录默认忽略，仅当 `plugin.json` 的 `runtime.entry` 位于 `dist/` 之下时保留；包内只写文件条目、不写目录条目；不执行插件目录内构建脚本）保持不变。
+  - 预审校验范围与 `kepcup-app pack` 的差异：客户端不强制 `plugin.icon`，也不产出 warn / info 报告，完整市场规则由 `kepcup-app validate --plugin` 与服务端复审兜底。
+  - 解压体积上限：解包走 `@kepcup/package-guard` 的默认硬上限（解压后总量 500MiB、单条目 200MiB、20000 条目），高于 200MiB 的包体上限——压缩包解压后大于包体属正常，一刀切到 200MiB 会误杀合法包；临时目录始终在 finally 清理。
+  - 强杀残留与清理：进程被强杀 / 断电时可能留下 `kepcup-plugin-submission-*` 目录（权限 0700），下一次预审会在创建新目录前顺手清理其中超过 24h 的过期残留（只动本前缀）；强杀瞬间的短时残留属已知限制。
+  - 预审 agent 隔离与限额：每次运行生成随机 nonce 的 `<\untrusted_…>` 边界标签并转义不可信文本里的闭合标签前缀，manifest 字段用 JSON 编码；`submit_review` 首次提交定局（同轮后续调用忽略）；grep 累计扫描预算 5000 文件 / 64MiB，超限 fail-closed 中止；60 轮 / 300 秒超时。
+  - 投稿上传票据的 `fileName` 使用预审返回的所选 `.kepcup` 文件名，不再退化为 `<sha256>.kepcup`。
 - 同一插件同一版本不可重复；新版本必须大于当前 latest（semver 比较，禁止回滚）。
 - 加密包：服务端在提交时把暂存明文流式加密为 `.kepcup.enc` 容器写入最终对象，删除暂存对象；只保存 `password_verifier` 与容器 header，不保存密码和明文密钥（详见 §5）。
 - 失效清理：过期未提交的 `plugin_uploads` 与暂存对象由 `jobs purges` 清理（新增清理项，TTL 默认 24h）。
@@ -246,7 +248,7 @@ Go 侧参考实现与断言：`apps/connect/internal/pluginmarket/crypto.go` / `
 2. 扩展中心顶部横排页签新增「我的」tab（与「设置」同组，靠 tab 条右端相邻；DOM 顺序在「设置」左侧）：展示本人插件（投稿中 / 已上架 / 被拒绝 / 已下架）、投稿入口、编辑、撤回投稿、自主下架、投稿新版本。
 3. 市场卡片：移除直接安装按钮（改为详情页内操作），详情页展示 README markdown 与截图媒体（通过 media 临时令牌 URL）。
 4. 加密插件：详情页增加「输入密码解锁下载」；下载容器后按 §5 用 `crypto.scryptSync` + AES-256-GCM 分块解密（worker 内执行）；解密失败提示密码错误 / 包损坏；安装完成后清理明文临时文件。
-5. 预审新增「单文件 ≤5000 行」检查；投稿选择插件源码目录（core 本地打包成 `.kepcup`，兼容旧的 `.kepcup` 文件），静态预检后跑独立预审 agent（pi loop 只读防恶意代码审查，结论 `pass` / `block`，失败或拦截都禁止投稿）；通过后计算 `sha256`、大小并用返回的打包路径走直传（预签名 PUT，≤200MiB）。
+5. 预审新增「单文件 ≤5000 行」检查；投稿只接受已打包好的 `.kepcup` 文件（不允许选择文件夹），静态预检后解压到系统临时目录并跑独立预审 agent（pi loop 只读防恶意代码审查，结论 `pass` / `block`，失败或拦截都禁止投稿）；通过后计算 `sha256`、大小并用所选文件路径走直传（预签名 PUT，≤200MiB）。
 6. 包大小上限从 512MiB 下调至 200MiB（`PLUGIN_PACKAGE_MAX_BYTES = 209715200`），与服务端一致。
 7. 取消对旧签名公钥的依赖（可保留常量但官方端点不再使用）。
 8. 官方市场基址改为 Connect 插件 API（`https://connect.yihu.team/api/v1/plugins`，索引 `/index`）；旧官方 `endpointId`（`https://dl.kepcup.com/plugins/v1`）按官方端点别名兼容已装插件，更新时自动改写为 Connect endpointId。

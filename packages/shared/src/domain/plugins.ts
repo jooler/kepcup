@@ -713,11 +713,27 @@ export const pluginsMarketplaceDetailOutputSchema = z.object({
 });
 export type PluginsMarketplaceDetailOutput = z.infer<typeof pluginsMarketplaceDetailOutputSchema>;
 
+/** 已打包插件包的扩展名：投稿只接受这种文件，不接受插件源码目录 / 文件夹。 */
+export const PLUGIN_PACKAGE_EXTENSION = '.kepcup';
+
+/**
+ * 路径或文件名是否是 `.kepcup` 插件包（大小写不敏感，只看最后一段文件名）。
+ * 桌面端选择 / 预审前置校验与 core 预审共用同一判定，避免两边口径漂移；
+ * 仅名为 `.kepcup` 的隐藏文件（没有文件名主体）不算插件包。
+ */
+export function isPluginPackagePath(value: string): boolean {
+  const trimmed = value.trim();
+  const name = trimmed
+    .slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1)
+    .toLowerCase();
+  return name.length > PLUGIN_PACKAGE_EXTENSION.length && name.endsWith(PLUGIN_PACKAGE_EXTENSION);
+}
+
 /**
  * `plugins.submission.precheck`（设计 72 §4.3 / §7 第 5 条）：投稿前本地预审——入参
- * `path` 可为插件源码目录（本地打包成 `.kepcup`）或既有 `.kepcup` 文件；校验 ZIP 结构 /
- * manifest / 单文件 ≤5000 行，再由独立预审 agent（pi loop）做防恶意代码审查，全部通过后
- * 返回 sha256、大小与可直接上传的包路径。
+ * `path` 为用户已打包好的 `.kepcup` 插件包文件绝对路径（不支持选择文件夹）；校验 ZIP
+ * 结构 / manifest / 清单声明文件 / 单文件 ≤5000 行，再解压到临时目录由独立预审 agent
+ * （pi loop）做防恶意代码审查，全部通过后返回 sha256、大小与所选文件名。
  */
 export const pluginsSubmissionPrecheckInputSchema = z.object({
   path: z.string().min(1).max(4096),
@@ -752,12 +768,6 @@ export const pluginsSubmissionPrecheckOutputSchema = z.object({
   name: z.string().min(1).max(100),
   description: z.string().max(500),
   author: z.string().max(100).nullable(),
-  /**
-   * 实际用于上传的 `.kepcup` 包绝对路径：入参是源码目录时为本地打包产物（缓存于
-   * `~/.kepcup/cache/plugin-submission/`）；入参是 `.kepcup` 文件时与入参一致。旧客户端
-   * 不读此字段时继续上传入参路径（仅目录场景必须使用本字段）。
-   */
-  packagePath: z.string().min(1).max(4096).optional(),
   /** 独立预审 agent 的通过结论（含 warn 级发现）；仅在预审通过时返回。 */
   review: pluginSubmissionReviewResultSchema.optional(),
 });

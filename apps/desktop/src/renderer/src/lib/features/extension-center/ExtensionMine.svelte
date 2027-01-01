@@ -31,9 +31,12 @@
     canSubmitVersionFor,
     canUnpublishMyPlugin,
     canWithdrawMyPlugin,
+    emptyPrecheckState,
     hostingExpiresText,
     myPluginStatusLabelKey,
+    pickPluginPackageFile,
     readmeMediaReasonKey,
+    runPluginPackagePrecheck,
     shortReadmeMediaUrl,
     sortMyPlugins,
     mineDialogCloseComplete,
@@ -43,6 +46,8 @@
     validateMinePassword,
     withTransferredReadme,
     type MineDialogState,
+    type PrecheckFlowDeps,
+    type PrecheckState,
   } from './mine-view';
 
   /**
@@ -50,9 +55,9 @@
    * 已下架插件（含托管到期时间），提供投稿入口、编辑、撤回投稿、自主下架、投稿新版本；
    * 对应 Connect 用户端点（Bearer）。未登录 / 非桌面环境时给出提示。
    *
-   * 投稿前先走本地预审（`plugins.submission.precheck`：选择插件源码目录或 .kepcup 包，
-   * 目录在 core 本地打包成 .kepcup；静态预检 ZIP / manifest / 单文件 ≤5000 行后由独立
-   * 预审 agent 做防恶意代码审查），通过后主进程按预签名 PUT 直传 OSS 再提交。
+   * 投稿前先走本地预审（`plugins.submission.precheck`：选择已打包好的 .kepcup 文件，
+   * 不支持选择文件夹；静态预检 ZIP / manifest / 单文件 ≤5000 行后解压到临时目录，
+   * 由独立预审 agent 做防恶意代码审查），通过后主进程按预签名 PUT 直传 OSS 再提交。
    */
 
   let { bleed = false }: { bleed?: boolean } = $props();
@@ -75,6 +80,7 @@
   let path = $state('');
   let prechecking = $state(false);
   let precheck = $state<PluginsSubmissionPrecheckOutput | null>(null);
+  let precheckPath = $state('');
   let precheckError = $state<string | null>(null);
   let encrypted = $state(false);
   let password = $state('');
@@ -147,6 +153,7 @@
     path = '';
     prechecking = false;
     precheck = null;
+    precheckPath = '';
     precheckError = null;
     encrypted = false;
     password = '';
@@ -188,34 +195,52 @@
   }
 
   async function pickPackage(): Promise<void> {
-    const picked = await window.kepcup?.platform?.selectDirectory?.({
-      message: t('plugins.mine.pickPackage'),
-    });
-    if (picked !== null && picked !== undefined) {
-      path = picked;
-      precheck = null;
-      precheckError = null;
-      await runPrecheck();
-    }
+    const picked = await pickPluginPackageFile(window.kepcup?.platform?.selectFile);
+    if (picked === null) return;
+    path = picked;
+    applyPrecheckState(emptyPrecheckState());
+    await runPrecheck();
+  }
+
+  /** 手动改路径后上次预审结果与错误都失效，需要重新预审。 */
+  function updatePath(next: string): void {
+    if (next === path) return;
+    path = next;
+    applyPrecheckState(emptyPrecheckState());
+  }
+
+  function applyPrecheckState(state: PrecheckState): void {
+    precheck = state.precheck;
+    precheckPath = state.precheckPath;
+    precheckError = state.precheckError;
+  }
+
+  function precheckFlowDeps(): PrecheckFlowDeps {
+    return {
+      callPrecheck: (input) =>
+        core.call('plugins.submission.precheck', input) as Promise<PluginsSubmissionPrecheckOutput>,
+      invalidPackageText: t('plugins.mine.precheckFailed', {
+        reason: t('plugins.mine.packageInvalid'),
+      }),
+      failedText: (reason) => t('plugins.mine.precheckFailed', { reason }),
+      errorCodeText: (code) => errorText(code, ''),
+      parseError: (caught) => {
+        const parsed = parseConnectAccountError(caught);
+        const code = (caught as { code?: string } | undefined)?.code ?? parsed.code ?? undefined;
+        return { code, message: parsed.message };
+      },
+    };
   }
 
   async function runPrecheck(): Promise<void> {
     const filePath = path.trim();
     if (filePath.length === 0) return;
     prechecking = true;
-    precheckError = null;
     precheck = null;
+    precheckPath = '';
+    precheckError = null;
     try {
-      const result = (await core.call('plugins.submission.precheck', {
-        path: filePath,
-      })) as PluginsSubmissionPrecheckOutput;
-      precheck = result;
-    } catch (caught) {
-      const parsed = parseConnectAccountError(caught);
-      const code = (caught as { code?: string } | undefined)?.code ?? parsed.code ?? undefined;
-      precheckError = t('plugins.mine.precheckFailed', {
-        reason: errorText(code, parsed.message),
-      });
+      applyPrecheckState(await runPluginPackagePrecheck(filePath, precheckFlowDeps()));
     } finally {
       prechecking = false;
     }
@@ -265,6 +290,8 @@
     }
     const currentForm = form;
     const currentPrecheck = precheck;
+    // precheck 与 precheckPath 成对写入：有预审结论时上传路径必为预审记录的那一个。
+    const currentUploadPath = precheckPath;
     const pluginsApi = api;
     saving = true;
     formError = null;
@@ -275,7 +302,7 @@
         pluginsApi.transferReadmeMedia?.bind(pluginsApi),
         async (finalReadme) => {
           transferringMedia = false;
-          const uploadPath = currentPrecheck.packagePath ?? path.trim();
+          const uploadPath = currentUploadPath;
           if (currentForm.kind === 'submit') {
             return pluginsApi.submitPlugin({
               filePath: uploadPath,
@@ -585,11 +612,12 @@
               <Input
                 id="plugins-mine-package-path"
                 class="h-9 flex-1"
-                bind:value={path}
+                value={path}
+                oninput={(event) => updatePath(event.currentTarget.value)}
                 placeholder={t('plugins.mine.packagePathPlaceholder')}
                 data-testid="plugins-mine-package-path"
               />
-              {#if window.kepcup?.platform?.selectDirectory !== undefined}
+              {#if window.kepcup?.platform?.selectFile !== undefined}
                 <Button
                   size="sm"
                   variant="outline"

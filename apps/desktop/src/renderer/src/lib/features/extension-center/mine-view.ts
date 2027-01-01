@@ -1,5 +1,13 @@
 import type { MyPlugin } from '../connect-account/platform-connect-plugins';
-import type { ReadmeMediaFailureReason, ReadmeMediaTransferResult } from '@kepcup/shared';
+import {
+  isPluginPackagePath,
+  type PluginsSubmissionPrecheckOutput,
+  type ReadmeMediaFailureReason,
+  type ReadmeMediaTransferResult,
+} from '@kepcup/shared';
+
+/** 投稿只接受已打包好的 `.kepcup` 插件包文件（不允许选择文件夹）；与 core 预审共用同一判定。 */
+export { isPluginPackagePath };
 
 /**
  * 扩展中心「我的」tab 的纯视图逻辑（设计 72 §7 第 2 条）：状态标签、可用动作、
@@ -79,6 +87,87 @@ export function validateMinePassword(
   if (bytes < 8 || bytes > 128) return 'plugins.mine.passwordInvalid';
   if (password !== confirm) return 'plugins.mine.passwordMismatch';
   return null;
+}
+
+/** 预审失败时展示给用户的原因：core 返回的可读 message 优先（如「不支持选择文件夹」
+ *  「包内缺 plugin.json」），缺失或为空时才回落到错误码映射文案（`errorText`）。 */
+export function precheckFailureReason(
+  code: string | undefined,
+  message: string | null | undefined,
+  errorCodeText: (code: string | undefined) => string,
+): string {
+  const text = typeof message === 'string' ? message.trim() : '';
+  if (text.length > 0) return text;
+  return errorCodeText(code);
+}
+
+export interface PrecheckState {
+  precheck: PluginsSubmissionPrecheckOutput | null;
+  precheckPath: string;
+  precheckError: string | null;
+}
+
+export function emptyPrecheckState(): PrecheckState {
+  return { precheck: null, precheckPath: '', precheckError: null };
+}
+
+/** 文件选择框调用面（`window.kepcup.platform.selectFile`，只传允许的扩展名）。 */
+export type PluginPackagePicker =
+  ((extensions: string[]) => Promise<string | null> | string | null) | undefined;
+
+export interface PrecheckFlowDeps {
+  /** 调 core 的 `plugins.submission.precheck`。 */
+  callPrecheck: (input: { path: string }) => Promise<PluginsSubmissionPrecheckOutput>;
+  /** 本地化文案：非 `.kepcup` 路径时的整句提示。 */
+  invalidPackageText: string;
+  /** 本地化文案：`预审未通过：{reason}`。 */
+  failedText: (reason: string) => string;
+  /** 错误码 → 通用文案（`errorText`）；只在 core 未给出具体 message 时兜底。 */
+  errorCodeText: (code: string | undefined) => string;
+  /** 从 RPC 异常里取错误码与可读 message。 */
+  parseError: (caught: unknown) => {
+    code: string | undefined;
+    message: string | undefined;
+  };
+}
+
+/**
+ * 本地预审一个 `.kepcup` 文件：非 `.kepcup` 路径不开请 core 直接给本地提示；
+ * 失败时把 core 的具体原因（不支持文件夹 / 缺 plugin.json / 超 5000 行等）透到界面。
+ */
+export async function runPluginPackagePrecheck(
+  inputPath: string,
+  deps: PrecheckFlowDeps,
+): Promise<PrecheckState> {
+  const filePath = inputPath.trim();
+  if (filePath.length === 0) return emptyPrecheckState();
+  if (!isPluginPackagePath(filePath)) {
+    return { precheck: null, precheckPath: '', precheckError: deps.invalidPackageText };
+  }
+  try {
+    const result = await deps.callPrecheck({ path: filePath });
+    return { precheck: result, precheckPath: filePath, precheckError: null };
+  } catch (caught) {
+    const parsed = deps.parseError(caught);
+    const reason = precheckFailureReason(parsed.code, parsed.message, deps.errorCodeText);
+    return {
+      precheck: null,
+      precheckPath: '',
+      precheckError: deps.failedText(reason),
+    };
+  }
+}
+
+/**
+ * 打开文件选择器选一个 `.kepcup` 插件包（只开放 `.kepcup` 后缀，不允许选文件夹）；
+ * 用户取消或环境没有选择器时返回 null。
+ */
+export async function pickPluginPackageFile(
+  selectFile: PluginPackagePicker,
+): Promise<string | null> {
+  if (selectFile === undefined) return null;
+  const picked = await selectFile(['kepcup']);
+  return picked === null || picked === undefined ? null : picked;
 }
 
 /** README 图片转存调用面（主进程 `connectPlugins.transferReadmeMedia`）。 */

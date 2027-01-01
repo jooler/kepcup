@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MyPlugin } from '../connect-account/platform-connect-plugins';
 import { readFileSync } from 'node:fs';
 import {
@@ -6,17 +6,23 @@ import {
   canSubmitVersionFor,
   canUnpublishMyPlugin,
   canWithdrawMyPlugin,
+  emptyPrecheckState,
   hostingExpiresText,
+  isPluginPackagePath,
   mineDialogCloseComplete,
   mineDialogInitialState,
   mineDialogOpen,
   mineDialogRequestClose,
   myPluginStatusLabelKey,
+  pickPluginPackageFile,
+  precheckFailureReason,
   readmeMediaReasonKey,
+  runPluginPackagePrecheck,
   shortReadmeMediaUrl,
   sortMyPlugins,
   validateMinePassword,
   withTransferredReadme,
+  type PrecheckFlowDeps,
 } from './mine-view';
 
 function plugin(overrides: Partial<MyPlugin> = {}): MyPlugin {
@@ -89,6 +95,105 @@ describe('mine-view actions', () => {
     expect(validateMinePassword(true, 'long-enough', 'long-enough')).toBeNull();
   });
 
+  it('recognizes only .kepcup package paths (same rule as core precheck)', () => {
+    expect(isPluginPackagePath('/tmp/foo.kepcup')).toBe(true);
+    expect(isPluginPackagePath('  /tmp/foo.KEPCUP  ')).toBe(true);
+    expect(isPluginPackagePath('C:\\tmp\\foo.kepcup')).toBe(true);
+    expect(isPluginPackagePath('/tmp/foo.zip')).toBe(false);
+    expect(isPluginPackagePath('/tmp/plugin-dir')).toBe(false);
+    // 仅名为 .kepcup 的隐藏文件（没有文件名主体）不算插件包。
+    expect(isPluginPackagePath('/tmp/.kepcup')).toBe(false);
+    expect(isPluginPackagePath('.kepcup')).toBe(false);
+    expect(isPluginPackagePath('/tmp/foo.kepcup.bak')).toBe(false);
+  });
+});
+
+describe('submission precheck flow', () => {
+  const PRECHECK_OK = {
+    fileName: 'demo.kepcup',
+    sizeBytes: 2048,
+    sha256: 'a'.repeat(64),
+    pluginId: 'io.a/demo',
+    version: '1.0.0',
+    name: 'Demo',
+    description: '',
+    author: null,
+  };
+
+  function deps(overrides: Partial<PrecheckFlowDeps> = {}): PrecheckFlowDeps {
+    return {
+      callPrecheck: async () => PRECHECK_OK,
+      invalidPackageText: '预审未通过：请选择已打包好的 .kepcup 插件包文件（不支持选择文件夹）',
+      failedText: (reason) => `预审未通过：${reason}`,
+      errorCodeText: (code) => (code === 'PLUGIN_INVALID' ? '插件包无效' : '未知错误'),
+      parseError: () => ({ code: undefined, message: undefined }),
+      ...overrides,
+    };
+  }
+
+  it('keeps the concrete core failure message instead of the generic code text', async () => {
+    const state = await runPluginPackagePrecheck(
+      '/tmp/demo.kepcup',
+      deps({
+        callPrecheck: async () => {
+          throw new Error('PLUGIN_INVALID');
+        },
+        parseError: () => ({
+          code: 'PLUGIN_INVALID',
+          message: '请选择已打包好的 .kepcup 插件包文件，不支持选择文件夹',
+        }),
+      }),
+    );
+    expect(state.precheck).toBeNull();
+    expect(state.precheckPath).toBe('');
+    expect(state.precheckError).toBe(
+      '预审未通过：请选择已打包好的 .kepcup 插件包文件，不支持选择文件夹',
+    );
+  });
+
+  it('falls back to the error-code text when core gives no message', () => {
+    expect(
+      precheckFailureReason('PLUGIN_INVALID', '包内缺少 plugin.json', () => '插件包无效'),
+    ).toBe('包内缺少 plugin.json');
+    expect(precheckFailureReason('PLUGIN_INVALID', '   ', () => '插件包无效')).toBe('插件包无效');
+    expect(precheckFailureReason('PLUGIN_INVALID', null, () => '插件包无效')).toBe('插件包无效');
+  });
+
+  it('rejects non-.kepcup paths locally without calling core', async () => {
+    let called = 0;
+    const state = await runPluginPackagePrecheck(
+      '/tmp/plugin-source-dir',
+      deps({
+        callPrecheck: async () => {
+          called += 1;
+          return PRECHECK_OK;
+        },
+      }),
+    );
+    expect(called).toBe(0);
+    expect(state.precheck).toBeNull();
+    expect(state.precheckError).toContain('不支持选择文件夹');
+  });
+
+  it('picks a .kepcup file, prechecks it and keeps that path for upload', async () => {
+    const selectFile = vi.fn(async (_extensions: string[]) => '/tmp/demo.kepcup');
+    const callPrecheck = vi.fn(async (_input: { path: string }) => PRECHECK_OK);
+    const picked = await pickPluginPackageFile(selectFile);
+    expect(selectFile).toHaveBeenCalledWith(['kepcup']);
+    expect(picked).toBe('/tmp/demo.kepcup');
+    const state = await runPluginPackagePrecheck(picked ?? '', deps({ callPrecheck }));
+    expect(callPrecheck).toHaveBeenCalledWith({ path: '/tmp/demo.kepcup' });
+    expect(state.precheck).toEqual(PRECHECK_OK);
+    expect(state.precheckError).toBeNull();
+    // 上传用的就是预审记录的那一个路径（改输入框会清空预审状态）。
+    expect(state.precheckPath).toBe('/tmp/demo.kepcup');
+    expect(emptyPrecheckState()).toEqual({ precheck: null, precheckPath: '', precheckError: null });
+  });
+
+  it('returns null when the picker is unavailable or cancelled', async () => {
+    expect(await pickPluginPackageFile(undefined)).toBeNull();
+    expect(await pickPluginPackageFile(async () => null)).toBeNull();
+  });
 });
 
 describe('README media transfer in submission flow', () => {
