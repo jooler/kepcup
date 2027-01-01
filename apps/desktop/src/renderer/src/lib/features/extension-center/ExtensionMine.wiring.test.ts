@@ -22,6 +22,31 @@ function fnBody(name: string, next: string): string {
 }
 
 describe('ExtensionMine.svelte wiring', () => {
+  it('never shows a scrollbar on the tab row, and the pane scroll container is flush with its host edge', () => {
+    // 页签行：-mb-px + overflow-x-auto 会把纵向也算成 auto，带出 1px 常驻竖向滚动条；
+    // 改用 flex-wrap（窄时换行），整行不设任何 overflow。
+    const tabsStart = source.indexOf('data-testid="plugins-mine-tabs"');
+    expect(tabsStart).toBeGreaterThan(-1);
+    const tabsTag = source.slice(source.lastIndexOf('<div', tabsStart), tabsStart);
+    expect(tabsTag).toContain('flex-wrap');
+    expect(tabsTag).not.toContain('overflow');
+    // 根节点就是滚动容器，视觉留白由它自己的内边距承担（外层不再给横向 padding），
+    // 滚动条才能贴住 Connect 两栏卡的右边框。
+    const rootStart = source.indexOf('data-testid="extension-mine"');
+    expect(rootStart).toBeGreaterThan(-1);
+    const rootTag = source.slice(source.lastIndexOf('<div', rootStart), rootStart);
+    expect(rootTag).toContain('overflow-y-auto');
+    expect(rootTag).not.toContain('pr-0.5');
+    // 视觉留白挂在根节点自身（不再有 bleed 分支）。
+    expect(compact(rootTag)).toContain(compact('px-4 pt-3 pb-4 sm:px-5 sm:pb-5'));
+    expect(source).not.toContain('bleed');
+    // 页签选中下划线用绝对定位的 after 伪元素（不撑高、不超溢，折行也不错位）。
+    const firstTab = compact(source.slice(tabsStart, source.indexOf('</button>', tabsStart)));
+    expect(firstTab).not.toContain('-mb-px');
+    expect(firstTab).toContain('after:inset-x-0');
+    expect(firstTab).toContain('after:bg-foreground');
+  });
+
   it('renders the four mine tabs through MINE_TABS / bucketMine with counts', () => {
     expect(hasSnippet('{#each MINE_TABS as tab (tab)}')).toBe(true);
     expect(hasSnippet('bucketMine(items, drafts, pinnedReviewId)')).toBe(true);

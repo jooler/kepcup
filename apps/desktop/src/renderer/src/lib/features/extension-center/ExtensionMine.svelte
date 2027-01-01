@@ -86,7 +86,8 @@
   import { submissionReviewPoller } from './submission-review-poller';
 
   /**
-   * 扩展中心 →「我的」（设计 72 §7 第 2 条，2027-01-01 改版）：
+   * 「设置 → KepCup Connect → 我的插件」（设计 72 §7 第 2 条；原扩展中心「我的」
+   * 页签，2027-01-01 迁入 Connect 设置）：
    *
    * 四个子页签——已上架 / 审核中 / 待投稿 / 失败：
    * - 待投稿：本地待投稿条目（PluginSubmissionDraft，core 落盘 + 后台预审）。
@@ -103,8 +104,6 @@
    *
    * 登录态门控：未登录也能选文件跑本地预审；只有「提交审核」需要登录 Connect。
    */
-
-  let { bleed = false }: { bleed?: boolean } = $props();
 
   let auth = $state<'loading' | 'signed-out' | 'ready' | 'unavailable'>('loading');
   let api = $state<ConnectPluginsApi | null>(null);
@@ -779,7 +778,11 @@
         </p>
       {/if}
       {#if newPluginIdTaken(draft, items)}
-        <p class="text-xs text-destructive" role="alert" data-testid="plugins-mine-plugin-id-exists">
+        <p
+          class="text-xs text-destructive"
+          role="alert"
+          data-testid="plugins-mine-plugin-id-exists"
+        >
           {t('plugins.mine.pluginIdExists')}
         </p>
       {/if}
@@ -1021,10 +1024,10 @@
   </div>
 {/snippet}
 
+<!-- 根节点即滚动容器：铺满外层（外层不给横向留白），视觉留白由根节点自己的内边距
+     提供——滚动条因此贴住容器右缘（Connect 两栏卡的右边框），不会被外层 padding 内缩。 -->
 <div
-  class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 {bleed
-    ? 'px-6 pb-4 sm:px-16 sm:pb-6'
-    : 'pr-0.5'}"
+  class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-3 pb-4 sm:px-5 sm:pb-5"
   data-testid="extension-mine"
 >
   <div class="mb-3 flex items-start justify-between gap-2 px-0.5">
@@ -1058,8 +1061,13 @@
     </div>
   </div>
 
+  <!-- 不设 overflow-x-auto：页签的 -mb-px 让内容比容器高 1px，overflow-x-auto 会把
+       另一轴算成 auto，那 1px 就变成页签行里常驻的竖向滚动条。四个页签用 flex-wrap：
+       常规宽度一行排完，窄到放不下时换行，任何宽度都不会出现滚动条，也不会被裁切。
+       选中下划线改由绝对定位的 after 伪元素画（不占布局、不超高度），折行后每行
+       的下划线都对齐自己的页签，不会错位到上一行。 -->
   <div
-    class="flex items-center gap-1 overflow-x-auto border-b px-0.5"
+    class="flex flex-wrap items-center gap-x-1 border-b px-0.5"
     role="tablist"
     data-testid="plugins-mine-tabs"
   >
@@ -1068,10 +1076,10 @@
         type="button"
         role="tab"
         aria-selected={activeTab === tab}
-        class="-mb-px shrink-0 border-b-2 px-3 py-1.5 text-sm whitespace-nowrap transition-colors {activeTab ===
+        class="relative shrink-0 px-3 py-1.5 text-sm whitespace-nowrap transition-colors after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 {activeTab ===
         tab
-          ? 'border-foreground font-medium text-foreground'
-          : 'border-transparent text-muted-foreground hover:text-foreground'}"
+          ? 'font-medium text-foreground after:bg-foreground'
+          : 'text-muted-foreground after:bg-transparent hover:text-foreground'}"
         onclick={() => {
           activeTab = tab;
         }}

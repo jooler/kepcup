@@ -6,9 +6,9 @@
    * 条目集合是可扩展的注册表（connect-settings-entries.ts）：
    * - 账户（第一项，默认）：Connect 手机验证码 / OAuth 登录、账号资料展示与修改
    *   （复用 ConnectAccountPanel，沿用既有 RPC）；
-   * - 我的插件（第二项）：扩展中心「我的」内容（复用 ExtensionMine：已上架 /
-   *   审核中 / 待投稿 / 失败四个页签、本地预审、投稿流程）；扩展中心「我的」
-   *   页签保留并复用同一组件。
+   * - 我的插件（第二项）：原扩展中心「我的」页签内容（复用 ExtensionMine：已上架 /
+   *   审核中 / 待投稿 / 失败四个页签、本地预审、投稿流程）；该页签已从扩展中心移除，
+   *   此处为唯一入口。
    *
    * 纵向空间与「模型」「智能体」分区一致：两栏卡撑满剩余高度，滚动归右栏内容自己。
    */
@@ -78,8 +78,11 @@
           <ConnectAccountPanel />
         </div>
       {:else}
+        <!-- 外层不给 padding：ExtensionMine 的根节点就是滚动容器并自带内边距
+             （px-4 pb-4 sm:px-5 sm:pb-5），铺满整栏后滚动条贴住卡片右边框；
+             外层再加 padding 会把滚动容器整体内缩，滚动条与边框之间出现空隙。 -->
         <div
-          class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-4 pb-4 sm:px-5 sm:pb-5"
+          class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           data-testid="connect-settings-my-plugins"
         >
           <ExtensionMine />

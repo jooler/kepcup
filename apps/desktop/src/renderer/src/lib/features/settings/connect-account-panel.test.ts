@@ -31,6 +31,14 @@ describe('KepCup Connect 独立设置分区（静态守卫）', () => {
     expect(section).toContain('CONNECT_SETTINGS_DEFAULT_ENTRY');
   });
 
+  it('「我的插件」外框不给 padding：ExtensionMine 滚动容器铺满右栏，滚动条贴卡片右边框', () => {
+    const start = section.indexOf('data-testid="connect-settings-my-plugins"');
+    expect(start).toBeGreaterThan(-1);
+    const tag = section.slice(section.lastIndexOf('<div', start), start);
+    expect(tag).toContain('overflow-hidden');
+    expect(tag).not.toMatch(/\b(px|p|pr|pl)-/);
+  });
+
   it('Connect 已从「个人资料」移出：ProfileSection 不再承载登录入口', () => {
     expect(profile).not.toContain('ConnectAccountPanel');
     expect(profile).not.toContain('profile-connect-group');
