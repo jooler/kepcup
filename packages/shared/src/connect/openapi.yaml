@@ -2295,6 +2295,119 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/broadcasts:
+    get:
+      operationId: adminListBroadcasts
+      summary: 管理端：广播列表
+      description: 按发布时间倒序键集分页（`published_at DESC, id DESC`，`limit` 默认 20，1–100）；每项含投递状态与统计。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 广播分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminBroadcastListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    post:
+      operationId: adminCreateBroadcast
+      summary: 管理端：创建广播（发送给全部活跃用户）
+      description: |
+        创建系统广播：同步落库并快照发起时 `users.status=active` 且未软删的用户（之后新注册的用户不补发），立即返回
+        （`status=pending`，201）；后台单 worker 按发布时间 FIFO 顺序通过「KepCup 官方」IM 官方账号给每个用户的 official 会话
+        发一条 `messageType=text` 消息：`body` 为完整可读正文（旧版客户端不认识 payload 时直接显示正文，必须自包含），
+        `payload` 为 `{"v":1,"event":"broadcast","broadcastId":"<uuid>","severity":"info|warning|critical","title?","actionUrl?","actionLabel?","publishedAt"}`。
+        客户端识别条件：`senderType=official && messageType=text && payload.event=broadcast && broadcastId 非空`。
+        幂等：每个用户的 `clientMessageId` 由 `broadcastId` + `userId` 确定性派生，重复投递只保留一条。
+        受 `im.official_messaging_enabled` 约束（关闭 403 `OFFICIAL_MESSAGING_DISABLED`）；官方账号停用 403 `OFFICIAL_ACCOUNT_DISABLED`。
+        `actionUrl` 仅接受 http/https（非法 400）；`body` 上限为生效的 `im.quota.message_max_length`（默认 2000）；整个 payload ≤4KB。
+        写审计 `admin.broadcast_created`（metadata 只含计数与开关，不含正文）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminCreateBroadcastRequest'
+      responses:
+        '201':
+          description: 已创建（待后台异步投递）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminBroadcast'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/broadcasts/{broadcastId}:
+    get:
+      operationId: adminGetBroadcast
+      summary: 管理端：广播详情（含投递统计）
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BroadcastId'
+      responses:
+        '200':
+          description: 广播详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminBroadcast'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /api/v1/im/conversations:
     post:
       operationId: createConversation
@@ -4742,6 +4855,13 @@ components:
       schema:
         type: string
         format: uuid
+    BroadcastId:
+      name: broadcastId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     FriendRequestId:
       name: requestId
       in: path
@@ -5805,9 +5925,11 @@ components:
           additionalProperties: true
           description: |
             结构化 payload：system 消息的系统事件字段；voice 消息的 `{durationMs}`；
-            官方账号（senderType=`official`）的 text 消息可携带通知 payload，例如插件审核通过通知
-            `{"event":"plugin_review_approved","pluginId":"...","pluginName":"...","version":"...","reviewId":"...","approvedAt":"..."}`
-            （`event`+`pluginId` 必有，客户端据此刷新扩展中心 → 市场并立即拉一次「我的插件」）。
+            官方账号（senderType=`official`）的 text 消息可携带通知 payload，例如：
+            - 插件审核通过通知 `{"event":"plugin_review_approved","pluginId":"...","pluginName":"...","version":"...","reviewId":"...","approvedAt":"..."}`
+              （`event`+`pluginId` 必有，客户端据此刷新扩展中心 → 市场并立即拉一次「我的插件」）；
+            - 系统广播 `{"v":1,"event":"broadcast","broadcastId":"...","title":"...","severity":"info|warning|critical","actionUrl":"https://...","actionLabel":"...","publishedAt":"..."}`
+              （`event`+`broadcastId` 必有；客户端据此在官方会话内渲染广播卡片，旧版客户端直接显示正文）。
             其它用户发送的消息不返回 payload。
         attachment:
           $ref: '#/components/schemas/ImAttachment'
@@ -7601,6 +7723,118 @@ components:
           items:
             type: string
           description: 面向审核后台 / 投稿人的提示文案
+    AdminBroadcastSeverity:
+      type: string
+      enum: [info, warning, critical]
+    AdminBroadcastStatus:
+      type: string
+      enum: [pending, sending, completed, failed]
+    AdminCreateBroadcastRequest:
+      type: object
+      required: [body]
+      properties:
+        title:
+          type: string
+          maxLength: 80
+          description: 可选标题（≤80 字）；仅用于客户端广播卡片标题，不写入正文
+        severity:
+          $ref: '#/components/schemas/AdminBroadcastSeverity'
+        body:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: 正文（支持 Markdown，≤2000 字符）；必须自包含完整可读（旧版客户端只显示正文）
+        actionUrl:
+          type: string
+          maxLength: 2048
+          description: 可选跳转链接，仅 http/https（非法 400）
+        actionLabel:
+          type: string
+          maxLength: 20
+          description: 可选按钮文案（≤20 字，默认「查看详情」）；仅当 actionUrl 存在时生效
+    AdminBroadcast:
+      type: object
+      required:
+        [
+          id,
+          title,
+          severity,
+          body,
+          actionUrl,
+          actionLabel,
+          status,
+          totalRecipients,
+          sentCount,
+          deduplicatedCount,
+          blockedCount,
+          failedCount,
+          createdByAdminId,
+          publishedAt,
+          startedAt,
+          finishedAt,
+          createdAt,
+          updatedAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: broadcastId（同时写入消息 payload.broadcastId）
+        title:
+          type: [string, 'null']
+        severity:
+          $ref: '#/components/schemas/AdminBroadcastSeverity'
+        body:
+          type: string
+        actionUrl:
+          type: [string, 'null']
+        actionLabel:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/AdminBroadcastStatus'
+        totalRecipients:
+          type: integer
+          description: 发起时快照的活跃用户数
+        sentCount:
+          type: integer
+          description: 新投递成功数
+        deduplicatedCount:
+          type: integer
+          description: 幂等命中已存在消息的跳过数（重复 fanout / 重启续发）
+        blockedCount:
+          type: integer
+          description: 被审核拦截数（official_strict=true 命中 block）
+        failedCount:
+          type: integer
+          description: 投递失败数
+        createdByAdminId:
+          type: [string, 'null']
+          format: uuid
+        publishedAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: [string, 'null']
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AdminBroadcastListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminBroadcast'
+        nextCursor:
+          type: [string, 'null']
     AdminPluginOfficialAuthor:
       type: object
       required: [userId, displayName, createdAt]

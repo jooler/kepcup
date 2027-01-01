@@ -1173,6 +1173,55 @@ export interface paths {
         patch: operations["adminUpdateImSettings"];
         trace?: never;
     };
+    "/api/v1/admin/broadcasts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：广播列表
+         * @description 按发布时间倒序键集分页（`published_at DESC, id DESC`，`limit` 默认 20，1–100）；每项含投递状态与统计。
+         */
+        get: operations["adminListBroadcasts"];
+        put?: never;
+        /**
+         * 管理端：创建广播（发送给全部活跃用户）
+         * @description 创建系统广播：同步落库并快照发起时 `users.status=active` 且未软删的用户（之后新注册的用户不补发），立即返回
+         *     （`status=pending`，201）；后台单 worker 按发布时间 FIFO 顺序通过「KepCup 官方」IM 官方账号给每个用户的 official 会话
+         *     发一条 `messageType=text` 消息：`body` 为完整可读正文（旧版客户端不认识 payload 时直接显示正文，必须自包含），
+         *     `payload` 为 `{"v":1,"event":"broadcast","broadcastId":"<uuid>","severity":"info|warning|critical","title?","actionUrl?","actionLabel?","publishedAt"}`。
+         *     客户端识别条件：`senderType=official && messageType=text && payload.event=broadcast && broadcastId 非空`。
+         *     幂等：每个用户的 `clientMessageId` 由 `broadcastId` + `userId` 确定性派生，重复投递只保留一条。
+         *     受 `im.official_messaging_enabled` 约束（关闭 403 `OFFICIAL_MESSAGING_DISABLED`）；官方账号停用 403 `OFFICIAL_ACCOUNT_DISABLED`。
+         *     `actionUrl` 仅接受 http/https（非法 400）；`body` 上限为生效的 `im.quota.message_max_length`（默认 2000）；整个 payload ≤4KB。
+         *     写审计 `admin.broadcast_created`（metadata 只含计数与开关，不含正文）。
+         */
+        post: operations["adminCreateBroadcast"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/broadcasts/{broadcastId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 管理端：广播详情（含投递统计） */
+        get: operations["adminGetBroadcast"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/im/conversations": {
         parameters: {
             query?: never;
@@ -2995,9 +3044,11 @@ export interface components {
             text: string;
             /**
              * @description 结构化 payload：system 消息的系统事件字段；voice 消息的 `{durationMs}`；
-             *     官方账号（senderType=`official`）的 text 消息可携带通知 payload，例如插件审核通过通知
-             *     `{"event":"plugin_review_approved","pluginId":"...","pluginName":"...","version":"...","reviewId":"...","approvedAt":"..."}`
-             *     （`event`+`pluginId` 必有，客户端据此刷新扩展中心 → 市场并立即拉一次「我的插件」）。
+             *     官方账号（senderType=`official`）的 text 消息可携带通知 payload，例如：
+             *     - 插件审核通过通知 `{"event":"plugin_review_approved","pluginId":"...","pluginName":"...","version":"...","reviewId":"...","approvedAt":"..."}`
+             *       （`event`+`pluginId` 必有，客户端据此刷新扩展中心 → 市场并立即拉一次「我的插件」）；
+             *     - 系统广播 `{"v":1,"event":"broadcast","broadcastId":"...","title":"...","severity":"info|warning|critical","actionUrl":"https://...","actionLabel":"...","publishedAt":"..."}`
+             *       （`event`+`broadcastId` 必有；客户端据此在官方会话内渲染广播卡片，旧版客户端直接显示正文）。
              *     其它用户发送的消息不返回 payload。
              */
             payload?: {
@@ -3893,6 +3944,60 @@ export interface components {
             /** @description 面向审核后台 / 投稿人的提示文案 */
             notices: string[];
         };
+        /** @enum {string} */
+        AdminBroadcastSeverity: "info" | "warning" | "critical";
+        /** @enum {string} */
+        AdminBroadcastStatus: "pending" | "sending" | "completed" | "failed";
+        AdminCreateBroadcastRequest: {
+            /** @description 可选标题（≤80 字）；仅用于客户端广播卡片标题，不写入正文 */
+            title?: string;
+            severity?: components["schemas"]["AdminBroadcastSeverity"];
+            /** @description 正文（支持 Markdown，≤2000 字符）；必须自包含完整可读（旧版客户端只显示正文） */
+            body: string;
+            /** @description 可选跳转链接，仅 http/https（非法 400） */
+            actionUrl?: string;
+            /** @description 可选按钮文案（≤20 字，默认「查看详情」）；仅当 actionUrl 存在时生效 */
+            actionLabel?: string;
+        };
+        AdminBroadcast: {
+            /**
+             * Format: uuid
+             * @description broadcastId（同时写入消息 payload.broadcastId）
+             */
+            id: string;
+            title: string | null;
+            severity: components["schemas"]["AdminBroadcastSeverity"];
+            body: string;
+            actionUrl: string | null;
+            actionLabel: string | null;
+            status: components["schemas"]["AdminBroadcastStatus"];
+            /** @description 发起时快照的活跃用户数 */
+            totalRecipients: number;
+            /** @description 新投递成功数 */
+            sentCount: number;
+            /** @description 幂等命中已存在消息的跳过数（重复 fanout / 重启续发） */
+            deduplicatedCount: number;
+            /** @description 被审核拦截数（official_strict=true 命中 block） */
+            blockedCount: number;
+            /** @description 投递失败数 */
+            failedCount: number;
+            /** Format: uuid */
+            createdByAdminId: string | null;
+            /** Format: date-time */
+            publishedAt: string;
+            /** Format: date-time */
+            startedAt: string | null;
+            /** Format: date-time */
+            finishedAt: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AdminBroadcastListResponse: {
+            items: components["schemas"]["AdminBroadcast"][];
+            nextCursor: string | null;
+        };
         AdminPluginOfficialAuthor: {
             /** Format: uuid */
             userId: string;
@@ -4171,6 +4276,7 @@ export interface components {
         ReportId: string;
         AttachmentId: string;
         OfficialAccountId: string;
+        BroadcastId: string;
         FriendRequestId: string;
         /**
          * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
@@ -5985,6 +6091,94 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListBroadcasts: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 广播分页 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBroadcastListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminCreateBroadcast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminCreateBroadcastRequest"];
+            };
+        };
+        responses: {
+            /** @description 已创建（待后台异步投递） */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBroadcast"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminGetBroadcast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                broadcastId: components["parameters"]["BroadcastId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 广播详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBroadcast"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
