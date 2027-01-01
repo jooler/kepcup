@@ -2276,7 +2276,11 @@ test('远程封面 SSRF：IPv4-mapped IPv6 等内网地址在发请求前被拒�
   );
 });
 
-test('extractVideoFrame：异步 spawn，超时与取消都会终止 ffmpeg 并降级返回', async (t) => {
+// Windows 上假 ffmpeg 是 POSIX shell 脚本（#!/bin/sh + chmod），无法执行。
+test(
+  'extractVideoFrame：异步 spawn，超时与取消都会终止 ffmpeg 并降级返回',
+  { skip: process.platform === 'win32' },
+  async (t) => {
   const { extractVideoFrame, resetFfmpegProbeCache } = await import(
     pathToFileURL(path.join(skillDir, 'src', 'video.mjs')).href
   );
