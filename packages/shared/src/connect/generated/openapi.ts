@@ -2063,11 +2063,11 @@ export interface paths {
         /**
          * 提交新插件投稿（用 uploadId，可选加密 + 密码）
          * @description 使用 `POST /api/v1/me/plugins/uploads` 得到的 `uploadId` 提交投稿，进入 `pending_review`。
-         *     服务端校验暂存对象 sha256 / size、合法 `.kepcup` ZIP、manifest 与「单文件 ≤5000 行」；
+         *     服务端校验暂存对象 sha256 / size、合法 `.kepcup` ZIP 与 manifest；
          *     `encrypted=true` 时必须带 `password`（8-128 字节），服务端流式加密后写入最终对象并只保存
          *     `password_verifier`。`readmeMarkdown` 中的 `kepcup-media://{mediaKey}` 引用会校验归属（必须是当前用户上传的
          *     README 图片）并绑定到该插件（每插件最多 20 张）；非本人 / 不存在 / 已被其他插件占用的引用不绑定，
-         *     超出上限 / 无效引用在响应 `readmeMediaWarnings` 中提示。错误：400 `PLUGIN_PACKAGE_INVALID` / `PLUGIN_PACKAGE_LINE_LIMIT`、
+         *     超出上限 / 无效引用在响应 `readmeMediaWarnings` 中提示。错误：400 `PLUGIN_PACKAGE_INVALID`、
          *     404 `PLUGIN_UPLOAD_NOT_FOUND`、409 `PLUGIN_VERSION_EXISTS`、413 `PLUGIN_PACKAGE_TOO_LARGE`、
          *     429 `PLUGIN_RATE_LIMITED`。
          */
@@ -3843,11 +3843,10 @@ export interface components {
             items: components["schemas"]["AdminPluginReview"][];
             nextCursor: string | null;
         };
-        /** @description 服务端预审结果（包元数据 / manifest 事实 / 单文件行数规则 / README 媒体提示） */
+        /** @description 服务端预审结果（包元数据 / manifest 事实 / README 媒体提示） */
         AdminPluginReviewPrecheck: {
             package: components["schemas"]["AdminPluginReviewPrecheckPackage"];
             manifest?: components["schemas"]["AdminPluginReviewPrecheckManifest"];
-            lineLimit: components["schemas"]["AdminPluginReviewPrecheckLineLimit"];
             readmeMedia?: components["schemas"]["AdminPluginReviewPrecheckReadmeMedia"];
         };
         AdminPluginReviewPrecheckPackage: {
@@ -3871,10 +3870,6 @@ export interface components {
             engines?: {
                 [key: string]: string;
             };
-        };
-        AdminPluginReviewPrecheckLineLimit: {
-            maxLinesPerFile: number;
-            passed: boolean;
         };
         /** @description README 媒体预审提示（仅审核单详情返回；列表接口不返回该字段） */
         AdminPluginReviewPrecheckReadmeMedia: {
