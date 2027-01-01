@@ -2240,6 +2240,8 @@ export interface paths {
         /**
          * 管理端：通过审核并上架
          * @description 审核单 `pending → approved`，发布插件 / 新版本，推进索引 `generatedAt`，写审计 `admin.plugin_review_approved`。
+         *     同时按 `official` 设置插件 `tier`（`true` → `verified` 官方插件，`false` → `community` 社区插件）；
+         *     `official` 省略或 `null` 时默认等于提交者当前是否为官方作者。`new_plugin` 与 `new_version` 均按此规则更新。
          */
         post: operations["adminApprovePluginReview"];
         delete?: never;
@@ -2345,6 +2347,51 @@ export interface paths {
          */
         post: operations["adminDestroyPlugin"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugin-official-authors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：官方作者列表
+         * @description 返回全部官方作者（按添加时间倒序），含昵称、脱敏手机号与添加时间。
+         */
+        get: operations["adminListPluginOfficialAuthors"];
+        put?: never;
+        /**
+         * 管理端：添加官方作者
+         * @description 从已注册用户中选择用户加入官方作者名单；已存在时幂等成功并返回已有条目。
+         *     用户不存在（或已删除）返回 404 `NOT_FOUND`。写审计 `admin.plugin_official_author_added`。
+         */
+        post: operations["adminAddPluginOfficialAuthor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugin-official-authors/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 管理端：移除官方作者
+         * @description 从官方作者名单移除（不存在时幂等成功）。写审计 `admin.plugin_official_author_removed`。
+         */
+        delete: operations["adminRemovePluginOfficialAuthor"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3772,6 +3819,8 @@ export interface components {
             submitterUserId?: string;
             submitterDisplayName?: string | null;
             submitterPhoneMasked?: string | null;
+            /** @description 提交者当前是否为官方作者（审核通过未显式指定 official 时按其决定插件 tier） */
+            submitterOfficialAuthor?: boolean;
             note?: string | null;
             rejectReason?: string | null;
             /** Format: uuid */
@@ -3837,8 +3886,25 @@ export interface components {
             /** @description 面向审核后台 / 投稿人的提示文案 */
             notices: string[];
         };
+        AdminPluginOfficialAuthor: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+            phoneMasked?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        AdminPluginOfficialAuthorListResponse: {
+            items: components["schemas"]["AdminPluginOfficialAuthor"][];
+        };
+        AdminAddPluginOfficialAuthorRequest: {
+            /** Format: uuid */
+            userId: string;
+        };
         AdminApprovePluginReviewRequest: {
             note?: string;
+            /** @description 是否设为官方插件（true → tier=verified，false → tier=community）；省略或 null 时按提交者是否为官方作者决定 */
+            official?: boolean | null;
         };
         AdminRejectPluginReviewRequest: {
             reason: string;
@@ -7674,6 +7740,85 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListPluginOfficialAuthors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 官方作者列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPluginOfficialAuthorListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminAddPluginOfficialAuthor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminAddPluginOfficialAuthorRequest"];
+            };
+        };
+        responses: {
+            /** @description 官方作者条目 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPluginOfficialAuthor"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminRemovePluginOfficialAuthor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已移除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
