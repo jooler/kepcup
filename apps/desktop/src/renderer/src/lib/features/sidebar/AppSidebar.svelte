@@ -6,6 +6,7 @@
     ArrowDown,
     ArrowUp,
     ArrowLeft,
+    Cable,
     Search,
     Plus,
     Users,
@@ -121,6 +122,7 @@
     visibleSettingsSections,
   } from '$lib/features/settings/settings-sections-list';
   import type { SettingsPageSection } from '$lib/features/settings/sections';
+  import { isConnectSectionAvailable } from '$lib/features/settings/settings-section-labels';
   import {
     UNASSIGNED_SECTION_ID,
     SECTION_NAME_MAX,
@@ -235,6 +237,12 @@
    * tab），保持原样。
    */
   const userMenuInHeader = $derived(ENDPOINT_KIND === 'remote' && !narrow);
+  /**
+   * 头像菜单「KepCup Connect」入口可见性：桌面端点专属 + 设置页「KepCup Connect」
+   * 分区同一可用性口径（platform.connectAccount 7 方法齐备且未被团队隐藏），
+   * 能力不可用时不渲染（避免死入口；团队 Web 端头部同一 snippet 也不出现）。
+   */
+  const connectMenuVisible = $derived(ENDPOINT_KIND === 'desktop' && isConnectSectionAvailable());
 
   /**
    * 左栏唯一的选中项：设置页 / Connect 聊天页 / 工作台 / 普通会话四选一（与主区
@@ -2115,6 +2123,17 @@
         >
           <Server aria-hidden="true" />
           {t('menu.teamServer')}
+        </DropdownMenu.Item>
+      {/if}
+      <!-- KepCup Connect（桌面端点专属）：直达设置页「KepCup Connect」分区，
+           与团队服务器同属桌面专属外部连接入口；文案复用设置分区标题 key。 -->
+      {#if connectMenuVisible}
+        <DropdownMenu.Item
+          onclick={() => shell.openSettings('connect')}
+          data-testid="menu-kepcup-connect"
+        >
+          <Cable aria-hidden="true" />
+          {t('settings.navConnect')}
         </DropdownMenu.Item>
       {/if}
       <!-- 设置离开（62.01 S12）独立成组：上方分割线把它与设备操作隔开

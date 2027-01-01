@@ -3,6 +3,7 @@ import { i18n } from '$lib/i18n';
 import { setTeamHiddenSurfaces } from '$lib/features/team/surface-gate';
 import { resolveSettingsSection } from './sections';
 import {
+  isConnectSectionAvailable,
   settingsSectionSources,
   sectionLabel,
   visibleSectionSources,
@@ -96,6 +97,37 @@ describe('settings section labels follow locale switches', () => {
     } finally {
       vi.unstubAllGlobals();
       i18n.setLocale(prev);
+    }
+  });
+
+  it('isConnectSectionAvailable：同一口径供头像菜单等入口复用（能力齐全 + 未被团队隐藏）', () => {
+    try {
+      expect(isConnectSectionAvailable()).toBe(false);
+
+      vi.stubGlobal('window', {
+        kepcup: { platform: { connectAccount: { status: vi.fn() } } },
+      });
+      expect(isConnectSectionAvailable()).toBe(false);
+      vi.unstubAllGlobals();
+
+      const api = {
+        status: vi.fn(),
+        sendCode: vi.fn(),
+        login: vi.fn(),
+        logout: vi.fn(),
+        getProfile: vi.fn(),
+        updateProfile: vi.fn(),
+        uploadAvatar: vi.fn(),
+      };
+      vi.stubGlobal('window', { kepcup: { platform: { connectAccount: api } } });
+      expect(isConnectSectionAvailable()).toBe(true);
+
+      setTeamHiddenSurfaces(['connect']);
+      expect(isConnectSectionAvailable()).toBe(false);
+      expect(visibleSectionSources(false).map((s) => s.id)).not.toContain('connect');
+    } finally {
+      setTeamHiddenSurfaces([]);
+      vi.unstubAllGlobals();
     }
   });
 

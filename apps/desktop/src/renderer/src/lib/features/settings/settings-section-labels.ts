@@ -87,6 +87,15 @@ function desktopHasTeamServers(): boolean {
 }
 
 /**
+ * 「KepCup Connect」入口可用性（设置页顶层分区与左栏头像菜单共用）：
+ * platform.connectAccount 能力完整可用（`getConnectAccountApi` 的 7 方法校验），
+ * 且未被团队 surfaces 隐藏。web 端点垫片没有该能力，恒 false。
+ */
+export function isConnectSectionAvailable(): boolean {
+  return getConnectAccountApi() !== null && !isTeamHidden('connect');
+}
+
+/**
  * 可见分区源：窄屏隐藏「通讯录」「个人资料」（提取为底部 tab，33-narrow-layout）。
  * 团队端点（T5）再叠加 `team.bootstrap.surfaces.hidden` 过滤——被拒绝的设置分区
  * 从导航消失（体验层门控，62.03 §5；方法面由团队服务器按成员策略拒绝兜底）。
@@ -102,7 +111,7 @@ export function visibleSectionSources(narrow: boolean): SettingsSectionSource[] 
   // 桌面端点（宽屏与窄屏设置列表都出现）：宽屏插在「个人资料」正下方；窄屏
   // 个人资料藏进「我」tab（不在 visible 里），Connect 排在最前。能力探测复用
   // getConnectAccountApi 的 7 方法校验（与面板 / 入口可用性同口径）。
-  if (getConnectAccountApi() !== null && !isTeamHidden('connect')) {
+  if (isConnectSectionAvailable()) {
     const anchor = visible.findIndex((section) => section.id === 'profile');
     visible.splice(anchor >= 0 ? anchor + 1 : 0, 0, CONNECT_SECTION_SOURCE);
   }
