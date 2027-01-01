@@ -81,6 +81,7 @@
   import {
     collectMentionTokens,
     composerMention,
+    composerDocToMarkdown,
     composerNodes,
     mergeMentionTokens,
   } from './composer-editor';
@@ -274,7 +275,7 @@
    * 输入区是 TipTap 编辑器（contenteditable）：列表（`- `/`1. ` 输入规则自动
    * 转换、回车续行、空项回车退出）与 @ 提及（mention 节点 + suggestion 弹层）
    * 都是 ProseMirror 原生节点行为。中间过程保持编辑器原生 JSON（草稿缓存、
-   * 提及收集都以它为准）；markdown 只在发送入队时 getMarkdown() 转换一次。
+   * 提及收集都以它为准）；markdown 只在发送入队时经 composerDocToMarkdown 转换一次。
    * 编辑器内容只在草稿水合时反向写入（setContent）。
    */
   let docJson = $state<JSONContent>(EMPTY_COMPOSER_DOC);
@@ -1750,7 +1751,7 @@
       if (!stillCurrent()) return;
     }
     const viaCollab = sharedDraft.state === 'owner';
-    const markdown = ed.getMarkdown();
+    const markdown = composerDocToMarkdown(ed.getJSON());
     const trimmed = markdown.trim();
     if (trimmed.length === 0 && pendingUploads.length === 0) return;
     if (chatSession.gateForSend()) return;
@@ -1945,7 +1946,7 @@
     const taskId = injectTaskId;
     if (ed === null || taskId === null) return;
     if (readOnly || injectSending) return;
-    const content = injectContentState(ed.getMarkdown());
+    const content = injectContentState(composerDocToMarkdown(ed.getJSON()));
     if (content.overLimit) return;
     const docSnapshot = ed.getJSON();
     const draftsKey = taskDraftKey(taskId);
