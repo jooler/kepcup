@@ -1190,7 +1190,11 @@ test('实研派投稿 MCP server 端到端（手机号验证码登录）', async
     },
   );
 
-  await t.test('视频封面 fallback：装了 ffmpeg 自动截帧；没装则明确报错并给安装指引', async () => {
+  // Windows 上假 ffmpeg 是 POSIX shell 脚本（#!/bin/sh + chmod），无法执行；无 ffmpeg 报错路径由其它用例覆盖。
+  await t.test(
+    '视频封面 fallback：装了 ffmpeg 自动截帧；没装则明确报错并给安装指引',
+    { skip: process.platform === 'win32' },
+    async () => {
     mock.state.submitted.length = 0;
     mock.state.ossUploads.length = 0;
     const dir = await mkdtemp(path.join(tmpdir(), 'shiyanpai-post-video-cover-'));
@@ -1444,6 +1448,8 @@ test('实研派投稿 MCP server 端到端（手机号验证码登录）', async
 
   await t.test(
     '市集带视频：videoUrl 必填、images 为可选截帧、封面三级回退、ffmpeg 截帧',
+    // Windows 上假 ffmpeg 是 POSIX shell 脚本（#!/bin/sh + chmod），无法执行。
+    { skip: process.platform === 'win32' },
     async () => {
       mock.state.submitted.length = 0;
       mock.state.ossUploads.length = 0;

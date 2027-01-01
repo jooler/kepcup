@@ -1527,7 +1527,11 @@ test('readResponseLimited：content-length 超限直接拒（不读 body）；�
   assert.deepEqual([...ok], [1, 2, 3]);
 });
 
-test('extractVideoFrame：异步 spawn，超时与调用方取消都会终止 ffmpeg 并降级返回', async () => {
+// Windows 上假 ffmpeg 是 POSIX shell 脚本（#!/bin/sh + chmod），无法执行。
+test(
+  'extractVideoFrame：异步 spawn，超时与调用方取消都会终止 ffmpeg 并降级返回',
+  { skip: process.platform === 'win32' },
+  async () => {
   const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const path = (await import('node:path')).default;
