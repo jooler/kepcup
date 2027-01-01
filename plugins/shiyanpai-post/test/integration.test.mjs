@@ -1792,6 +1792,20 @@ test('list_my_submissions：查询投稿审核状态（含 images / 原创 / 类
   });
 });
 
+/**
+ * 逐字节比较两个 Buffer。
+ * 不用 assert.deepEqual：两个大 Buffer 不一致时 Node 会为失败信息生成巨大的差异文本，内存与 CPU 失控
+ *（实测 160KB 级 MCPB 不一致时可涨到数百 GB 占用）。
+ */
+function assertSameBytes(actual, expected, label) {
+  if (actual.equals(expected)) return;
+  const digest = (buffer) => createHash('sha256').update(buffer).digest('hex').slice(0, 16);
+  assert.fail(
+    `${label}：字节不一致（实际 ${actual.length} 字节 / sha256 ${digest(actual)}；` +
+      `期望 ${expected.length} 字节 / sha256 ${digest(expected)}）`,
+  );
+}
+
 test('build.mjs --out 不写仓库，且不同 cwd / 不同仓库路径下重建的 MCPB 字节一致', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'shiyanpai-post-mcpb-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -1806,7 +1820,11 @@ test('build.mjs --out 不写仓库，且不同 cwd / 不同仓库路径下重建
     stdio: 'pipe',
   });
   const fromRepo = await readFile(outRepo);
-  assert.deepEqual(await readFile(outPlugin), fromRepo);
+  assertSameBytes(
+    await readFile(outPlugin),
+    fromRepo,
+    '以插件目录为 cwd 构建的 MCPB 与以仓库根为 cwd 构建的 MCPB',
+  );
 
   // 镜像副本（另一条仓库路径）再构建一次：内嵌的 tmpdir 与源码路径已归一化，字节必须一致。
   const mirror = path.join(dir, 'mirror');
@@ -1837,10 +1855,14 @@ test('build.mjs --out 不写仓库，且不同 cwd / 不同仓库路径下重建
     cwd: mirror,
     stdio: 'pipe',
   });
-  assert.deepEqual(await readFile(outMirror), fromRepo);
+  assertSameBytes(await readFile(outMirror), fromRepo, '镜像副本构建的 MCPB 与仓库根构建的 MCPB');
 
   // 入库产物与当前源码重建结果一致（跑测试不重写仓库文件）。
-  assert.deepEqual(await readFile(path.join(pluginDir, 'mcp', 'shiyanpai-post.mcpb')), fromRepo);
+  assertSameBytes(
+    await readFile(path.join(pluginDir, 'mcp', 'shiyanpai-post.mcpb')),
+    fromRepo,
+    '入库 mcp/shiyanpai-post.mcpb 与按当前源码重建的产物不一致（改过 src / manifest 后需运行 node plugins/shiyanpai-post/build.mjs 重新打包）',
+  );
 });
 
 test('renderHtmlToPng 渲染桥超时 → RENDER_FAILED（可注入更小超时下限）', async (t) => {
