@@ -204,7 +204,16 @@ async function walkFiles(
       if (oldestMtime === null || stat.mtimeMs < oldestMtime) oldestMtime = stat.mtimeMs;
     }
   }
-  return { files, bytes, truncated, oldestMtime };
+  // `storageCategorySchema.oldestMtime` 是整数毫秒时间戳（且非负），但 Node 的
+  // `stat.mtimeMs` 在 APFS / ext4 上带亚毫秒精度（小数）；不取整会让整个
+  // `storage.usage` 输出校验失败（INTERNAL: Invalid output for storage.usage）。
+  // 1970 之前的 mtime 取整后仍为负，同样撞 `.nonnegative()`，所以下限夹到 0。
+  return {
+    files,
+    bytes,
+    truncated,
+    oldestMtime: oldestMtime === null ? null : Math.max(0, Math.round(oldestMtime)),
+  };
 }
 
 type DirectoryChainResult = { ok: true } | { ok: false; missing: boolean; error?: string };

@@ -113,7 +113,11 @@ export const WORKBENCH_NOT_FROM_USER_MESSAGE =
   '这一轮不是用户本人发起的，不能直接执行；请在回复里向用户提出建议，用户同意后再执行';
 
 /** 工作台自己的只读工具：读的是用户自己的事项 / 备忘，不算「读过外部内容」的污点。 */
-export const WORKBENCH_OWN_READ_TOOLS: ReadonlySet<string> = new Set(['list_todos', 'list_memos']);
+export const WORKBENCH_OWN_READ_TOOLS: ReadonlySet<string> = new Set([
+  'list_todos',
+  'list_memos',
+  'checklist_list',
+]);
 
 /** 本轮读取过外部内容后被拒绝时的统一说明（§6.2）。 */
 export const WORKBENCH_EXTERNAL_CONTENT_MESSAGE =
@@ -398,7 +402,7 @@ export function buildWorkbenchTools(input: {
   }> = {
     name: 'list_todos',
     description:
-      '查看用户工作台里的事项（待办 + 定时派活）：每行有 id、标题、状态、执行者、时间或下次时间、blocked_reason、最近一次执行记录。用户问「我有哪些事 / 谁在忙什么 / 草案有哪些」，或你要整理、指派、排期、收尾之前先用它了解现状。不填 status = 未关闭的事项加 7 天内刚关闭的。',
+      '查看用户工作台里的事项（要派给执行者的事项 + 定时派活；不是「待办」tab 里的勾选清单）：每行有 id、标题、状态、执行者、时间或下次时间、blocked_reason、最近一次执行记录。用户问「我有哪些事 / 谁在忙什么 / 草案有哪些」，或你要整理、指派、排期、收尾之前先用它了解现状。不填 status = 未关闭的事项加 7 天内刚关闭的。',
     parameters: Type.Object({
       status: Type.Optional(
         Type.String({

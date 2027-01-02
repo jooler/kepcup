@@ -666,6 +666,64 @@ describe('适配器 rerank / understandImage（新增能力）', () => {
     expect(result.text).toBe('一只猫');
   });
 
+  it('rerank 解析响应 usage（total_tokens / input_tokens）供记账', async () => {
+    const fetchImpl = scriptedFetch([
+      () =>
+        jsonResponse({
+          output: { results: [{ index: 0, relevance_score: 0.9 }] },
+          usage: { total_tokens: 120, input_tokens: 110 },
+        }),
+      () =>
+        jsonResponse({
+          output: { results: [{ index: 0, relevance_score: 0.9 }] },
+          usage: { input_tokens: 80 },
+        }),
+      () => jsonResponse({ output: { results: [{ index: 0, relevance_score: 0.9 }] } }),
+      // 非数值 / 负数 / NaN 的 usage 字段都视为未上报（不记离谱的 token）。
+      () =>
+        jsonResponse({
+          output: { results: [{ index: 0, relevance_score: 0.9 }] },
+          usage: { total_tokens: '120', input_tokens: -3 },
+        }),
+      () =>
+        jsonResponse({
+          output: { results: [{ index: 0, relevance_score: 0.9 }] },
+          usage: { total_tokens: null, input_tokens: '80' },
+        }),
+    ]);
+    const ctxOf = ctx('https://dashscope.aliyuncs.com/compatible-mode/v1', fetchImpl);
+    const first = await dashscopeAdapter.rerank!(ctxOf, 'gte-rerank-v2', {
+      query: 'q',
+      documents: ['d'],
+      topN: 1,
+    });
+    expect(first.usage).toEqual({ inputTokens: 110, totalTokens: 120 });
+    const second = await dashscopeAdapter.rerank!(ctxOf, 'gte-rerank-v2', {
+      query: 'q',
+      documents: ['d'],
+      topN: 1,
+    });
+    expect(second.usage).toEqual({ inputTokens: 80 });
+    const third = await dashscopeAdapter.rerank!(ctxOf, 'gte-rerank-v2', {
+      query: 'q',
+      documents: ['d'],
+      topN: 1,
+    });
+    expect(third.usage).toBeUndefined();
+    const fourth = await dashscopeAdapter.rerank!(ctxOf, 'gte-rerank-v2', {
+      query: 'q',
+      documents: ['d'],
+      topN: 1,
+    });
+    expect(fourth.usage).toBeUndefined();
+    const fifth = await dashscopeAdapter.rerank!(ctxOf, 'gte-rerank-v2', {
+      query: 'q',
+      documents: ['d'],
+      topN: 1,
+    });
+    expect(fifth.usage).toBeUndefined();
+  });
+
   it('rerank 空结果抛 PROVIDER_UNAVAILABLE', async () => {
     const fetchImpl = scriptedFetch([() => jsonResponse({ output: { results: [] } })]);
     await expect(

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { pluginContributionKindSchema } from './plugins.js';
+import { PLUGIN_MARKET_SEARCH_LIMIT_MAX, pluginContributionKindSchema } from './plugins.js';
 import { pluginIdSchema, pluginVersionSchema } from './plugin-manifest.js';
 
 /**
@@ -249,3 +249,12 @@ export const pluginIndexSchema = z.object({
   revoked: z.array(pluginIndexRevokedSchema).max(PLUGIN_INDEX_MAX_REVOKED).default([]),
 });
 export type PluginIndex = z.infer<typeof pluginIndexSchema>;
+
+/**
+ * Connect 服务端搜索响应（`GET /api/v1/plugins/search`）：`{ entries: [...] }`，条目形状与索引条目一致，
+ * 逐条校验交给 core（`MarketplaceSync`，坏条目单独跳过），与索引 `entries` 同一口径。
+ */
+export const pluginIndexSearchResponseSchema = z.object({
+  entries: z.array(z.unknown()).max(PLUGIN_MARKET_SEARCH_LIMIT_MAX),
+});
+export type PluginIndexSearchResponse = z.infer<typeof pluginIndexSearchResponseSchema>;

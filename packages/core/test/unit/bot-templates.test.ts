@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { BOT_TEMPLATE_FORMAT, BOT_TEMPLATE_VERSION, type BotTemplate } from '@kepcup/shared';
+import {
+  BOT_TEMPLATE_FORMAT,
+  BOT_TEMPLATE_VERSION,
+  type BotTemplate,
+  type BotTemplateWorkflow,
+} from '@kepcup/shared';
 import { createSqliteDatabase } from '../../src/data/index.js';
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
@@ -43,7 +48,16 @@ interface Rig {
   templates: BotTemplateService;
 }
 
-function makeRig(agentSelectable?: (agentId: string) => boolean): Rig {
+function makeRig(
+  agentSelectable?: (agentId: string) => boolean,
+  workflows?: {
+    exportForTemplate(botId: string): Promise<BotTemplateWorkflow[]>;
+    importFromTemplate(
+      botId: string,
+      workflow: BotTemplateWorkflow,
+    ): Promise<{ workflowId: string; name: string }>;
+  },
+): Rig {
   const home = path.join(dir, `home-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(home, { recursive: true });
   const paths = resolvePaths(home);
@@ -79,6 +93,7 @@ function makeRig(agentSelectable?: (agentId: string) => boolean): Rig {
     avatars,
     skills,
     ...(agentSelectable !== undefined ? { agentSelectable } : {}),
+    ...(workflows !== undefined ? { workflows } : {}),
   });
   return { db, paths, bots, avatars, skills, templates };
 }
@@ -141,6 +156,7 @@ function writeTemplateJson(mutate: (template: BotTemplate) => void): string {
       behavior: { proactive: true, quiet_hours: null, max_proactive_per_day: null },
     },
     skills: { authored: [], imported: [] },
+    workflows: [],
   };
   mutate(template);
   const file = path.join(dir, `crafted-${Math.random().toString(36).slice(2, 8)}.json`);
@@ -654,5 +670,73 @@ describe('Bot 模板边界与限额', () => {
     await expect((async () => rig.templates.buildTemplate(bot.id))()).rejects.toThrowError(
       /超过 20 个/,
     );
+  });
+
+  it('P2：模板导出包含工作流；预览 / inspect 列出工作流；导入安装并记录失败项', async () => {
+    const installed: Array<{ botId: string; workflowId: string }> = [];
+    const port = {
+      exportForTemplate: async (): Promise<BotTemplateWorkflow[]> => [
+        {
+          workflowId: 'weekly',
+          name: '周报',
+          files: [
+            {
+              path: 'workflow.md',
+              base64: Buffer.from(
+                '---\nid: weekly\nname: 周报\nsteps:\n  - id: s\n    type: script\n    run: "echo hi"\n---\n',
+              ).toString('base64'),
+            },
+          ],
+        },
+      ],
+      importFromTemplate: async (botId: string, workflow: BotTemplateWorkflow) => {
+        if (workflow.workflowId === 'broken') throw new Error('坏工作流');
+        installed.push({ botId, workflowId: workflow.workflowId });
+        return { workflowId: workflow.workflowId, name: workflow.name };
+      },
+    };
+    const rig = makeRig(undefined, port);
+    const bot = await rig.bots.create({ identity: { name: '有工作流', bio: '' } });
+    const template = await rig.templates.buildTemplate(bot.id);
+    expect(template.workflows).toHaveLength(1);
+    expect(template.workflows[0]!.workflowId).toBe('weekly');
+    expect((await rig.templates.preview(bot.id)).workflows).toEqual([
+      { workflowId: 'weekly', name: '周报', files: 1 },
+    ]);
+
+    // 带工作流的新模板：导出 → inspect → 导入（工作流安装）
+    const file = path.join(dir, `with-wf-${Math.random().toString(36).slice(2, 8)}.json`);
+    await rig.templates.exportTo(bot.id, file);
+    const inspected = rig.templates.inspect(file);
+    expect(inspected.workflows).toEqual([{ workflowId: 'weekly', name: '周报', files: 1 }]);
+    const imported = await rig.templates.importFrom(file, inspected.sha256);
+    expect(imported.installedWorkflows).toEqual([{ workflowId: 'weekly', name: '周报' }]);
+    expect(imported.failedWorkflows).toEqual([]);
+    expect(installed).toEqual([{ botId: imported.botId, workflowId: 'weekly' }]);
+
+    // 旧模板（没有 workflows 字段）照样可读、可导入
+    const oldFile = writeTemplateJson((t) => {
+      delete (t as Partial<BotTemplate>).workflows;
+    });
+    const oldInspect = rig.templates.inspect(oldFile);
+    expect(oldInspect.workflows).toEqual([]);
+    const oldImport = await rig.templates.importFrom(oldFile, oldInspect.sha256);
+    expect(oldImport.installedWorkflows).toEqual([]);
+
+    // 单个工作流安装失败不阻塞创建（记入 failedWorkflows）
+    const badPort = {
+      ...port,
+      exportForTemplate: async (): Promise<BotTemplateWorkflow[]> => [
+        { workflowId: 'broken', name: '', files: [{ path: 'workflow.md', base64: 'eA==' }] },
+      ],
+    };
+    const badRig = makeRig(undefined, badPort);
+    const badBot = await badRig.bots.create({ identity: { name: '坏工作流', bio: '' } });
+    const badFile = path.join(dir, `bad-wf-${Math.random().toString(36).slice(2, 8)}.json`);
+    await badRig.templates.exportTo(badBot.id, badFile);
+    const badInspected = badRig.templates.inspect(badFile);
+    const badImport = await badRig.templates.importFrom(badFile, badInspected.sha256);
+    expect(badImport.failedWorkflows).toEqual([{ workflowId: 'broken', reason: '坏工作流' }]);
+    expect(badImport.botId).toBeTruthy();
   });
 });

@@ -1,4 +1,10 @@
-import { MEMORY_TOPK, RELEVANT_MEMORY_TOKEN_BUDGET, RRF_K, type MemoryItem } from '@kepcup/shared';
+import {
+  MEMORY_TOPK,
+  RELEVANT_MEMORY_TOKEN_BUDGET,
+  RRF_K,
+  type MemoryItem,
+  type MemoryKind,
+} from '@kepcup/shared';
 import { estimateTokens, truncateToBudget } from '../agent/tokens.js';
 import type { MemoryStore } from './store.js';
 import type { Embedder } from './embedder.js';
@@ -15,6 +21,19 @@ export const RETRIEVAL_FTS_LIMIT = 20;
 export const RETRIEVAL_VEC_LIMIT = 20;
 /** 进入重排的候选上限（RRF 融合 + 过滤后截断）。 */
 export const RETRIEVAL_RERANK_CANDIDATES = 20;
+/**
+ * 重排阈值余量：过滤后的候选只有明显多于最终 top-K（候选数 ≥ topK + 该余量）
+ * 时才有重排收益——否则只是把马上就要展示的几条重新排序，账单却按整批候选
+ * 计价。默认 topK=8 时阈值为 12 条，低于阈值直接使用 RRF 本地排序。
+ * 阈值封顶在候选上限 RETRIEVAL_RERANK_CANDIDATES（20）：topK > 16 时有效
+ * 阈值恒为 20（候选拿满 20 条仍会触发重排，不会被 “topK+4 > 20” 锁死）。
+ */
+export const RETRIEVAL_RERANK_MIN_MARGIN = 4;
+/**
+ * 单次重排返回的条数上限（与最终注入的 MEMORY_TOPK 对齐）。topK 大于该值时，
+ * 重排只决定前 8 条的顺序，其余候选按 RRF 顺序补齐。
+ */
+export const RETRIEVAL_RERANK_TOP_N = MEMORY_TOPK;
 
 /**
  * Reciprocal-rank fusion over two ranked id lists (docs 04 "检索").
@@ -257,6 +276,8 @@ export interface RetrieveInput {
   embedder: Embedder | null;
   queryText: string;
   filters: RetrievalFilters;
+  /** 只保留该 kind 的记忆；过滤发生在重排阈值判定与 top-K 截断之前。 */
+  kind?: MemoryKind;
   topK?: number;
   budgetTokens?: number;
   /**
@@ -333,16 +354,28 @@ export async function retrieveRelevant(input: RetrieveInput): Promise<RetrievedM
   // The audience rule reads the project of an entry's origin conversation: a
   // database access, so every scope is read here, before the filter loop.
   const scoped = await withPrefetchedScopes(filters, [...byId.values()]);
-  // 先按 RRF 顺序收集过滤后的候选（上限 RETRIEVAL_RERANK_CANDIDATES），再
-  // 视配置重排。重排不可用时保持 RRF 顺序——失败只回退，绝不阻断检索。
+  // 先按 RRF 顺序收集过滤后的候选（上限 RETRIEVAL_RERANK_CANDIDATES）；kind
+  // 等廉价筛选全部落在重排之前，再按阈值决定是否重排。重排不可用时保持
+  // RRF 顺序——失败只回退，绝不阻断检索。
   const candidates: MemoryItem[] = [];
   for (const { id } of merged) {
     const item = byId.get(id);
-    if (item !== undefined && passesFilters(item, scoped)) candidates.push(item);
+    if (
+      item !== undefined &&
+      (input.kind === undefined || item.kind === input.kind) &&
+      passesFilters(item, scoped)
+    ) {
+      candidates.push(item);
+    }
     if (candidates.length >= RETRIEVAL_RERANK_CANDIDATES) break;
   }
   let selected = candidates;
-  if (input.rerank !== undefined && candidates.length > 1) {
+  // 阈值按 topK 自适应并封顶在候选上限：topK ≤ 16 时为 topK+4，否则为 20。
+  const rerankThreshold = Math.min(
+    topK + RETRIEVAL_RERANK_MIN_MARGIN,
+    RETRIEVAL_RERANK_CANDIDATES,
+  );
+  if (input.rerank !== undefined && candidates.length >= rerankThreshold) {
     try {
       const order = await input.rerank(
         queryText,

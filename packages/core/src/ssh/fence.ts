@@ -38,16 +38,49 @@ export function isSshFenceActive(effectiveIds: ReadonlySet<string>): boolean {
 export type SshCommandFenceVerdict =
   | {
       blocked: false;
-      /** git_remote only: an explicit github.com SSH transport was allowed. */
+      /**
+       * 判决放行的是一次 github.com 的 SSH 传输（显式 URL 或配置化 remote 解析结果）：
+       * `git_remote` 据此保留 SSH 传输，其余放行情况仍对子进程禁用 SSH。
+       */
       githubSsh?: true;
     }
   | {
       blocked: true;
-      /** 拒绝来源：`ssh` / `scp` / `sftp` / `rsync` / `path`（审计用）。 */
+      /** 拒绝来源：`ssh` / `scp` / `sftp` / `rsync` / `path` / `git`（审计用）。 */
       program: string;
       /** 稳定短原因（审计 / 测试用；用户文案由 `sshFenceDeniedMessage` 生成）。 */
       reason: string;
     };
+
+/** git 远端方向：`fetch` 用 `url`；`push` 优先用 `remote.<name>.pushurl`（缺省回落到 `url`）。 */
+export type GitRemoteDirection = 'fetch' | 'push';
+
+/**
+ * 把配置化的 git remote 名解析成实际 URL 列表（`origin`；`null` = 该方向的默认远端，
+ * 例如 `branch.<name>.remote` / `remote.pushDefault`）。读不到、有 include / 配置改写
+ * 或任何歧义时返回 `null`——调用方 fail-closed。
+ */
+export type GitRemoteResolver = (
+  remote: string | null,
+  direction: GitRemoteDirection,
+) => readonly string[] | null;
+
+/** git 围栏判决选项（bash / script 命令围栏与 `git_remote` 工具共用同一策略）。 */
+export interface GitFenceOptions {
+  /** 放行 github.com 的 SSH 传输（其它主机 / 仿冒域名的 SSH 仍拒）。 */
+  allowGithub?: boolean;
+  /** 解析配置化 remote 名；缺省时 `git <remote-cmd> origin` 这类命令保守拒绝。 */
+  resolveRemote?: GitRemoteResolver;
+}
+
+/** `sshCommandFence` 的附加选项。 */
+export interface SshCommandFenceOptions {
+  /**
+   * 解析配置化 git remote 名（网关按命令 cwd 的仓库配置提供）。缺省时保持
+   * fail-closed：未显式给出 HTTPS / 本地路径 / GitHub SSH 的远端子命令一律拒绝。
+   */
+  resolveGitRemote?: GitRemoteResolver;
+}
 
 /**
  * SSH 客户端 family：`ssh` / `scp` / `sftp`，以及包着 ssh 的 `sshpass` /
@@ -331,6 +364,7 @@ export function sshCommandFence(
   command: string,
   platform?: string,
   homeDir?: string,
+  options?: SshCommandFenceOptions,
 ): SshCommandFenceVerdict {
   const isWindows = platform === 'win32';
   // 路径文本先查：`cat ~/.ssh/id_rsa` 没有 SSH 程序，但必须拒绝。去掉引号再
@@ -350,7 +384,13 @@ export function sshCommandFence(
       return blocked('path', '~/.ssh');
     }
   }
-  const verdict = fenceCommand(command, isWindows, 0);
+  // bash / script 与 git_remote 同一策略：GitHub SSH 传输放行，其它 SSH 仍拒；
+  // 配置化 remote 名能否解析由调用方提供的 resolver 决定（没有 resolver 时 fail-closed）。
+  const gitOptions: GitFenceOptions = {
+    allowGithub: true,
+    ...(options?.resolveGitRemote !== undefined ? { resolveRemote: options.resolveGitRemote } : {}),
+  };
+  const verdict = fenceCommand(command, isWindows, 0, gitOptions);
   if (verdict !== null) return verdict;
   return { blocked: false };
 }
@@ -361,7 +401,7 @@ export function sshFenceDeniedMessage(verdict: { program: string; reason: string
     return 'SSH 运维围栏：员工不能通过命令访问 ~/.ssh（SSH 密钥目录）。连接主机请使用 ssh_exec 工具（经宿主连接已授权主机）。';
   }
   if (verdict.program === 'git') {
-    return `SSH 运维围栏：员工不能通过 git 使用 SSH 传输（${verdict.reason}）。远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`;
+    return `SSH 运维围栏：员工不能通过 git 使用非 GitHub 的 SSH 传输（${verdict.reason}）。git 只放行 github.com 的 SSH 远端；其它主机的远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`;
   }
   return `SSH 运维围栏：员工不能直接运行 ${verdict.program}（${verdict.reason}）。远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`;
 }
@@ -369,11 +409,17 @@ export function sshFenceDeniedMessage(verdict: { program: string; reason: string
 /** Recursion depth for nested `bash -c '…'` payloads. */
 const MAX_NESTING = 3;
 
-/** One command line → a fence verdict, or null when nothing matches. */
+/**
+ * One command line → a fence verdict, or null when nothing matches. `gitOptions`
+ * carries the shared git policy (GitHub SSH allowed, configured-remote resolver);
+ * it is dropped when the command line changes directory, because the resolver
+ * reads the repository of the exec cwd and a `cd` would point git elsewhere.
+ */
 function fenceCommand(
   command: string,
   isWindows: boolean,
   depth: number,
+  gitOptions: GitFenceOptions,
 ): SshCommandFenceVerdict | null {
   if (depth > MAX_NESTING) return blocked('ssh', 'shell nesting too deep');
   if (isWindows) {
@@ -381,14 +427,23 @@ function fenceCommand(
     // not escapes (`C:\Users\x` must stay one token). Split on whitespace and
     // `;` / `&` / `|` per segment; quoted payloads are still readable for
     // `cmd /c "ssh …"`.
-    for (const rawSegment of command.split(/[;&|]+/)) {
-      const words = rawSegment
-        .trim()
-        .split(/\s+/)
-        .filter((word) => word.length > 0)
-        .map((word) => word.replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1'));
+    const rawSegments = command
+      .split(/[;&|]+/)
+      .map((rawSegment) =>
+        rawSegment
+          .trim()
+          .split(/\s+/)
+          .filter((word) => word.length > 0)
+          .map((word) => word.replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1')),
+      );
+    // A `cd` anywhere in the line means git may run in another repository than the
+    // exec cwd — the resolver is dropped for the whole line (fail-closed).
+    const windowsOptions = rawSegments.some((words) => isCdSegment(words))
+      ? withoutResolver(gitOptions)
+      : gitOptions;
+    for (const words of rawSegments) {
       if (words.length === 0) continue;
-      const verdict = fenceSegment(words, isWindows, depth);
+      const verdict = fenceSegment(words, isWindows, depth, windowsOptions);
       if (verdict !== null) return verdict;
     }
     return null;
@@ -397,14 +452,32 @@ function fenceCommand(
   if (segments === null) {
     // Parse failure (expansions / globs / heredocs): token-scan conservatively for
     // an SSH-family token (and a crude rsync check). `echo ssh` parses fine, so
-    // this does not fire on it.
+    // this does not fire on it. GitHub SSH / remote resolution stay off here.
     return unparsableCommandVerdict(command, isWindows);
   }
+  // A `cd` anywhere in the line means git may run in a repository other than the
+  // exec cwd — the resolver (which reads the cwd's repo config) is dropped for the
+  // whole line, so configured remote names fall back to the conservative deny.
+  const effectiveOptions = segments.some((segment) => isCdSegment(segment.words))
+    ? withoutResolver(gitOptions)
+    : gitOptions;
   for (const segment of segments) {
-    const verdict = fenceSegment(segment.words, isWindows, depth);
+    const verdict = fenceSegment(segment.words, isWindows, depth, effectiveOptions);
     if (verdict !== null) return verdict;
   }
   return null;
+}
+
+/** `cd` / `pushd` segment: the git repository the command runs in is no longer cwd. */
+function isCdSegment(words: readonly string[]): boolean {
+  const resolved = programOf([...words]);
+  return resolved !== null && (resolved.program === 'cd' || resolved.program === 'pushd');
+}
+
+function withoutResolver(options: GitFenceOptions): GitFenceOptions {
+  if (options.resolveRemote === undefined) return options;
+  const { resolveRemote: _dropped, ...rest } = options;
+  return rest;
 }
 
 /** Evaluates one literal segment (`words` starts at the segment's first token). */
@@ -412,8 +485,9 @@ function fenceSegment(
   words: string[],
   isWindows: boolean,
   depth: number,
+  gitOptions: GitFenceOptions,
 ): SshCommandFenceVerdict | null {
-  return fenceWords(words, isWindows, depth, true);
+  return fenceWords(words, isWindows, depth, true, gitOptions);
 }
 
 /**
@@ -426,13 +500,14 @@ function fenceWords(
   isWindows: boolean,
   depth: number,
   scanExec: boolean,
+  gitOptions: GitFenceOptions,
 ): SshCommandFenceVerdict | null {
   // Commands that carry another command line as an option value rather than as
   // the next program: `env -S 'ssh …'`, `su -c 'ssh …'`, `runuser … -c '…'`,
   // including after wrappers (`sudo runuser … -c …`).
   const optionPayload = commandOptionPayload(words, isWindows);
   if (optionPayload !== null) {
-    const inner = fenceCommand(optionPayload, isWindows, depth + 1);
+    const inner = fenceCommand(optionPayload, isWindows, depth + 1, gitOptions);
     if (inner !== null) return inner;
   }
   // `find … -exec ssh …` / `-execdir`: the executed program is an argument, not
@@ -441,7 +516,7 @@ function fenceWords(
     for (let i = 0; i < words.length - 1; i += 1) {
       const word = words[i]!;
       if (word === '-exec' || word === '-execdir' || word === '-ok' || word === '-okdir') {
-        const inner = fenceWords(words.slice(i + 1), isWindows, depth, false);
+        const inner = fenceWords(words.slice(i + 1), isWindows, depth, false, gitOptions);
         if (inner !== null) return inner;
       }
     }
@@ -454,7 +529,7 @@ function fenceWords(
   // `watch 'ssh host'` / `parallel 'ssh {}'` / `xargs 'ssh host'`: the wrapper's
   // program is a whole command line in one quoted token.
   if (/\s/.test(name)) {
-    const inner = fenceCommand(name, isWindows, depth + 1);
+    const inner = fenceCommand(name, isWindows, depth + 1, gitOptions);
     if (inner !== null) return inner;
   }
   if (name === 'rsync') {
@@ -463,26 +538,26 @@ function fenceWords(
     return null;
   }
   if (name === 'git') {
-    const verdict = gitCommandFenceVerdict(args);
-    if (verdict !== null) return verdict;
+    const evaluation = evaluateGitCommand(args, gitOptions);
+    if (evaluation.verdict !== null) return evaluation.verdict;
   }
   if (name === 'eval') {
     const payload = args.join(' ');
     if (payload.length === 0) return null;
-    return fenceCommand(payload, isWindows, depth + 1);
+    return fenceCommand(payload, isWindows, depth + 1, gitOptions);
   }
   if (name === 'script') {
     const payload = shellPayload(args, name);
-    if (payload !== null) return fenceCommand(payload, isWindows, depth + 1);
+    if (payload !== null) return fenceCommand(payload, isWindows, depth + 1, gitOptions);
     // `script /dev/null ssh host`: the first positional is the typescript file,
     // the rest is the command line.
     const positional = scriptPositionalPayload(args);
-    return positional !== null ? fenceCommand(positional, isWindows, depth + 1) : null;
+    return positional !== null ? fenceCommand(positional, isWindows, depth + 1, gitOptions) : null;
   }
   if (SHELLS.has(name)) {
     const payload = shellPayload(args, name);
     if (payload === null) return null;
-    return fenceCommand(payload, isWindows, depth + 1);
+    return fenceCommand(payload, isWindows, depth + 1, gitOptions);
   }
   // An unmodeled wrapper option may have swallowed its value as the "program"
   // (`systemd-run --working-directory /tmp ssh host` → program `/tmp`). When the
@@ -878,10 +953,6 @@ function scanGitSshTransport(
   return { reason: null, githubSsh };
 }
 
-function gitSshTransportReason(args: readonly string[], includeScp = true): string | null {
-  return scanGitSshTransport(args, includeScp, false).reason;
-}
-
 /** `[user@]host:path` / `host:/path` (not a local path / Windows drive / URL scheme). */
 function looksLikeScpRemoteTarget(word: string): boolean {
   if (word.length === 0 || word.startsWith('-')) return false;
@@ -913,25 +984,40 @@ const GIT_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set([
   '--config-env',
 ]);
 
-/** First non-option token after `git` (best effort; malformed options are ignored). */
-function gitSubcommandOf(args: readonly string[]): string | null {
+interface GitSubcommandInfo {
+  sub: string;
+  rest: string[];
+  /** `-C` / `--git-dir` / `--work-tree`: git targets another repository than the cwd. */
+  repoOverride: boolean;
+}
+
+/** First non-option token after `git` plus the remaining arguments (best effort). */
+function gitSubcommandInfo(args: readonly string[]): GitSubcommandInfo | null {
   let i = 0;
+  let repoOverride = false;
   while (i < args.length) {
     const word = args[i]!;
     if (word === '--') {
       i += 1;
       break;
     }
-    if (!word.startsWith('-') || word === '-') return word;
+    if (!word.startsWith('-') || word === '-') {
+      return { sub: word, rest: args.slice(i + 1), repoOverride };
+    }
+    if (word === '-C' || word === '--git-dir' || word === '--work-tree') {
+      repoOverride = true;
+      i += 2;
+      continue;
+    }
+    if (word.startsWith('--git-dir=') || word.startsWith('--work-tree=')) repoOverride = true;
     i += GIT_GLOBAL_VALUE_OPTIONS.has(word) ? 2 : 1;
   }
-  return i < args.length ? args[i]! : null;
+  return i < args.length ? { sub: args[i]!, rest: args.slice(i + 1), repoOverride } : null;
 }
 
 /** Git subcommands that can contact a configured remote (which may be SSH). */
-function gitRemoteContactSubcommand(args: readonly string[]): string | null {
-  const sub = gitSubcommandOf(args);
-  if (sub === null) return null;
+function gitRemoteContactSubcommand(info: GitSubcommandInfo): string | null {
+  const { sub, rest } = info;
   if (
     sub === 'clone' ||
     sub === 'fetch' ||
@@ -945,7 +1031,7 @@ function gitRemoteContactSubcommand(args: readonly string[]): string | null {
   }
   if (
     sub === 'remote' &&
-    args.some(
+    rest.some(
       (arg) =>
         arg === 'add' ||
         arg === 'set-url' ||
@@ -956,13 +1042,134 @@ function gitRemoteContactSubcommand(args: readonly string[]): string | null {
   ) {
     return sub;
   }
-  if (
-    sub === 'submodule' &&
-    args.some((arg) => arg === 'add' || arg === 'update' || arg === 'sync')
-  ) {
+  if (sub === 'submodule' && rest.some((arg) => arg === 'add' || arg === 'update' || arg === 'sync')) {
     return sub;
   }
-  if (sub === 'archive' && args.includes('--remote')) return sub;
+  if (sub === 'archive' && rest.includes('--remote')) return sub;
+  return null;
+}
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+/**
+ * Options that consume the next token as their value, per subcommand. Unknown options
+ * are treated as flags: a value mistakenly read as the remote name fails closed
+ * (the resolver finds no such remote).
+ */
+const GIT_SUBCOMMAND_VALUE_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
+  clone: new Set([
+    '-b',
+    '--branch',
+    '--depth',
+    '--deepen',
+    '--shallow-since',
+    '--shallow-exclude',
+    '-o',
+    '--origin',
+    '-u',
+    '--upload-pack',
+    '--template',
+    '--reference',
+    '--reference-if-able',
+    '--separate-git-dir',
+    '--bundle-uri',
+    '-j',
+    '--jobs',
+    '--filter',
+    '--submodule-prefix',
+  ]),
+  push: new Set(['-o', '--push-option', '--receive-pack', '--exec']),
+  fetch: new Set([
+    '--depth',
+    '--deepen',
+    '--shallow-since',
+    '--shallow-exclude',
+    '--negotiation-tip',
+    '--refmap',
+    '--upload-pack',
+    '-o',
+    '--server-option',
+    '-j',
+    '--jobs',
+    '--filter',
+  ]),
+  pull: new Set([
+    '--depth',
+    '--deepen',
+    '--shallow-since',
+    '--shallow-exclude',
+    '--negotiation-tip',
+    '--refmap',
+    '--upload-pack',
+    '-o',
+    '--server-option',
+    '-j',
+    '--jobs',
+    '--filter',
+    '-s',
+    '--strategy',
+    '-X',
+    '--strategy-option',
+    '--cleanup',
+    '--into-name',
+  ]),
+  'ls-remote': new Set(['--upload-pack', '-o', '--server-option', '--sort', '--format']),
+  'fetch-pack': new Set([
+    '--upload-pack',
+    '--depth',
+    '--shallow-since',
+    '--shallow-exclude',
+    '--filter',
+    '--refmap',
+  ]),
+  'send-pack': new Set(['--receive-pack', '--exec']),
+};
+
+/**
+ * Options that swap the remote program git runs (upload-pack / receive-pack): a local
+ * command hook that can spawn arbitrary programs, so they stay fenced even with a
+ * GitHub URL or an HTTPS remote.
+ */
+const GIT_REMOTE_HOOK_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  clone: ['-u', '--upload-pack'],
+  push: ['--receive-pack', '--exec'],
+  'send-pack': ['--receive-pack', '--exec'],
+  fetch: ['--upload-pack'],
+  pull: ['--upload-pack'],
+  'ls-remote': ['--upload-pack'],
+  'fetch-pack': ['--upload-pack'],
+};
+
+function gitRemoteHookReason(info: GitSubcommandInfo): string | null {
+  const hooks = GIT_REMOTE_HOOK_OPTIONS[info.sub];
+  if (hooks === undefined) return null;
+  for (const word of info.rest) {
+    for (const hook of hooks) {
+      if (word === hook || word.startsWith(`${hook}=`)) return `git ${info.sub} ${hook} override`;
+      // Attached short value: `-ush` for `-u sh`.
+      if (!hook.startsWith('--') && word.startsWith(hook) && word.length > hook.length) {
+        return `git ${info.sub} ${hook} override`;
+      }
+    }
+  }
+  return null;
+}
+
+/** The repository argument (remote name / URL) of a remote-contacting subcommand. */
+function gitRemoteArgument(info: GitSubcommandInfo): string | null {
+  const values = GIT_SUBCOMMAND_VALUE_OPTIONS[info.sub] ?? EMPTY_STRING_SET;
+  for (let i = 0; i < info.rest.length; i += 1) {
+    const word = info.rest[i]!;
+    if (word === '--') return i + 1 < info.rest.length ? info.rest[i + 1]! : null;
+    if (word.startsWith('--repo=')) return word.slice('--repo='.length);
+    if (word === '--repo') return info.rest[i + 1] ?? null;
+    if (word.startsWith('-') && word !== '-') {
+      if (word.includes('=')) continue;
+      if (values.has(word)) i += 1;
+      continue;
+    }
+    return word;
+  }
   return null;
 }
 
@@ -997,21 +1204,42 @@ export function gitSshTransportVerdict(
   return scan.githubSsh ? { blocked: false, githubSsh: true } : { blocked: false };
 }
 
+interface GitFenceEvaluation {
+  verdict: SshCommandFenceVerdict | null;
+  githubSsh: boolean;
+}
+
 /**
- * Bash git fence: also fail closed for remote-contacting subcommands whose remote is
- * an opaque configured name / upstream (could be an SSH URL in `.git/config`), unless
- * the command explicitly names an HTTPS / local remote. Recursive submodules are
- * rejected because `.gitmodules` can name SSH URLs not visible in the command line.
+ * The git policy shared by the bash / script command fence and `git_remote`:
+ *
+ * - Allowed: github.com SSH transports (`git@github.com:owner/repo`,
+ *   `ssh://git@github.com[:port]/owner/repo`, `git+ssh://` / `ssh+git://`),
+ *   HTTPS / HTTP / local paths, and configured remote names whose URLs (resolved from
+ *   the repository config by the caller's resolver) are all GitHub SSH or HTTPS / local.
+ * - Rejected: any other SSH host (including lookalikes like `github.com.evil.example`),
+ *   `ext::`, `-c` / `--config` overrides, `--recurse-submodules`, `--all` / `--multiple`
+ *   (every configured remote), upload-pack / receive-pack command hooks, and remote names
+ *   the resolver cannot resolve (no resolver / no repo / remote not found / config uses
+ *   `include` or `url.*.insteadOf`).
  */
-function gitCommandFenceVerdict(args: readonly string[]): SshCommandFenceVerdict | null {
+function evaluateGitCommand(
+  args: readonly string[],
+  options: GitFenceOptions,
+): GitFenceEvaluation {
+  const allowGithub = options.allowGithub === true;
   // Schemes / ext / config overrides are suspicious anywhere; scp-like `a:b` is only
   // checked for remote-contacting subcommands so local `git show HEAD:file` still works.
-  const direct = gitSshTransportReason(args, false);
-  if (direct !== null) return blocked('git', direct);
-  const remote = gitRemoteContactSubcommand(args);
-  if (remote === null) return null;
-  const scp = gitSshTransportReason(args, true);
-  if (scp !== null) return blocked('git', scp);
+  const direct = scanGitSshTransport(args, false, allowGithub);
+  if (direct.reason !== null) {
+    return { verdict: blocked('git', direct.reason), githubSsh: false };
+  }
+  const info = gitSubcommandInfo(args);
+  if (info === null) return { verdict: null, githubSsh: direct.githubSsh };
+  const remote = gitRemoteContactSubcommand(info);
+  if (remote === null) return { verdict: null, githubSsh: direct.githubSsh };
+  const scp = scanGitSshTransport(gitScpScanArgs(info, remote), true, allowGithub);
+  if (scp.reason !== null) return { verdict: blocked('git', scp.reason), githubSsh: false };
+  const githubSsh = direct.githubSsh || scp.githubSsh;
   if (
     args.some(
       (arg) =>
@@ -1020,12 +1248,125 @@ function gitCommandFenceVerdict(args: readonly string[]): SshCommandFenceVerdict
         arg === '--recurse_submodules',
     )
   ) {
-    return blocked('git', 'recursive submodules can use SSH transports');
+    return {
+      verdict: blocked('git', 'recursive submodules can use SSH transports'),
+      githubSsh: false,
+    };
   }
-  if (!args.some(isExplicitSafeGitRemote)) {
-    return blocked('git', `git ${remote} may use a configured SSH remote`);
+  const hook = gitRemoteHookReason(info);
+  if (hook !== null) return { verdict: blocked('git', hook), githubSsh: false };
+  if (
+    (info.sub === 'fetch' || info.sub === 'pull') &&
+    info.rest.some((arg) => arg === '--all' || arg === '--multiple')
+  ) {
+    return {
+      verdict: blocked('git', `git ${info.sub} --all may contact a configured SSH remote`),
+      githubSsh: false,
+    };
   }
-  return null;
+  if (githubSsh) return { verdict: null, githubSsh };
+  const positionalRemote =
+    remote === 'push' ||
+    remote === 'fetch' ||
+    remote === 'pull' ||
+    remote === 'ls-remote' ||
+    remote === 'send-pack' ||
+    remote === 'fetch-pack' ||
+    remote === 'clone';
+  // The explicit-safe check reads the remote argument itself, never arbitrary
+  // arguments: `git -C /tmp/other push origin main` carries a path that is not a remote.
+  const target = positionalRemote ? gitRemoteArgument(info) : null;
+  const explicitSafe = positionalRemote
+    ? target !== null && isExplicitSafeGitRemote(target)
+    : info.rest.some(isExplicitSafeGitRemote);
+  if (explicitSafe) return { verdict: null, githubSsh };
+  if (!positionalRemote) {
+    // remote / submodule / archive: no configured remote name to resolve.
+    return {
+      verdict: blocked('git', `git ${remote} may use a configured SSH remote`),
+      githubSsh: false,
+    };
+  }
+  if (target !== null && allowGithub && isGithubSshRemote(target)) {
+    return { verdict: null, githubSsh: true };
+  }
+  if (remote === 'clone') {
+    // clone takes the repository as its argument; nothing to resolve from config.
+    return {
+      verdict: blocked('git', 'git clone may use a configured SSH remote'),
+      githubSsh: false,
+    };
+  }
+  const resolver = options.resolveRemote;
+  if (resolver === undefined || info.repoOverride) {
+    return { verdict: blocked('git', `git ${remote} may use a configured SSH remote`), githubSsh: false };
+  }
+  const direction: GitRemoteDirection =
+    remote === 'push' || remote === 'send-pack' ? 'push' : 'fetch';
+  const urls = resolver(target, direction);
+  if (urls === null || urls.length === 0) {
+    return { verdict: blocked('git', `git ${remote} may use a configured SSH remote`), githubSsh: false };
+  }
+  let resolvedGithubSsh = false;
+  for (const url of urls) {
+    if (allowGithub && isGithubSshRemote(url)) {
+      resolvedGithubSsh = true;
+      continue;
+    }
+    if (isExplicitSafeGitRemote(url)) continue;
+    return {
+      verdict: blocked('git', `git ${remote} remote resolves to a non-GitHub SSH transport`),
+      githubSsh: false,
+    };
+  }
+  return { verdict: null, githubSsh: githubSsh || resolvedGithubSsh };
+}
+
+/**
+ * The arguments scanned as a possible scp-like `host:path` SSH remote. For the
+ * primary remote subcommands the remote is the first positional argument; later
+ * arguments are refspecs (`HEAD:main`, `feat:main`), which are not transports.
+ * clone / remote / submodule / archive keep scanning every argument (conservative).
+ */
+function gitScpScanArgs(info: GitSubcommandInfo, remote: string): readonly string[] {
+  if (
+    remote === 'push' ||
+    remote === 'fetch' ||
+    remote === 'pull' ||
+    remote === 'ls-remote' ||
+    remote === 'send-pack' ||
+    remote === 'fetch-pack' ||
+    remote === 'clone'
+  ) {
+    const target = gitRemoteArgument(info);
+    return target === null ? [] : [target];
+  }
+  return info.rest;
+}
+
+/** Bash git fence verdict (null = allowed). */
+function gitCommandFenceVerdict(
+  args: readonly string[],
+  options: GitFenceOptions,
+): SshCommandFenceVerdict | null {
+  return evaluateGitCommand(args, options).verdict;
+}
+
+/**
+ * Full git verdict for the gateway's `git_remote` tool (args = the argv after `git`,
+ * e.g. `push origin main`). Never null: allowed verdicts carry `githubSsh` when the
+ * operation reaches GitHub over SSH (explicit URL or resolved configured remote).
+ */
+export function gitRemoteFenceVerdict(
+  args: readonly string[],
+  options?: GitFenceOptions,
+): SshCommandFenceVerdict {
+  const evaluation = evaluateGitCommand(args, {
+    allowGithub: options?.allowGithub === true,
+    ...(options?.resolveRemote !== undefined ? { resolveRemote: options.resolveRemote } : {}),
+  });
+  if (evaluation.verdict !== null) return evaluation.verdict;
+  return evaluation.githubSsh ? { blocked: false, githubSsh: true } : { blocked: false };
 }
 
 /**
@@ -1062,7 +1403,8 @@ function unparsableCommandVerdict(
       if (reason !== null) return blocked('rsync', `${reason} in unparsable command`);
     }
     if (name === 'git') {
-      const verdict = gitCommandFenceVerdict(words.slice(i + 1));
+      // Unparsable command line: conservative policy (no GitHub SSH, no remote resolution).
+      const verdict = gitCommandFenceVerdict(words.slice(i + 1), {});
       if (verdict !== null) return verdict;
     }
   }

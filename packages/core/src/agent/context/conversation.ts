@@ -5,6 +5,8 @@ import {
   CONVERSATION_QUESTION_EVENT,
   parseLocalPathMentionToken,
   PRESENT_CARD_TYPE,
+  presentCardSchema,
+  presentContextText,
   PROJECT_MENTION_PREFIX,
   RECENT_MESSAGES_MAX,
   RECENT_MESSAGES_TOKEN_BUDGET,
@@ -581,6 +583,18 @@ function renderReplySuffix(
   if (target === null || target.conversationId !== message.conversationId) return degraded;
   if (target.ownerBotId != null && target.ownerBotId !== options.selfBotId) return degraded;
   if (target.status === 'recalled') return `（回复 ${replyTo}：原消息已撤回）`;
+  const rawContent: unknown = target.content;
+  const parsedPresent =
+    target.kind === 'card' &&
+    rawContent !== null &&
+    typeof rawContent === 'object' &&
+    (rawContent as { cardType?: unknown }).cardType === PRESENT_CARD_TYPE
+      ? presentCardSchema.safeParse((rawContent as { present?: unknown }).present)
+      : null;
+  const presentCard = parsedPresent?.success === true ? parsedPresent.data : null;
+  // 只有 report 报告卡有「发卡 Bot + 可读全文」语义（与前端引用 / 工具栏同口径）；
+  // 其它展示卡（表格 / 图表等）仍按系统卡片处理：发送者「系统」、无文本摘要。
+  const reportCard = presentCard !== null && presentCard.kind === 'report' ? presentCard : null;
   let sender: string;
   switch (target.senderType) {
     case 'user':
@@ -588,14 +602,28 @@ function renderReplySuffix(
       // 引用里也不能被归到用户本人名下。
       sender = userSenderLabel(target, options);
       break;
-    case 'system':
-      sender = '系统';
+    case 'system': {
+      // 报告卡由某位 Bot 发出（present.botId，老卡缺省）：引用标注写发卡 Bot
+      // 而非「系统」，模型才认得是谁展示的报告。sender 位于 <untrusted> 之外，
+      // botId / 名称可能来自存量或团队卡片数据，统一 neutralize 防止逃逸。
+      const presenterId = reportCard?.botId;
+      sender =
+        presenterId !== undefined
+          ? neutralizeUntrusted(options.botNames.get(presenterId) ?? presenterId)
+          : '系统';
       break;
+    }
     case 'bot':
       sender = options.botNames.get(target.senderBotId ?? '') ?? target.senderBotId ?? '';
       break;
   }
-  const rawBody = target.content && 'text' in target.content ? target.content.text : '';
+  let rawBody = target.content && 'text' in target.content ? target.content.text : '';
+  // report 报告卡没有 text 字段：引用摘要用卡片紧凑文本投影（标题 / 摘要 / 分节 /
+  // 结论）与普通文本同受 REPLY_QUOTE_MAX_CHARS 截断——引用行只是指引，全文仍走
+  // get_messages_around（mode: 'full' → presentFullText）。
+  if (rawBody.length === 0 && reportCard !== null) {
+    rawBody = presentContextText(reportCard);
+  }
   const clipped =
     rawBody.length > REPLY_QUOTE_MAX_CHARS
       ? `${rawBody.slice(0, REPLY_QUOTE_MAX_CHARS)}…`
@@ -1277,6 +1305,20 @@ export function buildTriggerSegment(input: TriggerSegmentInput): string {
     );
   }
   return `<trigger reason="${input.reason}"${background}${attrs}>\n${lines.join('\n')}\n</trigger>`;
+}
+
+/**
+ * 对话轮运行中直接注入（steer）的用户新消息：Bot 的思考 Loop 正在执行时用户
+ * 又发来一条消息，宿主把它 steer 进当前 Loop（不是新的一轮，也不等本轮结束）。
+ * 每条注入消息由宿主说明 + 该消息所在批的 `<trigger>` 段组成（docs/design/
+ * 02-execution.md §Mailbox）。
+ */
+export const MID_TURN_STEER_NOTICE =
+  '（宿主说明：用户在你正在进行的这一轮里又发来了新消息，已直接注入本轮——请把它和正在进行的工作放在一起考虑并继续；如果它改变了之前的计划，按最新消息调整，不必重复已经完成的步骤。本轮结束时你的最终回复要面向用户最新的消息。）';
+
+/** 中途注入（steer）进运行中对话轮的消息正文：宿主说明 + 触发段。 */
+export function buildMidTurnSteerContent(triggerXml: string): string {
+  return `${MID_TURN_STEER_NOTICE}\n\n${triggerXml}`;
 }
 
 /**

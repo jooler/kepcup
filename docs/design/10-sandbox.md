@@ -109,6 +109,6 @@
 
 ## SSH（D152）
 
-- 对 effective 插件集含 `io.kepcup/ssh-ops` 的 Bot，网关文件工具读写 `~/.ssh` 直接 `SSH_FENCE`（不可授权、不进审批卡）；`bash` 内直连 `ssh` / `scp` / `sftp`、带远端 `host:path` 或 `-e ssh` / `--rsh=ssh` 的 `rsync` 在沙箱 / 免沙箱判决**之前**硬拒绝，`bypass` 与无人值守下同样生效。受支持的远程执行走 core broker（`ssh_exec`，审批 / 命令级 grant / 审计），不依赖沙箱里的 OpenSSH 或用户 `~/.ssh/known_hosts`（见 [65](65-ssh-ops.md) §10）。
+- 对 effective 插件集含 `io.kepcup/ssh-ops` 的 Bot，网关文件工具读写 `~/.ssh` 直接 `SSH_FENCE`（不可授权、不进审批卡）；`bash` 内直连 `ssh` / `scp` / `sftp`、带远端 `host:path` 或 `-e ssh` / `--rsh=ssh` 的 `rsync` 在沙箱 / 免沙箱判决**之前**硬拒绝，`bypass` 与无人值守下同样生效。`git` 的远程操作按同一围栏的「git 的 SSH 策略」判决：github.com 的 SSH 传输（显式 URL，或 `origin` 等配置化 remote 名解析出的 GitHub SSH URL）放行，其它主机的 SSH 远端 / `ext::` / `-c` 配置覆盖 / `--recurse-submodules` 仍 `SSH_FENCE`（[65](65-ssh-ops.md) §10.2）。受支持的远程执行走 core broker（`ssh_exec`，审批 / 命令级 grant / 审计），不依赖沙箱里的 OpenSSH 或用户 `~/.ssh/known_hosts`（见 [65](65-ssh-ops.md) §10）。
 - 沙箱继续保留 `~/.ssh` 敏感清单与 `NETWORK_PROGRAMS`（`ssh/scp/sftp/rsync`）；围栏是产品级拒绝，不是完整网络隔离。
 - **残余风险**：沙箱外任意代码（`python -c` / `node -e` / 编译产物）、`docker` / `podman` / `kubectl` / 云 CLI、ACP 外部智能体自带 shell 仍可自行触达远端；围栏不拦，也不能宣称「Bot 绝对无法绕过 broker」（见 [65](65-ssh-ops.md) §2.3 / §10.4）。

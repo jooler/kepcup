@@ -1,0 +1,51 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/plugin-submit",
+  "name": "KepCup 插件投稿",
+  "icon": "icon.svg",
+  "version": "0.1.0",
+  "description": "把 KepCup 插件投稿到官方插件市场（Connect）：短信验证码登录你的 Connect 账号，在本地校验与预检 .kepcup 插件包，生成插件骨架、查阅开发者指南，申请直传并提交新插件或新版本，查看审核状态、修改插件信息、上传 README 图片、撤回待审投稿或自主下架。登录凭据只保存在本机，验证码由你在终端运行插件自带登录命令完成，不经过对话；提交、撤回、下架前都会先征得你确认。",
+  "usage": "启用后还需要添加账号并登录：在「扩展中心 → 已安装 → KepCup 插件投稿 → 管理」添加条目（备注、Connect 账号手机号 E.164，如 +8613800000000），并在 Bot 详情展开插件卡片勾选绑定；然后在对话里让 Bot 调用 get_login_command 取登录命令，复制到终端运行并输入短信验证码完成登录（验证码不要发到对话里）。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://kepcup.com",
+  "engines": {
+    "kepcup": ">=0.6.14"
+  },
+  "platforms": ["darwin", "win32", "linux"],
+  "instances": ["mcp"],
+  "contributions": {
+    "mcp": [
+      {
+        "kind": "mcpb",
+        "id": "plugin-submit",
+        "name": "KepCup 插件投稿",
+        "description": "以你的 Connect 账号管理插件投稿：短信登录（终端执行登录命令）、本地预检与开发者指南、申请直传并提交新插件或新版本、查看审核状态、修改信息、上传 README 图片、撤回或下架。",
+        "file": "mcp/kepcup-plugin-submit.mcpb",
+        "instanceFields": [
+          {
+            "key": "note",
+            "type": "string",
+            "title": "备注",
+            "description": "选填。给这个条目起一个便于识别的备注（如「我的投稿账号」），Bot 会在工具描述里看到它。",
+            "required": false
+          },
+          {
+            "key": "phone",
+            "type": "string",
+            "title": "Connect 账号手机号",
+            "description": "必填。Connect 账号的 E.164 手机号（带 +、无空格，如 +8613800000000）。插件与终端登录命令按这个手机号定位同一份本机登录凭据；手机号不会写入凭据文件。",
+            "required": true
+          }
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "dir": "skills/plugin-submit"
+      }
+    ]
+  }
+}

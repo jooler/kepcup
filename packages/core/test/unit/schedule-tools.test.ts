@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Schedule } from '@kepcup/shared';
+import { parseWorkflowActionNote, type Schedule } from '@kepcup/shared';
 import {
   buildOfferScheduleTool,
   buildScheduleTools,
@@ -128,6 +128,59 @@ describe('schedule 工具：透传与回执（D80）', () => {
     );
     expect(result.content).toContain('一次性定时任务');
     expect(result.content).toContain('注意：该 Bot 已关闭主动消息');
+  });
+
+  it('workflow_id：note 写入动作标记、默认标题，并预检工作流', async () => {
+    const validateWorkflowAction = async () => ({ ok: true as const, name: '周报汇总' });
+    const facade = makeFacade({ validateWorkflowAction });
+    const tools = toolsWith(facade);
+    const result = await tools['schedule']!.execute(
+      {
+        when: '0 9 * * 1-5',
+        workflow_id: 'weekly-report',
+        workflow_inputs: { week: 'W01' },
+      } as never,
+      ctx,
+    );
+    expect(result.ok).toBe(true);
+    expect(result.content).toContain('到点会运行工作流 `weekly-report`');
+    const input = (facade.calls[0]!.input ?? {}) as { note: string; title?: string };
+    expect(input.title).toBe('运行工作流 周报汇总');
+    const action = parseWorkflowActionNote(input.note);
+    expect(action?.spec).toEqual({ workflowId: 'weekly-report', inputs: { week: 'W01' } });
+    expect(action?.text).toContain('运行工作流「周报汇总」');
+  });
+
+  it('workflow_id 预检失败 / note 与 workflow_id 都缺：返回 INVALID_INPUT', async () => {
+    const failed = toolsWith(
+      makeFacade({ validateWorkflowAction: async () => ({ ok: false, error: '找不到工作流' }) }),
+    );
+    const missing = await failed['schedule']!.execute(
+      { when: '0 9 * * *', workflow_id: 'missing' } as never,
+      ctx,
+    );
+    expect(missing.ok).toBe(false);
+    expect(missing.content).toContain('找不到工作流');
+    const empty = toolsWith(makeFacade());
+    const none = await empty['schedule']!.execute({ when: '0 9 * * *' } as never, ctx);
+    expect(none.ok).toBe(false);
+    expect(none.errorCode).toBe('INVALID_INPUT');
+  });
+
+  it('list_schedules 展示工作流动作时剥掉标记并点明运行工作流', async () => {
+    const facade = makeFacade({
+      listForBotInConversation: async () => [
+        fakeSchedule({
+          note: '<!--kepcup-run-workflow:{"workflowId":"weekly-report","inputs":{}}-->\n生成周报',
+          title: '',
+        }),
+      ],
+    });
+    const tools = toolsWith(facade);
+    const result = await tools['list_schedules']!.execute({} as never, { nested: true } as never);
+    expect(result.content).toContain('到点运行工作流「weekly-report」');
+    expect(result.content).toContain('生成周报');
+    expect(result.content).not.toContain('kepcup-run-workflow');
   });
 
   it('服务抛错时报 INVALID_INPUT 并带原因', async () => {

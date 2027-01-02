@@ -63,6 +63,8 @@ import { readOnlyRefusal } from './read-only.js';
 import { buildDelegateTools } from './delegate-tools.js';
 import { buildButlerTools, buildListBotsTool, type ButlerToolFacade } from './butler-tools.js';
 import { buildWorkbenchTools, type WorkbenchToolFacade } from './workbench-tools.js';
+import { buildChecklistTools, type ChecklistToolFacade } from './checklist-tools.js';
+import { buildOkrTools, type OkrToolFacade } from './okr-tools.js';
 import { buildHandoverTools, type HandoverToolFacade } from './handover-tools.js';
 import { buildGroupLeaderTools, type GroupLeaderToolFacade } from './group-leader-tools.js';
 import { buildDelegationTools, type DelegationToolFacade } from './delegation-tools.js';
@@ -83,6 +85,7 @@ import { buildCapabilityTools } from './capability-tools.js';
 import { buildInkcopAgentTools, type InkcopToolFacade } from './inkcop-tools.js';
 import type { CapabilityDiscovery } from '../capabilities/discovery.js';
 import { buildWidgetTools, type WidgetToolFacade } from './widget-tools.js';
+import { buildWorkflowTools, type WorkflowToolFacade } from './workflow-tools.js';
 import { buildPresentTools, type PresentToolFacade } from './present-tools.js';
 import { buildSettingsTools, type SettingsToolFacade } from './settings-tools.js';
 import { buildSshTools, type SshToolFacade } from './ssh-tools.js';
@@ -366,6 +369,17 @@ export interface ResponseToolDeps {
       }
     | undefined;
   /**
+   * 工作台待办清单（工作台左侧「待办」tab）：present 时所有 Bot 都注册
+   * checklist_list / checklist_add / checklist_update / checklist_set_done /
+   * checklist_delete（对话轮与任务轮都有；不限于管家）。
+   */
+  checklist?: ChecklistToolFacade | undefined;
+  /**
+   * Bot OKR（右栏任务 tab 顶部，docs/design/75-bot-okr.md）：present 时所有 Bot 都注册
+   * okr_* 工具（对话轮与任务轮都有）。
+   */
+  okr?: OkrToolFacade | undefined;
+  /**
    * Bot 资产移交（D88，docs/design/37）：present（且 `butler` present）时对话轮注册
    * inspect_bot_assets / propose_handover——管家与普通 Bot 都有（P1），参数面按
    * `butler.isButler` 区分；任务不注册。
@@ -407,6 +421,12 @@ export interface ResponseToolDeps {
    * widget_craft / widget_publish（D87；对话轮不注册：组件交付是任务的写行为）。
    */
   widgets?: WidgetToolFacade | undefined;
+  /**
+   * Bot 工作流（D74，docs/design/74-bot-workflows.md）：任务面注册 workflow_list /
+   * workflow_get / workflow_save / workflow_delete / workflow_run；对话轮只注册只读的
+   * workflow_list / workflow_get。
+   */
+  workflows?: WorkflowToolFacade | undefined;
   /**
    * 声明式展示卡（D87 P4 L1，设计 32 §12.1）：present 时对话轮与任务都注册 `present`（只发一条
    * 卡片消息，没有其他副作用，不破坏对话轮的只读纪律）。
@@ -525,6 +545,9 @@ export const BACKGROUND_DENIED_TURN_TOOLS = [
   'propose_handover',
   'widget_publish',
   'widget_craft',
+  'workflow_save',
+  'workflow_delete',
+  'workflow_run',
   'settings_change',
   'inspect_task_process',
 ] as const;
@@ -536,6 +559,9 @@ export const BACKGROUND_DENIED_TASK_TOOLS = [
   'offer_schedule',
   'widget_publish',
   'widget_craft',
+  'workflow_save',
+  'workflow_delete',
+  'workflow_run',
   'settings_change',
   // 跨员工工具：任务面本就不注册（对话轮专属），列入同一批防御清单，
   // 宿主 / MCP 同名工具在后台任务里同样被 finalizeSurface 拿下。
@@ -2015,6 +2041,19 @@ export async function buildResponseTools(input: {
   const widgetTools =
     deps.widgets !== undefined ? buildWidgetTools({ identity, widgets: deps.widgets }) : [];
 
+  // Bot 工作流（D74）：任务面五个工具；对话轮给只读两件套 + workflow_run（P1：
+  // 对话轮只能 background 派后台任务，同步运行仅任务轮）。后台事务由
+  // BACKGROUND_DENIED_* 再裁掉 workflow_run / save / delete。
+  const workflowTools =
+    deps.workflows !== undefined
+      ? buildWorkflowTools({
+          identity,
+          workflows: deps.workflows,
+          includeWrites: identity.loopType === 'task',
+          includeRun: true,
+        })
+      : [];
+
   // 声明式展示卡（D87 P4 L1）：对话轮与任务都有。
   const presentTools =
     deps.present !== undefined ? buildPresentTools({ identity, present: deps.present }) : [];
@@ -2049,6 +2088,27 @@ export async function buildResponseTools(input: {
   const groupLeaderTools =
     deps.groupLeader !== undefined && identity.loopType === 'task'
       ? buildGroupLeaderTools({ identity, groupLeader: deps.groupLeader })
+      : [];
+
+  // 工作台待办清单（「待办」tab）：所有 Bot、对话轮与任务轮都有。62.11 C13：
+  // 创建 / 读写按当前运行主体归属；缺省（单用户）= 不带归属，行为不变。
+  const checklistTools =
+    deps.checklist !== undefined
+      ? buildChecklistTools({
+          identity,
+          checklist: deps.checklist,
+          ...(deps.principalId != null ? { principalId: deps.principalId } : {}),
+        })
+      : [];
+
+  // Bot OKR（右栏任务 tab 顶部）：所有 Bot、对话轮与任务轮都有。
+  const okrTools =
+    deps.okr !== undefined
+      ? buildOkrTools({
+          identity,
+          okr: deps.okr,
+          ...(deps.principalId != null ? { principalId: deps.principalId } : {}),
+        })
       : [];
 
   // 工作台工具（D90）：只给管家，只在对话轮工具面。62.11 C13：创建 / 读写
@@ -2169,6 +2229,8 @@ export async function buildResponseTools(input: {
       ...mailTools,
       ...sshTools,
       ...presentTools,
+      // D74：对话轮只挂只读的 workflow_list / workflow_get。
+      ...workflowTools,
       // 对话轮提问卡：初始化访谈用 ask_question（setup 工具面），不重复挂。
       ...(deps.questions !== undefined && deps.setup === undefined
         ? [buildAskUserTool({ identity, askTurn: deps.questions.ask.bind(deps.questions) })]
@@ -2186,6 +2248,8 @@ export async function buildResponseTools(input: {
       ...delegationTools,
       ...butlerTools,
       ...workbenchTools,
+      ...checklistTools,
+      ...okrTools,
       // D91: a turn mounts no external tool one by one — the read-only quick path is the
       // capability pair (call-time re-check in the gateway).
       ...capabilityTools,
@@ -2216,6 +2280,8 @@ export async function buildResponseTools(input: {
     ...coding,
     ...memoryTools,
     ...groupLeaderTools,
+    ...checklistTools,
+    ...okrTools,
     ...(deps.skills !== undefined ? [createSkill] : []),
     ...wikiTools,
     ...scheduleTools,
@@ -2235,6 +2301,7 @@ export async function buildResponseTools(input: {
     ...presentTools,
     ...settingsTools,
     ...widgetTools,
+    ...workflowTools,
     // §2.4.6: a task asks the user on a question card bound to it.
     ...(identity.loopType === 'task' && deps.tasks?.ask !== undefined
       ? [buildAskUserTool({ identity, ask: deps.tasks.ask.bind(deps.tasks) })]

@@ -1,4 +1,4 @@
-import type { EnvInstall, EnvSystemStatus } from '@kepcup/shared';
+import type { EnvInstall, EnvRuntimeStatus, EnvSystemStatus } from '@kepcup/shared';
 import { core } from '$lib/rpc/client.svelte';
 
 /** environment.progress payload (packages/shared/src/domain/types.ts). */
@@ -15,6 +15,11 @@ export interface EnvironmentProgress {
 export interface EnvironmentList {
   installs: EnvInstall[];
   system: EnvSystemStatus[];
+  /**
+   * 可选运行时（node / python / uv）的解析状态（`environment.list` / `environment.recheck` 的
+   * `runtimes`）；旧 core 不带该字段时回落空数组（见 `#apply`）。
+   */
+  runtimes: EnvRuntimeStatus[];
 }
 
 /**
@@ -25,6 +30,8 @@ export interface EnvironmentList {
 class EnvironmentState {
   installs = $state<EnvInstall[]>([]);
   system = $state<EnvSystemStatus[]>([]);
+  /** 可选运行时（Node / Python / uv）的解析结果；设置 → 环境的「Node.js 运行时」行读它。 */
+  runtimes = $state<EnvRuntimeStatus[]>([]);
   /** Latest progress event per install id (card progress bar). */
   progress = $state<Record<string, EnvironmentProgress>>({});
   /**
@@ -65,17 +72,22 @@ class EnvironmentState {
   }
 
   async refresh(): Promise<EnvironmentList> {
-    const result = (await core.call('environment.list')) as EnvironmentList;
-    this.installs = result.installs;
-    this.system = result.system;
-    this.loaded = true;
-    return result;
+    return this.#apply((await core.call('environment.list')) as EnvironmentList);
   }
 
+  /**
+   * 重新检测：core 侧先失效登录 shell PATH 与运行时版本缓存再重算，因此返回体里的
+   * `runtimes` 是重算后的结果（插件安装弹框的「重新检测」走同一入口）。
+   */
   async recheck(): Promise<EnvironmentList> {
-    const result = (await core.call('environment.recheck')) as EnvironmentList;
+    return this.#apply((await core.call('environment.recheck')) as EnvironmentList);
+  }
+
+  #apply(result: EnvironmentList): EnvironmentList {
     this.installs = result.installs;
     this.system = result.system;
+    // 旧 core 的返回体没有 runtimes：按空数组处理，不把上一份快照当成本次结果。
+    this.runtimes = Array.isArray(result.runtimes) ? result.runtimes : [];
     this.loaded = true;
     return result;
   }

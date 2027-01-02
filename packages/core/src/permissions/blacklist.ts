@@ -21,7 +21,7 @@
  */
 
 import { catastrophicCommandVerdict, type CommandGuardOptions } from './command-guard.js';
-import { sshCommandFence, sshFenceDeniedMessage } from '../ssh/fence.js';
+import { sshCommandFence, sshFenceDeniedMessage, type GitRemoteResolver } from '../ssh/fence.js';
 
 /** 黑名单分类（审计与文案用）。 */
 export type BlacklistCategory = 'catastrophic' | 'critical-data' | 'ambiguous' | 'ssh-fence';
@@ -127,8 +127,14 @@ export function blacklistSshFenceVerdict(
   command: string,
   platform: string,
   homeDir: string,
+  resolveGitRemote?: GitRemoteResolver,
 ): BlacklistVerdict | null {
-  const verdict = sshCommandFence(command, platform, homeDir);
+  const verdict = sshCommandFence(
+    command,
+    platform,
+    homeDir,
+    resolveGitRemote !== undefined ? { resolveGitRemote } : undefined,
+  );
   if (!verdict.blocked) return null;
   return {
     code: 'SSH_FENCE',

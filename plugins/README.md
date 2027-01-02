@@ -20,13 +20,15 @@ plugins/
   im-<id>/             即时通讯插件（D107）：instances: ['im'] + 一份 im 贡献
   dashscope/           阿里云百炼（D124）：instances: ['capability-model'] + 13 条模型条目
   volcengine-ark/      火山方舟（D124）：instances: ['capability-model'] + 3 条模型条目
-  dashscope-t2i/       Qwen-Image 3.0 文生图（D125 执行型，1.2.1 起去试点命名）：runtime 段 + 自带代码 + 1 条 image 条目
+  dashscope-t2i/       Qwen-Image 文生图（D125 执行型，1.2.1 起去试点命名）：runtime 段 + 自带代码 + 2 条 image 条目（qwen-image-3.5 / qwen-image-3.0）
+  dashscope-z-image/   Z-Image Turbo 文生图（D125 执行型）：runtime 段 + 自带代码 + 1 条 image 条目（z-image-turbo）
   mcp-aliyun-ops/      阿里云运维（mcpb 实例模版 + 技能）：多账号 AK，默认全部动作权限（由 AccessKey 的 RAM 策略决定），固定 11 个 OpenAPI / CLI 工具
   mcp-kepcup-cloud-console/  KepCup Cloud 运营台（mcpb 实例模版 + 技能）：多账号运营 API Key，固定地址 console.inkcop.com，内置 71 个可勾选运营端点目录
   mcp-kepcup-cloud-portal/   KepCup Cloud 用户门户（mcpb 实例模版 + 技能）：多账号门户 API Key，固定地址 portal.inkcop.com，内置 90 个可勾选门户端点目录
   mcp-nocobase/        NocoBase（http 实例模版 + 技能）：数据 CRUD/聚合 + 核心与已启用插件接口
   poster-generator/    海报生成（技能 + 固定 mcpb）：Bot 按内置设计指导写 HTML，应用内置 Electron 浏览器渲染并保存到 Bot Home（无需账号 / 配置）
   shiyanpai-post/      实研派投稿（mcpb 实例模版）：手机号验证码登录，以当前用户身份投稿
+  kepcup-plugin-submit/ KepCup 插件投稿（mcpb 实例模版 + 技能）：终端 CLI 短信登录 Connect，本地预检 / 校验 / 开发者指南，投稿与版本管理
   ssh-ops/             SSH 运维（纯实例数据包 `instances: ['ssh-host']`）：宿主内核完成主机库存、host key、审批、远端执行与 SFTP
   reference-media/     执行型参考插件（D125）：media 契约假实现，开发者调试用
   README.md

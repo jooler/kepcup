@@ -5,17 +5,16 @@
  * 因此快捷设置 id 与各组结果行在渲染前都按 key 去重（保持首次出现顺序）。
  */
 
-/** 高频设置（产品钦定的 9 条，顺序固定）。 */
+/** 高频设置（产品钦定的 8 条，顺序固定）：远程控制与关于替代原定时任务 / 污点外发 / 诊断。 */
 export const QUICK_SETTING_IDS = [
   'settings',
   'default-models',
-  'nav-schedules',
+  'nav-remote',
   'theme-auto',
   'theme-light',
   'theme-dark',
-  'nav-taint-guard',
   'profile',
-  'nav-diagnostics',
+  'nav-about',
 ] as const;
 
 /** 字符串列表去重，保持首次出现顺序。 */

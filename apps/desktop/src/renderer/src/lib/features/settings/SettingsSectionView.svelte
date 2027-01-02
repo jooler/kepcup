@@ -9,6 +9,7 @@
   import AllowlistSection from './AllowlistSection.svelte';
   import EnvironmentSection from './EnvironmentSection.svelte';
   import ProfileSection from './ProfileSection.svelte';
+  import ConnectSection from './ConnectSection.svelte';
   import RemoteSection from './RemoteSection.svelte';
   import TeamServerSection from './TeamServerSection.svelte';
   import UsageSection from './UsageSection.svelte';
@@ -19,7 +20,6 @@
   import ComputerUseSection from './ComputerUseSection.svelte';
   import PowerSection from './PowerSection.svelte';
   import ModelsAgentsSection from './ModelsAgentsSection.svelte';
-  import SchedulesSection from './SchedulesSection.svelte';
   import DiagnosticsSection from './DiagnosticsSection.svelte';
   import AboutSection from './AboutSection.svelte';
   import ExtensionCenterBody from '$lib/features/extension-center/ExtensionCenterBody.svelte';
@@ -129,12 +129,6 @@
   <div data-settings-section="team" class="space-y-6">
     <TeamSection />
   </div>
-{:else if section === 'schedules'}
-  <div data-settings-section="schedules" class="space-y-6">
-    <div data-settings-anchor="schedules">
-      <SchedulesSection />
-    </div>
-  </div>
 {:else if section === 'remote'}
   <div data-settings-section="remote" class="space-y-6">
     <RemoteSection />
@@ -146,6 +140,10 @@
 {:else if section === 'profile'}
   <div data-settings-section="profile">
     <ProfileSection />
+  </div>
+{:else if section === 'connect'}
+  <div data-settings-section="connect" class="flex min-h-0 flex-1 flex-col">
+    <ConnectSection />
   </div>
 {:else if section === 'environment'}
   <div data-settings-section="environment" class="space-y-6">

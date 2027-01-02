@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
+/** 折叠空白后比较：prettier 换行 / 属性重排不会误伤源码守卫断言。 */
+function squash(source: string): string {
+  return source.replace(/\s+/g, ' ');
+}
+
 /**
  * 报告封面卡与报告阅读浮层的接线守卫：
  * - 对话里的 report 卡只保留图标 / 标题 / 摘要（封面），不再内联「展开全文」；
@@ -76,6 +81,50 @@ describe('ReportViewer mounting', () => {
     expect(area).toContain('parkChatPaneViewState');
     expect(area).toContain('restoreChatPaneViewState');
     expect(area).not.toContain("if (reportViewer.current?.host === 'chats') reportViewer.close();");
+  });
+
+  it('ChatsArea 也在对话 pane 内挂右栏 host panel 报告：宽屏并排 z-40、抽屉形态 z-[35] 让出抽屉', () => {
+    const area = readFileSync(new URL('../chats/ChatsArea.svelte', import.meta.url), 'utf8');
+    expect(area).toContain("reportViewer.current?.host === 'panel'");
+    expect(area).toContain('panelReportOpen');
+    expect(area).toContain('paneReportOpen');
+    expect(area).toContain('panelReportOpen && !narrow && !drawerMode');
+    expect(area).toContain("panelReportOpen ? 'z-40' : 'z-[15]'");
+    expect(area).toContain('drawerMode && panelReportOpen');
+    expect(area).toContain('z-[35]');
+    expect(area).toContain("style:right={drawerOpen ? `${PANEL_DRAWER_WIDTH}px` : '0px'}");
+    expect(area).toContain('data-testid="report-panel-drawer-overlay"');
+    // 右栏报告打开时对话内容 inert + aria-hidden（由 reportOpen 并入 anyOverlayOpen 与各二级页）。
+    expect(area).toContain('const reportOpen = $derived(reportViewerOpen || panelReportOpen);');
+    expect(area).toContain('inert={anyOverlayOpen}');
+    // 抽屉层 Esc 在右栏报告浮层开着时让位（并排先开报告、后缩成抽屉时抽屉层注册更晚）。
+    expect(squash(area)).toContain("if (reportViewer.current?.host === 'panel') return false;");
+  });
+
+  it('ChatView 常驻对话 pane：报告浮层是并列的 {#if}，不卸载 / 重建对话组件', () => {
+    const area = squash(
+      readFileSync(new URL('../chats/ChatsArea.svelte', import.meta.url), 'utf8'),
+    );
+    // 对话内容始终在底层渲染（唯一一处 <ChatView />），不包在 {#if}/{:else} 分支里。
+    expect(area.match(/<ChatView \/>/g)?.length).toBe(1);
+    expect(area).not.toMatch(/\{#if[^}]*\}\s*<ChatView\s*\/>/);
+    expect(area).not.toMatch(/\{:else\}\s*<ChatView\s*\/>/);
+    expect(area).not.toContain('{#key reportViewer');
+    expect(area).toMatch(
+      /<div class="relative flex min-h-0 min-w-0 flex-1 \{anyOverlayOpen \? 'isolate' : ''\}"[\s\S]*?<ChatView \/> <\/div>/,
+    );
+  });
+
+  it('切换报告时焦点仍移到关闭按钮；焦点归位只随 open 发生', () => {
+    const viewer = squash(readFileSync(new URL('./ReportViewer.svelte', import.meta.url), 'utf8'));
+    // 归位 effect 只依赖 open：切换报告（current 变、open 不变）不重跑，不把焦点还回去。
+    expect(viewer).toContain(
+      '$effect(() => { if (!reportViewer.open) return; const previous = document.activeElement as HTMLElement | null; return () => previous?.focus?.(); });',
+    );
+    // 焦点移向关闭按钮的 effect 依赖 current：切换报告也会重新聚焦关闭按钮。
+    expect(viewer).toContain(
+      '$effect(() => { const openDocument = reportViewer.current; if (openDocument === null) return; queueMicrotask(() => closeButton?.focus()); });',
+    );
   });
 
   it('CardChat 在自己的对话列挂载 ReportViewer', () => {

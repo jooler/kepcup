@@ -32,7 +32,7 @@ export class VendorHttpError extends AppError {
     bodyText = '',
     details?: unknown,
   ) {
-    super(errorCodeForStatus(status, bodyText), message, details);
+    super(vendorErrorCodeForStatus(status, bodyText), message, details);
     this.name = 'VendorHttpError';
   }
 }
@@ -66,7 +66,7 @@ function bodyIncludesAny(bodyText: string, markers: readonly string[]): boolean 
   return markers.some((marker) => body.includes(marker));
 }
 
-function errorCodeForStatus(status: number, bodyText: string): string {
+export function vendorErrorCodeForStatus(status: number, bodyText: string): string {
   if (status === 401) return 'PROVIDER_AUTH_FAILED';
   // 402 = Payment Required（OpenRouter 等按余额计费的聚合商直接用它表示欠费）。
   if (status === 402) return 'PROVIDER_QUOTA';

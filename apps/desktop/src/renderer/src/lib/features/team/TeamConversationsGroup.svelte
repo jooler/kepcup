@@ -32,7 +32,15 @@
   import { safeConversationPreview } from '$lib/features/search/conversation-search';
   import { stripMarkdown } from '$lib/strip-markdown';
   import { parseConversationPreview } from '$lib/conversation-preview';
-  import { ListTodo } from '@lucide/svelte';
+  import { ChevronDown, ChevronRight, ListTodo } from '@lucide/svelte';
+  import {
+    isTeamServerConnected,
+    isTeamServerFolded,
+    pruneTeamServerFold,
+    teamServerFoldHeader,
+    toggleTeamServerFold,
+    type TeamServerFoldMap,
+  } from './team-server-fold';
 
   /**
    * 侧栏的团队分组（T7 步骤 3，62.04 §1「会话列表合并显示」）：本机分组
@@ -135,6 +143,21 @@
     if (sidebarSelection?.kind !== 'conversation') return null;
     const ref = chat.currentRef;
     return ref !== null && serverHashOf(ref.source) !== null ? ref : null;
+  });
+
+  // 服务端分组折叠（形态对齐「Bot 对话」分组）：每个服务端独立记录，默认展开，
+  // 只在本次会话内记住（与 BotPairsSection 的 sectionOpen 同口径）。
+  let foldedServers = $state<TeamServerFoldMap>({});
+
+  function toggleServerFold(serverHash: string): void {
+    foldedServers = toggleTeamServerFold(foldedServers, serverHash);
+  }
+
+  // 服务端被移除 / 登出后清掉它的折叠记录，不留陈旧 id。返回原对象时不写回。
+  $effect(() => {
+    const present = groups.map((group) => group.serverHash);
+    const pruned = pruneTeamServerFold(foldedServers, present);
+    if (pruned !== foldedServers) foldedServers = pruned;
   });
 
   // 名册外的 dm 对端（服务端静默新增成员）会触发一次节流补拉，名字随名册收敛。
@@ -413,17 +436,42 @@
 {#if groups.length > 0}
   <div role="separator" class="mx-1 my-2 h-px shrink-0 bg-foreground/10"></div>
   {#each groups as group (group.serverHash)}
+    {@const connected = isTeamServerConnected(group.status)}
+    {@const serverFolded = !collapsed && isTeamServerFolded(foldedServers, group.serverHash)}
+    {@const foldHeader = teamServerFoldHeader({
+      status: group.status,
+      folded: serverFolded,
+      rows: group.rows.map((entry) => entry.row),
+      roster: {
+        bots: group.roster.bots.length,
+        members: group.roster.members.length,
+        projects: group.roster.projects.length,
+      },
+      isViewing: (row) => chat.isViewingRef({ source: teamSourceId(group.serverHash), id: row.id }),
+    })}
     <div
       class="mt-1"
       data-testid={`team-server-group-${group.serverHash}`}
       data-status={group.status}
     >
       {#if !collapsed}
-        <p class="flex items-center gap-1.5 px-2 pb-1 text-xs text-muted-foreground">
+        <!-- 服务端标题即折叠开关（形态对齐「Bot 对话」分组标题）：折叠时整组收起，
+             右侧显示折叠条目数汇总；有未读时在标题上挂 @ / 未读角标，不丢提醒。
+             计数与未读只对已连接的服务端生效（断线 / 空态不显示）。 -->
+        <button
+          type="button"
+          class="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 pb-1 text-left text-xs text-muted-foreground select-none"
+          aria-expanded={!serverFolded}
+          onclick={() => toggleServerFold(group.serverHash)}
+          data-testid={`team-server-toggle-${group.serverHash}`}
+        >
+          {#if serverFolded}
+            <ChevronRight size={12} class="shrink-0" aria-hidden="true" />
+          {:else}
+            <ChevronDown size={12} class="shrink-0" aria-hidden="true" />
+          {/if}
           <span
-            class="size-1.5 shrink-0 rounded-full {group.status === 'connected'
-              ? 'bg-emerald-500'
-              : 'bg-zinc-400'}"
+            class="size-1.5 shrink-0 rounded-full {connected ? 'bg-emerald-500' : 'bg-zinc-400'}"
             data-testid={`team-server-dot-${group.serverHash}`}
           ></span>
           <span class="min-w-0 flex-1 truncate">{group.serverName}</span>
@@ -432,9 +480,49 @@
               {statusLabel(group.status)}
             </span>
           {/if}
-        </p>
+          {#if foldHeader.unread !== null}
+            {#if foldHeader.unread.mentions > 0}
+              <!-- 裸 span 上的 aria-label 在 Chromium 不暴露：无障碍名称由 sr-only 文案承载，
+                   数字 span 对读屏隐藏（避免重复朗读），title 保留鼠标悬停提示。 -->
+              <span class="sr-only"
+                >{t('team.foldedMentions', { count: foldHeader.unread.mentions })}</span
+              >
+              <span
+                class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
+                title={t('team.foldedMentions', { count: foldHeader.unread.mentions })}
+                aria-hidden="true"
+                data-testid={`team-server-mention-${group.serverHash}`}
+                >@{foldHeader.unread.mentions}</span
+              >
+            {:else if foldHeader.unread.unread > 0}
+              <span class="sr-only"
+                >{t('team.foldedUnread', { count: foldHeader.unread.unread })}</span
+              >
+              <span
+                class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
+                title={t('team.foldedUnread', { count: foldHeader.unread.unread })}
+                aria-hidden="true"
+                data-testid={`team-server-unread-${group.serverHash}`}
+                >{foldHeader.unread.unread}</span
+              >
+            {/if}
+          {/if}
+          {#if foldHeader.entryCount !== null}
+            <span class="sr-only"
+              >{t('team.foldedEntryCount', { count: foldHeader.entryCount })}</span
+            >
+            <span
+              class="shrink-0 tabular-nums"
+              title={t('team.foldedEntryCount', { count: foldHeader.entryCount })}
+              aria-hidden="true"
+              data-testid={`team-server-count-${group.serverHash}`}>{foldHeader.entryCount}</span
+            >
+          {/if}
+        </button>
       {/if}
-      {#if group.status !== 'connected'}
+      {#if serverFolded}
+        <!-- 折叠中：整组收起，仅保留上面的标题行。 -->
+      {:else if !connected}
         {#if !collapsed}
           <p
             class="px-3 py-1.5 text-xs text-muted-foreground"

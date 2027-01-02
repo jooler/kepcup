@@ -72,7 +72,8 @@ function harness(): Harness {
   const requests = new Map<string, number>();
   const fetchFactory = () => async (input: string) => {
     const base =
-      new URL(input).origin + new URL(input).pathname.replace(/\/index(?:\.json)?.*$/, '');
+      new URL(input).origin +
+      new URL(input).pathname.replace(/\/(?:index(?:\.json)?(?:\.sig)?|search)$/, '');
     requests.set(base, (requests.get(base) ?? 0) + 1);
     const server = servers.get(base);
     if (server === undefined) return new Response('not found', { status: 404 });
@@ -336,5 +337,56 @@ describe('endpointId normalization', () => {
     });
     expect(await service.matchesEndpointId('https://self.example.com/plugins/v1')).toBe(true);
     expect(await service.matchesEndpointId('https://dl.kepcup.com/plugins/v1')).toBe(false);
+  });
+});
+
+describe('server-side search (design 72 §3.1)', () => {
+  it('searches the official Connect endpoint and merges hits into the local entries view', async () => {
+    const h = harness();
+    const base = 'https://connect.example.com/api/v1/plugins';
+    const server = memoryMarketFetch(new Map());
+    const fixture = await buildPluginFixture({
+      dir: mkdtempSync(path.join(tmpdir(), 'svc-pkg-')),
+    });
+    dirs.push(path.dirname(fixture.path));
+    const indexed = { ...pluginIndexEntryFor(fixture), id: 'io.a/indexed' };
+    const hit = { ...pluginIndexEntryFor(fixture), id: 'io.a/searched', tier: 'community' };
+    server.publish(
+      `${base}/index`,
+      Buffer.from(
+        JSON.stringify({ version: 1, generatedAt: NOW, entries: [indexed], revoked: [] }),
+      ),
+    );
+    server.publish(
+      `${base}/search?q=github&limit=20`,
+      Buffer.from(JSON.stringify({ entries: [hit] })),
+    );
+    h.servers.set(base, server);
+    const service = h.make({ officialBaseUrl: base, officialKeys: [] });
+    await (await service.current())!.sync();
+    const hits = await service.search('  github  ');
+    expect(hits.map((entry) => entry.id)).toEqual(['io.a/searched']);
+    expect(server.requests).toContain(`${base}/search?q=github&limit=20`);
+    const sync = await service.current();
+    expect(
+      sync!
+        .entries()
+        .map((entry) => entry.id)
+        .sort(),
+    ).toEqual(['io.a/indexed', 'io.a/searched']);
+  });
+
+  it('returns [] from search on a custom endpoint (no backend search)', async () => {
+    const h = harness();
+    const base = 'https://self.example.com/plugins/v1';
+    h.setSettings({
+      pluginMarketplaceUrl: base,
+      pluginMarketplacePublicKey: h.customKey.publicEntry.publicKey,
+    });
+    await serve(h, base, h.customKey, NOW, 'index.json');
+    const service = h.make();
+    const sync = (await service.current())!;
+    await sync.sync();
+    expect(await service.search('github')).toEqual([]);
   });
 });

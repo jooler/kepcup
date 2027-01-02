@@ -327,3 +327,53 @@ function renderPresentText(card: PresentTextCard): string {
   }
   return lines.join('\n');
 }
+
+// --- 右栏「产物 → 报告」RPC 契约 -------------------------------------------------
+//
+// Bot 在对话里用 present 工具发出的 report 展示卡（消息 kind='card'、cardType='present'、
+// present.kind='report'、present.botId=发卡 Bot）。右栏「产物」tab 的「报告」分类按 Bot
+// 列出这些卡片（时间倒序，新在前），点击打开与对话里同一套报告阅读浮层。
+
+/** 报告列表默认每页条数。 */
+export const PRESENT_REPORTS_DEFAULT_LIMIT = 30;
+/** 报告列表单次最多返回条数。 */
+export const PRESENT_REPORTS_MAX_LIMIT = 100;
+
+/** 报告阅读浮层所需内容（report 卡 data 的校验形状 + 卡片标题）。 */
+export const presentReportPayloadSchema = z.object({
+  title: z.string(),
+  summary: z.string(),
+  sections: z.array(z.object({ heading: z.string(), body: z.string() })),
+  conclusion: z.string().optional(),
+});
+export type PresentReportPayload = z.infer<typeof presentReportPayloadSchema>;
+
+export const presentReportListItemSchema = z.object({
+  /** 报告卡消息 id（也是翻页游标的第二段）。 */
+  messageId: z.string(),
+  messageSeq: z.number().int(),
+  conversationId: z.string(),
+  /** 来源会话标题（直聊等无标题时为空串）。 */
+  conversationTitle: z.string(),
+  /** 报告卡发出时间（毫秒时间戳，倒序排序键）。 */
+  createdAt: z.number(),
+  report: presentReportPayloadSchema,
+});
+export type PresentReportListItem = z.infer<typeof presentReportListItemSchema>;
+
+export const presentListReportsInputSchema = z.object({
+  botId: z.string().min(1),
+  limit: z.number().int().min(1).max(PRESENT_REPORTS_MAX_LIMIT).optional(),
+  /** 翻页游标：上一页最后一条的 (createdAt, messageId)，取它之后更早的报告。 */
+  before: z.object({ createdAt: z.number(), messageId: z.string().min(1) }).optional(),
+});
+export type PresentListReportsInput = z.infer<typeof presentListReportsInputSchema>;
+
+export const presentListReportsOutputSchema = z.object({
+  reports: z.array(presentReportListItemSchema),
+  /** 该 Bot 的全部报告数（不受分页影响）。 */
+  total: z.number().int().nonnegative(),
+  /** 本页之后是否还有更早的报告。 */
+  hasMore: z.boolean(),
+});
+export type PresentListReportsOutput = z.infer<typeof presentListReportsOutputSchema>;

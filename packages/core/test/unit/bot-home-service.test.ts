@@ -414,6 +414,18 @@ describe('BotHomeService.clear (D154 §5.2)', () => {
     expect(readdirSync(home())).toEqual([]);
   });
 
+  it('retains workflows/ (D74 工作流定义) while clearing everything else', async () => {
+    service.ensure(botId);
+    mkdirSync(path.join(home(), 'workflows', 'demo'), { recursive: true });
+    writeFileSync(path.join(home(), 'workflows', 'demo', 'workflow.md'), 'steps: []');
+    writeFileSync(path.join(home(), 'old.txt'), 'old');
+    const result = await service.clear(botId);
+    expect(result.ok).toBe(true);
+    expect(readdirSync(home())).toEqual(['workflows']);
+    expect(existsSync(path.join(home(), 'workflows', 'demo', 'workflow.md'))).toBe(true);
+    expect(existsSync(path.join(home(), 'old.txt'))).toBe(false);
+  });
+
   it('deletes the contents, recreates a 0700 home and audits counts only', async () => {
     service.ensure(botId);
     mkdirSync(path.join(home(), 'sub'), { recursive: true });

@@ -2295,6 +2295,169 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/broadcasts:
+    get:
+      operationId: adminListBroadcasts
+      summary: 管理端：广播列表
+      description: 按发布时间倒序键集分页（`published_at DESC, id DESC`，`limit` 默认 20，1–100）；每项含投递状态与统计。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 广播分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminBroadcastListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    post:
+      operationId: adminCreateBroadcast
+      summary: 管理端：创建广播（发送给全部活跃用户）
+      description: |
+        创建系统广播：同步落库并快照发起时 `users.status=active` 且未软删的用户（之后新注册的用户不补发），立即返回
+        （`status=pending`，201）；后台单 worker 按创建顺序（seq FIFO）逐广播通过「KepCup 官方」IM 官方账号给每个用户的 official 会话
+        发一条 `messageType=text` 消息：`body` 为完整可读正文（旧版客户端不认识 payload 时直接显示正文，必须自包含），
+        仅当某条广播因广播级错误进入退避时，其后广播可能先于它投递（同用户跨广播顺序可能倒置，属有意取舍）；
+        `payload` 为 `{"v":1,"event":"broadcast","broadcastId":"<uuid>","severity":"info|warning|critical","title?","actionUrl?","actionLabel?","publishedAt"}`。
+        客户端识别条件：`senderType=official && messageType=text && payload.event=broadcast && broadcastId 非空`。
+        幂等：每个用户的 `clientMessageId` 由 `broadcastId` + `userId` 确定性派生，重复投递只保留一条。
+        受 `im.official_messaging_enabled` 约束（关闭 403 `OFFICIAL_MESSAGING_DISABLED`）；官方账号停用 403 `OFFICIAL_ACCOUNT_DISABLED`。
+        `actionUrl` 仅接受 http/https（非法 / 含 userinfo / 非法端口 400）；`body` 上限为生效的 `im.quota.message_max_length`
+        （默认 2000，服务端按生效配额校验）；整体 payload（含标题 / 链接等生成字段）超过 4KB 返回 400 `INVALID_REQUEST`。
+        可选 `Idempotency-Key` 请求头：同一管理员用同一 key 重复创建时返回首次创建的广播（201，不重复快照 / 投递），
+        该 key 已被其它广播使用时 409 `IDEMPOTENCY_KEY_CONFLICT`。
+        写审计 `admin.broadcast_created`（metadata 只含计数与开关，不含正文）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: 可选幂等键（≤128 字符）；同一管理员重复提交返回首次创建的广播。
+          schema:
+            type: string
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminCreateBroadcastRequest'
+      responses:
+        '201':
+          description: 已创建（待后台异步投递）；命中 Idempotency-Key 时返回首次创建的广播
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminBroadcast'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/broadcasts/{broadcastId}:
+    get:
+      operationId: adminGetBroadcast
+      summary: 管理端：广播详情（含投递统计）
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BroadcastId'
+      responses:
+        '200':
+          description: 广播详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminBroadcast'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/broadcasts/{broadcastId}/retry:
+    post:
+      operationId: adminRetryBroadcast
+      summary: 管理端：重试广播的失败接收者
+      description: |
+        把该广播终态 `failed` 的接收者重置为 `pending`（attempt_count 归零）并让广播重新入队，后台 worker 立即续投；
+        广播因广播级错误达到最大尝试次数转 `failed`（接收者仍为 pending）时同样重新入队，并重置广播级 attempt_count 与 errorCode；
+        仍在 pending 的接收者退避也一并清空，重新入队后立即续投。
+        沿用同一 `clientMessageId`（由 broadcastId + userId 确定性派生），已成功投递 / 幂等跳过的用户不会重复收到。
+        广播仍处于 `pending` / `sending`（投递中或退避等待）时返回 409 `BROADCAST_IN_PROGRESS`；
+        已 `completed` 且没有 `failed` 接收者时不做改动原样返回 200。
+        写审计 `admin.broadcast_retried`（metadata 只含 broadcastId、重置数量与前一状态）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BroadcastId'
+      responses:
+        '200':
+          description: 重试已受理（重新入队）或无失败接收者时原样返回
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminBroadcast'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /api/v1/im/conversations:
     post:
       operationId: createConversation
@@ -3648,6 +3811,48 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/plugins/search:
+    get:
+      operationId: searchPlugins
+      summary: 搜索已上架插件（名称 / id / 描述 / 作者 / 能力摘要）
+      description: |
+        在市场里按关键词搜索服务端已上架（`published`）插件，条目字段与市场索引 `PluginIndexEntry` 一致，
+        按 `updatedAt` 降序、`id` 升序返回，最多 `limit` 条（默认 20，上限 50）。
+        关键词按空白分词，所有词都必须命中（大小写不敏感子串，匹配 id / 名称 / 描述 / 作者 / 能力摘要）；
+        空白或超长（> 100 字符）关键词返回 400 `INVALID_REQUEST`。
+        `Cache-Control: public, max-age=60`；错误：503 `PLUGIN_SERVICE_UNAVAILABLE`。
+      tags: [Plugins]
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: 搜索关键词（1–100 字符）
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+        - name: limit
+          in: query
+          required: false
+          description: 返回条数上限（1–50，默认 20）
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: 搜索命中的插件条目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginSearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /api/v1/plugins/{pluginId}:
     get:
       operationId: getPluginDetail
@@ -3868,11 +4073,11 @@ paths:
       summary: 提交新插件投稿（用 uploadId，可选加密 + 密码）
       description: |
         使用 `POST /api/v1/me/plugins/uploads` 得到的 `uploadId` 提交投稿，进入 `pending_review`。
-        服务端校验暂存对象 sha256 / size、合法 `.kepcup` ZIP、manifest 与「单文件 ≤5000 行」；
+        服务端校验暂存对象 sha256 / size、合法 `.kepcup` ZIP 与 manifest；
         `encrypted=true` 时必须带 `password`（8-128 字节），服务端流式加密后写入最终对象并只保存
         `password_verifier`。`readmeMarkdown` 中的 `kepcup-media://{mediaKey}` 引用会校验归属（必须是当前用户上传的
         README 图片）并绑定到该插件（每插件最多 20 张）；非本人 / 不存在 / 已被其他插件占用的引用不绑定，
-        超出上限 / 无效引用在响应 `readmeMediaWarnings` 中提示。错误：400 `PLUGIN_PACKAGE_INVALID` / `PLUGIN_PACKAGE_LINE_LIMIT`、
+        超出上限 / 无效引用在响应 `readmeMediaWarnings` 中提示。错误：400 `PLUGIN_PACKAGE_INVALID`、
         404 `PLUGIN_UPLOAD_NOT_FOUND`、409 `PLUGIN_VERSION_EXISTS`、413 `PLUGIN_PACKAGE_TOO_LARGE`、
         429 `PLUGIN_RATE_LIMITED`。
       tags: [Plugins]
@@ -4174,7 +4379,16 @@ paths:
     post:
       operationId: adminApprovePluginReview
       summary: 管理端：通过审核并上架
-      description: 审核单 `pending → approved`，发布插件 / 新版本，推进索引 `generatedAt`，写审计 `admin.plugin_review_approved`。
+      description: |
+        审核单 `pending → approved`，发布插件 / 新版本，推进索引 `generatedAt`，写审计 `admin.plugin_review_approved`。
+        `official` 显式 `true` / `false` 时设为 `verified` 官方插件 / `community` 社区插件（`new_plugin` 与 `new_version` 一致）；
+        `official` 省略或 `null` 时按审核类型区分：`new_plugin` 按提交者当前是否为官方作者决定；
+        `new_version` 保留既有 `plugins.tier` 不变（不静默升降级）。
+
+        事务提交且插件在公开索引可查后，由「KepCup 官方」IM 官方账号给投稿人发一条 1:1 官方通知：
+        `messageType=text`，正文为可读文案，`payload` 为
+        `{"event":"plugin_review_approved","pluginId","pluginName","version","reviewId","approvedAt"}`；
+        同一 reviewId 幂等只发一条；通知发送失败不影响审核结果（只记日志）。
       tags: [Admin]
       security:
         - AdminBearerAuth: []
@@ -4415,6 +4629,86 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/plugin-official-authors:
+    get:
+      operationId: adminListPluginOfficialAuthors
+      summary: 管理端：官方作者列表
+      description: 返回全部官方作者（按添加时间倒序），含昵称、脱敏手机号与添加时间；已软删账号（`users.deleted_at` 非空）不返回。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      responses:
+        '200':
+          description: 官方作者列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPluginOfficialAuthorListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    post:
+      operationId: adminAddPluginOfficialAuthor
+      summary: 管理端：添加官方作者
+      description: |
+        从已注册用户中选择用户加入官方作者名单；已存在时幂等成功并返回已有条目（不写审计）。
+        用户不存在（或已删除）返回 404 `NOT_FOUND`。实际新增时写审计 `admin.plugin_official_author_added`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminAddPluginOfficialAuthorRequest'
+      responses:
+        '200':
+          description: 官方作者条目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPluginOfficialAuthor'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/plugin-official-authors/{userId}:
+    delete:
+      operationId: adminRemovePluginOfficialAuthor
+      summary: 管理端：移除官方作者
+      description: 从官方作者名单移除（不存在时幂等成功，不写审计）；实际移除时写审计 `admin.plugin_official_author_removed`。不影响已上架插件的 `tier`（不回溯）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: 已移除
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /api/v1/admin/plugins/orders:
     get:
       operationId: adminListPluginHostingOrders
@@ -4606,6 +4900,13 @@ components:
         format: uuid
     OfficialAccountId:
       name: officialAccountId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    BroadcastId:
+      name: broadcastId
       in: path
       required: true
       schema:
@@ -5672,7 +5973,14 @@ components:
         payload:
           type: object
           additionalProperties: true
-          description: 仅 system 消息的结构化系统事件字段，或 voice 消息的 `{durationMs}`
+          description: |
+            结构化 payload：system 消息的系统事件字段；voice 消息的 `{durationMs}`；
+            官方账号（senderType=`official`）的 text 消息可携带通知 payload，例如：
+            - 插件审核通过通知 `{"event":"plugin_review_approved","pluginId":"...","pluginName":"...","version":"...","reviewId":"...","approvedAt":"..."}`
+              （`event`+`pluginId` 必有，客户端据此刷新扩展中心 → 市场并立即拉一次「我的插件」）；
+            - 系统广播 `{"v":1,"event":"broadcast","broadcastId":"...","title":"...","severity":"info|warning|critical","actionUrl":"https://...","actionLabel":"...","publishedAt":"..."}`
+              （`event`+`broadcastId` 必有；客户端据此在官方会话内渲染广播卡片，旧版客户端直接显示正文）。
+            其它用户发送的消息不返回 payload。
         attachment:
           $ref: '#/components/schemas/ImAttachment'
         replyToId:
@@ -6992,6 +7300,15 @@ components:
           maxItems: 1000
           items:
             $ref: '#/components/schemas/PluginIndexRevoked'
+    PluginSearchResult:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/PluginIndexEntry'
     PluginDetailVersion:
       type: object
       required: [version, sha256, size, encrypted, publishedAt, downloadUrl]
@@ -7332,6 +7649,9 @@ components:
         submitterPhoneMasked:
           type: [string, 'null']
           maxLength: 32
+        submitterOfficialAuthor:
+          type: boolean
+          description: 提交者当前是否为官方作者（`new_plugin` 审核通过且未显式指定 official 时据此决定插件 tier）
         note:
           type: [string, 'null']
           maxLength: 2000
@@ -7375,15 +7695,13 @@ components:
           type: [string, 'null']
     AdminPluginReviewPrecheck:
       type: object
-      description: 服务端预审结果（包元数据 / manifest 事实 / 单文件行数规则 / README 媒体提示）
-      required: [package, lineLimit]
+      description: 服务端预审结果（包元数据 / manifest 事实 / README 媒体提示）
+      required: [package]
       properties:
         package:
           $ref: '#/components/schemas/AdminPluginReviewPrecheckPackage'
         manifest:
           $ref: '#/components/schemas/AdminPluginReviewPrecheckManifest'
-        lineLimit:
-          $ref: '#/components/schemas/AdminPluginReviewPrecheckLineLimit'
         readmeMedia:
           $ref: '#/components/schemas/AdminPluginReviewPrecheckReadmeMedia'
     AdminPluginReviewPrecheckPackage:
@@ -7436,14 +7754,6 @@ components:
           type: object
           additionalProperties:
             type: string
-    AdminPluginReviewPrecheckLineLimit:
-      type: object
-      required: [maxLinesPerFile, passed]
-      properties:
-        maxLinesPerFile:
-          type: integer
-        passed:
-          type: boolean
     AdminPluginReviewPrecheckReadmeMedia:
       type: object
       description: README 媒体预审提示（仅审核单详情返回；列表接口不返回该字段）
@@ -7463,12 +7773,160 @@ components:
           items:
             type: string
           description: 面向审核后台 / 投稿人的提示文案
+    AdminBroadcastSeverity:
+      type: string
+      enum: [info, warning, critical]
+    AdminBroadcastStatus:
+      type: string
+      enum: [pending, sending, completed, failed]
+    AdminCreateBroadcastRequest:
+      type: object
+      required: [body]
+      properties:
+        title:
+          type: string
+          maxLength: 80
+          description: 可选标题（≤80 字）；仅用于客户端广播卡片标题，不写入正文
+        severity:
+          $ref: '#/components/schemas/AdminBroadcastSeverity'
+        body:
+          type: string
+          minLength: 1
+          description: 正文（支持 Markdown）；上限为生效的 `im.quota.message_max_length`（默认 2000 字符，服务端按生效配额校验）；必须自包含完整可读（旧版客户端只显示正文）
+        actionUrl:
+          type: string
+          maxLength: 2048
+          description: 可选跳转链接，仅 http/https（非法 400）
+        actionLabel:
+          type: string
+          maxLength: 20
+          description: 可选按钮文案（≤20 字，默认「查看详情」）；仅当 actionUrl 存在时生效
+    AdminBroadcast:
+      type: object
+      required:
+        [
+          id,
+          title,
+          severity,
+          body,
+          actionUrl,
+          actionLabel,
+          status,
+          totalRecipients,
+          sentCount,
+          deduplicatedCount,
+          blockedCount,
+          failedCount,
+          errorCode,
+          createdByAdminId,
+          publishedAt,
+          startedAt,
+          finishedAt,
+          createdAt,
+          updatedAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: broadcastId（同时写入消息 payload.broadcastId）
+        title:
+          type: [string, 'null']
+        severity:
+          $ref: '#/components/schemas/AdminBroadcastSeverity'
+        body:
+          type: string
+        actionUrl:
+          type: [string, 'null']
+        actionLabel:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/AdminBroadcastStatus'
+        totalRecipients:
+          type: integer
+          description: 发起时快照的活跃用户数
+        sentCount:
+          type: integer
+          description: 新投递成功数
+        deduplicatedCount:
+          type: integer
+          description: 幂等命中已存在消息的跳过数（重复 fanout / 重启续发）
+        blockedCount:
+          type: integer
+          description: 被审核拦截数（official_strict=true 命中 block）
+        failedCount:
+          type: integer
+          description: 终态投递失败数（不可重试错误或超过最大尝试次数）；可用重试接口重新入队
+        errorCode:
+          type: [string, 'null']
+          description: 广播级错误最后一次错误码（退避时记录，转 failed 后保留，重新入队 / 完成清空；仅错误码，不含正文）
+        createdByAdminId:
+          type: [string, 'null']
+          format: uuid
+        publishedAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: [string, 'null']
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AdminBroadcastListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminBroadcast'
+        nextCursor:
+          type: [string, 'null']
+    AdminPluginOfficialAuthor:
+      type: object
+      required: [userId, displayName, createdAt]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        phoneMasked:
+          type: [string, 'null']
+          maxLength: 32
+        createdAt:
+          type: string
+          format: date-time
+    AdminPluginOfficialAuthorListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminPluginOfficialAuthor'
+    AdminAddPluginOfficialAuthorRequest:
+      type: object
+      required: [userId]
+      properties:
+        userId:
+          type: string
+          format: uuid
     AdminApprovePluginReviewRequest:
       type: object
       properties:
         note:
           type: string
           maxLength: 500
+        official:
+          type: [boolean, 'null']
+          description: 是否设为官方插件（true → tier=verified，false → tier=community）；省略或 null 时按审核类型区分：new_plugin 按提交者是否为官方作者决定，new_version 保留既有 tier 不变
     AdminRejectPluginReviewRequest:
       type: object
       required: [reason]

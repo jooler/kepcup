@@ -10,6 +10,7 @@ import {
   pluginContributionKindSchema,
   pluginMarketDetailSchema,
   type IndexPublicKey,
+  type PluginIndexEntry,
   type PluginMarketDetail,
   type PluginMarketStatus,
 } from '@kepcup/shared';
@@ -156,6 +157,18 @@ export class MarketplaceService {
     const raw = await sync.fetchDetailRaw(id);
     if (raw === null) return null;
     return normalizePluginDetail(raw, sync.baseUrl);
+  }
+
+  /**
+   * 服务端搜索（设计 72 §3.1）：市场 tab 搜索时并发请求 Connect 搜索，命中条目由
+   * `MarketplaceSync.searchRemote` 并入本地条目视图。只有官方 Connect 端点提供搜索；
+   * 自建静态索引端点 / 市场关闭返回空数组。
+   */
+  async search(query: string): Promise<PluginIndexEntry[]> {
+    await this.#resolve();
+    const sync = this.#current;
+    if (sync === null || sync.endpoint !== 'official') return [];
+    return sync.searchRemote(query);
   }
 
   async #settingsUrl(): Promise<string> {

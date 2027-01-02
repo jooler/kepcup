@@ -7,9 +7,11 @@ import {
   RPC_EVENT_NAMES,
   connectorOriginSchema,
   mcpServerSchema,
+  PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH,
   pluginInspectOutputSchema,
   pluginSummarySchema,
   pluginsInstallInputSchema,
+  pluginsMarketplaceSearchInputSchema,
   pluginsInstancesLoginInputSchema,
   pluginsInstancesUpdateInputSchema,
   rpcEventSchemas,
@@ -361,5 +363,38 @@ describe('payload round-trips', () => {
       sha256: 'e'.repeat(64),
     });
     expect(input.userConfig).toEqual({});
+  });
+});
+
+describe('plugins.marketplace.search input schema (design 72 §3.1)', () => {
+  it('counts the query length in Unicode code points (same as the server rune count)', () => {
+    // 100 个中文 / 100 个 emoji 都合法：emoji 占 2 个 UTF-16 码元（.max 会误拒），按码点 / rune 计为 100。
+    expect(
+      pluginsMarketplaceSearchInputSchema.safeParse({
+        query: '中'.repeat(PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH),
+      }).success,
+    ).toBe(true);
+    expect(
+      pluginsMarketplaceSearchInputSchema.safeParse({
+        query: '😀'.repeat(PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH),
+      }).success,
+    ).toBe(true);
+    expect(
+      pluginsMarketplaceSearchInputSchema.safeParse({
+        query: 'a'.repeat(PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      pluginsMarketplaceSearchInputSchema.safeParse({
+        query: '😀'.repeat(PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    // trim 后为空 -> 拒绝；首尾空白不计入长度。
+    expect(pluginsMarketplaceSearchInputSchema.safeParse({ query: '   ' }).success).toBe(false);
+    expect(
+      pluginsMarketplaceSearchInputSchema.parse({
+        query: `  ${'a'.repeat(PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH)}  `,
+      }),
+    ).toEqual({ query: 'a'.repeat(PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH) });
   });
 });

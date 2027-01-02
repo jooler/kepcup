@@ -165,6 +165,154 @@ describe('sshCommandFence: direct SSH programs', () => {
     expect(sshCommandFence('git show HEAD:file.txt').blocked).toBe(false);
   });
 
+  it('allows github.com SSH transports (bash / script share the git_remote policy)', () => {
+    for (const command of [
+      'git clone git@github.com:jooler/kepcup.git',
+      'git push git@github.com:jooler/kepcup.git main',
+      'git push -u git@github.com:jooler/kepcup.git feat/x',
+      'git fetch ssh://git@github.com:22/jooler/kepcup.git main',
+      'git pull ssh://git@github.com/jooler/kepcup.git main',
+      'git ls-remote git+ssh://git@github.com/jooler/kepcup.git',
+      'git ls-remote ssh+git://github.com/jooler/kepcup.git',
+    ]) {
+      expect(sshCommandFence(command).blocked, command).toBe(false);
+    }
+    // 普通 SSH 命令、其它主机与仿冒 GitHub 的域名仍然拒绝。
+    for (const command of [
+      'ssh -V',
+      'scp ./a host:/b',
+      'git clone git@gitlab.com:jooler/kepcup.git',
+      'git push git@gitlab.com:jooler/kepcup.git main',
+      'git push ssh://git@example.com/jooler/kepcup.git main',
+      'git clone git@github.com.evil.example:a/b.git',
+      'git clone ssh://git@github.com.evil.example/a/b.git',
+      'git push --receive-pack=ssh git@github.com:jooler/kepcup.git main',
+      'git clone -u "ssh evil" git@github.com:jooler/kepcup.git',
+      'git fetch --upload-pack ssh git@github.com:jooler/kepcup.git',
+    ]) {
+      expect(sshCommandFence(command).blocked, command).toBe(true);
+    }
+  });
+
+  it('resolves configured git remote names (origin) through the caller resolver', () => {
+    const urls = (map: Record<string, string[]>) => (remote: string | null, _direction: 'fetch' | 'push') =>
+      remote === null ? null : (map[remote] ?? null);
+    const github = urls({ origin: ['git@github.com:jooler/kepcup.git'] });
+    for (const command of [
+      'git push origin main',
+      'git fetch origin',
+      'git pull origin main',
+      'git ls-remote origin',
+      'git push -u origin feat/x',
+      'git push -o ci.skip origin main',
+      'git status && git push origin main',
+      "bash -c 'git push origin main'",
+      'git push -o ci.skip origin HEAD:main',
+    ]) {
+      expect(
+        sshCommandFence(command, undefined, undefined, { resolveGitRemote: github }).blocked,
+        command,
+      ).toBe(false);
+    }
+    // 没给 remote 名时问该方向的默认远端（追踪分支 / origin），方向为 push / fetch。
+    const calls: Array<[string | null, string]> = [];
+    const recording = (remote: string | null, direction: 'fetch' | 'push') => {
+      calls.push([remote, direction]);
+      return ['git@github.com:jooler/kepcup.git'];
+    };
+    expect(
+      sshCommandFence('git push', undefined, undefined, { resolveGitRemote: recording }).blocked,
+    ).toBe(false);
+    expect(
+      sshCommandFence('git fetch', undefined, undefined, { resolveGitRemote: recording }).blocked,
+    ).toBe(false);
+    expect(calls).toEqual([
+      [null, 'push'],
+      [null, 'fetch'],
+    ]);
+  });
+
+  it('keeps configured remotes fenced when they are non-GitHub SSH or cannot be resolved', () => {
+    const urls = (map: Record<string, string[]>) => (remote: string | null, _direction: 'fetch' | 'push') =>
+      remote === null ? null : (map[remote] ?? null);
+    for (const command of [
+      'git push origin main',
+      'git fetch origin',
+      'git pull origin main',
+      'git ls-remote origin',
+    ]) {
+      // 非 GitHub SSH → 拒
+      expect(
+        sshCommandFence(command, undefined, undefined, {
+          resolveGitRemote: urls({ origin: ['git@gitlab.com:jooler/kepcup.git'] }),
+        }).blocked,
+        command,
+      ).toBe(true);
+      // 一个安全 + 一个非 GitHub SSH（多 url：push 会推所有）→ 拒
+      expect(
+        sshCommandFence(command, undefined, undefined, {
+          resolveGitRemote: urls({
+            origin: ['https://github.com/jooler/kepcup.git', 'ssh://git@evil.example/x.git'],
+          }),
+        }).blocked,
+        command,
+      ).toBe(true);
+      // 解析不出（remote 不存在 / resolver 返回 null）→ 拒
+      expect(
+        sshCommandFence(command, undefined, undefined, { resolveGitRemote: urls({}) }).blocked,
+        command,
+      ).toBe(true);
+      // 没有 resolver → 维持原来的保守拒绝
+      expect(sshCommandFence(command).blocked, command).toBe(true);
+    }
+    // 配置成 HTTPS / 本地路径的 remote 允许（本来就不走 SSH）。
+    for (const url of ['https://github.com/jooler/kepcup.git', '/srv/git/kepcup.git']) {
+      expect(
+        sshCommandFence('git push origin main', undefined, undefined, {
+          resolveGitRemote: urls({ origin: [url] }),
+        }).blocked,
+      ).toBe(false);
+    }
+  });
+
+  it('does not use the resolver when the command changes directory or repo context', () => {
+    const github = (remote: string | null, _direction: 'fetch' | 'push') =>
+      remote === 'origin' ? ['git@github.com:jooler/kepcup.git'] : null;
+    for (const command of [
+      'cd /tmp/other && git push origin main',
+      'git -C /tmp/other push origin main',
+      'git --git-dir=/tmp/other/.git push origin main',
+      "sh -c 'cd /tmp/other && git push origin main'",
+    ]) {
+      expect(
+        sshCommandFence(command, undefined, undefined, { resolveGitRemote: github }).blocked,
+        command,
+      ).toBe(true);
+    }
+  });
+
+  it('fences remote-contacting flags even with a GitHub remote', () => {
+    const github = (remote: string | null, _direction: 'fetch' | 'push') =>
+      remote === 'origin' ? ['git@github.com:jooler/kepcup.git'] : null;
+    for (const command of [
+      'git fetch --all',
+      'git pull --all',
+      'git fetch --multiple origin main',
+      'git push --recurse-submodules=on-demand origin main',
+      'git -c core.sshCommand=ssh push origin main',
+      'git push --receive-pack=ssh origin main',
+      'git fetch --upload-pack=ssh origin',
+      'git push origin ext::sh',
+      'git remote update',
+      'git submodule update',
+    ]) {
+      expect(
+        sshCommandFence(command, undefined, undefined, { resolveGitRemote: github }).blocked,
+        command,
+      ).toBe(true);
+    }
+  });
+
   it('finds SSH inside quoted wrapper programs and script positionals', () => {
     for (const command of [
       "watch 'ssh host'",
@@ -367,7 +515,12 @@ interface Harness {
   gitRemoteCalls: Array<{ operation: string; args: string[]; sshFenceActive?: boolean }>;
 }
 
-async function harness(options: { fenced: boolean; bypass?: boolean }): Promise<Harness> {
+async function harness(options: {
+  fenced: boolean;
+  bypass?: boolean;
+  /** Bound workdir path (git repository) used by git_remote's remote-name resolution. */
+  boundWorkdir?: string;
+}): Promise<Harness> {
   // User home (where ~/.ssh lives) is separate from the app data home, exactly as
   // in production: the data home is `~/.kepcup`, not `~`. Both are realpath'd so
   // the gateway's resolveStandingPath (which canonicalizes /var → /private/var on
@@ -426,7 +579,10 @@ async function harness(options: { fenced: boolean; bypass?: boolean }): Promise<
     permissionMode: { isBypass: async () => options.bypass === true },
     workdirs: {
       writeDenial: () => null,
-      boundWorkdir: () => null,
+      boundWorkdir: () =>
+        options.boundWorkdir !== undefined
+          ? { id: 'wd_1', path: options.boundWorkdir, status: 'available' }
+          : null,
       taskWorktreePath: () => null,
       taskWorktree: () => null,
       policyInfo: () => null,
@@ -576,11 +732,12 @@ describe('gateway SSH fence', () => {
     ]);
   });
 
-  it('allows explicit github.com SSH transports for git_remote push / pull / fetch only', async () => {
+  it('allows github.com SSH transports for git_remote (push / pull / fetch / clone) and keeps others fenced', async () => {
     for (const { operation, args } of [
       { operation: 'push', args: ['git@github.com:jooler/kepcup.git', 'main'] },
       { operation: 'pull', args: ['ssh://git@github.com/jooler/kepcup.git', 'main'] },
       { operation: 'fetch', args: ['ssh://git@github.com:22/jooler/kepcup.git'] },
+      { operation: 'clone', args: ['git@github.com:jooler/kepcup.git'] },
     ] as const) {
       const { gateway, gitRemoteCalls, requests, audits } = await harness({ fenced: true });
       const result = await gateway.gitRemote(identity, {
@@ -598,10 +755,14 @@ describe('gateway SSH fence', () => {
     for (const { operation, args } of [
       { operation: 'push', args: ['git@gitlab.com:jooler/kepcup.git', 'main'] },
       { operation: 'push', args: ['ssh://git@example.com/jooler/kepcup.git', 'main'] },
-      { operation: 'clone', args: ['git@github.com:jooler/kepcup.git'] },
+      { operation: 'clone', args: ['git@github.com.evil.example:jooler/kepcup.git'] },
       {
         operation: 'push',
         args: ['-c', 'core.sshCommand=ssh', 'git@github.com:jooler/kepcup.git', 'main'],
+      },
+      {
+        operation: 'push',
+        args: ['--receive-pack=ssh', 'git@github.com:jooler/kepcup.git', 'main'],
       },
     ] as const) {
       const { gateway, gitRemoteCalls } = await harness({ fenced: true, bypass: true });
@@ -610,14 +771,104 @@ describe('gateway SSH fence', () => {
       ).rejects.toMatchObject({ code: 'SSH_FENCE' });
       expect(gitRemoteCalls).toEqual([]);
     }
-    // The bash command fence stays strict: an explicit github SSH push in bash is still denied.
-    const { gateway: bashGateway } = await harness({ fenced: true, bypass: true });
+    // The bash command fence shares the policy: an explicit github SSH push is allowed and
+    // reaches the sandbox backend, while a non-GitHub SSH remote is still denied.
+    const { gateway: bashGateway, sandboxExecs } = await harness({ fenced: true });
+    const ok = await bashGateway.exec(identity, {
+      command: 'git push git@github.com:jooler/kepcup.git main',
+      network: { mode: 'none', allowDomains: [] },
+    });
+    expect(ok.exitCode).toBe(0);
+    expect(sandboxExecs).toEqual(['git push git@github.com:jooler/kepcup.git main']);
     await expect(
       bashGateway.exec(identity, {
-        command: 'git push git@github.com:jooler/kepcup.git main',
+        command: 'git push git@gitlab.com:jooler/kepcup.git main',
         network: { mode: 'none', allowDomains: [] },
       }),
     ).rejects.toMatchObject({ code: 'SSH_FENCE' });
+  });
+
+  it('resolves a configured origin for git_remote and bash (github SSH allowed, others fenced)', async () => {
+    const writeRepo = async (config: string): Promise<string> => {
+      const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'ssh-fence-repo-')));
+      tempDirs.push(dir);
+      await mkdir(path.join(dir, '.git'), { recursive: true });
+      await writeFile(path.join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      await writeFile(path.join(dir, '.git', 'config'), config);
+      return dir;
+    };
+    const repoConfig = (url: string) => `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = ${url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
+
+    // git_remote: `push origin main` on a repo whose origin is github SSH → SSH kept enabled.
+    const githubRepo = await writeRepo(repoConfig('git@github.com:jooler/kepcup.git'));
+    {
+      const { gateway, gitRemoteCalls, audits } = await harness({
+        fenced: true,
+        boundWorkdir: githubRepo,
+      });
+      const result = await gateway.gitRemote(identity, {
+        operation: 'push',
+        args: ['origin', 'main'],
+        reason: 'release',
+      });
+      expect(result.exitCode).toBe(0);
+      expect(gitRemoteCalls).toHaveLength(1);
+      expect(gitRemoteCalls[0]!.sshFenceActive).toBeUndefined();
+      expect(audits.some((entry) => entry.action === 'ssh_fence_denied')).toBe(false);
+    }
+    // git_remote: https origin → allowed, but SSH stays disabled for the child process.
+    const httpsRepo = await writeRepo(repoConfig('https://github.com/jooler/kepcup.git'));
+    {
+      const { gateway, gitRemoteCalls } = await harness({ fenced: true, boundWorkdir: httpsRepo });
+      await gateway.gitRemote(identity, { operation: 'push', args: ['origin', 'main'], reason: 'r' });
+      expect(gitRemoteCalls[0]!.sshFenceActive).toBe(true);
+    }
+    // git_remote: non-GitHub SSH origin → SSH_FENCE before any card.
+    const gitlabRepo = await writeRepo(repoConfig('git@gitlab.com:jooler/kepcup.git'));
+    {
+      const { gateway, gitRemoteCalls } = await harness({ fenced: true, boundWorkdir: gitlabRepo });
+      await expect(
+        gateway.gitRemote(identity, { operation: 'push', args: ['origin', 'main'], reason: 'r' }),
+      ).rejects.toMatchObject({ code: 'SSH_FENCE' });
+      expect(gitRemoteCalls).toEqual([]);
+    }
+    // git_remote: no bound workdir → origin cannot be resolved → fail closed.
+    {
+      const { gateway, gitRemoteCalls } = await harness({ fenced: true });
+      await expect(
+        gateway.gitRemote(identity, { operation: 'fetch', args: ['origin'], reason: 'r' }),
+      ).rejects.toMatchObject({ code: 'SSH_FENCE' });
+      expect(gitRemoteCalls).toEqual([]);
+    }
+
+    // bash / script: the command cwd is the workspace; its repo config resolves origin.
+    {
+      const { gateway, sandboxExecs } = await harness({ fenced: true });
+      const ws = gateway.workspacePath(identity)!;
+      await mkdir(path.join(ws, '.git'), { recursive: true });
+      await writeFile(path.join(ws, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      await writeFile(path.join(ws, '.git', 'config'), repoConfig('git@github.com:jooler/kepcup.git'));
+      const result = await gateway.exec(identity, {
+        command: 'git push origin main',
+        network: { mode: 'none', allowDomains: [] },
+      });
+      expect(result.exitCode).toBe(0);
+      expect(sandboxExecs).toContain('git push origin main');
+    }
+    {
+      const { gateway, sandboxExecs } = await harness({ fenced: true });
+      const ws = gateway.workspacePath(identity)!;
+      await mkdir(path.join(ws, '.git'), { recursive: true });
+      await writeFile(path.join(ws, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      await writeFile(path.join(ws, '.git', 'config'), repoConfig('git@gitlab.com:jooler/kepcup.git'));
+      await expect(
+        gateway.exec(identity, {
+          command: 'git fetch origin',
+          network: { mode: 'none', allowDomains: [] },
+        }),
+      ).rejects.toMatchObject({ code: 'SSH_FENCE' });
+      expect(sandboxExecs).toEqual([]);
+    }
   });
 
   it('gitSshTransportVerdict allows github.com only with allowGithub', () => {

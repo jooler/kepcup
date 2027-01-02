@@ -6,6 +6,8 @@
  * Pure (Intl only), shared by core and renderer.
  */
 
+import { workflowActionNoteText } from './domain/workflows.js';
+
 export interface ScheduleTiming {
   kind: 'once' | 'cron';
   runAt: number | null;
@@ -163,12 +165,16 @@ export function describeInstant(at: number, timeZone: string, now?: number): str
     const tomorrow = localParts(now + 24 * 60 * 60 * 1000, timeZone);
     if (tomorrow.ymd === target.ymd) return `明天 ${time}`;
   }
-  const year = now !== undefined && localParts(now, timeZone).year !== target.year ? `${target.year}年` : '';
+  const year =
+    now !== undefined && localParts(now, timeZone).year !== target.year ? `${target.year}年` : '';
   return `${year}${target.month}月${target.day}日（周${WEEKDAYS[target.weekday]}）${time}`;
 }
 
 /** The schedule's timing in words, e.g. 「每个工作日 09:00」 / 「明天 09:00」. */
-export function describeScheduleWhen(timing: ScheduleTiming, options: DescribeOptions = {}): string {
+export function describeScheduleWhen(
+  timing: ScheduleTiming,
+  options: DescribeOptions = {},
+): string {
   const zoneSuffix =
     options.localTimeZone !== undefined && options.localTimeZone !== timing.timezone
       ? `（${timing.timezone}）`
@@ -186,6 +192,6 @@ export function describeScheduleWhen(timing: ScheduleTiming, options: DescribeOp
 export function scheduleDisplayTitle(schedule: { title: string; note: string }): string {
   const title = schedule.title.trim();
   if (title.length > 0) return title;
-  const note = schedule.note.trim().replace(/\s+/g, ' ');
+  const note = workflowActionNoteText(schedule.note).trim().replace(/\s+/g, ' ');
   return note.length > 24 ? `${note.slice(0, 24)}…` : note;
 }

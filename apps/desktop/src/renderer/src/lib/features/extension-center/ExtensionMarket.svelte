@@ -33,6 +33,7 @@
     type MarketNav,
     type MarketView,
   } from './market-view';
+  import { createDebouncedSearch } from './market-search';
 
   /**
    * 扩展中心 →「市场」分组（D104 P1-3；2026-12 按类别首页 + 插件详情页改版）：
@@ -49,8 +50,11 @@
    * - 加密插件（`entry.encrypted`）：详情页显示解锁密码输入框，输入 8–128 字节密码
    *   后点安装 / 更新；core 先 unlock 拿短时效下载地址，再下载容器、worker 解密、
    *   走现有 .kepcup 校验与安装（设计 72 §5）。
-   * - 认证 / 社区区分保留：默认只列认证插件，顶部「显示社区插件」展开后才包含社区
-   *   条目（首页 / 类别 / 全部 / 搜索同口径）；条目 tier 徽标恒显示。
+   * - 认证 / 社区区分保留：市场默认展示全部已上架插件（含社区投稿审核通过的条目）；
+   *   顶部开关可「收起社区插件」只看认证（首页 / 类别 / 全部 / 搜索同口径）；条目 tier
+   *   徽标恒显示。
+   * - 搜索同时请求服务端（设计 72 §3.1）：输入防抖后调 `plugins.searchMarket`，服务端
+   *   命中而本地没有的条目由 core 与渲染层并入本地市场列表（`plugins.market`）。
    *
    * 市场未启用（自建市场缺公钥）时只显示状态横幅，不发任何请求；卡片图标来自索引
    * 内联的 `summary.icon`（不发起远程图片请求），索引 / 包里没有可用图标时回落宿主
@@ -71,7 +75,20 @@
 
   let nav = $state<MarketNav>(createMarketNav());
   let query = $state('');
-  let showCommunity = $state(false);
+  // 默认展示全部已上架插件（含审核通过后发布的社区条目），点顶部开关可收起社区只看认证。
+  let showCommunity = $state(true);
+  /** 服务端搜索输入防抖（ms）：输入停顿后才请求后端，避免每次按键都打请求。 */
+  const REMOTE_SEARCH_DEBOUNCE_MS = 250;
+  const remoteSearch = createDebouncedSearch({
+    debounceMs: REMOTE_SEARCH_DEBOUNCE_MS,
+    onSearch: (term) => {
+      void plugins.searchMarket(term);
+    },
+  });
+
+  $effect(() => {
+    return () => remoteSearch.cancel();
+  });
   let installOpen = $state(false);
   let target = $state<
     { id: string; version?: string; encrypted?: boolean; password?: string } | undefined
@@ -186,8 +203,10 @@
     requestAnimationFrame(() => scroller?.scrollTo({ top: 0 }));
   }
 
-  /** 切换到新导航状态：同步搜索框（离开搜索视图清空）并复位滚动 / 展开状态。 */
+  /** 切换到新导航状态：同步搜索框（离开搜索视图清空待发的服务端搜索）并复位滚动 / 展开状态。 */
   function navigate(next: MarketNav): void {
+    // 离开搜索视图 / 切换视图：取消待发的服务端搜索，不再发请求。
+    remoteSearch.cancel();
     nav = next;
     query = next.current.kind === 'search' ? next.current.query : '';
     expanded = false;
@@ -228,6 +247,8 @@
       expanded = false;
       resetScroll();
     }
+    // 输入防抖后请求服务端搜索（清空输入时只取消待发请求；失败由 store 记日志，本地结果照常显示）。
+    remoteSearch.schedule(value);
   }
 
   function viewLabel(view: MarketView): string {

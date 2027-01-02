@@ -32,6 +32,11 @@ export interface MarkdownComponentProps {
   shikiTheme?: StreamdownProps['shikiTheme'];
   /** 链接安全确认（默认开）；提问卡关掉它，才能让 components.a 输出纯文本链接。 */
   linkSafety?: StreamdownProps['linkSafety'];
+  /**
+   * HTML 渲染开关：用户消息传 false（按字面显示 `<path>` / `List<String>` 这类文本，
+   * 不让 raw HTML 被当标签解析而丢字）；其余消息不传（沿用 streamdown 默认）。
+   */
+  renderHtml?: StreamdownProps['renderHtml'];
 }
 
 /**

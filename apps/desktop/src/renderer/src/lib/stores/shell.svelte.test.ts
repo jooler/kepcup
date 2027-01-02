@@ -2,7 +2,7 @@ import { flushSync } from 'svelte';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
 import { setTeamHiddenSurfaces } from '$lib/features/team/surface-gate';
-import { shell } from './shell.svelte';
+import { shell, type ExtensionCenterTarget } from './shell.svelte';
 
 /**
  * 窄屏 / 宽屏的设置类浮层状态（审查 #2 #7 #11d）。用真实的 shell + narrowLayout store
@@ -141,6 +141,13 @@ describe('旧深链改开扩展中心（设置页里的扩展中心分类）', (
     expect(shell.extensionCenterFilter).toBe('all');
   });
 
+  it('openExtensionCenter 收到已移除的旧「我的」页签时回退到默认「已安装」', () => {
+    shell.openExtensionCenter('mine' as ExtensionCenterTarget);
+    expect(shell.settingsOpen).toBe(true);
+    expect(shell.settingsSection).toBe('extension-center');
+    expect(shell.extensionCenterTab).toBe('installed');
+  });
+
   it('openExtensionCenter 在窄屏直达底部「扩展」tab，不打开宽屏设置页', () => {
     setNarrow(true);
     shell.openExtensionCenter('market');
@@ -154,6 +161,27 @@ describe('旧深链改开扩展中心（设置页里的扩展中心分类）', (
     shell.openSettings('contacts');
     expect(narrowLayout.tab).toBe('contacts');
     expect(shell.narrowSettingsOpen).toBe(false);
+  });
+
+  it('openSettings("connect") 在窄屏直达 Connect 分区，不再落到「我」页', () => {
+    setNarrow(true);
+    shell.openSettings('connect');
+    expect(narrowLayout.tab).toBe('chats');
+    expect(shell.narrowSettingsOpen).toBe(true);
+    expect(shell.narrowSettingsSection).toBe('connect');
+  });
+
+  it('openSettings("schedules") 旧深链回退「通用」（定时与监看分区已移除）', () => {
+    shell.openSettings('schedules');
+    expect(shell.settingsOpen).toBe(true);
+    expect(shell.settingsSection).toBe('general');
+  });
+
+  it('openSettings("schedules") 窄屏同样回退「通用」分区', () => {
+    setNarrow(true);
+    shell.openSettings('schedules');
+    expect(shell.narrowSettingsOpen).toBe(true);
+    expect(shell.narrowSettingsSection).toBe('general');
   });
 });
 

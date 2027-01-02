@@ -56,6 +56,19 @@ export const PERSONA_TOKEN_BUDGET = 800;
 export const MY_STATE_TOKEN_BUDGET = 300;
 /** Relevant-memory token budget. */
 export const RELEVANT_MEMORY_TOKEN_BUDGET = 600;
+/**
+ * 重排（rerank）入参上限（成本控制，docs/design/16-capability-models.md「重排（rerank）」）：
+ * query 是整轮消息 + 最近上下文的拼接，documents 是记忆条目全文（单条可达 2000 字）；
+ * 不截断时单次 rerank 的 token 会被放大数倍，而长文本对相关性排序的边际收益很低。
+ * 单一事实源：`media.rerank` RPC 的入参 schema 直接拒绝越界值；进程内调用方
+ * （记忆检索 / 显式 memory.rerank）由 `MediaService.rerank` 按同值截断 / 封顶。
+ */
+export const RERANK_QUERY_MAX_CHARS = 512;
+export const RERANK_DOCUMENT_MAX_CHARS = 300;
+/** 单次送入重排的候选文档上限（检索侧候选上限 RETRIEVAL_RERANK_CANDIDATES 同为 20）。 */
+export const RERANK_MAX_DOCUMENTS = 20;
+/** 单次返回（top_n）上限，与注入记忆的 top-K（MEMORY_TOPK）对齐。 */
+export const RERANK_MAX_TOP_N = 8;
 /** Wiki topic index token budget. */
 export const WIKI_TOPICS_TOKEN_BUDGET = 200;
 /** Skills list token budget. */
@@ -436,6 +449,10 @@ export const INTERNAL_SYSTEM_EVENTS: ReadonlySet<string> = new Set([
   // D92 T1a：用户停止了协作回合（episode_stopped）——只进 Bot 的上下文，
   // 用户看到的是自己点过的停止按钮，不再需要一条消息。
   'episode_stopped',
+  // Bot OKR 空闲提醒（docs/design/75-bot-okr.md）：任务清零 30 秒后注入 Bot 的内部事件。
+  'okr_reminder',
+  // 工作台待办清单：待办收到反馈时唤醒其 Bot 作者（docs/design/39-workbench.md §2.5）。
+  'checklist_feedback',
   // D157 回传：配对会话里的回复回到发起方最初发问的对话（内部事件，用户不直接看到，
   // 发起方据此在用户对话里反馈）。
   BOT_REPLY_EVENT,
@@ -1050,6 +1067,26 @@ export const WORKBENCH_POSITION_STEP = 1024;
 export const WORKBENCH_POSITION_MIN_GAP = 1e-3;
 /** todos.list hides done / cancelled todos closed longer ago than this (unless includeClosed). */
 export const TODO_CLOSED_VISIBLE_MS = 7 * 24 * 60 * 60 * 1000;
+
+// --- 工作台待办清单（待办 tab，独立于事项 todos） ----------------------------------
+/** Max characters of a checklist item title. */
+export const CHECKLIST_TITLE_MAX_CHARS = 200;
+/** Max characters of a checklist item notes. */
+export const CHECKLIST_NOTES_MAX_CHARS = 2000;
+/** Max characters of the checklist list search query (same cap as message search). */
+export const CHECKLIST_QUERY_MAX_CHARS = 200;
+/** Max characters of one checklist feedback entry (same scale as notes). */
+export const CHECKLIST_FEEDBACK_MAX_CHARS = 2000;
+
+// --- Bot OKR（右栏任务 tab 的目标 / 关键结果，docs/design/75-bot-okr.md） -------
+/** Max characters of an OKR goal title (code points). */
+export const OKR_GOAL_TITLE_MAX_CHARS = 200;
+/** Max characters of an OKR key result title (code points). */
+export const OKR_KEY_RESULT_TITLE_MAX_CHARS = 200;
+/** Max key results attached to one goal. */
+export const OKR_KEY_RESULTS_MAX = 20;
+/** Idle delay after a bot's task queue clears before checking its unfinished OKR. */
+export const OKR_IDLE_REMINDER_DELAY_MS = 30_000;
 
 // --- Project board (D103, docs/design/50-project-board.md §5) -------------------
 /** Columns per project. */

@@ -83,9 +83,10 @@ describe('tasks.listByBot keyset pagination', () => {
       tasks: [],
       hasMore: false,
       nextCursor: null,
+      doneCount: 0,
     });
 
-    // 游标越界（比最旧还旧）：空页、没有更多。
+    // 游标越界（比最旧还旧）：空页、没有更多；翻页响应不带 doneCount（只第一页统计）。
     expect(
       await tasksOf(stack).listByBotPageViews(bot.id, 2, { createdAt: 1, taskId: 'run_0' }),
     ).toEqual({ tasks: [], hasMore: false, nextCursor: null });
@@ -130,5 +131,66 @@ describe('tasks.listByBot keyset pagination', () => {
 
     const reloaded = await tasksOf(stack).listByBotPageViews(bot.id, 1, null);
     expect(reloaded.tasks.map((view) => view.taskId)).toEqual([fresh.id]);
+  }, 30_000);
+
+  it('scope=active / done 只返回对应状态，doneCount 是轻量总数（只在第一页返回）', async () => {
+    const clock = new TestClock(3_000);
+    const stack = await createTestStack({ clock, timers: clock });
+    stacks.push(stack);
+    const { core } = stack;
+    const bot = await makeBot(core, '分状态主管');
+    const conv = await openDirect(core, bot.id);
+    const runs = runsOf(stack);
+    const makeTask = async (
+      title: string,
+      status: 'running' | 'completed' | 'failed' | 'cancelled',
+    ) => {
+      const task = await runs.create({
+        botId: bot.id,
+        conversationId: conv.id,
+        loopType: 'task',
+        triggerReason: null,
+        triggerMessageIds: [],
+        taskTitle: title,
+      });
+      if (status !== 'running') await runs.update(task.id, { status });
+      return task;
+    };
+    const activeA = await makeTask('进行中 A', 'running');
+    clock.advance(10);
+    const doneA = await makeTask('完成 A', 'completed');
+    clock.advance(10);
+    const activeB = await makeTask('进行中 B', 'running');
+    clock.advance(10);
+    const doneB = await makeTask('失败 B', 'failed');
+    clock.advance(10);
+    const doneC = await makeTask('取消 C', 'cancelled');
+
+    // 主列表：只含进行中（全部加载），总数是 3 条已完成（不返回条目）。
+    const active = await tasksOf(stack).listByBotPageViews(bot.id, 25, null, 'active');
+    expect(active.tasks.map((view) => view.taskId)).toEqual([activeB.id, activeA.id]);
+    expect(active.hasMore).toBe(false);
+    expect(active.doneCount).toBe(3);
+
+    // 已完成二级列表：分页只含终态，总数恒定。
+    const doneFirst = await tasksOf(stack).listByBotPageViews(bot.id, 2, null, 'done');
+    expect(doneFirst.tasks.map((view) => view.taskId)).toEqual([doneC.id, doneB.id]);
+    expect(doneFirst.hasMore).toBe(true);
+    expect(doneFirst.doneCount).toBe(3);
+    const doneSecond = await tasksOf(stack).listByBotPageViews(
+      bot.id,
+      2,
+      doneFirst.nextCursor,
+      'done',
+    );
+    expect(doneSecond.tasks.map((view) => view.taskId)).toEqual([doneA.id]);
+    expect(doneSecond.hasMore).toBe(false);
+    // 翻页请求不再统计总数（只在第一页 COUNT 一次）：响应省略 doneCount。
+    expect('doneCount' in doneSecond).toBe(false);
+
+    // 缺省 scope 保持 all（兼容旧客户端）。
+    const all = await tasksOf(stack).listByBotPageViews(bot.id, 25, null);
+    expect(all.tasks).toHaveLength(5);
+    expect(all.doneCount).toBe(3);
   }, 30_000);
 });

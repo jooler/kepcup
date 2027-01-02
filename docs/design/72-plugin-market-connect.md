@@ -5,7 +5,7 @@
 > 1. 信任根：由 Connect 直接下发索引，不再使用 Ed25519 签名索引。
 > 2. 加密包格式：外层 AES-256-GCM 分块容器（不用 ZIP AES），格式由本设计定。
 > 3. 插件包上限 200MiB（209715200 字节），客户端经预签名 PUT 直传 OSS，不经 Connect 中转。
-> 4. 「我的」tab 与「设置」同组、位于 tab 条右端相邻展示（DOM 顺序与方向键循环仍在「设置」左侧；客户端改动）。
+> 4. 「我的」tab 与「设置」同组、位于 tab 条右端相邻展示（DOM 顺序与方向键循环仍在「设置」左侧；客户端改动）。（2027-01-01 变更：扩展中心「我的」tab 已移除，内容迁到 设置 → KepCup Connect → 我的插件）
 > 5. 本期不做注册用户认证：投稿按注册用户主体，官方插件 `tier=verified`、社区投稿 `tier=community`，不提供认证标记。
 
 ## 1. 现状与目标
@@ -13,8 +13,8 @@
 - 迁入前官方市场现状：`https://dl.kepcup.com/plugins/v1/index.json` + `index.json.sig`（Ed25519），内容寻址包 `{downloadUrl}` 在 Cloudflare R2；无后端服务、无下载统计、无 README / 截图分发；客户端每日拉取索引并验签、防回滚。迁入后该地址保留冻结的最后一版（不更新），新版客户端直连 Connect。
 - 迁入 Connect 的目标：
   - 一期：Connect 直接下发索引 / 详情 / 包下载 / 媒体，**新版客户端直接切换到 Connect 域名**（不再经过旧域名 / 反代），旧 `dl.kepcup.com/plugins/v1/` 保留冻结运行一段时间只服务旧版客户端（不再更新）；已安装插件 `endpointId` 以别名兼容；导入既有官方条目。
-  - 二期：注册用户在扩展中心「我的」tab 投稿、编辑、撤回投稿、自主下架、投稿新版本；管理员审核上架 / 下架 / 销毁；加密插件（密码解锁）；README 与截图媒体服务端转存 OSS + 临时令牌访问；加密分发插件收 300 元/年托管年费（Jeepay）。
-- Connect 现状缺口（已核对代码）：无插件 / 投稿 / 订单表与接口；扩展中心无「我的」tab，市场卡片仍有直接安装按钮，详情页不展示 README；「单文件 ≤5000 行」规则无校验（客户端预审新增，服务端复审再校验一次）。
+  - 二期：注册用户在「我的」页签投稿、编辑、撤回投稿、自主下架、投稿新版本（2027-01-01 起该入口为 设置 → KepCup Connect → 我的插件，扩展中心不再有「我的」tab）；管理员审核上架 / 下架 / 销毁；加密插件（密码解锁）；README 与截图媒体服务端转存 OSS + 临时令牌访问；加密分发插件收 300 元/年托管年费（Jeepay）。
+- Connect 现状缺口（已核对代码）：无插件 / 投稿 / 订单表与接口；扩展中心无「我的」tab，市场卡片仍有直接安装按钮，详情页不展示 README。
 
 ## 2. 关键约束与兼容性
 
@@ -36,7 +36,7 @@ Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再�
 2. 索引 envelope 保持 `{version:1, generatedAt, entries, revoked}`，Connect 额外返回 `keyId: "connect-direct"` 仅用于兼容旧 Zod 解析（`keyId` 客户端改为可选并忽略；不再读 `PLUGIN_INDEX_PUBLIC_KEYS` 验签）。
 3. 条目新增 `encrypted: boolean`（默认 `false`）；旧客户端不识别该字段时按未加密处理（需要客户端发版支持加密包，见 §7）。
 4. 索引 HTTP 响应头：`Cache-Control: public, max-age=300`；客户端拉取失败按现有 1 小时重试、3 天算过期。索引体积 / 条目上限沿用 `PLUGIN_INDEX_MAX_BYTES=8MiB` / `PLUGIN_INDEX_MAX_ENTRIES=5000`。
-5. 官方端点 `downloadUrl` 统一指向 Connect：`/api/v1/plugins/{id}/versions/{version}/package`（绝对 URL 使用 `KEPCUP_CONNECT_PUBLIC_BASE_URL`，未配置时同源相对路径）。非加密包该端点 302 到 OSS 预签名；加密包需先 unlock。
+5. 官方端点 `downloadUrl` 统一指向 Connect：`/api/v1/plugins/{id}/versions/{version}/package`（绝对 URL 使用 `KEPCUP_CONNECT_PUBLIC_BASE_URL`，未配置时同源相对路径）。非加密包该端点 302 到 OSS 预签名；加密包需先 unlock。客户端下载通道必须跟随这条跨源 302（`createSafeFetch({ allowCrossOriginRedirects: true })`，只对下载通道开启：每一跳仍校验 https / 公网地址，只限 GET / HEAD，跨源那一跳剥离 `authorization` / `cookie` / `proxy-authorization`），否则会被 SSRF 守卫拒为 `OAUTH_INSECURE_ENDPOINT`。错误文案里的地址一律只留 origin + path（预签名 / 解锁令牌的 query 不进提示与会话）。
 
 ### 2.3 数据导入
 
@@ -52,6 +52,7 @@ Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再�
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/v1/plugins/index` | 市场索引：`{version, generatedAt, keyId, entries, revoked}`；`Cache-Control: public, max-age=300`。条目对齐现有 `PluginIndexEntry`，新增 `encrypted`。 |
+| GET | `/api/v1/plugins/search?q=…&limit=…` | 市场搜索（已上架 `published` 插件）：`q` 必填 1–100 字符，按空白分词全部命中（大小写不敏感子串，匹配 id / 名称 / 描述 / 作者 / 能力摘要）；`limit` 默认 20、上限 50；返回 `{entries: PluginIndexEntry[]}`（`updatedAt` 降序、`id` 升序）；`Cache-Control: public, max-age=60`；空白 / 超长 / 越界 `limit` 返回 400 `INVALID_REQUEST`。服务端侧对已上架集做短 TTL（15s）内存快照后过滤，连续 / 并发搜索不重复全量读表。 |
 | GET | `/api/v1/plugins/{pluginId}` | 详情：`summary`、作者、`latestVersion`、`versions[]`（`version/encrypted/size/sha256/publishedAt/changelog`）、`readmeMarkdown`、`media[]`（`key/kind/mime/width/height/url`，`url` 带临时令牌）。 |
 | GET | `/api/v1/plugins/{pluginId}/media/{mediaKey}?token=` | 校验媒体临时令牌（HMAC，默认 15 分钟）后 302 到 OSS 预签名 GET；令牌无效/过期 403 `PLUGIN_MEDIA_TOKEN_INVALID`。 |
 | GET | `/api/v1/plugins/{pluginId}/versions/{version}/package?unlockToken=` | 非加密包 302 到 OSS 预签名 GET；加密包无/无效 `unlockToken` → 403 `PLUGIN_UNLOCK_REQUIRED`。 |
@@ -63,7 +64,7 @@ Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再�
 | --- | --- | --- |
 | GET | `/api/v1/me/plugins` | 本人投稿 / 已上架插件列表（含状态、审核中版本、托管到期时间）。 |
 | POST | `/api/v1/me/plugins/uploads` | 申请直传：`{pluginId, version, fileName, sizeBytes, sha256, encrypted?}` → 201 `{uploadId, uploadUrl, uploadMethod:"PUT", uploadHeaders?, expiresAt}`；校验 ≤200MiB、id/版本格式、sha256 64 hex。`uploadUrl` 为 OSS 预签名 PUT，对象写入暂存前缀 `plugins/uploads/{uploadId}`。 |
-| POST | `/api/v1/me/plugins` | 用 `uploadId` 提交新插件投稿：`{uploadId, encrypted?, password?, readmeMarkdown?}` → 201 投稿记录（进入 `pending_review`）。服务端校验暂存包 sha256/size、ZIP 结构、manifest、单文件 ≤5000 行；加密时服务端流式加密写入最终对象并保存 verifier。 |
+| POST | `/api/v1/me/plugins` | 用 `uploadId` 提交新插件投稿：`{uploadId, encrypted?, password?, readmeMarkdown?}` → 201 投稿记录（进入 `pending_review`）。服务端校验暂存包 sha256/size、ZIP 结构、manifest；加密时服务端流式加密写入最终对象并保存 verifier。 |
 | PATCH | `/api/v1/me/plugins/{pluginId}` | 修改简介 / README / 图标等可编辑字段。 |
 | POST | `/api/v1/me/plugins/{pluginId}/withdraw` | 撤回待审核投稿（仅 `pending_review`；否则 409 `PLUGIN_STATE_CONFLICT`）。 |
 | POST | `/api/v1/me/plugins/{pluginId}/unpublish` | 自主下架已上架插件；加密插件已交年费不退（见 §6.5）。 |
@@ -100,12 +101,15 @@ Connect 不再签发 `index.json.sig`，索引响应直接为 JSON，且不再�
 ### 4.3 包与版本校验
 
 - 上限 200MiB（`209715200` 字节）；`sha256` 必须与上传内容一致；必须是合法 `.kepcup` ZIP 且含合法 `plugin.json`（复用服务端现有插件校验逻辑，如无则新建最小校验器）。
-- 「单文件 ≤5000 行」：服务端对包内文本源码文件做复审（超限拒绝 400 `PLUGIN_PACKAGE_LINE_LIMIT`）；客户端预审同步新增该规则，两侧使用同一源码扩展名白名单（仅源码扩展名计入；md / txt / json / yaml 等文档与配置不计）。
-- 客户端投稿选择「插件源码目录」（或兼容旧 `.kepcup` 文件）：core 按与 `kepcup-app pack` 相同的排除规则（`.git` / `node_modules` / `.DS_Store` / `*.kepcup` / `.kepcup-ignore`；顶层 `dist/` 视为打包产物目录默认忽略，仅当 `plugin.json` 的 `runtime.entry` 位于 `dist/` 之下时保留；包内只写文件条目、不写目录条目）本地打包为 `.kepcup`（缓存于 `~/.kepcup/cache/plugin-submission/`，不执行插件目录内构建脚本）；静态预检通过后再由独立预审 agent（复用内置 pi loop，只读 read/ls/grep，无写/执行/联网）按内置预审标准检查解包源码是否含恶意代码，结构化结论 `pass` / `block`；block 级发现抛 `PLUGIN_REVIEW_BLOCKED`，模型不可用 / 调用失败 / 无有效结论抛 `PLUGIN_REVIEW_FAILED`（均 fail-closed 禁止投稿）。
-  - 缓存目录：按内容寻址 `<sha256>.kepcup`，命中时校验内容哈希，不一致则原子重写；每次打包顺手清理 >24h 的旧缓存并最多保留最近 20 个包。
-  - 打包校验与 `kepcup-app pack` 的差异：客户端只做 ZIP 结构 / manifest schema / 清单声明的包内文件存在性 / 单文件 ≤5000 行（不强制 `plugin.icon`，也不产出 warn / info 报告），完整市场规则由 `kepcup-app validate --plugin` 与服务端复审兜底。
-  - 预审 agent 隔离与限额：每次运行生成随机 nonce 的 `<untrusted_…>` 边界标签并转义不可信文本里的闭合标签前缀，manifest 字段用 JSON 编码；`submit_review` 首次提交定局（同轮后续调用忽略）；grep 累计扫描预算 5000 文件 / 64MiB，超限 fail-closed 中止；60 轮 / 300 秒超时。
-  - 投稿上传票据的 `fileName` 使用预审返回的可读文件名（如 `io.a__demo-1.0.0.kepcup`），不再退化为 `<sha256>.kepcup`。
+- ~~「单文件 ≤5000 行」~~：**已移除该限制（2027-01-01）**——打包后的插件源码文件普遍超过 5000 行，服务端与客户端预审都不再按源码行数拒稿。
+- 客户端投稿只接受「已打包好的 `.kepcup` 插件包文件」（不允许选择文件夹 / 源码目录；文件选择器限定 `.kepcup` 后缀）。本地预审：静态预检（ZIP 结构 / manifest schema / 清单声明的包内文件存在性，路径与服务端口径一致）后，把 `.kepcup` 解压到系统临时目录（`os.tmpdir()` 下的 `kepcup-plugin-submission-*` 专属目录；无论成功 / 失败 / 拦截都在 finally 清理，不修改用户所选文件），再由独立预审 agent（复用内置 pi loop，只读 read/ls/grep，无写/执行/联网）按内置预审标准检查解包源码是否含恶意代码，结构化结论 `pass` / `block`；block 级发现抛 `PLUGIN_REVIEW_BLOCKED`，模型不可用 / 调用失败 / 无有效结论抛 `PLUGIN_REVIEW_FAILED`（均 fail-closed 禁止投稿）。
+  - 客户端不再从源码目录打包（打包由作者的 `kepcup-app pack` 完成）；`kepcup-app pack` 的排除规则（`.git` / `node_modules` / `.DS_Store` / `*.kepcup` / `.kepcup-ignore`；顶层 `dist/` 视为打包产物目录默认忽略，仅当 `plugin.json` 的 `runtime.entry` 位于 `dist/` 之下时保留；包内只写文件条目、不写目录条目；不执行插件目录内构建脚本）保持不变。
+  - ZIP 目录条目（尾斜杠，如 `dist/`；第三方 / 构建方打包的 `.kepcup` 常见）：本地预审与服务端（`submission_package.go` `normalizeZipEntryPath`）都容忍并跳过，不报 `PLUGIN_PACKAGE_INVALID`——仍先做路径安全校验（`..` / 绝对路径 / 反斜杠 / NUL / 空路径段 / `.` 段与普通文件同口径拒绝）与重复路径、文件与目录同名冲突检测；目录条目不计入文件数、解压体积与清单声明文件存在性。`./` 前缀服务端会先剥离放行、本地预审拒绝（本地更严，既有口径）。KepCup 自带两个打包器仍不写目录条目。
+  - 预审校验范围与 `kepcup-app pack` 的差异：客户端不强制 `plugin.icon`，也不产出 warn / info 报告，完整市场规则由 `kepcup-app validate --plugin` 与服务端复审兜底。
+  - 解压体积上限：解包走 `@kepcup/package-guard` 的默认硬上限（解压后总量 500MiB、单条目 200MiB、20000 条目），高于 200MiB 的包体上限——压缩包解压后大于包体属正常，一刀切到 200MiB 会误杀合法包；临时目录始终在 finally 清理。
+  - 强杀残留与清理：进程被强杀 / 断电时可能留下 `kepcup-plugin-submission-*` 目录（权限 0700），下一次预审会在创建新目录前顺手清理其中超过 24h 的过期残留（只动本前缀）；强杀瞬间的短时残留属已知限制。
+  - 预审 agent 隔离与限额：每次运行生成随机 nonce 的 `<\untrusted_…>` 边界标签并转义不可信文本里的闭合标签前缀，manifest 字段用 JSON 编码；`submit_review` 首次提交定局（同轮后续调用忽略）；grep 累计扫描预算 5000 文件 / 64MiB，超限 fail-closed 中止；60 轮 / 300 秒超时。
+  - 投稿上传票据的 `fileName` 使用预审返回的所选 `.kepcup` 文件名，不再退化为 `<sha256>.kepcup`。
 - 同一插件同一版本不可重复；新版本必须大于当前 latest（semver 比较，禁止回滚）。
 - 加密包：服务端在提交时把暂存明文流式加密为 `.kepcup.enc` 容器写入最终对象，删除暂存对象；只保存 `password_verifier` 与容器 header，不保存密码和明文密钥（详见 §5）。
 - 失效清理：过期未提交的 `plugin_uploads` 与暂存对象由 `jobs purges` 清理（新增清理项，TTL 默认 24h）。
@@ -243,13 +247,15 @@ Go 侧参考实现与断言：`apps/connect/internal/pluginmarket/crypto.go` / `
 ## 7. 客户端改造清单（后续由客户端任务完成）
 
 1. 官方市场索引：跳过 `index.json.sig` 与 Ed25519 验签；保留 `generatedAt` 严格递增棘轮；`keyId` 改为可选忽略；解析新增的 `encrypted`。
-2. 扩展中心顶部横排页签新增「我的」tab（与「设置」同组，靠 tab 条右端相邻；DOM 顺序在「设置」左侧）：展示本人插件（投稿中 / 已上架 / 被拒绝 / 已下架）、投稿入口、编辑、撤回投稿、自主下架、投稿新版本。
+2. 「我的」页签：展示本人插件（投稿中 / 已上架 / 被拒绝 / 已下架）、投稿入口、编辑、撤回投稿、自主下架、投稿新版本。（2027-01-01 变更：该页签先随扩展中心并在「设置」左侧，随后整体迁至 设置 → KepCup Connect → 我的插件；扩展中心不再保留「我的」tab）
 3. 市场卡片：移除直接安装按钮（改为详情页内操作），详情页展示 README markdown 与截图媒体（通过 media 临时令牌 URL）。
 4. 加密插件：详情页增加「输入密码解锁下载」；下载容器后按 §5 用 `crypto.scryptSync` + AES-256-GCM 分块解密（worker 内执行）；解密失败提示密码错误 / 包损坏；安装完成后清理明文临时文件。
-5. 预审新增「单文件 ≤5000 行」检查；投稿选择插件源码目录（core 本地打包成 `.kepcup`，兼容旧的 `.kepcup` 文件），静态预检后跑独立预审 agent（pi loop 只读防恶意代码审查，结论 `pass` / `block`，失败或拦截都禁止投稿）；通过后计算 `sha256`、大小并用返回的打包路径走直传（预签名 PUT，≤200MiB）。
+5. 预审（「单文件 ≤5000 行」检查已于 2027-01-01 移除）；投稿只接受已打包好的 `.kepcup` 文件（不允许选择文件夹），静态预检后解压到系统临时目录并跑独立预审 agent（pi loop 只读防恶意代码审查，结论 `pass` / `block`，失败或拦截都禁止投稿）；通过后计算 `sha256`、大小并用所选文件路径走直传（预签名 PUT，≤200MiB）。
 6. 包大小上限从 512MiB 下调至 200MiB（`PLUGIN_PACKAGE_MAX_BYTES = 209715200`），与服务端一致。
 7. 取消对旧签名公钥的依赖（可保留常量但官方端点不再使用）。
 8. 官方市场基址改为 Connect 插件 API（`https://connect.yihu.team/api/v1/plugins`，索引 `/index`）；旧官方 `endpointId`（`https://dl.kepcup.com/plugins/v1`）按官方端点别名兼容已装插件，更新时自动改写为 Connect endpointId。
+9. 市场默认展示全部已上架插件（含审核通过的社区投稿；顶部开关可收起社区、只看认证插件），列表与搜索同口径。
+10. 市场 tab 搜索同时请求 `GET /api/v1/plugins/search`（输入防抖 250ms）：服务端命中而本地索引没有的条目由 core 并入本地条目视图（后续 list / 安装 / 详情可用），并由渲染层并入本地市场列表；服务端搜索失败不阻断本地搜索结果。仅官方 Connect 端点发搜索请求（自建签名端点 / 市场关闭不发请求、返回空）；搜索命中只内存合并、不落盘，下一次成功的索引同步后清空（索引是唯一事实来源，已下架 / 销毁的条目随之移除），本地索引已有同 id 时以索引为准。
 
 ## 8. 数据库表结构（迁移 `migrations/0022_plugin_market.up.sql`）
 
@@ -268,7 +274,7 @@ Go 侧参考实现与断言：`apps/connect/internal/pluginmarket/crypto.go` / `
 | --- | --- | --- |
 | 400 | `INVALID_REQUEST` | 参数 / 包校验失败（沿用现有码，details 带 field） |
 | 400 | `PLUGIN_PACKAGE_INVALID` | 上传包不是合法 `.kepcup` ZIP / manifest 缺失 |
-| 400 | `PLUGIN_PACKAGE_LINE_LIMIT` | 包内单文件超过 5000 行 |
+| 400 | `PLUGIN_PACKAGE_LINE_LIMIT` | 已移除该限制（2027-01-01 起不再返回） |
 | 401 | `UNAUTHORIZED` | 未登录 / 令牌无效（沿用） |
 | 403 | `PLUGIN_FORBIDDEN` | 非投稿人或管理员执行操作 |
 | 403 | `PLUGIN_PACKAGE_ENCRYPTED` | 加密包需先解锁（下载入口提示） |

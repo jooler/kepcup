@@ -126,6 +126,41 @@ describe('媒体调用记入 usage_ledger', () => {
     expect(rows[0]).toMatchObject({ botId: null, conversationId: null, loopType: 'voice_input' });
   });
 
+  it('rerank 解析响应 usage 写入 inputTokens；未上报 usage 时记 0', async () => {
+    const withUsage = (async (url: string | URL | Request) => {
+      if (String(url).includes('rerank')) {
+        return new Response(
+          JSON.stringify({
+            output: { results: [{ index: 0, relevance_score: 1 }] },
+            usage: { total_tokens: 321, input_tokens: 300 },
+          }),
+        );
+      }
+      return new Response('unexpected');
+    }) as unknown as typeof fetch;
+    const { service, rows } = setup(withUsage);
+    await service.rerank({ query: 'q', documents: ['a', 'b'], topN: 2 }, { loopType: 'memory' });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      loopType: 'memory',
+      provider: 'dashscope',
+      model: 'gte-rerank-v2',
+      inputTokens: 321,
+      outputTokens: 0,
+    });
+
+    const noUsage = (async () =>
+      new Response(
+        JSON.stringify({ output: { results: [{ index: 0, relevance_score: 1 }] } }),
+      )) as unknown as typeof fetch;
+    const second = setup(noUsage);
+    await second.service.rerank(
+      { query: 'q', documents: ['a', 'b'], topN: 2 },
+      { loopType: 'memory' },
+    );
+    expect(second.rows[0]).toMatchObject({ inputTokens: 0, outputTokens: 0 });
+  });
+
   it('向量与重排：embedTexts 一次调用一行（内部分批不多记），rerank 一行', async () => {
     const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
       if (String(url).includes('rerank')) {

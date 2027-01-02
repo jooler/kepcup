@@ -6,8 +6,9 @@
  *   / `team:<serverHash>:bot:<botId>` / `team:<serverHash>:member:<memberId>`）。
  *
  * 移除 = 纯隐藏：不删任何数据（消息、会话记录、未读、联系人 / 好友关系、附件等
- * 全部保留），只是不进左栏列表；从通讯录 / 搜索打开该会话时清掉隐藏键即回到
- * 列表。持久化在 sidebar-hidden.svelte.ts（IndexedDB，按设备）。
+ * 全部保留），只是不进左栏列表；从通讯录 / 搜索打开该会话、或该会话收到别人
+ * 的新可见消息时清掉隐藏键即回到列表。持久化在 sidebar-hidden.svelte.ts
+ * （IndexedDB，按设备）。
  */
 
 export const CONNECT_ENTRY_PREFIX = 'connect:';

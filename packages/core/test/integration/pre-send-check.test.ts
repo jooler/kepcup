@@ -52,7 +52,7 @@ function isTurnRequestWith(text: string) {
 }
 
 describe('P1 pre-send new message check (§3.4)', () => {
-  it('intercepts draft final text on new user message: rewrites reply once and does not re-trigger after release', async () => {
+  it('steers a new user message into the running loop: the same turn continues with the new instruction and does not re-trigger after release', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '小预');
@@ -90,8 +90,14 @@ describe('P1 pre-send new message check (§3.4)', () => {
 
     const reqs = llm.requestsFor('mock-main');
     expect(reqs).toHaveLength(2);
-    expect(reqs[1]!.lastUserText()).toContain('尚未发出');
+    // 新消息直接注入本轮（steer），不是发前拦截草稿：第二条请求是 steer 消息本身。
+    expect(reqs[1]!.lastUserText()).toContain('已直接注入本轮');
+    expect(reqs[1]!.lastUserText()).toContain('<trigger reason="direct">');
     expect(reqs[1]!.lastUserText()).toContain('不用周三了，改到周四');
+    expect(reqs[1]!.lastUserText()).not.toContain('尚未发出');
+    // steer 事件落一条 steer 步骤（run_steps）。
+    const steps = await stack.core.services.domain!.runs.stepsFor(run.id);
+    expect(steps.some((row) => row.type === 'steer')).toBe(true);
   }, 20_000);
 
   it('allows skip_reply after absorbing a cancelling user message in turn_end', async () => {
@@ -451,7 +457,7 @@ describe('P1 pre-send new message check (§3.4)', () => {
     );
   }, 20_000);
 
-  it('drops the schedule tag when a scheduled turn absorbs a user message', async () => {
+  it('drops the schedule tag when a scheduled turn steers in a user message', async () => {
     const clock = new TestClock();
     const stack = await start({ clock, timers: clock });
     const { core, llm } = stack;
@@ -495,10 +501,11 @@ describe('P1 pre-send new message check (§3.4)', () => {
     expect(reply.content).not.toMatchObject({ scheduleTitle: '晨间扫描' });
     const turns = (await listRuns(core, conv.id)).filter((run) => run.loopType === 'turn');
     expect(turns).toHaveLength(1);
-    const absorbed = (await stack.core.services.domain!.runs.stepsFor(turns[0]!.id)).some(
-      (row) => (row.payload as { event?: string }).event === 'pre_send_absorbed',
+    // 用户新消息被 steer 进这一轮（引擎收下并继续），不再挂定时来源。
+    const steered = (await stack.core.services.domain!.runs.stepsFor(turns[0]!.id)).some(
+      (row) => row.type === 'steer',
     );
-    expect(absorbed).toBe(true);
+    expect(steered).toBe(true);
   }, 20_000);
 
   it('still replies to a user message that arrived before the running turn was cancelled', async () => {

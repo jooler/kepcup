@@ -4,6 +4,7 @@ import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promis
 import path from 'node:path';
 import {
   AppError,
+  PLUGIN_MARKET_SEARCH_LIMIT_DEFAULT,
   PLUGIN_INDEX_FILE,
   PLUGIN_INDEX_INITIAL_DELAY_MS,
   PLUGIN_INDEX_MAX_BYTES,
@@ -15,6 +16,7 @@ import {
   PLUGIN_INDEX_SYNC_JITTER_RATIO,
   pluginIndexEntrySchema,
   pluginIndexSchema,
+  pluginIndexSearchResponseSchema,
   type PluginIndexEntry,
   type PluginIndexRevoked,
   type PluginIndex,
@@ -64,6 +66,7 @@ const CLEANUP_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const PROGRESS_EMIT_INTERVAL_MS = 150;
 const DETAIL_TIMEOUT_MS = 20_000;
 const UNLOCK_TIMEOUT_MS = 30_000;
+const SEARCH_TIMEOUT_MS = 10_000;
 
 export interface MarketplaceSyncEvents {
   emit(name: 'plugins.marketplace.updated', payload: { generatedAt: number | null }): void;
@@ -115,6 +118,44 @@ export interface MarketplaceSyncDeps {
 /** 兼容性结论：null = 兼容；字符串 = 不兼容的原因。 */
 type IncompatibleReason = string | null;
 
+/**
+ * 下载 / 解锁通道被网络守卫拒绝（`createSafeFetch` 抛的 OAUTH_INSECURE_ENDPOINT /
+ * OAUTH_FLOW_FAILED）时翻成带地址与原因的插件错误：插件下载失败不能显示成「授权地址
+ * 不安全，已拒绝」，用户需要看出是哪个地址、什么原因。非守卫拒绝返回 null（原样抛出）。
+ */
+function guardedFetchError(error: unknown, label: string, requestedUrl: string): AppError | null {
+  if (!(error instanceof AppError)) return null;
+  if (error.code !== 'OAUTH_INSECURE_ENDPOINT' && error.code !== 'OAUTH_FLOW_FAILED') return null;
+  const endpoint = redactEndpoint(endpointOf(error) ?? requestedUrl);
+  const message =
+    error.code === 'OAUTH_INSECURE_ENDPOINT'
+      ? `${label} ${endpoint} 被拒绝：${error.message}`
+      : `${label} ${endpoint} 下载失败：${error.message}`;
+  return new AppError('PLUGIN_INVALID', message, { endpoint });
+}
+
+function endpointOf(error: AppError): string | null {
+  const details = error.details;
+  if (typeof details !== 'object' || details === null) return null;
+  const endpoint = (details as { endpoint?: unknown }).endpoint;
+  return typeof endpoint === 'string' && endpoint.length > 0 ? endpoint : null;
+}
+
+/** 错误里只保留 origin + path，不带 query（预签名地址的 query 可能带令牌）。 */
+function redactEndpoint(raw: string): string {
+  try {
+    const url = new URL(raw);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return '(invalid url)';
+  }
+}
+
+/** 把文本里出现的 http(s) URL 统一剥成 origin + path（第三方 / 底层错误信息也可能带令牌）。 */
+function redactUrlsInText(text: string): string {
+  return text.replace(/https?:\/\/[^\s"'`<>]+/g, (raw) => redactEndpoint(raw));
+}
+
 function incompatibleOf(
   entry: PluginIndexEntry,
   appVersion: string,
@@ -149,6 +190,13 @@ export class MarketplaceSync {
   #stopped = false;
   /** 并发下载同一 sha256 合并。 */
   readonly #downloads = new Map<string, Promise<string>>();
+  /**
+   * 服务端搜索命中而本地索引没有的条目（按 id 缓存；索引里已有同 id 时以索引为准）。
+   * 只存内存：任何一次成功的索引同步（`sync()` 无 error）后全部清空——索引是唯一
+   * 事实来源，下架 / 销毁的插件不会再出现在索引里，因此也必须靠清空而不是「索引
+   * 覆盖同 id」来移除（被下架的 id 永远命中不了后者）。
+   */
+  readonly #extraEntries = new Map<string, PluginIndexEntry>();
 
   constructor(deps: MarketplaceSyncDeps) {
     this.#deps = deps;
@@ -196,18 +244,90 @@ export class MarketplaceSync {
 
   #parseEntries(): PluginIndexEntry[] {
     const index = this.#inner.index();
-    if (index === null) return [];
     const parsed: PluginIndexEntry[] = [];
-    for (const [position, raw] of index.entries.entries()) {
-      const result = this.#parseEntry(raw, position);
-      if (result === null) continue;
-      if (this.endpoint === 'custom' && result.tier !== 'community') {
-        parsed.push({ ...result, tier: 'community' });
-        continue;
+    /** 索引里已出现的 id：搜索补入的同 id 条目以索引为准（并清掉已过时的额外条目）。 */
+    const indexedIds = new Set<string>();
+    if (index !== null) {
+      for (const [position, raw] of index.entries.entries()) {
+        const result = this.#parseEntry(raw, position);
+        if (result === null) continue;
+        indexedIds.add(result.id);
+        if (this.endpoint === 'custom' && result.tier !== 'community') {
+          parsed.push({ ...result, tier: 'community' });
+          continue;
+        }
+        parsed.push(result);
       }
-      parsed.push(result);
+    }
+    for (const id of [...this.#extraEntries.keys()]) {
+      // 索引已覆盖同 id：以索引为准（不重复收录；清空在成功同步时统一做）。
+      if (indexedIds.has(id)) continue;
+      const extra = this.#extraEntries.get(id);
+      if (extra !== undefined) parsed.push(extra);
     }
     return parsed;
+  }
+
+  /**
+   * 服务端搜索（设计 72 §3.1，仅官方 Connect 端点）：`GET {baseUrl}/search?q=…`。
+   * 命中条目逐条校验后并入本地条目视图（`entries()` 能读到，安装 / 更新也能解析），
+   * 返回本次命中的条目。网络 / 非 200 / 响应非法只 warn 并返回空数组（不阻断本地搜索）。
+   */
+  async searchRemote(query: string): Promise<PluginIndexEntry[]> {
+    if (this.endpoint !== 'official' || !this.unsigned) return [];
+    const q = query.trim();
+    if (q.length === 0) return [];
+    const url = `${this.baseUrl}/search?q=${encodeURIComponent(q)}&limit=${PLUGIN_MARKET_SEARCH_LIMIT_DEFAULT}`;
+    let response: Response;
+    try {
+      response = await this.#deps.fetch(url, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+      });
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'marketplace search failed',
+      );
+      return [];
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      this.#deps.logger.warn({ status: response.status }, 'marketplace search failed');
+      return [];
+    }
+    let json: unknown;
+    try {
+      const text = await response.text();
+      if (Buffer.byteLength(text, 'utf8') > PLUGIN_INDEX_MAX_BYTES) {
+        this.#deps.logger.warn({}, 'marketplace search response too large');
+        return [];
+      }
+      json = JSON.parse(text);
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'marketplace search response invalid',
+      );
+      return [];
+    }
+    const parsed = pluginIndexSearchResponseSchema.safeParse(json);
+    if (!parsed.success) {
+      this.#deps.logger.warn(
+        { issue: parsed.error.issues[0]?.message ?? 'invalid' },
+        'marketplace search response invalid',
+      );
+      return [];
+    }
+    const hits: PluginIndexEntry[] = [];
+    for (const [position, raw] of parsed.data.entries.entries()) {
+      const entry = this.#parseEntry(raw, position);
+      if (entry === null) continue;
+      hits.push(entry);
+      this.#extraEntries.set(entry.id, entry);
+    }
+    if (hits.length > 0) this.#parsedRevision = -1;
+    return hits;
   }
 
   /**
@@ -342,8 +462,17 @@ export class MarketplaceSync {
 
   /** 立即同步一次（手动 / 定时共用）；返回同步后的状态。 */
   async sync(): Promise<PluginMarketStatus> {
-    await this.#inner.sync();
-    this.#announceAdoption();
+    const inner = await this.#inner.sync();
+    // 一次成功的索引同步后索引即唯一事实来源：清掉上一轮搜索补入的额外条目
+    // （否则服务端下架 / 销毁的插件在本会话内永远留着）。同步失败（degraded）时
+    // 保留它们：此时索引可能还是旧的，搜索命中比索引更新。
+    let extrasDropped = false;
+    if (inner.error === null && this.#extraEntries.size > 0) {
+      this.#extraEntries.clear();
+      this.#parsedRevision = -1;
+      extrasDropped = true;
+    }
+    this.#announceAdoption(extrasDropped);
     return this.status();
   }
 
@@ -399,10 +528,14 @@ export class MarketplaceSync {
     return (await this.#deps.enabled?.()) ?? true;
   }
 
-  /** 采纳新索引（revision 前进）后广播一次；缓存装载（构造期）不算。 */
-  #announceAdoption(): void {
+  /**
+   * 采纳新索引（revision 前进）或清掉了搜索补入的额外条目后广播一次；缓存装载（构造期）不算。
+   * `entriesChanged`：索引未变但条目视图变了（成功同步清空 `#extraEntries`）。
+   */
+  #announceAdoption(entriesChanged = false): void {
     const revision = this.#inner.revision();
-    if (revision === this.#lastRevision) return;
+    const advanced = revision !== this.#lastRevision;
+    if (!advanced && !entriesChanged) return;
     this.#lastRevision = revision;
     const generatedAt = this.#inner.index()?.generatedAt ?? null;
     this.#deps.events.emit('plugins.marketplace.updated', { generatedAt });
@@ -440,7 +573,7 @@ export class MarketplaceSync {
     }
     if (!this.#downloadUrlAllowed(entry.downloadUrl)) {
       return Promise.reject(
-        new AppError('PLUGIN_INVALID', `包下载地址不安全：${entry.downloadUrl}`),
+        new AppError('PLUGIN_INVALID', `包下载地址不安全：${redactEndpoint(entry.downloadUrl)}`),
       );
     }
     const inflight = this.#downloads.get(entry.sha256);
@@ -478,7 +611,10 @@ export class MarketplaceSync {
       throw new AppError('PLUGIN_INVALID', '加密插件需要先输入密码解锁下载');
     }
     if (!this.#downloadUrlAllowed(entry.downloadUrl)) {
-      throw new AppError('PLUGIN_INVALID', `包下载地址不安全：${entry.downloadUrl}`);
+      throw new AppError(
+        'PLUGIN_INVALID',
+        `包下载地址不安全：${redactEndpoint(entry.downloadUrl)}`,
+      );
     }
     const unlockedUrl = await this.#unlock(entry, password);
     await mkdir(this.#deps.packagesDir, { recursive: true, mode: 0o700 });
@@ -526,7 +662,10 @@ export class MarketplaceSync {
       throw new AppError('PLUGIN_INVALID', '加密插件包的下载地址不支持解锁');
     }
     if (!this.#downloadUrlAllowed(unlockUrl.toString())) {
-      throw new AppError('PLUGIN_INVALID', `解锁地址不安全：${unlockUrl.toString()}`);
+      throw new AppError(
+        'PLUGIN_INVALID',
+        `解锁地址不安全：${redactEndpoint(unlockUrl.toString())}`,
+      );
     }
     let response: Response;
     try {
@@ -541,9 +680,11 @@ export class MarketplaceSync {
         signal: AbortSignal.timeout(UNLOCK_TIMEOUT_MS),
       });
     } catch (error) {
+      const guarded = guardedFetchError(error, '解锁端点', unlockUrl.toString());
+      if (guarded !== null) throw guarded;
       throw new AppError(
         'PLUGIN_INVALID',
-        `解锁请求失败：${error instanceof Error ? error.message : String(error)}`,
+        `解锁请求失败：${redactUrlsInText(error instanceof Error ? error.message : String(error))}`,
       );
     }
     if (!response.ok) {
@@ -574,17 +715,23 @@ export class MarketplaceSync {
       throw new AppError('PLUGIN_INVALID', '解锁响应下载地址不合法');
     }
     if (!this.#downloadUrlAllowed(resolved)) {
-      throw new AppError('PLUGIN_INVALID', `解锁下载地址不安全：${resolved}`);
+      throw new AppError('PLUGIN_INVALID', `解锁下载地址不安全：${redactEndpoint(resolved)}`);
     }
     return resolved;
   }
 
   /** 下载密文容器到临时文件（大小上限 = 索引声明大小 + 容器最大额外字节）。 */
   async #downloadContainerTo(tmp: string, entry: PluginIndexEntry, url: string): Promise<void> {
-    const response = await this.#downloadFetch(url, {
-      headers: { accept: 'application/octet-stream, */*' },
-      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-    });
+    let response: Response;
+    try {
+      response = await this.#downloadFetch(url, {
+        headers: { accept: 'application/octet-stream, */*' },
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      });
+    } catch (error) {
+      const guarded = guardedFetchError(error, '插件包下载地址', url);
+      throw guarded ?? error;
+    }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
       throw new AppError('PLUGIN_INVALID', `密文包下载失败：HTTP ${response.status}`);
@@ -712,10 +859,16 @@ export class MarketplaceSync {
   }
 
   async #downloadTo(tmp: string, entry: PluginIndexEntry): Promise<void> {
-    const response = await this.#downloadFetch(entry.downloadUrl, {
-      headers: { accept: 'application/octet-stream, */*' },
-      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-    });
+    let response: Response;
+    try {
+      response = await this.#downloadFetch(entry.downloadUrl, {
+        headers: { accept: 'application/octet-stream, */*' },
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      });
+    } catch (error) {
+      const guarded = guardedFetchError(error, '插件包下载地址', entry.downloadUrl);
+      throw guarded ?? error;
+    }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
       throw new AppError('PLUGIN_INVALID', `包下载失败：HTTP ${response.status}`);

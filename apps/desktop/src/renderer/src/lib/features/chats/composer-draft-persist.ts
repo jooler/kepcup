@@ -9,7 +9,7 @@
  * diff）；旧版 localStorage 整表键（v3 / v2）由 store 启动时一次性导入。
  *
  * 文档存 TipTap 原生 JSON（editor.getJSON()）——中间过程不落 markdown，
- * mention 节点原样保留；markdown 只在发送入队时由 editor.getMarkdown()
+ * mention 节点原样保留；markdown 只在发送入队时由 composerDocToMarkdown(editor.getJSON())
  * 转换一次。v2 存储键：v1（markdown 文本）条目随之废弃。
  *
  * 附件字节本体在 core（上传即落盘 `{home}/conversations/{id}/attachments/`，

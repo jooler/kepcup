@@ -6,6 +6,7 @@
     ArrowDown,
     ArrowUp,
     ArrowLeft,
+    Cable,
     Search,
     Plus,
     Users,
@@ -121,6 +122,7 @@
     visibleSettingsSections,
   } from '$lib/features/settings/settings-sections-list';
   import type { SettingsPageSection } from '$lib/features/settings/sections';
+  import { isConnectSectionAvailable } from '$lib/features/settings/settings-section-labels';
   import {
     UNASSIGNED_SECTION_ID,
     SECTION_NAME_MAX,
@@ -140,12 +142,22 @@
     createConnectSidebarSyncScheduler,
     layoutMixedSidebarSections,
     localConversationItemKind,
+    officialMessagesTargetOf,
     officialNotificationOf,
     sidebarListConnectViews,
     type ConnectSidebarView,
     type MixedSidebarRow,
   } from './sidebar-connect';
   import { hasOpenSidebarMenu, menuFocusTarget } from './sidebar-menu';
+  import {
+    connectFoldSignal,
+    filterFoldedRows,
+    foldHideIds,
+    localFoldSignal,
+    sectionFoldSummary,
+    type FoldSignal,
+  } from './sidebar-fold';
+  import { bindSidebarFoldReveal } from './sidebar-fold-reveal.svelte';
   import { sidebarHidden } from './sidebar-hidden.svelte';
   import {
     connectEntryKey,
@@ -226,6 +238,12 @@
    * tab），保持原样。
    */
   const userMenuInHeader = $derived(ENDPOINT_KIND === 'remote' && !narrow);
+  /**
+   * 头像菜单「KepCup Connect」入口可见性：桌面端点专属 + 设置页「KepCup Connect」
+   * 分区同一可用性口径（platform.connectAccount 7 方法齐备且未被团队隐藏），
+   * 能力不可用时不渲染（避免死入口；团队 Web 端头部同一 snippet 也不出现）。
+   */
+  const connectMenuVisible = $derived(ENDPOINT_KIND === 'desktop' && isConnectSectionAvailable());
 
   /**
    * 左栏唯一的选中项：设置页 / Connect 聊天页 / 工作台 / 普通会话四选一（与主区
@@ -267,8 +285,9 @@
 
   /**
    * 设置页（宽屏整页视图）打开时，左栏内容区换成分类列表：顶部「返回对话」退出
-   * 设置，随后是分类条目——「个人资料」之后是「扩展中心」（伪分区，主体渲染扩展
-   * 中心的市场 / 已安装 / 设置页签），其下分隔线与「通用」开始的设置分区隔开。
+   * 设置，随后是分类条目——「个人资料」下方是「KepCup Connect」（桌面端点专属
+   * 顶层分区），再是「扩展中心」（伪分区，主体渲染扩展中心的市场 / 已安装 / 设置
+   * 页签），其下分隔线与「通用」开始的设置分区隔开。
    * 图标模式（收窄到最小宽）下同一份列表只剩图标 + hover 提示。底部 footer
    * （头像菜单 / 扩展中心 / 更新圆钮）两种形态都保留。
    */
@@ -283,10 +302,12 @@
   }
 
   /**
-   * 设置分类条目：分区清单的事实源在 settings-section-labels（可见分区，宽屏全集），
-   * 这里在「个人资料」之后插入「扩展中心」。主体内容渲染在 SettingsSectionView。
-   * 团队端点（T5）把扩展中心入口列为被拒 surfaces（'extension-center'）时不再插入
-   * ——被隐藏入口从导航消失，深链按 resolveSettingsSection 回落。
+   * 设置分类条目：分区清单的事实源在 settings-section-labels（可见分区，宽屏全集；
+   * 「KepCup Connect」作为桌面专属分区动态插在「个人资料」正下方）。这里在其后
+   * 插入「扩展中心」（Connect 存在时落在 Connect 下方）。主体内容渲染在
+   * SettingsSectionView。团队端点（T5）把扩展中心入口列为被拒 surfaces
+   * （'extension-center'）时不再插入——被隐藏入口从导航消失，深链按
+   * resolveSettingsSection 回落。
    */
   const settingsNavEntries = $derived.by(() => {
     const entries: SettingsNavEntry[] = visibleSettingsSections(false).map((section) => ({
@@ -295,8 +316,12 @@
       icon: section.icon,
     }));
     if (!teamContext.isTeamHidden('extension-center')) {
+      // 「扩展中心」跟在「个人资料」/「KepCup Connect」之后：Connect 存在时排在
+      // Connect 下方（Connect 紧贴「个人资料」下方）；不存在时退回落「个人资料」之后。
       const profileIndex = entries.findIndex((entry) => entry.id === 'profile');
-      entries.splice(profileIndex + 1, 0, {
+      const connectIndex = entries.findIndex((entry) => entry.id === 'connect');
+      const anchor = connectIndex >= 0 ? connectIndex : profileIndex;
+      entries.splice(anchor + 1, 0, {
         id: 'extension-center',
         label: t('sidebar.extensionCenter'),
         icon: Blocks,
@@ -812,7 +837,17 @@
     sidebarListConnectViews(connectSidebarViews, (key) => sidebarHidden.isHidden(key)),
   );
   // 底部官方通知按钮：官方会话有未读才显示（无未读为 null → 不渲染），徽标为未读总数。
-  const officialNotification = $derived(officialNotificationOf(connectSidebarViews));
+  // 与头像菜单「系统消息」「KepCup Connect」条目同口径（桌面端点 + Connect 能力可用
+  // 且未被团队隐藏），避免团队隐藏 connect 时圆钮可见而菜单没有对应入口。
+  const officialNotification = $derived(
+    connectMenuVisible ? officialNotificationOf(connectSidebarViews) : null,
+  );
+  // 头像菜单「系统消息」条目：官方账号会话即使已看完（通知圆钮隐藏）也保留入口。
+  // 门控与「KepCup Connect」条目同口径（桌面端点 + Connect 能力可用且未被团队隐藏）；
+  // 没有任何官方会话时为 null（不渲染，避免死入口）。
+  const officialMessagesTarget = $derived(
+    connectMenuVisible ? officialMessagesTargetOf(connectSidebarViews) : null,
+  );
   // 把 Connect 会话的最小元数据同步进 main.db 映射表（同签名去重；在途写入串行）。
   $effect(() => {
     if (!connectImVisible || connectIm.status !== 'ready') {
@@ -872,9 +907,47 @@
   const mixedGroupsById = $derived(
     new Map(mixedSectionLayout.groups.map((group) => [group.id, group] as const)),
   );
-  /** 某分组内的混排行；没有分组标题时管家并进「未指定」组最前面。 */
+  /**
+   * 折叠判定信号（与行徽标同源）：本地会话看 待确认 / @提及 / 未读（正在看时不算）/
+   * 进行中任务数 / 运行中；Connect 看未读；两者都以「当前打开的会话」为活跃信号。
+   */
+  function foldSignalOfRow(row: MixedSidebarRow<ConversationView>): FoldSignal {
+    if (row.kind === 'connect') {
+      return connectFoldSignal({
+        id: row.id,
+        unreadCount: row.view.unreadCount,
+        active: isConnectRowActive(sidebarSelection, row.view.conversationId),
+      });
+    }
+    const conversation = row.conversation;
+    const taskBotId = activeTaskBotIdOf(conversation);
+    return localFoldSignal({
+      id: row.id,
+      pendingCount: permissions.pendingCountOf(conversation.id),
+      viewing: chat.isViewing(conversation.id),
+      mentionCount: chat.mentionCounts[conversation.id] ?? 0,
+      unreadCount: conversation.unreadCount ?? 0,
+      activeTaskCount: taskBotId === null ? 0 : botActiveTasks.countFor(taskBotId),
+      running: (conversation.runningBotIds?.length ?? 0) > 0,
+      active: activeConversationId === conversation.id,
+    });
+  }
+  // 折叠中的隐藏条目一旦出现显示信号（新消息 / 新任务 / 待确认 / 被打开），立刻从
+  // 隐藏集合移除并落库；已显示的条目之后即使信号消失也不自动折回（只在用户点折叠时
+  // 按当时的信号重算隐藏集合）。写入失败同一条目只自动尝试一次，避免死循环弹 toast。
+  bindSidebarFoldReveal({
+    hiddenEntries: () => sidebarSections.state.hiddenEntries,
+    signalsOf: (sectionId) => (mixedGroupsById.get(sectionId)?.rows ?? []).map(foldSignalOfRow),
+    reveal: (sectionId, ids) => sidebarSections.reveal(sectionId, ids),
+  });
+  /** 某分组内的混排行；折叠时滤掉隐藏条目（图标态不读这里，仍显示全部）；
+   *  没有分组标题时管家并进「未指定」组最前面。 */
   function mixedRowsForGroup(groupId: string): MixedSidebarRow<ConversationView>[] {
-    const mixed = mixedGroupsById.get(groupId)?.rows ?? [];
+    const group = mixedGroupsById.get(groupId);
+    const all = group?.rows ?? [];
+    // 隐藏条目一旦出现显示信号（新消息 / 新任务 / 被打开）立刻显示，不等自动 reveal 的
+    // 落库回来；已显示的条目不会因为信号消失而自动折回（不在隐藏集合里）。
+    const mixed = filterFoldedRows(all, group?.hiddenIds ?? [], foldSignalOfRow);
     if (mixedSectionLayout.showHeaders || groupId !== UNASSIGNED_SECTION_ID) return mixed;
     return [
       ...butlerConversations.map((conversation): MixedSidebarRow<ConversationView> => ({
@@ -1329,7 +1402,15 @@
 
   function onSectionClick(sectionId: string): void {
     if (sectionClickGuard.ignores()) return;
-    sidebarSections.toggle(sectionId);
+    // 折叠：只隐藏没有未读、没有执行中任务、不是当前打开的条目；已有隐藏条目时
+    // 这一次点击是展开（store 里按隐藏集合是否为空判定）。presentIds 用于把「已不在
+    // 组内」的陈旧隐藏 id 不当成折叠态（判定与渲染一致），并在折叠/展开时顺手清掉。
+    const rows = mixedGroupsById.get(sectionId)?.rows ?? [];
+    sidebarSections.toggle(
+      sectionId,
+      foldHideIds(rows.map(foldSignalOfRow)),
+      rows.map((row) => row.id),
+    );
   }
 
   /** 右键「项目详情」（WP6 §4 步骤 6）：进入该项目组并打开内容区的详情页。 */
@@ -1582,7 +1663,8 @@
 {/snippet}
 
 <!-- 设置页左栏分类列表：顶部「返回对话」退出设置（closeSettings 回到打开前的
-     对话 / 工作台），「个人资料」之后是「扩展中心」，其下分隔线隔开设置分区。
+     对话 / 工作台），「个人资料」下方是「KepCup Connect」与「扩展中心」，其下分隔线
+     隔开设置分区。
      iconMode 是收窄到最小宽的图标形态（同一份清单只剩图标 + hover 提示）。 -->
 {#snippet settingsNav(iconMode: boolean)}
   <div
@@ -2054,6 +2136,30 @@
           {t('menu.teamServer')}
         </DropdownMenu.Item>
       {/if}
+      <!-- KepCup Connect（桌面端点专属）：直达设置页「KepCup Connect」分区，
+           与团队服务器同属桌面专属外部连接入口；文案复用设置分区标题 key。 -->
+      {#if connectMenuVisible}
+        <DropdownMenu.Item
+          onclick={() => shell.openSettings('connect')}
+          data-testid="menu-kepcup-connect"
+        >
+          <Cable aria-hidden="true" />
+          {t('settings.navConnect')}
+        </DropdownMenu.Item>
+      {/if}
+      <!-- 系统消息（桌面端点专属，随 Connect 能力可用性门控）：官方账号会话不进左栏
+           列表，底部通知圆钮只在有未读时显示（看完即隐藏）；这里常驻一个入口，
+           打开官方会话查看历史消息。无官方会话时不渲染。 -->
+      {#if officialMessagesTarget !== null}
+        {@const official = officialMessagesTarget}
+        <DropdownMenu.Item
+          onclick={() => openConnectConversation(official.conversationId)}
+          data-testid="menu-system-messages"
+        >
+          <Bell aria-hidden="true" />
+          {t('menu.systemMessages')}
+        </DropdownMenu.Item>
+      {/if}
       <!-- 设置离开（62.01 S12）独立成组：上方分割线把它与设备操作隔开
            （下方既有分割线隔开导航区；分割线随条目一起条件渲染）。 -->
       {#if awayState.activeSource() !== null}
@@ -2520,6 +2626,10 @@
                     ></div>
                   {:else}
                     {@const rows = mixedRowsForGroup(group.id)}
+                    <!-- 折叠状态与隐藏数取混排投影（同时含本地会话与 Connect 会话的隐藏集合），
+                         sectionLayout 只含本地会话。 -->
+                    {@const mixedGroup = mixedGroupsById.get(group.id)}
+                    {@const foldSummary = sectionFoldSummary(mixedGroup, group.collapsed)}
                     <!-- data-sidebar-section 随克隆带到 body 上的浮动副本，用于克隆样式定界。 -->
                     <div data-sidebar-section class="relative mt-2 rounded-md">
                       {#if sectionLayout.showHeaders}
@@ -2546,7 +2656,7 @@
                           <button
                             type="button"
                             class="flex w-full cursor-grab items-center gap-2 rounded-md px-2 pb-1 text-left text-xs text-muted-foreground select-none"
-                            aria-expanded={!group.collapsed}
+                            aria-expanded={!foldSummary.folded}
                             data-section-header
                             data-section-id={group.id}
                             data-testid={`section-header-${group.id}`}
@@ -2555,18 +2665,29 @@
                             oncontextmenu={(event) => openSectionMenu(event, group.id)}
                           >
                             <span class="min-w-0 flex-1 truncate">{sectionLabel(group.id)}</span>
-                            {#if group.collapsed}
+                            {#if foldSummary.folded}
+                              <!-- 裸 span 上的 aria-label 在 Chromium 不暴露：无障碍名称由 sr-only 文案承载，
+                                   数字 span 对读屏隐藏（避免重复朗读），title 保留鼠标悬停提示。 -->
+                              <span class="sr-only"
+                                >{t('sidebar.sectionFoldedCount', {
+                                  count: foldSummary.hiddenCount,
+                                })}</span
+                              >
                               <span
                                 class="shrink-0 tabular-nums"
+                                title={t('sidebar.sectionFoldedCount', {
+                                  count: foldSummary.hiddenCount,
+                                })}
+                                aria-hidden="true"
                                 data-testid={`section-count-${group.id}`}
                               >
-                                {mixedGroupsById.get(group.id)?.count ?? group.count}
+                                {foldSummary.hiddenCount}
                               </span>
                             {/if}
                           </button>
                         {/if}
                       {/if}
-                      {#if !group.collapsed && rows.length > 0}
+                      {#if rows.length > 0}
                         <Sidebar.Menu class={sectionLayout.showHeaders ? 'mt-1' : ''}>
                           {#each rows as row (`${row.kind}:${row.id}`)}
                             {#if row.kind === 'conversation'}
@@ -2755,13 +2876,16 @@
       ondblclick={() => sidebarLayout.resetWidth()}
       data-testid="sidebar-resize-handle"
     >
-      <!-- 高亮分隔线条：1px 宽、整条侧栏高，right-0 恰好压在容器 border-r
-          那 1px 上（位置由结构保证，不按像素挪）。默认透明；hover 片刻以
+      <!-- 高亮分隔线条：1px 宽、与容器 border-r 的直线段等高，right-0 恰好压在
+          容器 border-r 那 1px 上（位置由结构保证，不按像素挪）。上下各内缩
+          --sidebar-window-corner-radius：窗口圆角启用时只画在弧线之间的直线段
+          （无圆角时为 0 = 整条高度），不会伸进圆角楔形区——楔形层（z-30）现在
+          低于手柄，线若不内缩会在 hover 时横穿圆角。默认透明；hover 片刻以
           不透明 --divider-hover 淡入——实色把底下的边线完全盖住，整条线
           与胶囊（它的 flex 子元素）同色同层，看起来是一个整体。拖拽中经
           内联样式常亮（pointer capture 下 :hover 是否保留因平台而异）。 -->
       <div
-        class="pointer-events-none absolute inset-y-0 right-0 flex w-px items-center justify-center
+        class="pointer-events-none absolute top-[var(--sidebar-window-corner-radius,0px)] right-0 bottom-[var(--sidebar-window-corner-radius,0px)] flex w-px items-center justify-center
           overflow-visible bg-(--divider-hover) opacity-0 transition-opacity duration-200
           group-hover/resize:opacity-100 group-hover/resize:delay-150"
         style:opacity={sidebarLayout.dragging ? '1' : undefined}

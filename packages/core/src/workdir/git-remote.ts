@@ -27,6 +27,11 @@ const GIT_ARGV: Record<GitRemoteOperation, string[]> = {
   init: ['init'],
 };
 
+/** The arguments after `git` for one operation (e.g. `['push', ...args]`). */
+export function gitRemoteArgv(operation: GitRemoteOperation, args: string[]): string[] {
+  return [...GIT_ARGV[operation], ...args];
+}
+
 /**
  * Runs one git remote operation with the **system** git CLI and the user's
  * full environment (credential helpers, ssh agent — docs/design/10-sandbox.md
@@ -47,7 +52,7 @@ export function runGitRemote(input: {
    */
   blockSshTransport?: boolean;
 }): Promise<GitRemoteResult> {
-  const argv = ['git', ...GIT_ARGV[input.operation], ...input.args];
+  const argv = ['git', ...gitRemoteArgv(input.operation, input.args)];
   const command = argv[0];
   if (command === undefined) throw new Error('git command is empty');
   const env: NodeJS.ProcessEnv = { ...process.env };

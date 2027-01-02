@@ -10,7 +10,7 @@ import {
   BarChart3,
   BookUser,
   Bot,
-  CalendarClock,
+  Cable,
   Compass,
   Cpu,
   Globe,
@@ -44,6 +44,7 @@ export interface SettingsSectionDef {
 
 const SECTION_ICONS: Record<SettingsViewSection, LucideIcon> = {
   profile: UserRound,
+  connect: Cable,
   general: Settings2,
   hardware: Mic,
   models: Cpu,
@@ -54,7 +55,6 @@ const SECTION_ICONS: Record<SettingsViewSection, LucideIcon> = {
   agents: Bot,
   contacts: BookUser,
   team: Users,
-  schedules: CalendarClock,
   remote: Smartphone,
   'team-server': Server,
   environment: Monitor,

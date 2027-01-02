@@ -93,19 +93,19 @@ describe('右栏开合状态 reload 后还原', () => {
     shell.rightPanelCollapsed = true;
     expect(storage.getItem(RIGHT_PANEL_COLLAPSED_STORAGE_KEY)).toBe('collapsed');
 
-    shell.openBotPanel('widgets');
+    shell.openBotPanel('artifacts');
     expect(shell.rightPanelCollapsed).toBe(false);
     expect(storage.getItem(RIGHT_PANEL_COLLAPSED_STORAGE_KEY)).toBe('expanded');
   });
 
   it('reload 后同时还原右栏展开与该对话上次停留的 tab', async () => {
     storage.setItem(RIGHT_PANEL_COLLAPSED_STORAGE_KEY, 'expanded');
-    savePanelTab(storage, 'conv-a', 'widgets');
+    savePanelTab(storage, 'conv-a', 'artifacts');
     savePanelTab(storage, 'conv-b', 'detail');
 
     const shell = await reloadShell();
     expect(shell.rightPanelCollapsed).toBe(false);
-    expect(restorePanelTab(storage, 'conv-a', 'direct')).toBe('widgets');
+    expect(restorePanelTab(storage, 'conv-a', 'direct')).toBe('artifacts');
     expect(restorePanelTab(storage, 'conv-b', 'direct')).toBe('detail');
   });
 
@@ -118,7 +118,8 @@ describe('右栏开合状态 reload 后还原', () => {
 
     const shell = await reloadShell();
     expect(shell.rightPanelCollapsed).toBe(false);
-    expect(restorePanelTab(storage, 'conv-removed', 'direct')).toBe('widgets');
+    // D74：旧值 widgets 归一为 artifacts（原「组件」tab 改名「产物」）。
+    expect(restorePanelTab(storage, 'conv-removed', 'direct')).toBe('artifacts');
     expect(restorePanelTab(storage, 'conv-legacy', 'direct')).toBe('tasks');
     expect(restorePanelTab(storage, 'conv-notes', 'direct')).toBe('tasks');
     expect(restorePanelTab(storage, 'missing', 'direct')).toBe('tasks');

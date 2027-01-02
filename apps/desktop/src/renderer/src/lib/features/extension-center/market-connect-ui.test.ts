@@ -11,6 +11,10 @@ const DIALOG = readFileSync(
   'utf8',
 );
 const PENDING = readFileSync(new URL('../plugins/pending-installs.ts', import.meta.url), 'utf8');
+const CONFIRM = readFileSync(
+  new URL('../chats/ConfirmPluginInstallBody.svelte', import.meta.url),
+  'utf8',
+);
 
 function snippet(name: string): string {
   const marker = `{#snippet ${name}(`;
@@ -44,5 +48,30 @@ describe('market card / detail connect changes', () => {
     expect(DIALOG).toContain('encrypted && password.length > 0 ? { password }');
     // 解锁密码不落待安装记录（仅内存穿过 RPC）。
     expect(PENDING).not.toContain('password');
+  });
+
+  test('检视 / 安装失败的错误文案带 core 的具体原因（下载地址与原因），不只显示错误码通用文案', () => {
+    expect(DIALOG).toContain('errorReasonText(');
+    expect(DIALOG).not.toContain('errorText(');
+    expect(CONFIRM).toContain('errorReasonText(');
+    expect(CONFIRM).not.toContain('errorText(');
+  });
+});
+
+describe('market community default & backend search', () => {
+  test('market shows community plugins by default (toggle hides them)', () => {
+    expect(SOURCE).toContain('let showCommunity = $state(true);');
+    expect(SOURCE).toContain('visibleMarketEntries(plugins.market, showCommunity)');
+    expect(SOURCE).toContain('plugins-market-community-toggle');
+  });
+
+  test('market search debounces a backend search via plugins.searchMarket', () => {
+    // 防抖时序本身在 `market-search.test.ts` 用假时钟做行为断言；这里只核对组件接线。
+    expect(SOURCE).toContain('const remoteSearch = createDebouncedSearch(');
+    expect(SOURCE).toContain('void plugins.searchMarket(term);');
+    expect(SOURCE).toContain('remoteSearch.schedule(value)');
+    // 离开搜索视图（navigate）与组件卸载都取消待发请求。
+    expect(SOURCE).toContain('remoteSearch.cancel()');
+    expect(SOURCE).toContain('return () => remoteSearch.cancel();');
   });
 });

@@ -27,12 +27,6 @@ export interface ExcludedSettingLocation {
  */
 export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   {
-    kind: 'extension-tab',
-    id: 'mine',
-    reason:
-      '设计 72 §7：扩展中心「我的」页签是本人插件投稿与对象管理（状态 / 编辑 / 下架），不是设置项',
-  },
-  {
     kind: 'anchor',
     id: 'agent-*',
     reason: 'AgentCard 按智能体生成的动态锚点；由 agents.external 经分区锚点 agents 覆盖',
@@ -72,7 +66,11 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
     reason:
       '配置页的「详情」二级目录（低频配置项的入口页）本身不是设置页；具体配置项由 profile 各 section 的锚点覆盖',
   },
-  { kind: 'bot-panel-tab', id: 'widgets', reason: '员工自制组件是产出物，不是设置' },
+  {
+    kind: 'bot-panel-tab',
+    id: 'artifacts',
+    reason: '员工「产物」页签（组件 / 工作流 / 报告）是产出物，不是设置',
+  },
   {
     kind: 'bot-panel-tab',
     id: 'tasks',
@@ -95,10 +93,10 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   },
   { kind: 'action', id: 'bots.delete', reason: '删除员工：破坏性动作，沿用原入口与二次确认' },
   {
-    kind: 'anchor',
-    id: 'profile-connect',
+    kind: 'settings-section',
+    id: 'connect',
     reason:
-      '设置「个人资料」里的 KepCup Connect 入口分组：Connect 登录 / 账号中心导航，不是可由对话读写的设置项（Connect 账号状态属远程账号与本机会话，在个人资料页管理）',
+      '「KepCup Connect」独立设置分区（个人资料下方）：内部「账户」（登录 / 账号资料）与「我的插件」（插件投稿管理）属 Connect 远程账号与对象管理，不是可由对话读写的设置项；账号状态由主进程 platform.connectAccount 持有',
   },
   {
     kind: 'anchor',

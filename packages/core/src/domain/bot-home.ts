@@ -17,6 +17,7 @@ import {
   type BotHomeEntry,
   type BotHomeInfo,
   type Run,
+  WORKFLOW_HOME_DIR_NAME,
 } from '@kepcup/shared';
 
 import { rmSync } from '../infra/fs-rm.js';
@@ -367,6 +368,8 @@ export class BotHomeService {
     }
     try {
       for (const entry of readdirSync(home, { withFileTypes: true })) {
+        // D74：工作流定义（`workflows/`）在清空 Bot Home 时保留（设计 74 §3.1.1）。
+        if (entry.name === WORKFLOW_HOME_DIR_NAME) continue;
         // rmSync removes a symlink itself (never its target), and is the
         // Windows read-only-aware variant used across the data directory.
         rmSync(path.join(home, entry.name), { recursive: true, force: true });

@@ -36,6 +36,7 @@ import {
 import { homedir } from 'node:os';
 import type { Bot } from '@kepcup/shared';
 import { addKeyPoolEntry, readKeyPoolEntries, type KeyPoolSecrets } from '../domain/key-pool.js';
+import { resolveCustomExecutable } from '../env/runtimes.js';
 
 /**
  * 设置目录条目的 core 适配器（todo/conversational-app-setup.md §4.1）：读（脱敏后的当前状态）、
@@ -2334,8 +2335,18 @@ export function environmentToolchainsAdapter(deps: AdapterDeps): ItemAdapter {
         if (system.available) installed += 1;
         else problems += 1;
       }
+      // Node 是可选运行时：没装不报问题；只有用户填了 customNodePath 但无效时才提示。
+      const settings = await deps.settings.get();
+      const customNodePath =
+        typeof settings.customNodePath === 'string' ? settings.customNodePath.trim() : '';
+      const customNodeInvalid =
+        customNodePath.length > 0 && resolveCustomExecutable(customNodePath) === null;
+      if (customNodeInvalid) problems += 1;
       const status = problems > 0 ? (installed > 0 ? 'partial' : 'unconfigured') : 'configured';
-      return snapshot(status, null, `已安装 ${installed} 项，失败或缺失 ${problems} 项`);
+      const detail = `已安装 ${installed} 项，失败或缺失 ${problems} 项${
+        customNodeInvalid ? '（自定义 Node 路径不可用）' : ''
+      }`;
+      return snapshot(status, null, detail);
     },
   };
 }

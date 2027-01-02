@@ -217,3 +217,14 @@ export function errorText(code: string | undefined, fallback: string): string {
   }
   return mapped;
 }
+
+/**
+ * 错误文案：先按错误码映射人话，再附上 core 给的具体原因。`errorText` 对多数错误码只
+ * 返回通用文案（如「插件包无效」），会吞掉具体原因（哪个下载地址被拒、哪一步失败），
+ * 用户据此无法排查；映射文案已含原因时（如 `PLUGIN_INCOMPATIBLE` 的 `（…）`）不重复拼接。
+ */
+export function errorReasonText(code: string | undefined, fallback: string): string {
+  const mapped = errorText(code, fallback);
+  if (fallback === '' || mapped === fallback || mapped.includes(fallback)) return mapped;
+  return `${mapped}：${fallback}`;
+}

@@ -431,6 +431,154 @@ describe('ChatSession', () => {
     session.dispose();
   });
 
+  it('startReply 引用 report 报告卡：文本取卡片内容、发送者取发卡 Bot', async () => {
+    const session = new ChatSession();
+    const card = textMessage({
+      id: 'msg_report',
+      conversationId: 'c1',
+      seq: 3,
+      senderType: 'system',
+      senderBotId: null,
+      kind: 'card',
+      content: {
+        cardType: 'present',
+        present: {
+          kind: 'report',
+          title: '周报',
+          botId: 'bot_1',
+          data: {
+            summary: '本周完成 A',
+            sections: [{ heading: '进展', body: '交付 B' }],
+            conclusion: '继续推进',
+          },
+        },
+      } as Message['content'],
+    });
+    state.messages = [card];
+    await session.open('c1');
+    session.startReply(state.messages[0]!);
+    expect(session.replyTo).toMatchObject({
+      id: 'msg_report',
+      senderType: 'system',
+      senderBotId: 'bot_1',
+    });
+    expect(session.replyTo?.text).toContain('周报');
+    expect(session.replyTo?.text).toContain('本周完成 A');
+    expect(session.replyTo?.text).toContain('1. 进展\n交付 B');
+    expect(session.replyTo?.text).toContain('继续推进');
+    // 引用时记下快照：被引用目标不在消息窗口时消息行据此渲染引用行。
+    expect(session.quoteSnapshotOf('msg_report')).toEqual(session.replyTo);
+    session.dispose();
+  });
+
+  it('startReportQuote：右栏报告条目引用与对话内引用报告卡同一快照；跨会话 / 交换会话不接受', async () => {
+    const session = new ChatSession();
+    const card = textMessage({
+      id: 'msg_report',
+      conversationId: 'c1',
+      seq: 3,
+      senderType: 'system',
+      senderBotId: null,
+      kind: 'card',
+      content: {
+        cardType: 'present',
+        present: {
+          kind: 'report',
+          title: '周报',
+          botId: 'bot_1',
+          data: {
+            summary: '本周完成 A',
+            sections: [{ heading: '进展', body: '交付 B' }],
+            conclusion: '继续推进',
+          },
+        },
+      } as Message['content'],
+    });
+    state.messages = [card];
+    await session.open('c1');
+    session.startReply(card);
+    const fromChat = session.replyTo;
+    expect(fromChat).not.toBeNull();
+
+    const item = {
+      messageId: 'msg_report',
+      messageSeq: 3,
+      conversationId: 'c1',
+      conversationTitle: '周报会话',
+      createdAt: 1,
+      report: {
+        title: '周报',
+        summary: '本周完成 A',
+        sections: [{ heading: '进展', body: '交付 B' }],
+        conclusion: '继续推进',
+      },
+    };
+    session.replyTo = null;
+    expect(session.startReportQuote(item, 'bot_1')).toBe(true);
+    expect(session.replyTo).toEqual(fromChat);
+    expect(session.quoteSnapshotOf('msg_report')).toEqual(fromChat);
+
+    // 其它会话的报告：core 跨会话引用只留 id 不带正文，不接受。
+    expect(session.startReportQuote({ ...item, conversationId: 'c2' }, 'bot_1')).toBe(false);
+    expect(session.replyTo).toEqual(fromChat);
+
+    // 交换会话（bot_direct）没有输入框，不接受。
+    session.view!.conversation = { ...session.view!.conversation, type: 'bot_direct' };
+    session.replyTo = null;
+    expect(session.startReportQuote(item, 'bot_1')).toBe(false);
+    expect(session.replyTo).toBeNull();
+    session.dispose();
+  });
+
+  it('startReportQuote：没有打开的会话（view === null）返回 false、不留快照', () => {
+    const session = new ChatSession();
+    const item = {
+      messageId: 'msg_report',
+      messageSeq: 3,
+      conversationId: 'c1',
+      conversationTitle: '周报会话',
+      createdAt: 1,
+      report: { title: '周报', summary: '', sections: [] },
+    };
+    expect(session.startReportQuote(item, 'bot_1')).toBe(false);
+    expect(session.replyTo).toBeNull();
+    expect(session.quoteSnapshotOf('msg_report')).toBeNull();
+    session.dispose();
+  });
+
+  it('引用早于消息窗口的报告：发送后的用户消息引用行仍能用快照渲染', async () => {
+    const session = new ChatSession();
+    // 当前窗口只有用户刚发出的消息（replyTo 指向窗口外的报告 msg_report）。
+    state.messages = [
+      textMessage({ id: 'msg_user', conversationId: 'c1', seq: 99, replyTo: 'msg_report' }),
+    ];
+    await session.open('c1');
+    expect(state.messages.some((message) => message.id === 'msg_report')).toBe(false);
+
+    const item = {
+      messageId: 'msg_report',
+      messageSeq: 3,
+      conversationId: 'c1',
+      conversationTitle: '周报会话',
+      createdAt: 1,
+      report: {
+        title: '周报',
+        summary: '本周完成 A',
+        sections: [{ heading: '进展', body: '交付 B' }],
+      },
+    };
+    expect(session.startReportQuote(item, 'bot_1')).toBe(true);
+    // 窗口里找不到被引用的报告，但引用快照保留（ChatMessageRow 据此渲染引用行）。
+    expect(session.view?.messages.find((message) => message.id === 'msg_report')).toBeUndefined();
+    expect(session.quoteSnapshotOf('msg_report')).toMatchObject({
+      id: 'msg_report',
+      senderType: 'system',
+      senderBotId: 'bot_1',
+    });
+    expect(session.quoteSnapshotOf('msg_report')?.text).toContain('周报');
+    session.dispose();
+  });
+
   it('send voiceMode（53 号修订 v2 V2-1）：voiceMode: true 透传 messages.send；文字直发不带该键', async () => {
     const session = new ChatSession();
     const ok = await session.send('c1', '明天有什么安排', { voiceMode: true });

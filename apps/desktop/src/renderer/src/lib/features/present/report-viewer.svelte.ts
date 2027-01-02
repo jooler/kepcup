@@ -9,6 +9,12 @@ import type { MessageViewerHost } from '../chats/message-viewer-scope';
  * 状态是全局单例，宿主按 scope 只渲染属于自己的一条。主对话 pane 的报告按会话缓存：
  * 切到别的会话再切回来恢复（park / restore，docs/design/12-ui-layout.md「会话内二级视图
  * 与状态缓存」）；显式关闭（关闭按钮 / Esc）或会话消失才丢弃。
+ *
+ * 右栏「产物 → 报告」打开的文档不绑定会话（`session: null`、`host: 'panel'`），复用
+ * 同一个 ReportViewer：宽屏并排 / 抽屉形态由 ChatsArea 在对话 pane 的覆盖层栈渲染
+ * （只盖对话组件、不盖右栏，ChatView 常驻底层不重建，关闭即恢复）；窄屏右栏本身是
+ * 全屏覆盖层，由 BotReportsTab 在其上挂浮层。不参与 park / restore，也不做会话归属
+ * 的失效判定；关闭 / 离开报告列表时直接关闭。
  */
 export interface ReportViewerSession {
   readonly conversationId: string | null;
@@ -26,14 +32,19 @@ export interface ReportPayload {
   readonly conclusion?: string;
 }
 
+/** 报告阅读浮层的宿主：会话 pane（主对话 / 看板卡片对话）或右栏「产物 → 报告」打开的独立文档。 */
+export type ReportViewerHost = MessageViewerHost | 'panel';
+
 export interface OpenReportDocument {
   /** 产生这张报告卡的消息 id / seq（远程同步删掉该消息时浮层自动关闭）。 */
   messageId: string | null;
   messageSeq: number | null;
+  /** 报告卡的来源会话（右栏打开时只作溯源，不绑定当前会话）。 */
   conversationId: string;
-  session: ReportViewerSession;
-  /** 渲染浮层的宿主 scope（主会话 pane / 看板卡片对话）。 */
-  host: MessageViewerHost;
+  /** 会话内浮层的宿主会话；右栏「产物 → 报告」打开的独立文档为 null（不参与失效 / 缓存）。 */
+  session: ReportViewerSession | null;
+  /** 渲染浮层的宿主 scope（主会话 pane / 看板卡片对话 / 右栏报告文档：宽屏在对话 pane 内，窄屏浮于右栏层上）。 */
+  host: ReportViewerHost;
   report: ReportPayload;
 }
 
@@ -51,7 +62,8 @@ class ReportViewerState {
   show(document: OpenReportDocument): void {
     // 同一时间只允许一个全文类浮层：打开报告时收起消息全屏查看（反之亦然）。
     messageViewer.close();
-    this.#parked.forget(document.conversationId);
+    // 会话内文档覆盖该会话之前缓存的报告；右栏独立文档不碰缓存。
+    if (document.session !== null) this.#parked.forget(document.conversationId);
     // 对话区（或看板对话列）马上会被置 inert + aria-hidden：先把焦点从封面卡
     // 移走，否则 Chromium 报 "Blocked aria-hidden ... descendant retained focus"。
     this.#focusReturn = releaseFocusBeforeHide();
@@ -75,10 +87,10 @@ class ReportViewerState {
     };
   }
 
-  /** 显式关闭（关闭按钮 / Esc）：该会话不再记忆这份报告。 */
+  /** 显式关闭（关闭按钮 / Esc）：该会话不再记忆这份报告（右栏独立文档不碰会话缓存）。 */
   close(): void {
     if (this.current === null) return;
-    this.#parked.forget(this.current.conversationId);
+    if (this.current.session !== null) this.#parked.forget(this.current.conversationId);
     const target = this.#focusReturn;
     this.#discard();
     restoreFocusAfterOverlay(target);
@@ -90,7 +102,7 @@ class ReportViewerState {
    */
   park(conversationId: string): void {
     const doc = this.current;
-    if (doc === null || doc.host !== 'chats') return;
+    if (doc === null || doc.host !== 'chats' || doc.session === null) return;
     if (doc.conversationId !== conversationId) {
       this.#discard();
       return;
@@ -101,9 +113,12 @@ class ReportViewerState {
 
   /** 回到某个会话：恢复它离开时打开的报告（若有）。 */
   restore(conversationId: string | null): void {
-    if (conversationId === null || this.current !== null) return;
+    if (conversationId === null) return;
+    // 右栏独立文档（session === null）不绑定任何会话：同帧里会话缓存仍要恢复，它让位。
+    if (this.current !== null && this.current.session !== null) return;
     const doc = this.#parked.take(conversationId);
     if (doc === null) return;
+    if (this.current !== null) this.#discard();
     this.current = doc;
     this.#focusReturn = null;
   }
@@ -131,7 +146,7 @@ class ReportViewerState {
  * （远程同步删除）。口径与 messageViewerRequestStale 一致。
  */
 export function reportViewerRequestStale(document: OpenReportDocument | null): boolean {
-  if (document === null) return false;
+  if (document === null || document.session === null) return false;
   if (document.session.conversationId !== document.conversationId) return true;
   const view = document.session.view;
   if (document.messageId === null || document.messageSeq === null || view == null) return false;

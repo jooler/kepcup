@@ -133,6 +133,10 @@ import { ApprovalsService } from './permissions/approvals.js';
 import { AllowlistService } from './permissions/allowlist.js';
 import { PermissionModeService } from './permissions/mode.js';
 import { PermissionModeStore } from './permissions/mode-store.js';
+import {
+  createDelegatorPermissionResolver,
+  createPermissionScopeResolver,
+} from './permissions/scope.js';
 import { DECISION_LOG_FILE_NAME, DecisionLog } from './decision/log.js';
 import { PermissionDecisionService } from './decision/service.js';
 import { CheckpointService } from './workdir/checkpoints.js';
@@ -181,7 +185,6 @@ import { AgentsService } from './domain/agents.js';
 import type { LaunchTarget } from './agent/external/types.js';
 import { Scheduler } from './scheduler/scheduler.js';
 import { SlotYieldingLeaseService } from './scheduler/slot-yielding-lease.js';
-import { delegationOfRun } from './dispatch/delegation-lookup.js';
 import { Orchestrator } from './dispatch/orchestrator.js';
 import { ShareIntakeService } from './share/service.js';
 import { episodeLimitsFromEnv } from './dispatch/episodes.js';
@@ -203,6 +206,11 @@ import { WikiService } from './wiki/service.js';
 import { WikiIndexManager } from './wiki/index-manager.js';
 import { ScheduleService } from './schedule/service.js';
 import { MemoService } from './workbench/memo-service.js';
+import { ChecklistService, createChecklistWorkbenchLink } from './workbench/checklist-service.js';
+import { ChecklistStore } from './workbench/checklist-store.js';
+import { OkrService } from './okr/okr-service.js';
+import { OkrStore } from './okr/okr-store.js';
+import { OkrIdleMonitor } from './okr/okr-idle-monitor.js';
 import { TodoService } from './workbench/todo-service.js';
 import { BoardService } from './board/board-service.js';
 import { BoardStore } from './board/board-store.js';
@@ -233,6 +241,7 @@ import { SkillAdapter } from './handover/adapters/skill.js';
 import { MemoryAdapter, type HandoverMemoryPort } from './handover/adapters/memory.js';
 import { WikiAdapter } from './handover/adapters/wiki.js';
 import { WidgetAdapter } from './handover/adapters/widget.js';
+import { WorkflowAdapter, workflowHandoverPort } from './handover/adapters/workflow.js';
 import type { HandoverBotWriter } from './handover/adapters/common.js';
 import type { HandoverToolFacade } from './tools/handover-tools.js';
 import type {
@@ -242,6 +251,8 @@ import type {
 } from './dispatch/orchestrator.js';
 import type { ScheduleToolFacade } from './tools/schedule-tools.js';
 import type { WorkbenchToolFacade } from './tools/workbench-tools.js';
+import type { ChecklistToolFacade } from './tools/checklist-tools.js';
+import type { OkrToolFacade } from './tools/okr-tools.js';
 import {
   createBrowserHostRpc,
   type BrowserHostRpc,
@@ -317,11 +328,14 @@ import {
   type WidgetPreviewHostRpc,
 } from './widgets/preview.js';
 import { bindWidgetsUiMethods } from './rpc/widgets-ui-bindings.js';
+import { WorkflowService } from './workflows/service.js';
 import { bindFilesPreviewMethods } from './rpc/files-preview-bindings.js';
 import { ConnectorCatalog } from './apps/catalog.js';
 import { createGuardedMcpFetch, LocalConnectors } from './apps/local-connectors.js';
 import { createSafeFetch, loopbackHostOf } from './apps/auth/safe-fetch.js';
 import { MarketplaceService } from './plugins/marketplace-service.js';
+import { PluginSubmissionDrafts } from './plugins/submission-drafts.js';
+import { precheckPluginSubmission } from './plugins/submission-precheck.js';
 import { ConnectedApps, isExposableStatus } from './apps/exposure.js';
 import { AppConnectionsService, createBotAppGrantWriter } from './apps/connections.js';
 import { AppSkillsOffers } from './apps/skills-offer.js';
@@ -844,6 +858,10 @@ export interface CoreServices {
   board: BoardService | null;
   /** D90 工作台备忘 (null while locked / errored). */
   memos: MemoService | null;
+  /** 工作台待办清单（「待办」tab；null while locked / errored）. */
+  checklists: ChecklistService | null;
+  /** Bot OKR（右栏任务 tab 顶部；null while locked / errored）. */
+  okrs: OkrService | null;
   /** W7 确定性监看 (null while locked / errored). */
   watches: WatchService | null;
   /** D146 条件触发器 (null while locked / errored). */
@@ -924,6 +942,11 @@ export interface CoreServices {
   pluginBotNotice: PluginBotNotice | null;
   /** D104 P1-1 插件市场端点解析与同步；close() 停定时器，RPC 绑定取用。 */
   marketplace: MarketplaceService | null;
+  /**
+   * 扩展中心 → 我的 → 待投稿：本地投稿条目（落盘）+ core 托管的本地预审（后台继续）；
+   * 未装配时为 null（相关 RPC 报 NOT_IMPLEMENTED）。
+   */
+  submissionDrafts: PluginSubmissionDrafts | null;
   /** D73 P1 tool-definition lock (all MCP servers); null with `apps`. */
   toolLock: ToolLockService | null;
   /** D73 P1 persistent per-(bot, connection, tool) grants; null with `apps`. */
@@ -936,6 +959,8 @@ export interface CoreServices {
   widgets: WidgetService | null;
   /** D87 组件制作 loop（widget_craft 的执行体；基准评测直接调用）；null with `widgets`. */
   widgetCraft: WidgetCraftService | null;
+  /** D74 Bot 工作流（定义文件存储 + 步骤执行）；未装配时为 null（相关 RPC 报 NOT_IMPLEMENTED）。 */
+  workflows: WorkflowService | null;
   /** D112 微应用模型网关（ai.chat / ai.session：隔离 / 流式 / 预算 / 记账）；null with `widgets`. */
   microAppAi: MicroAppAiGateway | null;
   /** D112 P2 微应用数据面（collections / context 摘要 / 诊断 / 审计）；null with `widgets`. */
@@ -1013,6 +1038,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
   const wikiLintTimerRef: { timer: NodeJS.Timeout | null } = { timer: null };
   /** Holder for the share intake daily sweep timer (D94 §6.7). */
   const shareSweepTimerRef: { timer: NodeJS.Timeout | null } = { timer: null };
+  /** Holder so services.close() can dispose the OKR idle monitor created later. */
+  const okrMonitorRef: { monitor: OkrIdleMonitor | null } = { monitor: null };
   /** Set by close() so late best-effort callbacks stop touching dead resources. */
   const servicesClosed: { closed: boolean } = { closed: false };
   const env = options.env ?? process.env;
@@ -1307,6 +1334,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     todos: null,
     board: null,
     memos: null,
+    checklists: null,
+    okrs: null,
     watches: null,
     mail: null,
     im: null,
@@ -1334,12 +1363,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     pluginRuntime: null,
     pluginBotNotice: null,
     marketplace: null,
+    submissionDrafts: null,
     toolLock: null,
     appToolGrants: null,
     taint: null,
     appUi: null,
     widgets: null,
     widgetCraft: null,
+    workflows: null,
     microAppAi: null,
     microAppStore: null,
     connectedApps: null,
@@ -1375,6 +1406,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       await services.remote?.close();
       services.jobsRunner?.stop();
       services.marketplace?.stop();
+      services.submissionDrafts?.close();
       services.pluginBotNotice?.close();
       services.appSkills?.stop();
       try {
@@ -1460,6 +1492,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       } catch {
         // MCP servers may already be gone; nothing to do.
       }
+      okrMonitorRef.monitor?.dispose();
+      okrMonitorRef.monitor = null;
       services.agentsService?.dispose();
       services.agents?.host.dispose();
       // D125 P2：杀掉全部执行型插件进程（在 run DB / main DB 关闭之前）。
@@ -1658,7 +1692,22 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const conversations = new ConversationsService(mainDb, clock, {
       onUpdated: (conversation) => events.emit('conversation.updated', { conversation }),
     });
-    const messages = new MessagesService(mainDb, clock, provider.indexes);
+    const messages = new MessagesService(mainDb, clock, provider.indexes, {
+      // 归档会话被新消息自动恢复后补发 conversation.updated，左栏即时出现该条目。
+      onConversationRestored: (conversationId) => {
+        void conversations
+          .get(conversationId)
+          .then((conversation) => {
+            if (conversation !== null) events.emit('conversation.updated', { conversation });
+          })
+          .catch((error: unknown) => {
+            logger.warn(
+              { conversationId, error: error instanceof Error ? error.message : String(error) },
+              'restored conversation publish failed',
+            );
+          });
+      },
+    });
     // 项目组域服务先于 orchestrator 构造；removeMemberCascade 闭包引用其后的
     // lifecycle（仅运行期触发，无 TDZ 问题）。显式类型标注打断 projects →
     // lifecycle → orchestrator → projects 的推断环。
@@ -2013,35 +2062,23 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // 62.11 C14：授权级别上限（如禁用会脱离沙箱的 bypass）。缺省 = 无上限。
       ...(options.permissionCeiling !== undefined ? { ceiling: options.permissionCeiling } : {}),
       // Delegated work and board-card chats inherit the level of the
-      // conversation they started from (docs/design/13-permissions.md).
-      resolveScope: async (conversationId, context) => {
-        let current = conversationId;
-        let runId: string | null = context?.runId ?? null;
-        for (let depth = 0; depth < 8; depth += 1) {
-          const conversation = await conversations.get(current);
-          if (conversation === null) return current;
-          let parent: string | null = null;
-          if (conversation.type === 'bot_direct') {
-            // D157: a pair conversation is shared by many delegations — the
-            // scope follows the delegation this run belongs to.
-            const delegation = await delegationOfRun({ runs, delegations }, runId);
-            if (delegation?.remoteDirection === 'inbound') {
-              // 反向入站：从本地执行 Bot 的私聊继承权限档，不沿远端发起会话上溯。
-              parent = delegation.toConversationId;
-              runId = null;
-            } else {
-              parent = delegation?.fromConversationId ?? null;
-              runId = delegation?.fromRunId ?? null;
-            }
-          } else if (conversation.type === 'card') {
-            parent = conversation.parentProjectId;
-          }
-          if (parent === null || parent === current) return current;
-          current = parent;
-        }
-        return current;
-      },
+      // conversation they started from; a bot_direct run without a delegation
+      // inherits the executing Bot's own direct chat (docs/design/13-permissions.md).
+      resolveScope: createPermissionScopeResolver({ conversations, runs, delegations }),
       publish: (state) => events.emit('permissions.mode.changed', { state }),
+    });
+    // 委托第二轮机（2027-01-02）：bot_direct 配对会话里没有委派行的 bot_chat 轮
+    // （message_bot 自由对话）及其按对端触发消息派生的任务（方向判定，审查 M1），
+    // 执行方 B 按自身档位要弹卡时，回看发起方 A（配对的另一方 Bot）的权限档位——
+    // A 为完全控制则按同一黑名单口径直接裁决（未命中黑名单放行、命中直接拒绝）。
+    // B 自行 start_task 不继承对端档位。有委派行的 run 已由 resolveScope 继承发起
+    // 对话的档位，这里不重复。无发起方归属返回 null，维持原流程。
+    const delegatorPermission = createDelegatorPermissionResolver({
+      conversations,
+      runs,
+      messages,
+      delegations,
+      permissionMode,
     });
     // 决策模型（第一个场景）：现有工具鉴权判定需要弹卡后，再问配置的决策模型
     // 是否真的需要弹卡（未配置 = 不参与；返回 null 时完全回退静态规则）。
@@ -2081,6 +2118,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       secrets,
       permissionMode,
       permissionDecision,
+      delegatorPermission,
       // D152/2026-12-31: 完全控制（bypass）黑名单要过 SSH 围栏；effectivePluginSetFor
       // 在 gateway 装配段才定义，晚绑定。
       sshFence: {
@@ -2176,6 +2214,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       approvals,
       bots,
       conversations,
+      settings,
       publish: (event, payload) => events.emit(event as never, payload as never),
       catalog: options.envCatalog ?? loadCatalogOverride(env) ?? ENV_CATALOG,
       env,
@@ -2702,6 +2741,20 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 后台调用路由（2026-11 修订）：恒内置——外部智能体只驱动任务。
     const llmRouter = new LlmRouter({ settings, bots, builtin: engine });
     services.llmRouter = llmRouter;
+    // 扩展中心 → 我的 → 待投稿：本地投稿条目落盘 + core 托管的后台预审（离开界面不中断）。
+    const submissionDrafts = new PluginSubmissionDrafts({
+      file: paths.pluginSubmissionDraftsPath,
+      precheck: (filePath, signal) =>
+        precheckPluginSubmission(filePath, {
+          signal,
+          resolveRoute: async () => await llmRouter.resolveDefault('plugin_review'),
+        }),
+      emit: (payload) => events.emit('plugins.submission.draft', payload),
+      logger,
+      clock,
+    });
+    await submissionDrafts.init();
+    services.submissionDrafts = submissionDrafts;
     // D72: `agent:{id}` limits follow features.parallelSessions (unverified
     // agents run one session at a time, overrides clamped — design 28 §7).
     const scheduler = new Scheduler(logger, {
@@ -2736,6 +2789,37 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // D90: the butler's workbench tools + <workbench> section (lazy: the services are built after
     // the orchestrator; the butler check is the host's second look at the caller).
     let memoService: MemoService | null = null;
+    // 工作台待办清单（「待办」tab）：所有 Bot、对话轮与任务轮都有的 checklist_* 工具。
+    let checklistService: ChecklistService | null = null;
+    const checklistFacade: ChecklistToolFacade = {
+      list: async (filter) => checklistService!.list(filter),
+      create: async (input) => checklistService!.create(input),
+      update: async (id, patch, caller) =>
+        checklistService!.update(id, patch, { source: 'bot', ...caller }),
+      setDone: async (id, done, caller) =>
+        checklistService!.setDone(id, done, { source: 'bot', ...caller }),
+      delete: async (id, caller) => checklistService!.delete(id, { source: 'bot', ...caller }),
+      listFeedback: async (itemId, ownerPrincipalId) =>
+        checklistService!.listFeedback(itemId, ownerPrincipalId),
+      addFeedback: async (itemId, content, caller) =>
+        checklistService!.addFeedback(itemId, content, { source: 'bot', ...caller }),
+    };
+    // Bot OKR（右栏任务 tab 顶部）：所有 Bot、对话轮与任务轮都有的 okr_* 工具。
+    let okrService: OkrService | null = null;
+    const okrFacade: OkrToolFacade = {
+      list: async (input) => okrService!.list(input),
+      create: async (input) => okrService!.create(input),
+      update: async (id, patch, ownerPrincipalId, botId) =>
+        okrService!.update(id, patch, ownerPrincipalId, botId),
+      delete: async (id, ownerPrincipalId, botId) =>
+        okrService!.delete(id, ownerPrincipalId, botId),
+      addKeyResult: async (goalId, title, ownerPrincipalId, botId) =>
+        okrService!.addKeyResult(goalId, title, ownerPrincipalId, botId),
+      updateKeyResult: async (keyResultId, patch, ownerPrincipalId, botId) =>
+        okrService!.updateKeyResult(keyResultId, patch, ownerPrincipalId, botId),
+      deleteKeyResult: async (keyResultId, ownerPrincipalId, botId) =>
+        okrService!.deleteKeyResult(keyResultId, ownerPrincipalId, botId),
+    };
     const workbenchTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     const workbenchFacade: WorkbenchToolFacade = {
       isButler: async (botId) => (await bots.get(botId))?.systemRole === 'butler',
@@ -2786,6 +2870,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       contextSection: async (botId, conversationId) =>
         (await scheduleService?.contextSection(botId, conversationId)) ?? '',
       displayTitle: async (scheduleId) => (await scheduleService?.displayTitle(scheduleId)) ?? null,
+      validateWorkflowAction: async (input) => await orchestrator.validateWorkflowRun(input),
     };
     // W7: the watch service is constructed after the orchestrator (alerts
     // wake turns through its mailboxes); the tool facade delegates lazily.
@@ -2825,6 +2910,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         triggerService!.fireabilityWarnings(botId, conversationId),
       contextSection: async (botId, conversationId) =>
         (await triggerService?.contextSection(botId, conversationId)) ?? '',
+      validateWorkflowAction: async (input) => await orchestrator.validateWorkflowRun(input),
     };
     // D73 P3 §7.5: MCP Apps cards (tool results with `_meta.ui.resourceUri`) + UI-initiated calls.
     const appUi = new McpAppUiService({
@@ -3255,8 +3341,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           ? (resolvedMarketOptions.downloadFetch ?? resolvedMarketOptions.fetch)
           : resolvedMarketOptions.fetch;
       }
+      // 官方市场包下载是「Connect 端点 302 到 OSS 预签名地址」（设计 72 §2.2 第 5 条）：
+      // 只有下载通道（`maxBytes > PLUGIN_INDEX_MAX_BYTES`，与上面测试注入口径一致）跟随
+      // 跨源重定向（逐跳仍过 https / 私网校验，只限 GET / HEAD，且剥离凭证头）；
+      // 索引通道保持默认的同源限制。
+      const isDownloadChannel = fetchOptions.maxBytes > PLUGIN_INDEX_MAX_BYTES;
       return createSafeFetch({
         ...fetchOptions,
+        ...(isDownloadChannel ? { allowCrossOriginRedirects: true } : {}),
         ...(testMarketLoopbackHosts.length > 0 ? { loopbackHosts: testMarketLoopbackHosts } : {}),
       });
     };
@@ -3467,6 +3559,20 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     };
 
     const browserTaskLeases = new BrowserTaskLeases();
+    // D74 Bot 工作流：定义文件在 Bot Home 的 workflows/ 下，执行走嵌套 run（loop_type='workflow'）。
+    const workflowService = new WorkflowService({
+      paths,
+      runs,
+      usage,
+      secrets,
+      clock,
+      logger,
+      gateway,
+      engine,
+      router: llmRouter,
+      settings,
+      bots,
+    });
     const orchestrator = new Orchestrator({
       engine,
       effects,
@@ -3578,6 +3684,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         },
       },
       widgetCraft,
+      workflows: workflowService,
+      effectRecorder,
       skills: {
         // P2 注入模型：orchestrator 传入本次 run 的有效启用集，透传给技能装配。
         promptSection: async (botId, extraPluginIds) => skills.promptSection(botId, extraPluginIds),
@@ -3638,6 +3746,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       handover: handoverFacade,
       todos: todoFacade,
       workbench: workbenchFacade,
+      checklist: checklistFacade,
+      okr: okrFacade,
       cardContext: async (conversationId) =>
         (await boardService?.cardContext(conversationId)) ?? null,
       settingsCatalog,
@@ -3765,6 +3875,56 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       publish: publishEvent,
     });
     memoService = memos;
+    // 工作台待办清单（「待办」tab）：Bot 新建待办时经设置目录条目 general.workbench 自动
+    // 打开「显示工作台」（并广播 settings.changed，桌面端即时显示）。
+    const checklists = new ChecklistService({
+      store: new ChecklistStore(mainDb, clock),
+      logger,
+      publish: publishEvent,
+      workbenchLink: createChecklistWorkbenchLink({
+        settings,
+        applyItem: (input) => settingsCatalog.applyItem(input),
+      }),
+      // 反馈提交后（待办由数字员工创建时）把「待办 + 反馈」投给创建它的 Bot 作者。
+      notifyAuthor: {
+        deliver: async (input) => await orchestrator.deliverChecklistFeedbackToBot(input),
+      },
+    });
+    checklistService = checklists;
+    // Bot OKR（右栏任务 tab 顶部，docs/design/75-bot-okr.md）：目标 / 关键结果服务 +
+    // 空闲 30 秒提醒状态机（任务清零后计时；关键结果 / 状态变化重置计时）。
+    let okrMonitor: OkrIdleMonitor | null = null;
+    const okrs = new OkrService({
+      store: new OkrStore(mainDb, clock),
+      clock,
+      logger,
+      publish: publishEvent,
+      onChanged: (botId) => okrMonitor?.noteOkrChanged(botId),
+    });
+    okrService = okrs;
+    okrMonitor = new OkrIdleMonitor({
+      okr: okrs,
+      runs,
+      conversations,
+      deliver: async (input) => await orchestrator.deliverOkrReminderToBot(input),
+      // 该 Bot 在该对话还有进行中的对话轮（用户刚发消息 / Bot 正在回复）时不插入提醒。
+      isConversationBusy: (botId, conversationId) =>
+        !orchestrator.isMailboxIdle(botId, conversationId),
+      logger,
+    });
+    okrMonitorRef.monitor = okrMonitor;
+    events.on('task.updated', (payload) => {
+      const task = (payload as { task?: { botId?: string | null; state?: string } } | null)?.task;
+      if (task !== undefined && typeof task.state === 'string') {
+        okrMonitor?.noteTaskView({ botId: task.botId ?? null, state: task.state });
+      }
+    });
+    void okrMonitor.recover().catch((error: unknown) => {
+      logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'okr idle monitor startup recovery failed',
+      );
+    });
     // A schedule cancelled / ended outside the todo flows (the receipt's cancel button, a
     // deleted conversation's cascade) leaves its todo `scheduled` without a schedule: reconcile.
     // Only workbench rows matter, and a burst of events in one tick collapses into one pass.
@@ -4509,6 +4669,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
               widgetService.copyForHandover(widgetId, toBotId, toName),
           },
         }),
+        // D74 P2：工作流目录随移交迁到接手方（阶段 3 复制、阶段 5 清理来源）。
+        new WorkflowAdapter({ workflows: workflowHandoverPort(workflowService) }),
         // D152 §9.6：SSH 主机绑定作为移交项（grant 不随行；两边会话断开）。
         // `sshOps: false`（team / 精简装配）不注册，盘点里不出现。
         ...(services.sshHosts !== null
@@ -4545,6 +4707,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         wikiPages: wiki.pageStats(botId).length,
         skills: await skills.skillCount(botId),
         widgets: (await widgetService.listForBot(botId)).length,
+        workflows: await workflowService.handoverCount(botId),
       }),
       publish: (event, payload) => events.emit(event as never, payload as never),
       deliverEvent: async (botId, conversationId, event, text, opts) => {
@@ -4624,6 +4787,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           memory.onProjectMemberRemoved(botId, conversationId),
         prepareBotDeletion: async (botId) => memory.prepareBotDeletion(botId),
         memoryItemCount: async (botId) => memory.memoryItemCount(botId),
+      },
+      // Bot OKR：删除 Bot 时清掉它的 OKR 行并取消它的空闲提醒计时。
+      okr: {
+        prepareBotDeletion: async (botId) => {
+          okrMonitorRef.monitor?.forgetBot(botId);
+          await okrs.deleteByBot(botId);
+        },
       },
       skills: {
         prepareBotDeletion: async (botId) => skills.prepareBotDeletion(botId),
@@ -5114,6 +5284,11 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       bots,
       avatars,
       skills,
+      workflows: {
+        exportForTemplate: (botId) => workflowService.collectForTemplate(botId),
+        importFromTemplate: (botId, workflow) =>
+          workflowService.installFromTemplate(botId, workflow),
+      },
       agentSelectable: (agentId) => {
         try {
           assertAgentSelectable(agentCatalog, agentId);
@@ -5157,6 +5332,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       worktrees,
     };
     services.orchestrator = orchestrator;
+    services.workflows = workflowService;
     // 任务并发上限（设置 → 通用 → 任务并发上限）改动后立刻重算任务队列：
     // 调大上限时已排队任务不必等下一趟 sweep（≤60s）就能启动，排队原因同步刷新；
     // codemode worker 池上限（未显式设置 env 时）也随全局上限同步。
@@ -5361,6 +5537,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     services.todos = todos;
     services.board = board;
     services.memos = memos;
+    services.checklists = checklists;
+    services.okrs = okrs;
     services.watches = watches;
     services.triggers = triggers;
     services.mail = mail;

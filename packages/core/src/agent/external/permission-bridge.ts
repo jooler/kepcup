@@ -1143,6 +1143,12 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       // 而不是让异常冒到 ACP 层变成 cancelled。
       if (!(error instanceof AppError)) throw error;
       const verdict = selectPermissionOption(request.options, ctx.provider, 'reject');
+      const delegatedByBotId =
+        typeof error.details === 'object' &&
+        error.details !== null &&
+        typeof (error.details as Record<string, unknown>)['delegatedByBotId'] === 'string'
+          ? ((error.details as Record<string, unknown>)['delegatedByBotId'] as string)
+          : undefined;
       await this.audit(ctx.identity, 'agent_permission', {
         agentId: ctx.entry.id,
         toolCallId: toolCall.toolCallId,
@@ -1152,6 +1158,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
         tier: ctx.tier,
         decision: verdict.decision,
         via: 'bypass',
+        ...(delegatedByBotId !== undefined ? { delegatedByBotId } : {}),
         approvalId: null,
         reason: error.message,
         locations: card.locations,
@@ -1172,6 +1179,9 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
           outcome.approval.decision?.via ??
           // 'unattended' 仅作旧行兼容回退（2026-12-31 全局无人值守模式已移除）。
           (outcome.approval.autoApproved ? 'unattended' : 'approval'),
+        ...(outcome.delegatedByBotId !== undefined
+          ? { delegatedByBotId: outcome.delegatedByBotId }
+          : {}),
         approvalId: outcome.approval.id,
         reason: card.reason,
         locations: card.locations,

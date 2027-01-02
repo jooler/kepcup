@@ -24,7 +24,12 @@ import {
   type AskUserMode,
   type CollabClientRef,
   type ConversationCompaction,
+  PRESENT_DATA_SCHEMAS,
+  PRESENT_REPORTS_DEFAULT_LIMIT,
+  PRESENT_REPORTS_MAX_LIMIT,
+  presentCardSchema,
   type PresentCard,
+  type PresentReportPayload,
   type WidgetCard,
 } from '@kepcup/shared';
 import { segmentForFts, segmentTerms } from '../infra/text-segment.js';
@@ -219,6 +224,11 @@ export interface AppendMessageInput {
   todoSource?: { todoId: string; todoRunId: string; todoTitle: string } | undefined;
   /** Card messages only: the approval the card belongs to. */
   cardType?: string | undefined;
+  /**
+   * Card messages only: issuer snapshot written into `content.ownerBotId`
+   * (task / watch / trigger / delegation / approval cards).
+   */
+  cardOwnerBotId?: string | undefined;
   approvalId?: string | undefined;
   /**
    * Mid-turn permission cards only: keep a folded transcript record (auto-decided,
@@ -539,6 +549,39 @@ export function isVisibleToUser(message: Message): boolean {
   return !INTERNAL_SYSTEM_EVENTS.has(content.event ?? '');
 }
 
+export interface MessagesServiceHooks {
+  /**
+   * 一条新的可见消息把已归档（从对话列表移除）的会话自动恢复进列表后调用。
+   * 调用方据此补发 `conversation.updated`，让左栏无需刷新即重新出现该条目。
+   */
+  onConversationRestored?: (conversationId: string) => void;
+}
+
+/**
+ * 这条新消息是否应当把已归档会话自动恢复进左栏：只认联系人（Bot）发来的
+ * 用户可见消息（非私有 / 非中途权限卡 / 非任务中间进度 / 非空文本），并且
+ * 不是已退役的改动摘要卡。系统来源（邮件 / watch / 触发器 / 任务回执等后台
+ * 卡片）、用户自己的消息，以及系统事件 / 私有 task_event 都不触发恢复——
+ * 归档的降噪保证仍然成立。
+ */
+function restoresArchivedConversation(
+  input: AppendMessageInput,
+  ownerBotId: string | null,
+): boolean {
+  if (ownerBotId !== null) return false;
+  if (input.senderType === 'system' || input.senderType === 'user') return false;
+  if (input.kind === 'text') {
+    if (input.taskOrigin?.interim === true) return false;
+    const text = (input.text ?? '').trim();
+    return text.length > 0 || (input.attachmentIds?.length ?? 0) > 0;
+  }
+  if (input.kind === 'card') {
+    const cardType = input.cardType ?? '';
+    return cardType !== 'run_changes' && !isEphemeralApprovalCardType(cardType);
+  }
+  return false;
+}
+
 /**
  * Message storage. `seq` is monotonic per conversation (assigned inside the
  * insert transaction); every text write keeps the search index in sync
@@ -547,13 +590,16 @@ export function isVisibleToUser(message: Message): boolean {
  */
 export class MessagesService {
   readonly #search: SearchIndex;
+  readonly #hooks: MessagesServiceHooks | undefined;
 
   constructor(
     private readonly db: Database,
     private readonly clock: Clock,
     indexes?: DatabaseIndexFactory,
+    hooks?: MessagesServiceHooks,
   ) {
     this.#search = resolveSearchIndex(db, indexes);
+    this.#hooks = hooks;
   }
 
   /**
@@ -654,6 +700,7 @@ export class MessagesService {
           : input.kind === 'card'
             ? JSON.stringify({
                 cardType: input.cardType ?? '',
+                ...(input.cardOwnerBotId !== undefined ? { ownerBotId: input.cardOwnerBotId } : {}),
                 approvalId: input.approvalId ?? '',
                 ...(input.cardRecord === true ? { record: true } : {}),
                 ...(input.cardRunId !== undefined ? { runId: input.cardRunId } : {}),
@@ -749,11 +796,14 @@ export class MessagesService {
                   : {}),
               });
     const mentions = input.mentions ?? [];
+    const restoresConversation = restoresArchivedConversation(input, ownerBotId);
+    let restoredArchived = false;
     const message = await db.transaction(
       async (tx): Promise<Message> => {
         const row = (await tx
-          .prepare('select last_seq from conversations where id = ?')
-          .get(input.conversationId)) as { last_seq: number } | undefined;
+          .prepare('select last_seq, archived_at from conversations where id = ?')
+          .get(input.conversationId)) as
+          { last_seq: number; archived_at: number | null | undefined } | undefined;
         if (!row)
           throw new AppError('NOT_FOUND', `Conversation ${input.conversationId} does not exist`);
         const seq = row.last_seq + 1;
@@ -791,9 +841,13 @@ export class MessagesService {
           ownerBotId === null &&
           !(input.kind === 'card' && isEphemeralApprovalCardType(input.cardType ?? ''));
         if (bumpsPreview) {
+          // 归档（从对话列表移除）的会话收到一条新的可见消息：自动恢复进列表。
+          const restoreArchived =
+            restoresConversation && row.archived_at !== null && row.archived_at !== undefined;
+          if (restoreArchived) restoredArchived = true;
           await tx
             .prepare(
-              `update conversations set last_seq = ?, last_message_at = ${sqlMax(tx.dialect, 'coalesce(last_message_at, 0)', '?')} where id = ?`,
+              `update conversations set last_seq = ?, last_message_at = ${sqlMax(tx.dialect, 'coalesce(last_message_at, 0)', '?')}${restoreArchived ? ', archived_at = null' : ''} where id = ?`,
             )
             .run(seq, now, input.conversationId);
         } else {
@@ -856,6 +910,13 @@ export class MessagesService {
       },
       { mode: 'immediate' },
     );
+    if (restoredArchived) {
+      try {
+        this.#hooks?.onConversationRestored?.(input.conversationId);
+      } catch {
+        // 通知失败不影响消息已落库（会话已恢复，下一次列表刷新即出现）。
+      }
+    }
     if ((input.attachmentIds?.length ?? 0) > 0) {
       message.attachments = await this.attachmentsFor(id, db);
     }
@@ -878,6 +939,7 @@ export class MessagesService {
     const id = newId('msg');
     const content = {
       cardType: input.cardType ?? '',
+      ...(input.cardOwnerBotId !== undefined ? { ownerBotId: input.cardOwnerBotId } : {}),
       approvalId: input.approvalId ?? '',
       ...(input.cardRecord === true ? { record: true } : {}),
     } as Message['content'];
@@ -1992,6 +2054,109 @@ export class MessagesService {
     ).n;
   }
 
+  /**
+   * 右栏「产物 → 报告」：按发卡 Bot（`present.botId`）列出对话里的 report 展示卡，
+   * 时间倒序（新在前），键集分页（created_at desc, id desc）。被撤回的卡不算；
+   * 数据损坏 / 不是合法 report 的卡从 `reports` 跳过（`total` 是 SQL 候选卡计数，
+   * 极端损坏时可能比列表多）。`conversationIds` 非 null 时只统计 / 返回这些会话
+   * （团队部署按调用主体可见范围过滤）。
+   */
+  async listPresentReports(
+    botId: string,
+    options: ListPresentReportsOptions = {},
+    db: Database = this.db,
+  ): Promise<{ reports: PresentReportRecord[]; total: number; hasMore: boolean }> {
+    const limit = Math.max(
+      1,
+      Math.min(PRESENT_REPORTS_MAX_LIMIT, options.limit ?? PRESENT_REPORTS_DEFAULT_LIMIT),
+    );
+    const dialect = db.dialect;
+    const base: string[] = [
+      `m.kind = 'card'`,
+      `m.status != 'recalled'`,
+      `${sqlJsonText(dialect, 'm.content_json', '$.cardType')} = 'present'`,
+      `${sqlJsonText(dialect, 'm.content_json', '$.present.kind')} = 'report'`,
+      `${sqlJsonText(dialect, 'm.content_json', '$.present.botId')} = ?`,
+    ];
+    const baseParams: unknown[] = [botId];
+    if (options.conversationIds !== undefined && options.conversationIds !== null) {
+      if (options.conversationIds.length === 0) return { reports: [], total: 0, hasMore: false };
+      base.push(`m.conversation_id in (${options.conversationIds.map(() => '?').join(', ')})`);
+      baseParams.push(...options.conversationIds);
+    }
+    const totalRow = (await db
+      .prepare(`select count(*) as n from messages m where ${base.join(' and ')}`)
+      .get(...baseParams)) as { n: number } | undefined;
+    const total = Number(totalRow?.n ?? 0);
+
+    const selectRows = async (
+      before: { createdAt: number; messageId: string } | undefined,
+      batch: number,
+    ): Promise<
+      Array<{
+        message_id: string;
+        conversation_id: string;
+        seq: number;
+        created_at: number;
+        content_json: string;
+        conversation_title: string | null;
+      }>
+    > => {
+      const where = [...base];
+      const params = [...baseParams];
+      if (before !== undefined) {
+        where.push('(m.created_at < ? or (m.created_at = ? and m.id < ?))');
+        params.push(before.createdAt, before.createdAt, before.messageId);
+      }
+      return (await db
+        .prepare(
+          `select m.id as message_id, m.conversation_id as conversation_id, m.seq as seq, ` +
+            `m.created_at as created_at, m.content_json as content_json, c.title as conversation_title ` +
+            `from messages m left join conversations c on c.id = m.conversation_id ` +
+            `where ${where.join(' and ')} order by m.created_at desc, m.id desc limit ?`,
+        )
+        .all(...params, batch)) as Array<{
+        message_id: string;
+        conversation_id: string;
+        seq: number;
+        created_at: number;
+        content_json: string;
+        conversation_title: string | null;
+      }>;
+    };
+
+    // 数据损坏的卡在 JS 层校验时跳过：按原始行分扫描直到凑满一页或确认没有更多，
+    // 避免整页都是损坏卡时「加载更多」拿不到游标 / 游标停滞。
+    const reports: PresentReportRecord[] = [];
+    let hasMore = false;
+    let scanBefore = options.before;
+    const batch = Math.max(limit + 1, 50);
+    for (;;) {
+      const rows = await selectRows(scanBefore, batch);
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        const report = reportPayloadFromCardJson(row.content_json);
+        if (report === null) continue;
+        if (reports.length >= limit) {
+          hasMore = true;
+          break;
+        }
+        reports.push({
+          messageId: row.message_id,
+          messageSeq: row.seq,
+          conversationId: row.conversation_id,
+          conversationTitle: row.conversation_title ?? '',
+          createdAt: row.created_at,
+          report,
+        });
+      }
+      if (hasMore || rows.length < batch) break;
+      const last = rows[rows.length - 1]!;
+      scanBefore = { createdAt: last.created_at, messageId: last.message_id };
+    }
+    return { reports, total, hasMore };
+  }
+
   /** Maps rows and loads each message's attachments; read-only, so the loads run in parallel. */
   async #withAttachments(rows: readonly MessageRow[], db: Database): Promise<Message[]> {
     return await Promise.all(
@@ -2019,4 +2184,45 @@ export class MessagesService {
       createdAt: r['created_at'] as number,
     }));
   }
+}
+
+/** 「产物 → 报告」列表条目（与 shared `presentReportListItemSchema` 同形）。 */
+export interface PresentReportRecord {
+  messageId: string;
+  messageSeq: number;
+  conversationId: string;
+  conversationTitle: string;
+  createdAt: number;
+  report: PresentReportPayload;
+}
+
+export interface ListPresentReportsOptions {
+  limit?: number;
+  before?: { createdAt: number; messageId: string };
+  /** 可访问会话白名单；null / 缺省 = 不限制（本机单用户）。 */
+  conversationIds?: readonly string[] | null;
+}
+
+/** 从 present 卡消息的 content_json 抽出可读报告；不是合法 report 卡返回 null。 */
+function reportPayloadFromCardJson(contentJson: string): PresentReportPayload | null {
+  let content: unknown;
+  try {
+    content = JSON.parse(contentJson);
+  } catch {
+    return null;
+  }
+  if (content === null || typeof content !== 'object') return null;
+  const present = (content as { present?: unknown }).present;
+  if (present === undefined) return null;
+  const card = presentCardSchema.safeParse(present);
+  if (!card.success || card.data.kind !== 'report') return null;
+  const parsed = PRESENT_DATA_SCHEMAS.report.safeParse(card.data.data);
+  if (!parsed.success) return null;
+  const data = parsed.data;
+  return {
+    title: card.data.title,
+    summary: data.summary,
+    sections: data.sections.map((section) => ({ heading: section.heading, body: section.body })),
+    ...(data.conclusion !== undefined ? { conclusion: data.conclusion } : {}),
+  };
 }

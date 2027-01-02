@@ -55,6 +55,8 @@ export function resolvePanelTabRequest(input: PanelTabRequestInput): PanelTabReq
     return { kind: 'wait' };
   }
   if (requested === 'tasks') return { kind: 'apply', tab: 'tasks', detail: null };
+  // 产物 tab 首屏是分类列表（无下钻），不归位到配置首页。
+  if (requested === 'artifacts') return { kind: 'apply', tab: 'artifacts', detail: null };
   const detail: PanelTabRequestDetail | null = DETAIL_REQUEST_KINDS.includes(requested)
     ? (requested as PanelTabRequestDetail)
     : null;

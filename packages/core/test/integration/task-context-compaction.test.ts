@@ -196,7 +196,9 @@ describe('task context compaction (D145 Phase D)', () => {
 
     // 阈值以下：阶段 A 不裁剪、不刷压缩进度、pi 也不压缩。
     expect(llm.requestBodiesContain('旧工具输出已省略')).toBe(false);
-    expect(llm.requestBodiesContain('"model":"mock-light"')).toBe(false);
+    // 只看压缩摘要请求的特征串：背景 job（如记忆整理）也会用轻模型，慢机负载下
+    // 可能与本用例窗口重叠，不能按「有没有 mock-light 请求」全局断言。
+    expect(llm.requestBodiesContain('把以上过程压缩成可继续工作的摘要')).toBe(false);
     const steps = await stepsOf(core, run.id);
     const progressTexts = steps
       .filter((entry) => entry.type === 'progress')
@@ -246,8 +248,8 @@ describe('task context compaction (D145 Phase D)', () => {
 
     // 阶段 A：旧工具输出在模型请求里变占位（零模型调用）。
     expect(llm.requestBodiesContain('旧工具输出已省略')).toBe(true);
-    // pi 阈值压缩未触发：无轻模型请求、无 pi 压缩进度。
-    expect(llm.requestBodiesContain('"model":"mock-light"')).toBe(false);
+    // pi 阈值压缩未触发：没有压缩摘要请求（同上的背景 job 噪声不计）、无 pi 压缩进度。
+    expect(llm.requestBodiesContain('把以上过程压缩成可继续工作的摘要')).toBe(false);
     const steps = await stepsOf(core, run.id);
     const progressTexts = steps
       .filter((entry) => entry.type === 'progress')

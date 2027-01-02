@@ -1785,6 +1785,11 @@ export const settingsSchema = z.object({
    */
   pluginMarketplacePublicKey: pluginMarketplacePublicKeySchema.default(''),
   /**
+   * 自定义 Node.js 可执行文件路径；'' = 自动检测（条目 `environment.node`）。
+   * 必须是绝对路径且可执行；无效时回退自动检测（不阻断，状态 detail 标明）。
+   */
+  customNodePath: z.string().max(4096).default(''),
+  /**
    * 用户个人资料（Profile）显示名；'' = 未设置（界面显示默认称呼）。条目
    * `profile.user-name`，设置页「个人资料」编辑。
    */
@@ -2296,6 +2301,12 @@ export type HandoverEventContent = NonNullable<SystemEventContent['handover']>;
  */
 export const cardContentSchema = z.object({
   cardType: z.string(),
+  /**
+   * 卡片发起方 Bot 的写入时快照（bot_direct 配对会话「谁拉起的就靠哪边」用）：
+   * 任务 / 监看 / 触发器 / 委派 / 审批卡写入时固化发起方 id，渲染端优先读它，
+   * 缺省再回退各自 store 查询（旧卡没有该字段，行为不变）。
+   */
+  ownerBotId: z.string().optional(),
   approvalId: z.string().default(''),
   /**
    * Mid-turn permission cards only: an in-session folded record hint (the
@@ -2650,6 +2661,12 @@ export const loopTypeSchema = z.enum([
    * 的后台 run，不进任何对话、不出现在通讯录。
    */
   'message_routing',
+  /**
+   * D74 Bot 工作流（docs/design/74-bot-workflows.md）：`workflow_run` 工具或任务触发的
+   * 嵌套执行 run（parent_run_id = 调用它的任务 run），按 workflow.md 的步骤顺序执行，
+   * 不是 LLM 循环；不产生对话消息。
+   */
+  'workflow',
 ]);
 export type LoopType = z.infer<typeof loopTypeSchema>;
 
@@ -3062,6 +3079,10 @@ export const jobTypeSchema = z.enum([
   // D146：条件触发的持久作业（去重键 trigger_fire:{triggerId}:boot:{bootId}）。
   // 与 schedule_fire 同构：入队即持久、崩溃可恢复、幂等。
   'trigger_fire',
+  // D74 P1：`workflow_run` 工具（background: true / 对话轮）或定时任务 / 触发器
+  // 提交的后台工作流运行：作业只负责用任务体系建一条工作流任务（startWorkflowTask），
+  // 执行本身由任务 run 承担，因此作业完成后不重复副作用。
+  'workflow_run',
 ]);
 export type JobType = z.infer<typeof jobTypeSchema>;
 
@@ -4137,6 +4158,28 @@ export const envSystemStatusSchema = z.object({
 });
 export type EnvSystemStatus = z.infer<typeof envSystemStatusSchema>;
 
+/** 运行时来源：用户自定义路径 / 受管工具链行 / 系统探测（含登录 shell）。 */
+export const envRuntimeSourceSchema = z.enum(['custom', 'managed', 'system']);
+export type EnvRuntimeSource = z.infer<typeof envRuntimeSourceSchema>;
+
+/**
+ * Live detection of an optional runtime (node / python / uv) on this machine:
+ * custom path > managed toolchain row > system scan / login-shell PATH.
+ * 未找到时 available=false、path=''、version=null、source=null。
+ */
+export const envRuntimeStatusSchema = z.object({
+  item: z.string(),
+  available: z.boolean(),
+  /** One-line detail（自定义路径无效回退时以「自定义路径不可用，已回退」开头）。 */
+  detail: z.string(),
+  /** 解析到的可执行文件绝对路径；未找到时为空字符串。 */
+  path: z.string(),
+  /** `--version` 首行或受管工具链版本；未知为 null。 */
+  version: z.string().nullable(),
+  source: envRuntimeSourceSchema.nullable(),
+});
+export type EnvRuntimeStatus = z.infer<typeof envRuntimeStatusSchema>;
+
 /** Progress of a running download/install (environment.progress events). */
 export const environmentProgressPayloadSchema = z.object({
   installId: z.string(),
@@ -4723,6 +4766,89 @@ export const memoGroupSchema = z.object({
   updatedAt: z.number(),
 });
 export type MemoGroup = z.infer<typeof memoGroupSchema>;
+
+// --- 工作台待办清单（工作台左侧「待办」tab；独立于事项 todos） ------------------------
+
+/** Who created a checklist item: the user, or a Bot through its tools. */
+export const checklistSourceSchema = z.enum(['user', 'bot']);
+export type ChecklistSource = z.infer<typeof checklistSourceSchema>;
+
+/**
+ * One row of the checklist_items table (main.db): a simple to-do checklist item
+ * the user or a Bot can add, edit, tick off and delete. Unlike `todos` (事项 —
+ * things assigned to an executor and dispatched), a checklist item is just a
+ * reminder / follow-up for the user themselves (docs/design/39-workbench.md).
+ */
+export const checklistItemSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  notes: z.string(),
+  done: z.boolean(),
+  /** Completion time (UTC ms); null while open. */
+  doneAt: z.number().nullable(),
+  source: checklistSourceSchema,
+  /** The Bot that created the item (`source` = 'bot'); null for user-created items. */
+  botId: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  /**
+   * Number of feedback entries on this item (checklist_feedback, main 0107).
+   * Always returned by core since the feedback feature; optional in the shared
+   * shape only so pre-feedback fixtures stay valid.
+   */
+  feedbackCount: z.number().int().nonnegative().optional(),
+});
+export type ChecklistItem = z.infer<typeof checklistItemSchema>;
+
+/**
+ * One feedback entry on a checklist item (main.db checklist_feedback): anyone
+ * (the user or any Bot) may write feedback on an item, author = whoever wrote
+ * it. Editing the item itself stays with its creator (docs/design/39-workbench.md).
+ */
+export const checklistFeedbackSchema = z.object({
+  id: z.string(),
+  itemId: z.string(),
+  content: z.string(),
+  /** Who wrote this feedback: the user, or a Bot (`authorBotId`). */
+  authorSource: checklistSourceSchema,
+  /** The Bot that wrote this feedback (`authorSource` = 'bot'); null for the user. */
+  authorBotId: z.string().nullable(),
+  createdAt: z.number(),
+});
+export type ChecklistFeedback = z.infer<typeof checklistFeedbackSchema>;
+
+// --- Bot OKR（右栏 Bot 面板「任务」tab 顶部；docs/design/75-bot-okr.md） ------------
+
+/** Goal state: active until every key result is done (a goal with no key results stays active). */
+export const okrGoalStatusSchema = z.enum(['active', 'completed']);
+export type OkrGoalStatus = z.infer<typeof okrGoalStatusSchema>;
+
+/** One key result of an OKR goal (main.db okr_key_results). */
+export const okrKeyResultSchema = z.object({
+  id: z.string(),
+  goalId: z.string(),
+  title: z.string(),
+  done: z.boolean(),
+  /** Completion time (UTC ms); null while open. */
+  doneAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type OkrKeyResult = z.infer<typeof okrKeyResultSchema>;
+
+/** An OKR goal with its key results inlined (main.db okr_goals). */
+export const okrGoalSchema = z.object({
+  id: z.string(),
+  botId: z.string(),
+  title: z.string(),
+  status: okrGoalStatusSchema,
+  /** Completion time (UTC ms); null while active. */
+  completedAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  keyResults: z.array(okrKeyResultSchema),
+});
+export type OkrGoal = z.infer<typeof okrGoalSchema>;
 
 /** Per bot / loop type / local day usage aggregate (usage.summary RPC). */
 export const usageSummaryEntrySchema = z.object({

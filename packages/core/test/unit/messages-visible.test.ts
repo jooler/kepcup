@@ -479,3 +479,43 @@ describe('latestPreviewByConversation（左栏「最后一条消息」预览）'
     }
   });
 });
+
+describe('卡片发起方快照 ownerBotId（bot_direct 卡片按发起方对齐）', () => {
+  it('cardOwnerBotId 写入 content.ownerBotId；不传时不写该字段（旧卡形态不变）', async () => {
+    const rig = makeRig();
+    try {
+      const taskCard = await append(rig, {
+        senderType: 'system',
+        kind: 'card',
+        cardType: 'task',
+        cardOwnerBotId: 'bot_right',
+        cardRunId: 'run_1',
+        taskId: 'run_1',
+      });
+      expect(taskCard.content).toMatchObject({
+        cardType: 'task',
+        ownerBotId: 'bot_right',
+        runId: 'run_1',
+      });
+      const legacy = await append(rig, {
+        senderType: 'system',
+        kind: 'card',
+        cardType: 'task',
+        cardRunId: 'run_2',
+      });
+      expect((legacy.content as { ownerBotId?: string }).ownerBotId).toBeUndefined();
+      // 读回仍通过共享 schema 校验（新增字段参与 messageSchema 输出）。
+      const listed = await rig.messages.listVisible(rig.conversationId);
+      const reloaded = listed.find((message) => message.id === taskCard.id)!;
+      expect(reloaded.content).toMatchObject({ ownerBotId: 'bot_right' });
+      expect(messageSchema.parse(reloaded)).toMatchObject({ id: taskCard.id });
+      expect(
+        messageSchema.parse(listed.find((message) => message.id === legacy.id)!),
+      ).toMatchObject({
+        id: legacy.id,
+      });
+    } finally {
+      closeDatabase(rig.db);
+    }
+  });
+});

@@ -378,8 +378,9 @@ export const pluginRelPathSchema = z
  * 顶层 `dist/` 是插件打包产物目录：非执行型插件整目录忽略；仅当 manifest 的
  * `runtime.entry` 位于顶层 `dist/` 之下时才保留（执行型插件如 `dist/main.js`）。
  * 路径比较大小写不敏感（macOS 默认 APFS 等文件系统不区分大小写，`Dist/` 同属 dist）。
- * `kepcup-app pack` 与 core 投稿打包共用这一判定，避免两处口径漂移；读取 / 解析失败
- * 按非执行型处理（后续 manifest 校验兜底）。
+ * 供 `kepcup-app pack`（app-validator）打包时判定（core 投稿已改为只接受已打包好的
+ * `.kepcup` 文件，不再从源码目录打包）；读取 / 解析失败按非执行型处理（后续 manifest
+ * 校验兜底）。
  */
 export function pluginRuntimeEntryUnderDist(manifestText: string | null): boolean {
   if (manifestText === null) return false;
@@ -400,7 +401,7 @@ export function pluginRuntimeEntryUnderDist(manifestText: string | null): boolea
 /**
  * 校验 plugin.json 声明的包内路径是否都真实存在于归档的文件条目中（精确大小写匹配）。
  * 返回缺失项的人类可读列表（空 = 全部存在）。
- * 供 core 投稿打包（`submission-pack.ts`）与 `kepcup-app pack`（`app-validator`）共用，
+ * 供 core 投稿预审（`submission-precheck.ts`）与 `kepcup-app pack`（`app-validator`）共用，
  * 避免两边声明文件存在性判定的口径漂移（归档只写文件条目，目录由文件路径推导）。
  */
 export function missingDeclaredPluginEntries(

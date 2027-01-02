@@ -652,3 +652,67 @@ describe('run_steps 分页与类型过滤', () => {
     });
   });
 });
+
+describe('runs 工作流运行历史（D74 P1）', () => {
+  it('workflow_start 标记步骤把 run 归到工作流；latestWorkflowRuns 取每个工作流最新一条', async () => {
+    await withRuns(async (runs) => {
+      const makeWorkflowRun = async (
+        workflowId: string,
+        status: 'completed' | 'failed',
+        createdAtOffset: number,
+        parentRunId: string | null = null,
+      ) => {
+        const run = await runs.create({
+          botId: 'bot_x',
+          conversationId: 'conv_a',
+          loopType: 'workflow',
+          triggerReason: null,
+          triggerMessageIds: [],
+          parentRunId,
+        });
+        await runs.appendStep({
+          runId: run.id,
+          type: 'system',
+          payload: { kind: 'workflow_start', workflowId },
+        });
+        await runs.update(run.id, {
+          status,
+          summary: `${workflowId}-done`,
+          ...(status === 'failed' ? { error: 'boom' } : {}),
+        });
+        // 用 created_at 造序：runs.create 的 clock 是递增的，这里直接按 id 顺序足够。
+        void createdAtOffset;
+        return run;
+      };
+      const r1 = await makeWorkflowRun('alpha', 'completed', 1, 'task_1');
+      const r2 = await makeWorkflowRun('beta', 'failed', 2, 'task_2');
+      const r3 = await makeWorkflowRun('alpha', 'failed', 3, 'task_3');
+      const latest = await runs.latestWorkflowRuns('bot_x');
+      expect(latest.get('alpha')?.runId).toBe(r3.id);
+      expect(latest.get('alpha')?.status).toBe('failed');
+      expect(latest.get('beta')?.runId).toBe(r2.id);
+      expect(latest.get('beta')?.status).toBe('failed');
+
+      const page = await runs.workflowRunHistory('bot_x', 'alpha', { limit: 1 });
+      expect(page.runs).toHaveLength(1);
+      expect(page.hasMore).toBe(true);
+      expect(page.runs[0]).toMatchObject({
+        runId: r3.id,
+        taskId: 'task_3',
+        status: 'failed',
+        errorSummary: 'boom',
+        conversationId: 'conv_a',
+      });
+      const next = await runs.workflowRunHistory('bot_x', 'alpha', {
+        limit: 10,
+        before: { createdAt: page.runs[0]!.createdAt, runId: page.runs[0]!.runId },
+      });
+      expect(next.runs.map((entry) => entry.runId)).toEqual([r1.id]);
+      expect(next.hasMore).toBe(false);
+
+      // beta 的历史只含 beta。
+      const beta = await runs.workflowRunHistory('bot_x', 'beta', { limit: 10 });
+      expect(beta.runs.map((entry) => entry.runId)).toEqual([r2.id]);
+    });
+  });
+});

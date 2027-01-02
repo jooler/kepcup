@@ -19,6 +19,23 @@ export function initialForm(fields: readonly McpbUserConfigField[]): McpbForm {
   return Object.fromEntries(fields.map((field) => [field.key, defaultText(field)]));
 }
 
+/**
+ * 重新检视（如点「重新检测」运行时后重新预检）时保留用户已填的值：仍存在的字段沿用旧值，
+ * 新出现的字段用默认值，已消失的字段丢弃。
+ */
+export function mergeForm(
+  fields: readonly McpbUserConfigField[],
+  initial: McpbForm,
+  previous: McpbForm,
+): McpbForm {
+  const next: McpbForm = { ...initial };
+  for (const field of fields) {
+    const value = previous[field.key];
+    if (value !== undefined) next[field.key] = value;
+  }
+  return next;
+}
+
 /** 空白 = 未填；多值按行拆分并去掉空行。布尔恒视为已填。 */
 function isFilled(field: McpbUserConfigField, value: McpbFormValue | undefined): boolean {
   if (field.type === 'boolean' && !field.multiple) return true;

@@ -155,7 +155,8 @@ describe('runPluginSubmissionReview', () => {
     expect(capturedToolNames).not.toContain('write');
     expect(capturedToolNames).not.toContain('bash');
     expect(capturedSystem).toContain('恶意代码');
-    expect(capturedSystem).toContain('5000');
+    expect(capturedSystem).not.toContain('单文件行数');
+    expect(capturedSystem).not.toContain('5000');
     expect(capturedSystem).toContain('提示注入');
     expect(capturedSystem).toContain('不可信');
     expect(capturedPrompt).toContain('io.a/demo');

@@ -47,6 +47,7 @@ import {
   prefetchProjectScopes,
   projectScopeIdsOf,
   retrieveRelevant,
+  RETRIEVAL_RERANK_TOP_N,
   type ProjectScopeLookup,
   type RetrievedMemories,
   type RetrievalAudience,
@@ -58,6 +59,12 @@ import { containsCredential } from './credential-patterns.js';
 import { localDayStart } from './local-date.js';
 import { mentionsSensitiveTopic } from './sensitive-topics.js';
 import { localDateKey, localHourOf } from './local-date.js';
+import {
+  CONSOLIDATION_FAILURE_META,
+  parseConsolidationFailure,
+  shouldSkipConsolidationForFailure,
+} from './consolidation-failure.js';
+import { builtinModelRef } from '../agent/llm-router.js';
 import type { NewMemoryItem } from './store.js';
 
 /**
@@ -512,19 +519,24 @@ export class MemoryService {
    * 检索精排回调（RRF 融合后重排，见 docs/design/16-capability-models.md）：
    * 已配置重排模型时返回「query + 文档 → 按相关性排序的下标数组」，失败或
    * 未配置返回 null——重排永远不阻断检索。
+   *
+   * 成本控制（截断 / top_n 上限 / 缓存 / 并发合流）已下沉到 MediaService.rerank，
+   * 此处只负责：调用方侧的成本门槛（由 retrieveRelevant 的阈值决定）、把
+   * 本次检索的归属（bot / 会话 / run）作为用量上下文透传下去，以及失败回退。
    */
-  async #retrievalReranker(): Promise<
-    ((query: string, documents: string[]) => Promise<number[] | null>) | null
-  > {
+  async #retrievalReranker(
+    attribution?: RerankAttribution,
+  ): Promise<((query: string, documents: string[]) => Promise<number[] | null>) | null> {
     const media = this.#deps.media;
     if (media === undefined) return null;
-    if ((await this.#deps.settings.get()).capabilityModels.rerank === null) return null;
+    const target = (await this.#deps.settings.get()).capabilityModels.rerank;
+    if (target === null) return null;
+    const usage: MediaUsageContext =
+      attribution === undefined ? MEMORY_MEDIA_USAGE : { ...MEMORY_MEDIA_USAGE, ...attribution };
     return async (query, documents) => {
       try {
-        const result = await media.rerank(
-          { query, documents, topN: documents.length },
-          MEMORY_MEDIA_USAGE,
-        );
+        const topN = Math.min(RETRIEVAL_RERANK_TOP_N, documents.length);
+        const result = await media.rerank({ query, documents, topN }, usage);
         return result.results.map((row) => row.index);
       } catch (error) {
         this.#deps.logger.warn(
@@ -1138,14 +1150,24 @@ export class MemoryService {
     kind?: MemoryKind | undefined,
     principalId?: string | null,
     principalScoped?: boolean,
+    options?: { skipRerank?: boolean; runId?: string | null },
   ): Promise<RetrievedMemories> {
     const conversation = await this.#deps.conversations.get(conversationId);
     const audience = await this.#audienceFor(conversationId, principalId, principalScoped === true);
+    const reranker =
+      options?.skipRerank === true
+        ? null
+        : await this.#retrievalReranker({
+            botId,
+            conversationId,
+            runId: options?.runId ?? null,
+          });
     const result = await retrieveRelevant({
       store: await this.storeFor(botId),
       refreshStore: () => this.storeFor(botId),
       embedder: await this.currentEmbedder(),
       queryText: query,
+      ...(kind !== undefined ? { kind } : {}),
       filters: {
         isProject: projectScopeOf(conversation) !== null,
         now: this.#deps.clock.now(),
@@ -1154,11 +1176,9 @@ export class MemoryService {
           ? { audience, projectScopeResolver: this.#projectScopeResolver() }
           : {}),
       },
-      ...(kind !== undefined ? {} : {}),
-      rerank: (await this.#retrievalReranker()) ?? undefined,
+      ...(reranker !== null ? { rerank: reranker } : {}),
     });
     if (kind !== undefined) {
-      result.items = result.items.filter((item) => item.kind === kind);
       const lines = result.items.map((item) => `- [${item.id}] ${item.content}`);
       result.text =
         lines.length > 0 ? `<relevant_memories>\n${lines.join('\n')}\n</relevant_memories>` : '';
@@ -1674,6 +1694,8 @@ export class MemoryService {
     principalScoped?: boolean;
     /** Optional precomputed audience override (host-provided). */
     audience?: RetrievalAudience;
+    /** 本次注入所属的 run（重排用量归因；缺省只记 bot / 会话）。 */
+    runId?: string | null;
   }): Promise<string> {
     if (!(await this.#manager.exists(input.botId))) return '';
     const conversation = await this.#deps.conversations.get(input.conversationId);
@@ -1697,7 +1719,12 @@ export class MemoryService {
           ? { audience, projectScopeResolver: this.#projectScopeResolver() }
           : {}),
       },
-      rerank: (await this.#retrievalReranker()) ?? undefined,
+      rerank:
+        (await this.#retrievalReranker({
+          botId: input.botId,
+          conversationId: input.conversationId,
+          runId: input.runId ?? null,
+        })) ?? undefined,
     });
     this.#deps.logger.debug(
       {
@@ -1896,11 +1923,18 @@ export class MemoryService {
   async enqueueDueConsolidations(): Promise<number> {
     const now = this.#deps.clock.now();
     const today = localDateKey(new Date(now), this.#deps.timeZone);
+    const settings = await this.#deps.settings.get();
     let scheduled = 0;
     for (const bot of await this.#deps.bots.listActive()) {
       if (!(await this.#manager.exists(bot.id))) continue;
       const store = await this.storeFor(bot.id);
       if ((await store.getMeta('last_consolidation_date')) === today) continue;
+      // 后台任务模型当天已因不可恢复的 Provider 错误（如 403 区域限制）失败：
+      // 模型设置没变就不再重复入队（改设置或次日会自动重试），避免每 30 分钟
+      // 给所有 Bot 再起一轮必定失败的 job/run。
+      const failure = parseConsolidationFailure(await store.getMeta(CONSOLIDATION_FAILURE_META));
+      const modelRef = builtinModelRef('consolidation', settings, bot);
+      if (shouldSkipConsolidationForFailure(failure, { today, modelRef })) continue;
       const localHour = localHourOf(new Date(now), this.#deps.timeZone);
       if (localHour < CONSOLIDATION_LOCAL_HOUR) continue; // 本地时间 03:00 之后
       const enqueued = await this.#deps.jobs.enqueue({
@@ -2342,6 +2376,16 @@ function firstSentenceWithinTokens(text: string, budget: number): string {
  * 在 turn 内、写入在 reflection / consolidation 内、重建在后台），统一记为 memory。
  */
 const MEMORY_MEDIA_USAGE: MediaUsageContext = { loopType: 'memory' };
+
+/**
+ * 记忆检索重排的用量归属（可选）：run 注入带 bot / 会话 / run，recall_memory
+ * 工具带 bot / 会话 / 本次 run；无归属的显式 memory.rerank 与反思不传（归全局）。
+ */
+interface RerankAttribution {
+  runId?: string | null;
+  botId?: string | null;
+  conversationId?: string | null;
+}
 
 const PROFILE_FIELD_SETTERS: Record<string, (profile: BotProfile, value: string) => void> = {
   // identity.name 可经 setup interview 的 save_profile 直写，或经

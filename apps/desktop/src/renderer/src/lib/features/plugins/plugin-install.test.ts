@@ -9,6 +9,7 @@ import {
   managingPluginOfSkill,
   missingPluginConfig,
   pluginIdOfSkillSource,
+  preservePluginForm,
 } from './plugin-install';
 
 const field = (patch: Partial<McpbUserConfigField> & { key: string }): McpbUserConfigField => ({
@@ -136,6 +137,24 @@ describe('plugin install form helpers', () => {
     expect(clearPluginSensitive(info, { ...form, docs: { ...form.docs, api_key: 'sk' } })).toEqual({
       docs: { api_key: '', port: '8080', verbose: true, roots: '' },
     });
+  });
+
+  it('preservePluginForm keeps user-entered values across a re-inspect', () => {
+    const previous = { docs: { api_key: 'sk-1', port: '9090', verbose: false, roots: '/data' } };
+    const next = preservePluginForm(info, initialPluginForm(info), previous);
+    expect(next).toEqual({
+      docs: { api_key: 'sk-1', port: '9090', verbose: false, roots: '/data' },
+    });
+    // 未填过的字段取（重新检视后的）默认值
+    expect(
+      preservePluginForm(info, initialPluginForm(info), { docs: { api_key: 'sk-1' } }),
+    ).toEqual({ docs: { api_key: 'sk-1', port: '8080', verbose: true, roots: '' } });
+    // 重新检视后消失的 MCPB 不保留；新出现的 MCPB 用默认值。
+    const noMcp: PluginInspectOutput = { ...info, mcp: [] };
+    expect(preservePluginForm(noMcp, initialPluginForm(noMcp), previous)).toEqual({});
+    // 实例模板（template = true）不建表单，也不保留值。
+    const template: PluginInspectOutput = { ...info, mcp: [{ ...mcpbItem, template: true }] };
+    expect(preservePluginForm(template, initialPluginForm(template), previous)).toEqual({});
   });
 
   it('gates the confirm button on installable and complete config', () => {

@@ -21,6 +21,14 @@ describe('右栏页签请求解析（panel-tab-request）', () => {
     });
   });
 
+  it("'artifacts'：落到产物 tab（不再归位到配置首页）", () => {
+    expect(resolvePanelTabRequest({ ...base, requested: 'artifacts' })).toEqual({
+      kind: 'apply',
+      tab: 'artifacts',
+      detail: null,
+    });
+  });
+
   it('跨对话请求：目标对话还没切过来时先等待', () => {
     expect(
       resolvePanelTabRequest({

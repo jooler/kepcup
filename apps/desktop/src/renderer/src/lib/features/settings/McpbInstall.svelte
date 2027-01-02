@@ -3,6 +3,7 @@
   import { t, listSeparator } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { core } from '$lib/rpc/client.svelte';
+  import { environmentStore } from '$lib/stores/environment.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { appsStore } from '$lib/stores/apps.svelte';
   import { endpointSupports } from '$lib/features/web-shell/endpoint';
@@ -24,11 +25,13 @@
     clearSensitive,
     formatBytes,
     initialForm,
+    mergeForm,
     missingRequired,
     runtimeDownloadUrl,
     runtimeLabel,
     type McpbForm,
   } from './mcpb-install';
+  import { RuntimeRecheck } from './runtime-recheck.svelte';
 
   /**
    * 「安装 .mcpb 包」（D73 P2 §6.5）：选文件 → `mcpb.inspect` 展示摘要 / 兼容性 / 完整启动命令 /
@@ -79,22 +82,45 @@
     }
   }
 
-  async function inspect(): Promise<void> {
+  /** 预检 .mcpb 包；返回是否成功（「重新检测」的 toast 要区分重检成功但预检失败）。 */
+  async function inspect(options?: { preserveForm?: boolean }): Promise<boolean> {
     const target = path.trim();
-    if (target.length === 0) return;
+    if (target.length === 0) return false;
+    // 「重新检测」后重新预检：保留已填的 user_config（只留仍存在的字段）。
+    const previousForm = options?.preserveForm === true ? form : null;
     inspecting = true;
     reset();
     try {
       const result = (await core.call('mcpb.inspect', { path: target })) as McpbInspectOutput;
       info = result;
-      form = initialForm(result.userConfigFields);
+      const initial = initialForm(result.userConfigFields);
+      form =
+        previousForm === null ? initial : mergeForm(result.userConfigFields, initial, previousForm);
+      return true;
     } catch (caught) {
       error = t('settings.mcpbInspectFailed', {
         reason: String((caught as Error).message ?? caught),
       });
+      return false;
     } finally {
       inspecting = false;
     }
+  }
+
+  /**
+   * 「重新检测」运行时（缺 Node 时）：先 `environment.recheck` 让 core 失效登录 shell PATH /
+   * 版本缓存，再重新 `mcpb.inspect`；node 就绪后确认按钮自动恢复可用。
+   */
+  const runtimeRecheck = new RuntimeRecheck({
+    recheck: () => environmentStore.recheck(),
+    refresh: () => inspect({ preserveForm: true }),
+  });
+
+  async function recheckRuntime(): Promise<void> {
+    const result = await runtimeRecheck.run();
+    if (result === null) return;
+    if (result.rechecked && result.refreshed) toast.success(t('settings.envRecheckDone'));
+    else toast.error(t('settings.envActionFailed'));
   }
 
   async function install(): Promise<void> {
@@ -227,6 +253,15 @@
               data-testid="mcpb-runtime-download"
             >
               {t('settings.mcpbRuntimeDownload', { runtime: runtimeLabel(info.runtime.kind) })}
+            </Button>
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={runtimeRecheck.busy}
+              onclick={() => void recheckRuntime()}
+              data-testid="mcpb-runtime-recheck"
+            >
+              {runtimeRecheck.busy ? t('settings.envChecking') : t('settings.envRecheck')}
             </Button>
           </div>
         {/if}

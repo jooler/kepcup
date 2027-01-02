@@ -49,7 +49,9 @@ export function resolveNarrowTab(tab: NarrowTab, teamMode: boolean): NarrowTab {
 
 /**
  * 窄屏模式下的设置弹框要隐藏的分区：「通讯录」「用户画像」已提取为底部 tab
- * （通讯录 / 我），弹框里再出现一份会重复；其余设置留在弹框（入口在「我」页）。
+ * （通讯录 / 我），弹框里再出现一份会重复；「KepCup Connect」是独立顶层分区，
+ * 桌面端点可用时在窄屏设置列表里同样出现（不是个人资料的子条目）；其余设置
+ * 留在弹框（入口在「我」页）。
  */
 export const NARROW_HIDDEN_SETTINGS_SECTIONS: ReadonlySet<string> = new Set([
   'contacts',

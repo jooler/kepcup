@@ -18,11 +18,49 @@ import {
  *   私网校验——来源只有两个：用户配置的自定义 server 自身的回环主机（本机开发），
  *   以及测试注入的 `oauthLoopbackAllowlist`；
  * - 响应体上限 {@link OAUTH_METADATA_MAX_BYTES}（流式计数，超限即中止）；
- * - 只跟随同源重定向（≤3 跳），跨源重定向直接拒绝。
+ * - 默认只跟随同源重定向（≤3 跳），跨源重定向直接拒绝；`allowCrossOriginRedirects` 打开的
+ *   通道（插件市场等「受信端点 302 到对象存储预签名地址」的下载）允许跨源重定向——每一跳
+ *   仍过同一套协议 / 地址校验，只限 GET / HEAD，且跨源那一跳剥离 `authorization` /
+ *   `cookie` / `proxy-authorization` 等凭证头（不把调用方的凭证带给第三方）。
  */
 
 const FETCH_TIMEOUT_MS = 15_000;
-const MAX_SAME_ORIGIN_REDIRECTS = 3;
+const MAX_REDIRECTS = 3;
+
+/**
+ * 跨源重定向后要剥掉的敏感请求头（小写比较）：与浏览器 Fetch 口径一致，凭证头只应发往
+ * 最初的目标源，不能随 302 / 303 / 307 被转发到第三方（如 OSS 预签名地址）。
+ */
+const CROSS_ORIGIN_STRIPPED_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
+
+type RequestHeaders = RequestInit['headers'];
+
+/** 把请求头入参归一成 `[name, value]` 列表（`Headers` 按鸭子类型识别，undici 自带类与全局类可能不同）。 */
+function headerEntries(headers: RequestHeaders): Array<[string, string]> {
+  if (typeof (headers as Headers).forEach === 'function') {
+    return [...(headers as Headers).entries()];
+  }
+  if (Array.isArray(headers)) {
+    return headers.map((pair) => [String(pair[0]), String(pair[1])]);
+  }
+  return Object.entries(headers as Record<string, string>).map(([name, value]) => [
+    name,
+    String(value),
+  ]);
+}
+
+/** 跨源跳转前剥离敏感请求头，其余头原样保留；本来没有请求头时返回 undefined。 */
+function withoutSensitiveHeaders(
+  headers: RequestHeaders | undefined,
+): Record<string, string> | undefined {
+  if (headers === undefined) return undefined;
+  const kept: Record<string, string> = {};
+  for (const [name, value] of headerEntries(headers)) {
+    if (CROSS_ORIGIN_STRIPPED_HEADERS.has(name.toLowerCase())) continue;
+    kept[name] = value;
+  }
+  return kept;
+}
 
 export interface SafeFetchOptions {
   /**
@@ -36,6 +74,13 @@ export interface SafeFetchOptions {
   timeoutMs?: number;
   /** 非回环请求的 dispatcher，缺省共享的守卫 Agent（测试可换）。 */
   dispatcher?: Agent;
+  /**
+   * 是否允许跨源重定向（默认 false）。打开后每一跳仍过协议 / 地址校验（https、拒私网
+   * 字面量、连接守卫拒私网解析），但只对 GET / HEAD 放行：带请求体的请求不跨源转发
+   * （避免 POST 的表单 / 密码被重定向到第三方）；跨源那一跳剥离 `authorization` /
+   * `cookie` / `proxy-authorization`（大小写不敏感），之后各跳保持剥离状态。
+   */
+  allowCrossOriginRedirects?: boolean;
 }
 
 /** 回环例外用的无守卫 Agent（仅对白名单主机使用）。 */
@@ -87,7 +132,7 @@ async function readCapped(response: Response, maxBytes: number): Promise<Uint8Ar
   const declared = Number(response.headers.get('content-length') ?? '0');
   if (Number.isFinite(declared) && declared > maxBytes) {
     void response.body?.cancel().catch(() => undefined);
-    throw new AppError('OAUTH_FLOW_FAILED', `授权服务器响应过大（>${maxBytes} 字节）`);
+    throw new AppError('OAUTH_FLOW_FAILED', `响应内容过大（>${maxBytes} 字节）`);
   }
   if (response.body === null) return new Uint8Array(0);
   const reader = response.body.getReader();
@@ -99,7 +144,7 @@ async function readCapped(response: Response, maxBytes: number): Promise<Uint8Ar
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel().catch(() => undefined);
-      throw new AppError('OAUTH_FLOW_FAILED', `授权服务器响应过大（>${maxBytes} 字节）`);
+      throw new AppError('OAUTH_FLOW_FAILED', `响应内容过大（>${maxBytes} 字节）`);
     }
     chunks.push(value);
   }
@@ -125,7 +170,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}): McpFetch {
     }
     if (isAllowedLoopback(url)) return loopbackDispatcher();
     if (url.protocol !== 'https:') {
-      throw insecure('授权相关端点必须使用 https', url.href);
+      throw insecure('端点必须使用 https', url.href);
     }
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
     if (net.isIP(hostname) !== 0) {
@@ -147,14 +192,16 @@ export function createSafeFetch(options: SafeFetchOptions = {}): McpFetch {
       ...(init?.signal ? [init.signal] : []),
     ]);
     const origin = url.origin;
+    let requestHeaders: RequestHeaders | undefined = init?.headers;
+    let strippedCrossOriginHeaders = false;
 
-    for (let hop = 0; hop <= MAX_SAME_ORIGIN_REDIRECTS; hop += 1) {
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
       const dispatcher = checkHop(url);
       let response: Response;
       try {
         response = (await undiciFetch(url, {
           method,
-          headers: init?.headers as Record<string, string> | undefined,
+          headers: requestHeaders as Record<string, string> | undefined,
           body: body as never,
           redirect: 'manual',
           signal,
@@ -170,9 +217,25 @@ export function createSafeFetch(options: SafeFetchOptions = {}): McpFetch {
         void response.body?.cancel().catch(() => undefined);
         const next = new URL(response.headers.get('location') as string, url);
         if (next.origin !== origin) {
-          throw insecure('授权相关请求不允许跨源重定向', next.href);
+          if (options.allowCrossOriginRedirects !== true) {
+            throw insecure('不允许跨源重定向', next.href);
+          }
+          if (method !== 'GET' && method !== 'HEAD') {
+            throw insecure('非 GET 请求不允许跨源重定向', next.href);
+          }
+          // 跨源后不再转发凭证头：选「剥离后继续」而不是拒绝——市场下载通道全是 GET、
+          // 只带 accept，剥离不影响 302 到 OSS 预签名地址；同时保证与 OAuth 共享本函数时，
+          // 打开开关也不会把 authorization / cookie 送到第三方（口径同浏览器 Fetch）。
+          // 剥离一次即持续，后续同源 / 跨源各跳都不再带这些头。
+          if (!strippedCrossOriginHeaders) {
+            requestHeaders = withoutSensitiveHeaders(requestHeaders);
+            strippedCrossOriginHeaders = true;
+          }
         }
-        if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
+        if (
+          response.status === 303 ||
+          ((response.status === 301 || response.status === 302) && method === 'POST')
+        ) {
           method = 'GET';
           body = undefined;
         }

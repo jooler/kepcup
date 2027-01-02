@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '$lib/i18n';
 import { groupPermissions } from './connect-im-users';
 import { buildConnectSidebarViews, connectUnreadCountFor } from '../sidebar/sidebar-connect';
+import { sidebarHidden } from '../sidebar/sidebar-hidden.svelte';
+import { connectEntryKey } from '../sidebar/sidebar-hidden';
 
 /**
  * ConnectImState 生命周期并发边界（阶段 D 复审 P3）：
@@ -246,6 +248,28 @@ vi.mock('../connect-account/platform-connect-account', () => ({
     code: null,
     message: error instanceof Error ? error.message : String(error),
   }),
+}));
+
+// 官方审核通过通知触发的副作用（市场重拉 / 「我的插件」审核轮询）：mock 掉真实 store，只验接线。
+const pluginNoticeMocks = vi.hoisted(() => ({
+  loadMarket: vi.fn(async (_force?: boolean) => {}),
+  searchMarket: vi.fn(async (_query: string) => {}),
+  kick: vi.fn(),
+  market: [] as Array<{ id: string }>,
+}));
+
+vi.mock('../plugins/plugins.svelte', () => ({
+  plugins: {
+    get market() {
+      return pluginNoticeMocks.market;
+    },
+    loadMarket: pluginNoticeMocks.loadMarket,
+    searchMarket: pluginNoticeMocks.searchMarket,
+  },
+}));
+
+vi.mock('../extension-center/submission-review-poller', () => ({
+  submissionReviewPoller: { kick: pluginNoticeMocks.kick },
 }));
 
 const { ConnectImState } = await import('./connect-im.svelte');
@@ -3884,6 +3908,368 @@ describe('ConnectImState 发送乐观更新与增量合并', () => {
       await vi.waitFor(() => {
         expect(mocks.chat.usage).toHaveBeenCalled();
       });
+    } finally {
+      await cleanupState(state);
+    }
+  });
+});
+
+describe('Connect 隐藏会话收到新消息自动恢复', () => {
+  it('收到别人新消息清除隐藏键；本人/系统/旧消息与普通刷新不恢复', async () => {
+    const conversation = groupConversation({
+      conversationId: 'conv-hidden',
+      lastSeq: 3,
+      lastReadSeq: 3,
+      unreadCount: 0,
+      syncedSeq: 3,
+    });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members: [] });
+    const key = connectEntryKey('conv-hidden');
+    const state = await readyState();
+    try {
+      sidebarHidden.hide(key);
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+      // 普通刷新 / 无新消息的重连不恢复隐藏条目。
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+
+      // 本人消息、系统消息不触发恢复。
+      const own = { ...textPreview('own-1', 'user', 4), conversationId: 'conv-hidden', senderUserId: 'u1' };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 20,
+        messages: [own],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+
+      const system = {
+        ...textPreview('sys-1', 'system', 5),
+        conversationId: 'conv-hidden',
+        senderUserId: null,
+        messageType: 'system',
+      };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 21,
+        messages: [system],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+
+      // 收到别人的新消息（seq 大于当前 lastSeq）→ 自动回左栏。
+      const incoming = {
+        ...textPreview('in-1', 'user', 6),
+        conversationId: 'conv-hidden',
+        senderUserId: 'u-peer',
+      };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 22,
+        messages: [incoming],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(false);
+
+      // 再次移除后，重放旧 seq（不大于当前 lastSeq）不恢复。
+      sidebarHidden.hide(key);
+      const old = {
+        ...textPreview('in-old', 'user', 5),
+        conversationId: 'conv-hidden',
+        senderUserId: 'u-peer',
+      };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 23,
+        messages: [old],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+
+      // 撤回的消息不恢复。
+      const recalled = {
+        ...textPreview('in-recalled', 'user', 7),
+        conversationId: 'conv-hidden',
+        senderUserId: 'u-peer',
+        recalledAt: 123,
+      };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 24,
+        messages: [recalled],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+    } finally {
+      mocks.chat.sync.mockResolvedValue(undefined);
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      sidebarHidden.show(key);
+      await cleanupState(state);
+    }
+  });
+
+  it('列表里还没有该会话（previousLastSeq 未知）时保守不恢复', async () => {
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+    const key = connectEntryKey('conv-unknown');
+    const state = await readyState();
+    try {
+      sidebarHidden.hide(key);
+      const incoming = {
+        ...textPreview('in-unknown', 'user', 9),
+        conversationId: 'conv-unknown',
+        senderUserId: 'u-peer',
+      };
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 30,
+        messages: [incoming],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      expect(sidebarHidden.isHidden(key)).toBe(true);
+    } finally {
+      mocks.chat.sync.mockResolvedValue(undefined);
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      sidebarHidden.show(key);
+      await cleanupState(state);
+    }
+  });
+});
+
+describe('ConnectImState 官方插件审核通过通知刷新市场', () => {
+  function officialConversation(overrides: Partial<ConversationRecord> = {}): ConversationRecord {
+    return selfConversation({
+      conversationId: 'conv-official',
+      type: 'official',
+      title: 'KepCup 官方',
+      lastSeq: 5,
+      lastReadSeq: 5,
+      lastMessageId: 'm-old',
+      lastMessageAt: 1000,
+      syncedSeq: 5,
+      ...overrides,
+    });
+  }
+
+  function approvalMessage(overrides: Partial<MessageRecord> = {}): MessageRecord {
+    return {
+      ...textPreview('l-approval', 'official', 6),
+      conversationId: 'conv-official',
+      messageId: 'm-approval',
+      senderOfficialAccountId: 'official-1',
+      body: '你提交的插件 示例插件 v0.1.0 已通过审核并上架',
+      payloadJson: JSON.stringify({
+        event: 'plugin_review_approved',
+        pluginId: 'io.kepcup/demo-plugin',
+        pluginName: '示例插件',
+        version: '0.1.0',
+        reviewId: 'rev-1',
+        approvedAt: '2027-01-01T15:39:00Z',
+      }),
+      ...overrides,
+    };
+  }
+
+  afterEach(() => {
+    pluginNoticeMocks.market = [];
+    mocks.chat.sync.mockResolvedValue(undefined);
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+    mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+    delete (mocks.chat as Record<string, unknown>).syncConversation;
+  });
+
+  it('增量同步收到官方审核通过消息：loadMarket(true) + kick，市场仍缺条目时 searchMarket 兜底', async () => {
+    const conv = officialConversation();
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: conv, members: [] });
+    const state = await readyState();
+    try {
+      pluginNoticeMocks.loadMarket.mockClear();
+      pluginNoticeMocks.kick.mockClear();
+      pluginNoticeMocks.searchMarket.mockClear();
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 9,
+        messages: [approvalMessage()],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      await tick();
+      expect(pluginNoticeMocks.loadMarket).toHaveBeenCalledTimes(1);
+      expect(pluginNoticeMocks.loadMarket).toHaveBeenCalledWith(true);
+      expect(pluginNoticeMocks.kick).toHaveBeenCalledTimes(1);
+      expect(pluginNoticeMocks.searchMarket).toHaveBeenCalledTimes(1);
+      expect(pluginNoticeMocks.searchMarket).toHaveBeenCalledWith('io.kepcup/demo-plugin');
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('loadMarket(true) 后市场已有该插件：不再调用 searchMarket', async () => {
+    const conv = officialConversation();
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: conv, members: [] });
+    const state = await readyState();
+    try {
+      pluginNoticeMocks.loadMarket.mockClear();
+      pluginNoticeMocks.kick.mockClear();
+      pluginNoticeMocks.searchMarket.mockClear();
+      pluginNoticeMocks.loadMarket.mockImplementationOnce(async () => {
+        pluginNoticeMocks.market = [{ id: 'io.kepcup/demo-plugin' }];
+      });
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 9,
+        messages: [approvalMessage()],
+        metadataChanged: false,
+      });
+      await state.triggerSync();
+      await tick();
+      expect(pluginNoticeMocks.loadMarket).toHaveBeenCalledWith(true);
+      expect(pluginNoticeMocks.kick).toHaveBeenCalledTimes(1);
+      expect(pluginNoticeMocks.searchMarket).not.toHaveBeenCalled();
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('同一官方消息在后续同步重放时只触发一次刷新', async () => {
+    const conv = officialConversation();
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: conv, members: [] });
+    const state = await readyState();
+    try {
+      pluginNoticeMocks.loadMarket.mockClear();
+      const approval = approvalMessage();
+      const syncPayload = {
+        appliedEvents: 1,
+        resynced: false,
+        cursor: 9,
+        messages: [approval],
+        metadataChanged: false,
+      };
+      mocks.chat.sync.mockResolvedValueOnce(syncPayload);
+      await state.triggerSync();
+      await tick();
+      mocks.chat.sync.mockResolvedValueOnce({ ...syncPayload, cursor: 10 });
+      await state.triggerSync();
+      await tick();
+      expect(pluginNoticeMocks.loadMarket).toHaveBeenCalledTimes(1);
+      expect(pluginNoticeMocks.kick).toHaveBeenCalledTimes(1);
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('resync 全量重建后补扫官方会话本次新增的消息并触发刷新', async () => {
+    let conversations = [officialConversation({ lastSeq: 5 })];
+    mocks.chat.getConversations.mockImplementation(async () => ({ conversations }));
+    mocks.chat.getConversation.mockImplementation(async () => ({
+      conversation: conversations[0] ?? null,
+      members: [],
+    }));
+    const state = await readyState();
+    try {
+      pluginNoticeMocks.loadMarket.mockClear();
+      pluginNoticeMocks.kick.mockClear();
+      conversations = [officialConversation({ lastSeq: 6, lastMessageId: 'm-approval' })];
+      const approval = approvalMessage();
+      mocks.chat.getMessages.mockImplementation(async (input) => {
+        const { afterSeq } = input as { afterSeq?: number };
+        if (afterSeq !== undefined) return { items: [approval], hasMore: false };
+        return { items: [], hasMore: false };
+      });
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 0,
+        resynced: true,
+        cursor: 11,
+        messages: [],
+        metadataChanged: true,
+      });
+      await state.triggerSync();
+      await tick();
+      expect(mocks.chat.getMessages).toHaveBeenCalledWith({
+        conversationId: 'conv-official',
+        afterSeq: 5,
+        limit: 100,
+      });
+      expect(pluginNoticeMocks.loadMarket).toHaveBeenCalledTimes(1);
+      expect(pluginNoticeMocks.loadMarket).toHaveBeenCalledWith(true);
+      expect(pluginNoticeMocks.kick).toHaveBeenCalledTimes(1);
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('resync 后官方会话 lastSeq 未变（历史旧消息）：不扫描也不触发刷新', async () => {
+    const conv = officialConversation({ lastSeq: 5 });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: conv, members: [] });
+    mocks.chat.getMessages.mockResolvedValue({
+      items: [approvalMessage({ seq: 5, messageId: 'm-old-approval' })],
+      hasMore: false,
+    });
+    const state = await readyState();
+    try {
+      pluginNoticeMocks.loadMarket.mockClear();
+      pluginNoticeMocks.kick.mockClear();
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.sync.mockResolvedValueOnce({
+        appliedEvents: 0,
+        resynced: true,
+        cursor: 11,
+        messages: [],
+        metadataChanged: true,
+      });
+      await state.triggerSync();
+      await tick();
+      const scannedAfterSeq = mocks.chat.getMessages.mock.calls.some(
+        ([input]) => (input as { afterSeq?: number }).afterSeq !== undefined,
+      );
+      expect(scannedAfterSeq).toBe(false);
+      expect(pluginNoticeMocks.loadMarket).not.toHaveBeenCalled();
+      expect(pluginNoticeMocks.kick).not.toHaveBeenCalled();
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('打开官方会话拉到的新增审核通过消息触发刷新，历史旧消息不重复触发', async () => {
+    const conv = officialConversation({ lastSeq: 5 });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: conv, members: [] });
+    const state = await readyState();
+    try {
+      pluginNoticeMocks.loadMarket.mockClear();
+      pluginNoticeMocks.kick.mockClear();
+      const syncConversation = vi.fn(async () => ({ fetched: 1 }));
+      (mocks.chat as Record<string, unknown>).syncConversation = syncConversation;
+      const old = approvalMessage({ seq: 5, messageId: 'm-old-approval', localId: 'l-old' });
+      const fresh = approvalMessage({ seq: 6 });
+      mocks.chat.getMessages.mockResolvedValue({ items: [old, fresh], hasMore: false });
+      await state.selectConversation('conv-official');
+      await tick();
+      expect(syncConversation).toHaveBeenCalledWith({ conversationId: 'conv-official' });
+      expect(pluginNoticeMocks.loadMarket).toHaveBeenCalledTimes(1);
+      expect(pluginNoticeMocks.loadMarket).toHaveBeenCalledWith(true);
+      expect(pluginNoticeMocks.kick).toHaveBeenCalledTimes(1);
     } finally {
       await cleanupState(state);
     }

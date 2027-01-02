@@ -29,7 +29,14 @@ afterAll(() => {
 
 const logger = { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} };
 
-async function services(options: { mode?: PermissionMode; sshFenceActive?: boolean } = {}) {
+async function services(
+  options: {
+    mode?: PermissionMode;
+    sshFenceActive?: boolean;
+    delegatorMode?: PermissionMode | null;
+    decisionModel?: boolean;
+  } = {},
+) {
   const db: SqliteDatabase = openDatabase({
     path: path.join(dir, `main-${Math.random().toString(36).slice(2)}.db`),
     key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
@@ -49,6 +56,8 @@ async function services(options: { mode?: PermissionMode; sshFenceActive?: boole
     loopType: 'task',
   };
   const mode = options.mode ?? 'manual';
+  const delegatorMode = options.delegatorMode ?? null;
+  let decisionCalls = 0;
   const auditLog = new AuditService({ db: data, clock });
   const approvals = new ApprovalsService({
     db: data,
@@ -65,11 +74,39 @@ async function services(options: { mode?: PermissionMode; sshFenceActive?: boole
       effective: async () => ({ mode, source: 'conversation' }),
     },
     sshFence: { activeFor: async () => options.sshFenceActive === true },
+    ...(delegatorMode !== null
+      ? { delegatorPermission: async () => ({ mode: delegatorMode, botId: 'bot_delegator' }) }
+      : {}),
+    ...(options.decisionModel === true
+      ? {
+          permissionDecision: {
+            decide: async () => {
+              decisionCalls += 1;
+              return {
+                verdict: 'safe' as const,
+                confidence: 0.99,
+                reason: 'model says safe',
+                provider: 'mock',
+                model: 'mock-model',
+                latencyMs: 1,
+                cached: false,
+              };
+            },
+          },
+        }
+      : {}),
     publish: () => {},
     notify: () => {},
     audit: (actor, action, detail) => void auditLog.record(actor, action, detail),
   });
-  return { approvals, identity, messages, conversationId, auditLog };
+  return {
+    approvals,
+    identity,
+    messages,
+    conversationId,
+    auditLog,
+    decisionCalls: () => decisionCalls,
+  };
 }
 
 async function pendingStatus(
@@ -278,6 +315,257 @@ describe('bypass level decisions', () => {
     const id = (await approvals.list(identity.conversationId ?? undefined))[0]?.id ?? '';
     await approvals.decide(id, false);
     expect((await pending).decision).toBe('denied');
+  });
+});
+
+describe('委托第二轮机：执行方 B 要弹卡时按发起方 A 的档位裁决', () => {
+  const unsandboxed = {
+    command: 'pnpm --filter @kepcup/desktop typecheck 2>&1 | tail -40',
+    cwd: dir,
+    reason: 'desktop 包 typecheck：验证改动无类型错误',
+  };
+
+  it('B 非完全控制 + A 完全控制：非黑名单的沙箱外执行直接放行，不出卡', async () => {
+    const { approvals, identity, auditLog } = await services({
+      mode: 'manual',
+      delegatorMode: 'bypass',
+    });
+    const outcome = await approvals.request(identity, 'unsandboxed', unsandboxed);
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.autoApproved).toBe(true);
+    expect(outcome.approval.decision).toMatchObject({ via: 'bypass' });
+    const rows = await auditLog.listByConversation(identity.conversationId!);
+    expect(
+      rows.find((row) => row.action === 'approval_auto' && row.detail['approved'] === true)?.detail,
+    ).toMatchObject({ via: 'bypass', delegatedByBotId: 'bot_delegator' });
+    expect(
+      (await approvals.list(identity.conversationId ?? undefined)).some(
+        (approval) => approval.status === 'pending',
+      ),
+    ).toBe(false);
+  });
+
+  it('B 非完全控制 + A 完全控制、命令命中黑名单：直接拒绝并写明发起方，不出卡', async () => {
+    const { approvals, identity, auditLog } = await services({
+      mode: 'manual',
+      delegatorMode: 'bypass',
+    });
+    await expect(
+      approvals.request(identity, 'unsandboxed', { command: 'rm -rf /', cwd: dir, reason: 'x' }),
+    ).rejects.toMatchObject({
+      code: 'CATASTROPHIC_COMMAND',
+      message: expect.stringContaining('灾难性'),
+    });
+    expect(
+      (await approvals.list(identity.conversationId ?? undefined)).some(
+        (approval) => approval.status === 'pending',
+      ),
+    ).toBe(false);
+    const rows = await auditLog.listByConversation(identity.conversationId!);
+    const refused = rows.find(
+      (row) => row.action === 'approval_auto' && row.detail['refused'] === true,
+    );
+    expect(refused?.detail).toMatchObject({ via: 'bypass', delegatedByBotId: 'bot_delegator' });
+  });
+
+  it('A 非完全控制（manual）：仍按 B 自己的档位出卡等用户', async () => {
+    const { approvals, identity } = await services({ mode: 'manual', delegatorMode: 'manual' });
+    void approvals.request(identity, 'unsandboxed', unsandboxed);
+    await vi.waitFor(async () => expect(await pendingStatus(approvals, identity)).toBe('pending'));
+  });
+
+  it('无发起方归属（delegatorPermission 未返回 bypass）：维持原流程出卡', async () => {
+    const { approvals, identity } = await services({ mode: 'manual' });
+    void approvals.request(identity, 'unsandboxed', unsandboxed);
+    await vi.waitFor(async () => expect(await pendingStatus(approvals, identity)).toBe('pending'));
+  });
+
+  it('A 完全控制也不越过 app_ui 界面发起 MCP 写操作的人工确认', async () => {
+    const { approvals, identity } = await services({ mode: 'manual', delegatorMode: 'bypass' });
+    const pending = approvals.request(
+      identity,
+      'mcp_tool',
+      {
+        serverId: 's',
+        serverName: 'S',
+        toolName: 't',
+        argsSummary: '{}',
+        risk: 'write',
+        origin: 'app_ui',
+      },
+      { requireHuman: true },
+    );
+    await vi.waitFor(async () => expect(await pendingStatus(approvals, identity)).toBe('pending'));
+    const id = (await approvals.list(identity.conversationId ?? undefined))[0]?.id ?? '';
+    await approvals.decide(id, false);
+    expect((await pending).decision).toBe('denied');
+  });
+
+  it('第二轮机排在决策模型之前：A 完全控制时先按第二轮机裁决，不调用决策模型', async () => {
+    const { approvals, identity, decisionCalls } = await services({
+      mode: 'manual',
+      delegatorMode: 'bypass',
+      decisionModel: true,
+    });
+    const outcome = await approvals.request(identity, 'unsandboxed', unsandboxed);
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.decision).toMatchObject({ via: 'bypass' });
+    expect(decisionCalls()).toBe(0);
+  });
+
+  it('发起方为自动授权（auto）时不算第二轮机来源：仍按执行方档位出卡', async () => {
+    const { approvals, identity } = await services({ mode: 'manual', delegatorMode: 'auto' });
+    void approvals.request(identity, 'unsandboxed', unsandboxed);
+    await vi.waitFor(async () => expect(await pendingStatus(approvals, identity)).toBe('pending'));
+  });
+
+  it('第二轮机命中去重门：拒绝并记录 delegatedByBotId，文案写明委托发起方完全控制档', async () => {
+    const { approvals, identity, auditLog } = await services({
+      mode: 'manual',
+      delegatorMode: 'bypass',
+    });
+    const gate = {
+      verdict: 'repeat' as const,
+      prior: {
+        id: 'eff_1',
+        status: 'completed',
+        approvalId: null,
+        summary: 'unsandboxed typecheck',
+        receipt: null,
+        createdAt: 1,
+        settledAt: 2,
+      },
+    };
+    await expect(
+      runInToolCall(
+        () =>
+          approvals.request(identity, 'unsandboxed', {
+            command: 'pnpm --filter @kepcup/desktop typecheck',
+            cwd: dir,
+            reason: 'typecheck',
+          }),
+        {
+          effect: {
+            escalate: () => {},
+            noteApproval: () => {},
+            approvalGate: async () => gate,
+          },
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: 'DUPLICATE_EFFECT',
+      message: expect.stringContaining('委托发起方'),
+    });
+    const rows = await auditLog.listByConversation(identity.conversationId!);
+    const refused = rows.find(
+      (row) => row.action === 'approval_auto' && row.detail['refused'] === true,
+    );
+    expect(refused?.detail).toMatchObject({
+      via: 'bypass',
+      delegatedByBotId: 'bot_delegator',
+      category: 'completed-prior-effect',
+    });
+    expect(String(refused?.detail['reason'])).toContain('委托发起方');
+  });
+
+  it('第二轮机覆盖 egress / mcp_tool 类别的审计标注', async () => {
+    const { approvals, identity, auditLog } = await services({
+      mode: 'manual',
+      delegatorMode: 'bypass',
+    });
+    const egress = await approvals.request(identity, 'egress', {
+      channel: 'web',
+      target: 'https://example.com/api',
+      reason: 'publish',
+    });
+    expect(egress.decision).toBe('approved');
+    expect(egress.approval.decision).toMatchObject({ via: 'bypass' });
+    const mcp = await approvals.request(identity, 'mcp_tool', {
+      serverId: 's',
+      serverName: 'S',
+      toolName: 't',
+      argsSummary: '{}',
+      risk: 'write',
+    });
+    expect(mcp.decision).toBe('approved');
+    const rows = await auditLog.listByConversation(identity.conversationId!);
+    expect(
+      rows.find(
+        (row) => row.action === 'egress_tainted' && row.detail['approvalId'] === egress.approval.id,
+      )?.detail,
+    ).toMatchObject({ via: 'bypass', delegatedByBotId: 'bot_delegator' });
+    expect(
+      rows.find(
+        (row) => row.action === 'approval_auto' && row.detail['approvalId'] === mcp.approval.id,
+      )?.detail,
+    ).toMatchObject({ via: 'bypass', delegatedByBotId: 'bot_delegator' });
+  });
+
+  it('M2：submitNonBlocking 也走第二轮机（执行方要建卡、发起方完全控制 → 直接放行）', async () => {
+    const { approvals, identity, auditLog } = await services({
+      mode: 'manual',
+      delegatorMode: 'bypass',
+    });
+    let decided: string | null = null;
+    const approval = await approvals.submitNonBlocking(
+      identity,
+      'environment',
+      { needs: ['node'], reason: 'install node' },
+      (outcome) => {
+        decided = outcome.decision;
+      },
+    );
+    expect(approval.status).toBe('approved');
+    expect(approval.autoApproved).toBe(true);
+    expect(approval.decision).toMatchObject({ via: 'bypass' });
+    expect(decided).toBe('approved');
+    const rows = await auditLog.listByConversation(identity.conversationId!);
+    expect(
+      rows.find((row) => row.action === 'approval_auto' && row.detail['approvalId'] === approval.id)
+        ?.detail,
+    ).toMatchObject({ via: 'bypass', delegatedByBotId: 'bot_delegator' });
+  });
+
+  it('M2：submitNonBlocking 的第二轮机同样按黑名单拒绝（不出卡）', async () => {
+    const { approvals, identity } = await services({
+      mode: 'manual',
+      delegatorMode: 'bypass',
+    });
+    await expect(
+      approvals.submitNonBlocking(
+        identity,
+        'unsandboxed',
+        { command: 'rm -rf /', cwd: dir, reason: 'x' },
+        () => {},
+      ),
+    ).rejects.toMatchObject({ code: 'CATASTROPHIC_COMMAND' });
+    expect(
+      (await approvals.list(identity.conversationId ?? undefined)).some(
+        (approval) => approval.status === 'pending',
+      ),
+    ).toBe(false);
+  });
+
+  it('M2：submitNonBlocking 保留 app_ui + requireHuman 的人工确认例外', async () => {
+    const { approvals, identity } = await services({
+      mode: 'manual',
+      delegatorMode: 'bypass',
+    });
+    const approval = await approvals.submitNonBlocking(
+      identity,
+      'mcp_tool',
+      {
+        serverId: 's',
+        serverName: 'S',
+        toolName: 't',
+        argsSummary: '{}',
+        risk: 'write',
+        origin: 'app_ui',
+      },
+      () => {},
+      { requireHuman: true },
+    );
+    expect(approval.status).toBe('pending');
   });
 });
 

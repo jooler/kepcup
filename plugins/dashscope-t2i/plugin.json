@@ -1,11 +1,11 @@
 {
   "format_version": 1,
   "id": "io.kepcup/dashscope-t2i",
-  "name": "Qwen-Image 3.0 文生图",
+  "name": "Qwen-Image 文生图",
   "icon": "icon.svg",
-  "version": "1.2.1",
-  "description": "阿里云百炼 Qwen-Image 3.0 执行型官方插件：插件内自带异步提交 / 轮询 / 进度 / 错误映射实现（经宿主网络白名单访问 dashscope.aliyuncs.com），产物下载与落附件在应用侧完成。",
-  "usage": "安装后在插件详情「账号实例」添加百炼账号并填入 API Key（百炼控制台 bailian.console.aliyun.com 创建），再到 Bot 详情展开本插件卡片勾选「百炼 Qwen-Image 3.0」条目；勾选后该 Bot 的 generate_image 即可走本插件。未填 Key 时调用会提示补配。若条目报 url error，说明该 model 不在本端点支持列表里，可在插件清单的条目 params.model 覆盖为在售 qwen-image 模型。",
+  "version": "1.3.0",
+  "description": "阿里云百炼 Qwen-Image 执行型官方插件：默认提供 Qwen-Image 3.5（支持文生图与最多 10 张参考图的图像编辑、RGBA 透明底输出），并保留 Qwen-Image 3.0 旧条目。插件内自带异步提交 / 轮询 / 进度 / 错误映射实现（经宿主网络白名单访问 dashscope.aliyuncs.com），产物下载与落附件在应用侧完成。",
+  "usage": "安装后在插件详情「账号实例」添加百炼账号并填入 API Key（百炼控制台 bailian.console.aliyun.com 创建），再到 Bot 详情展开本插件卡片勾选「百炼 Qwen-Image 3.5（文生图）」条目（旧项目可继续勾选「百炼 Qwen-Image 3.0（文生图）」）；勾选后该 Bot 的 generate_image 即可走本插件。未填 Key 时调用会提示补配。若条目报 url error，说明该 model 不在本端点支持列表里，可在插件清单的条目 params.model 覆盖为在售 qwen-image 模型。",
   "author": {
     "name": "KepCup",
     "url": "https://kepcup.com"
@@ -38,11 +38,26 @@
   "contributions": {
     "capabilityModels": [
       {
+        "id": "qwen-image-3-5",
+        "capability": "image",
+        "model": "qwen-image-3.5",
+        "displayName": "百炼 Qwen-Image 3.5（文生图）",
+        "description": "百炼 qwen-image-3.5 异步文生图 / 图像编辑：提交任务后轮询结果（可上报排队 / 生成中阶段并响应取消）；带参考图即编辑（3.5 最多 10 张参考图，支持持续编辑与透明背景 RGBA 输出）。支持尺寸 / 张数（1–6）/ 种子 / 提示词改写（默认 agent 模式）/ 思考 / 水印参数；不支持负向提示词。厂商任务数据（含图片 URL）保留 24 小时，应用会立即下载保存。",
+        "params": {
+          "size": "1024*1024",
+          "n": 1,
+          "prompt_extend": true,
+          "prompt_extend_mode": "agent",
+          "enable_thinking": true,
+          "watermark": false
+        }
+      },
+      {
         "id": "qwen-image-3",
         "capability": "image",
         "model": "qwen-image-3.0",
         "displayName": "百炼 Qwen-Image 3.0（文生图）",
-        "description": "百炼 qwen-image 系列异步文生图：提交任务后轮询结果（可上报排队 / 生成中阶段并响应取消）；带参考图即编辑（3.0 系列最多 3 张）。支持尺寸 / 张数 / 种子 / 提示词扩写 / 水印参数；厂商任务数据（含图片 URL）保留 24 小时，应用会立即下载保存。",
+        "description": "百炼 qwen-image 系列异步文生图：提交任务后轮询结果（可上报排队 / 生成中阶段并响应取消）；带参考图即编辑（3.0 系列最多 3 张）。支持尺寸 / 张数 / 种子 / 负向提示词 / 提示词扩写 / 水印参数；厂商任务数据（含图片 URL）保留 24 小时，应用会立即下载保存。",
         "params": {
           "size": "1024*1024",
           "n": 1,

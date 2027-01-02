@@ -107,7 +107,8 @@ describe('resolveNarrowTab / isNarrowTabAvailable（团队模式回落）', () =
 });
 
 describe('NARROW_HIDDEN_SETTINGS_SECTIONS', () => {
-  test('窄屏设置弹框隐藏通讯录与用户画像（提取为底部 tab）', () => {
+  test('窄屏设置弹框隐藏通讯录与用户画像（提取为底部 tab）；Connect 是顶层分区不隐藏', () => {
     expect([...NARROW_HIDDEN_SETTINGS_SECTIONS].sort()).toEqual(['contacts', 'profile']);
+    expect(NARROW_HIDDEN_SETTINGS_SECTIONS.has('connect')).toBe(false);
   });
 });

@@ -18,7 +18,7 @@ import {
 } from './connect-oauth-loopback';
 
 /**
- * KepCup Connect 账号（设置 → 个人资料 → KepCup Connect）：手机验证码登录 /
+ * KepCup Connect 账号（设置 → KepCup Connect → 账户）：手机验证码登录 /
  * 已有账号登录、首次手机号自动注册（由 Connect 后端 `POST /api/v1/auth/sms/verify`
  * 完成），会话令牌只在主进程持有。
  *

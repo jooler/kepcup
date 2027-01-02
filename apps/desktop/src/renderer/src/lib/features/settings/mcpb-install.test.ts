@@ -6,6 +6,7 @@ import {
   clearSensitive,
   formatBytes,
   initialForm,
+  mergeForm,
   missingRequired,
 } from './mcpb-install';
 
@@ -80,5 +81,34 @@ describe('mcpb install form helpers', () => {
     expect(formatBytes(5 * 1024 * 1024)).toBe('5.0 MB');
     expect(formatBytes(41.1 * 1024 * 1024 * 1024)).toBe('41.1 GB');
     expect(formatBytes(2 * 1024 * 1024 * 1024 * 1024)).toBe('2.0 TB');
+  });
+
+  it('mergeForm keeps previously entered values for fields that still exist', () => {
+    // 重新预检（如点「重新检测」运行时后）：已填值沿用，已消失的字段丢弃，新字段用默认值。
+    const two = [
+      field({ key: 'api_key', title: 'API Key', required: true, sensitive: true }),
+      field({ key: 'port', type: 'number', default: 8080 }),
+    ];
+    expect(mergeForm(two, initialForm(two), { api_key: 'sk-1', port: '9090', gone: 'x' })).toEqual({
+      api_key: 'sk-1',
+      port: '9090',
+    });
+    const grown = [...two, field({ key: 'region', default: 'us' })];
+    expect(mergeForm(grown, initialForm(grown), { port: '9090' })).toEqual({
+      api_key: '',
+      port: '9090',
+      region: 'us',
+    });
+    // 旧值为空字符串 / false 也照旧沿用（不能用 truthy 判定）。
+    expect(
+      mergeForm(
+        [field({ key: 'verbose', type: 'boolean', default: true }), field({ key: 'note' })],
+        initialForm([
+          field({ key: 'verbose', type: 'boolean', default: true }),
+          field({ key: 'note' }),
+        ]),
+        { verbose: false, note: '' },
+      ),
+    ).toEqual({ verbose: false, note: '' });
   });
 });

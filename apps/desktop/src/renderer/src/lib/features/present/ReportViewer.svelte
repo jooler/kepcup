@@ -26,12 +26,20 @@
     if (reportViewerRequestStale(reportViewer.current)) reportViewer.close();
   });
 
-  // 打开时把焦点移到关闭按钮，关闭时还给原来的元素。
+  // 打开时记下打开前持有焦点的元素，关闭时还给原来的元素。只依赖 open：
+  // 切换到另一条报告（current 变、open 保持 true）不重跑，不把焦点还回去。
   $effect(() => {
     if (!reportViewer.open) return;
     const previous = document.activeElement as HTMLElement | null;
-    queueMicrotask(() => closeButton?.focus());
     return () => previous?.focus?.();
+  });
+
+  // 打开或切换到另一条报告时都把焦点移到关闭按钮。切换报告时 open 保持 true，
+  // 而 show() 已先 blur 列表按钮，不依赖 current 重设焦点会落到 body。
+  $effect(() => {
+    const openDocument = reportViewer.current;
+    if (openDocument === null) return;
+    queueMicrotask(() => closeButton?.focus());
   });
 
   $effect(() => {

@@ -22,6 +22,9 @@ playwright-report/
 .vitest-*.json
 .blob-storage/
 
+# 独立审查报告目录（只锚定仓库根，本地产物，不入库）
+/reviews/
+
 # environment
 .env
 .env.*

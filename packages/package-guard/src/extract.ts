@@ -30,7 +30,12 @@ export async function extractZip(
   if (archive.entries.length > limits.maxEntries) {
     throw error(`包内条目过多（上限 ${limits.maxEntries}）`);
   }
-  const declared = archive.entries.reduce((sum, entry) => sum + entry.size, 0);
+  // 目录条目（尾斜杠）容忍并跳过，不计入解压体积统计（内容为 0；恶意声明非 0 也不读取）。
+  let declared = 0;
+  for (const entry of archive.entries) {
+    if (entry.isDirectory) continue;
+    declared += entry.size;
+  }
   if (declared > limits.maxUnpackedBytes) throw error('包解压后体积超过上限');
 
   let exists = true;

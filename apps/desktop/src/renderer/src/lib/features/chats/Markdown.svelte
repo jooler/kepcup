@@ -162,6 +162,7 @@
       ? PLAIN_LINK_OPTIONS.linkSafety
       : { enabled: true, renderModal: externalLinkModal }}
     parseIncompleteMarkdown={plainLinks || userMessage ? false : undefined}
+    renderHtml={userMessage ? false : undefined}
     components={plainLinks
       ? PLAIN_LINK_OPTIONS.components
       : userMessage

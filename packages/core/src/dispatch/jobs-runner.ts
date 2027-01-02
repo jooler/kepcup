@@ -2,6 +2,7 @@ import type { Orchestrator } from '../dispatch/orchestrator.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import type { WikiOwner } from '@kepcup/shared';
 import { JobRetryLaterError, type JobRow, type JobsService } from '../domain/jobs.js';
+import { providerFailureKind } from '../agent/models.js';
 import type { SettingsService } from '../domain/settings.js';
 import { runConversationSummaryJob } from '../agent/loops/conversation-summary.js';
 import { runConversationCompactionJob } from '../agent/loops/conversation-compaction.js';
@@ -41,6 +42,15 @@ import type { AppPaths } from '../infra/paths.js';
 import { JOB_RETENTION_MS } from '@kepcup/shared';
 
 const POLL_INTERVAL_MS = 500;
+
+/** 瞬时厂商错误（限流 / 网络 / 5xx）的 job 重试退避：30s、60s …（封顶 15 分钟）。 */
+const JOB_PROVIDER_RETRY_BASE_MS = 30_000;
+const JOB_PROVIDER_RETRY_MAX_MS = 15 * 60_000;
+
+export function jobProviderRetryDelayMs(attempts: number): number {
+  const exponent = Math.max(0, attempts - 1);
+  return Math.min(JOB_PROVIDER_RETRY_BASE_MS * 2 ** exponent, JOB_PROVIDER_RETRY_MAX_MS);
+}
 
 import { DeferredJobError } from '../memory/vec-rebuild.js';
 
@@ -189,16 +199,39 @@ export class JobsRunner {
           if (error instanceof DeferredJobError) {
             await this.#deps.jobs.defer(job.id, this.#deps.clock.now() + 60_000);
           } else {
-            this.#deps.logger.warn(
-              { jobId: job.id, type: job.type, botId: job.bot_id, err: error },
-              'job failed',
-            );
-            await this.#deps.jobs.fail(
-              job.id,
-              error instanceof Error ? error.message : String(error),
-            );
-            if (error instanceof JobRetryLaterError) {
-              await this.#deps.jobs.postpone(job.id, this.#deps.clock.now() + error.delayMs);
+            const message = error instanceof Error ? error.message : String(error);
+            const kind = providerFailureKind(error);
+            if (kind === 'permanent') {
+              // 区域 / 鉴权 / 模型不存在类错误：重试不会恢复，立即终态失败（不再
+              // 立即重排成 pending 每 500ms 再跑一遍）；只记一条 warn，错误文案
+              // 已带模型名与设置指引（由调用方拼好）。
+              this.#deps.logger.warn(
+                { jobId: job.id, type: job.type, botId: job.bot_id, permanent: true, err: message },
+                'job failed permanently (provider error, no retry)',
+              );
+              await this.#deps.jobs.fail(job.id, message, { permanent: true });
+            } else if (kind === 'transient') {
+              const retryInMs = jobProviderRetryDelayMs(job.attempts);
+              this.#deps.logger.warn(
+                {
+                  jobId: job.id,
+                  type: job.type,
+                  botId: job.bot_id,
+                  retryInMs,
+                  err: message,
+                },
+                'job failed (provider transient, backoff retry)',
+              );
+              await this.#deps.jobs.fail(job.id, message, { retryDelayMs: retryInMs });
+            } else {
+              this.#deps.logger.warn(
+                { jobId: job.id, type: job.type, botId: job.bot_id, err: error },
+                'job failed',
+              );
+              await this.#deps.jobs.fail(job.id, message);
+              if (error instanceof JobRetryLaterError) {
+                await this.#deps.jobs.postpone(job.id, this.#deps.clock.now() + error.delayMs);
+              }
             }
           }
         } finally {
@@ -443,6 +476,11 @@ export class JobsRunner {
         }
         await this.#deps.triggers.runFireJob(job);
         return;
+      case 'workflow_run':
+        // D74 P1：后台运行工作流——作业只负责用任务体系建一条工作流任务（任务卡 /
+        // 可取消 / 占任务并发），步骤执行由任务 run 承担（自身失败重试不重复副作用）。
+        await this.#deps.orchestrator.runWorkflowJob(job);
+        return;
       case 'watch_alert':
         // W7: the edge was committed with this job (dedupe watch:{id}:{seq}:{hash});
         // the alert card + the bot's wake are posted here, idempotently.
@@ -556,6 +594,8 @@ export class JobsRunner {
     if (job.type === 'handover_copy') return 'host:handover_copy';
     // D92 T1b WP10: same for wiki_remove_source — a file/git-only action.
     if (job.type === 'wiki_remove_source') return 'host:wiki_remove_source';
+    // D74 P1: workflow_run 只入队 / 启动任务，不直接调模型，不占模型 provider 名额。
+    if (job.type === 'workflow_run') return 'host:workflow_run';
     const purpose = JOB_PURPOSES[job.type];
     const router = this.#deps.router;
     if (purpose !== undefined && router !== undefined) {

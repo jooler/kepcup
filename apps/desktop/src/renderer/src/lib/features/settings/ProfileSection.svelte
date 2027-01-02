@@ -27,9 +27,6 @@
   import { avatarImages } from '$lib/avatars/avatar-images.svelte';
   import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
   import type { AvatarPayload } from '$lib/avatars/upload-image';
-  import ConnectAccountPanel from '$lib/features/settings/ConnectAccountPanel.svelte';
-  import { getConnectAccountApi } from '$lib/features/connect-account/platform-connect-account';
-  import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
   import { Label } from '$lib/components/ui/label';
@@ -60,14 +57,10 @@
     recent: 'settings.profileCategory.recent',
   };
 
-  /**
-   * 二级视图：'card' = 画像卡片预览，其余 = 分类条目列表；桌面端点另有
-   * 'connect' = KepCup Connect 手机验证码登录。
-   */
+  /** 二级视图：'card' = 画像卡片预览，其余 = 分类条目列表。 */
   type PersonaView = 'card' | ProfileCategory;
-  type ProfileView = PersonaView | 'connect';
 
-  let personaView = $state<ProfileView | null>(null);
+  let personaView = $state<PersonaView | null>(null);
   let refreshing = $state(false);
   let editingId = $state<string | null>(null);
   let editText = $state('');
@@ -129,7 +122,7 @@
   });
 
   const menuEntries = $derived.by(() => {
-    const entries: Array<{ view: ProfileView; label: string; count: number | null }> = [
+    const entries: Array<{ view: PersonaView; label: string; count: number | null }> = [
       { view: 'card', label: t('settings.profileMenuCard'), count: null },
     ];
     for (const category of CATEGORY_ORDER) {
@@ -142,27 +135,15 @@
     return entries;
   });
 
-  /**
-   * KepCup Connect 登录：桌面端点（preload 提供 platform.connectAccount 时）始终可见，
-   * 不再限开发环境。单独成一组渲染在画像菜单下方（与现有条目之间留一个小 gap）。
-   */
-  const connectEntry = $derived(
-    ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null
-      ? { view: 'connect' as const, label: t('settings.profileMenuConnect'), count: null }
-      : null,
-  );
-
   const detailTitle = $derived(
     personaView === null
       ? ''
       : personaView === 'card'
         ? t('settings.profileCardTitle')
-        : personaView === 'connect'
-          ? t('settings.profileConnectTitle')
-          : t(CATEGORY_KEYS[personaView]),
+        : t(CATEGORY_KEYS[personaView]),
   );
   const detailEntries = $derived(
-    personaView === null || personaView === 'card' || personaView === 'connect'
+    personaView === null || personaView === 'card'
       ? []
       : profileStore.items.filter((item) => item.category === personaView),
   );
@@ -451,7 +432,7 @@
       />
     </div>
 
-    <!-- 画像菜单与 KepCup Connect 分组之间留小 gap（space-y-3），与上方身份块的 space-y-4 区分 -->
+    <!-- 画像菜单与上方身份块之间留一个小 gap（space-y-3 / space-y-4 区分） -->
     <div class="space-y-3">
       <div class="space-y-2" data-settings-anchor="profile-persona" data-testid="profile-persona">
         <div class="flex items-center gap-2">
@@ -487,28 +468,6 @@
           {/each}
         </ul>
       </div>
-      {#if connectEntry !== null}
-        <!-- KepCup Connect 单独成组：放在现有条目下方，独立卡片列表 -->
-        <div
-          class="space-y-2"
-          data-settings-anchor="profile-connect"
-          data-testid="profile-connect-group"
-        >
-          <ul class="overflow-hidden rounded-md border" data-testid="profile-connect-menu">
-            <li>
-              <button
-                type="button"
-                class="flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent/50"
-                onclick={() => (personaView = connectEntry.view)}
-                data-testid={`profile-menu-${connectEntry.view}`}
-              >
-                <span class="flex-1">{connectEntry.label}</span>
-                <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              </button>
-            </li>
-          </ul>
-        </div>
-      {/if}
     </div>
   {:else}
     <!-- 下层：画像卡片预览 / 分类详情 -->
@@ -524,24 +483,20 @@
           <ArrowLeft class="size-3.5" aria-hidden="true" />
           {t('common.back')}
         </Button>
-        {#if personaView !== 'connect'}
-          <Button
-            size="sm"
-            variant="ghost"
-            class="ml-auto h-7 px-2 text-xs"
-            disabled={refreshing}
-            onclick={() => void refresh()}
-            data-testid="profile-refresh"
-          >
-            {t('common.refresh')}
-          </Button>
-        {/if}
+        <Button
+          size="sm"
+          variant="ghost"
+          class="ml-auto h-7 px-2 text-xs"
+          disabled={refreshing}
+          onclick={() => void refresh()}
+          data-testid="profile-refresh"
+        >
+          {t('common.refresh')}
+        </Button>
       </div>
       <h3 class="text-sm font-medium">{detailTitle}</h3>
 
-      {#if personaView === 'connect'}
-        <ConnectAccountPanel />
-      {:else if personaView === 'card'}
+      {#if personaView === 'card'}
         <div class="rounded-md border p-3" data-testid="profile-card-preview">
           {#if profileStore.card?.content}
             <p class="text-sm whitespace-pre-wrap" data-testid="profile-card-content">

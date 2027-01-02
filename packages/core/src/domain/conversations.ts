@@ -432,10 +432,12 @@ export class ConversationsService {
    * Opens the single conversation with a bot, creating it (plus the member
    * row) when missing. Read-only past conversations are never reopened — a
    * deleted bot's chat stays closed and a new bot instance gets a new id.
-   * An archived chat (removed from the chat list) is returned as-is: the
-   * domain never resurrects it. Restoring is a user action and lives in the
-   * RPC layer (`conversations.openDirect` / `conversations.unarchive`), so
-   * background deliveries (mail, workbench) don't pull it back into the list.
+   * An archived chat (removed from the chat list) is returned as-is: opening
+   * it alone does not resurrect it — restoring on open lives in the RPC layer
+   * (`conversations.openDirect` / `conversations.unarchive`). A new visible
+   * message landing in the conversation restores it automatically (see
+   * `MessagesService.append`), so the contact reappears in the chat list when
+   * it sends something new.
    *
    * `opts.ownerPrincipalId` (62.11 C3) scopes the chat per human principal —
    * one conversation per (bot, owner), matching the unique index

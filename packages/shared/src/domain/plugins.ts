@@ -713,11 +713,56 @@ export const pluginsMarketplaceDetailOutputSchema = z.object({
 });
 export type PluginsMarketplaceDetailOutput = z.infer<typeof pluginsMarketplaceDetailOutputSchema>;
 
+/** 插件市场服务端搜索：关键词最大长度（与服务端 `PluginSearchQueryMaxRunes` 一致）。 */
+export const PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH = 100;
+/** 插件市场服务端搜索：返回条数默认值与上限（与服务端 `PluginSearchDefaultLimit` / `PluginSearchMaxLimit` 一致）。 */
+export const PLUGIN_MARKET_SEARCH_LIMIT_DEFAULT = 20;
+export const PLUGIN_MARKET_SEARCH_LIMIT_MAX = 50;
+
+/**
+ * `plugins.marketplace.search`（设计 72 §3.1）：市场 tab 搜索时并发请求 Connect 服务端搜索；
+ * 服务端命中而本地索引没有的条目由 core 合并进本地市场列表，返回值与 `plugins.marketplace.list`
+ * 的条目同形（`PluginMarketEntry[]`），渲染层直接并入本地列表。
+ * 长度上限按 Unicode 码点计数（`[...s].length`），与服务端按 rune 计数（`utf8.RuneCountInString`）同口径——
+ * `.max()` 按 UTF-16 码元计数，含 emoji 的查询会在客户端被误拒。
+ */
+export const pluginsMarketplaceSearchInputSchema = z.object({
+  query: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((value) => [...value].length <= PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH, {
+      message: `query must be at most ${PLUGIN_MARKET_SEARCH_QUERY_MAX_LENGTH} characters`,
+    }),
+});
+export type PluginsMarketplaceSearchInput = z.infer<typeof pluginsMarketplaceSearchInputSchema>;
+
+export const pluginsMarketplaceSearchOutputSchema = z.object({
+  entries: z.array(pluginMarketEntrySchema),
+});
+export type PluginsMarketplaceSearchOutput = z.infer<typeof pluginsMarketplaceSearchOutputSchema>;
+
+/** 已打包插件包的扩展名：投稿只接受这种文件，不接受插件源码目录 / 文件夹。 */
+export const PLUGIN_PACKAGE_EXTENSION = '.kepcup';
+
+/**
+ * 路径或文件名是否是 `.kepcup` 插件包（大小写不敏感，只看最后一段文件名）。
+ * 桌面端选择 / 预审前置校验与 core 预审共用同一判定，避免两边口径漂移；
+ * 仅名为 `.kepcup` 的隐藏文件（没有文件名主体）不算插件包。
+ */
+export function isPluginPackagePath(value: string): boolean {
+  const trimmed = value.trim();
+  const name = trimmed
+    .slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1)
+    .toLowerCase();
+  return name.length > PLUGIN_PACKAGE_EXTENSION.length && name.endsWith(PLUGIN_PACKAGE_EXTENSION);
+}
+
 /**
  * `plugins.submission.precheck`（设计 72 §4.3 / §7 第 5 条）：投稿前本地预审——入参
- * `path` 可为插件源码目录（本地打包成 `.kepcup`）或既有 `.kepcup` 文件；校验 ZIP 结构 /
- * manifest / 单文件 ≤5000 行，再由独立预审 agent（pi loop）做防恶意代码审查，全部通过后
- * 返回 sha256、大小与可直接上传的包路径。
+ * `path` 为用户已打包好的 `.kepcup` 插件包文件绝对路径（不支持选择文件夹）；校验 ZIP
+ * 结构 / manifest / 清单声明文件，再解压到临时目录由独立预审 agent
+ * （pi loop）做防恶意代码审查，全部通过后返回 sha256、大小与所选文件名。
  */
 export const pluginsSubmissionPrecheckInputSchema = z.object({
   path: z.string().min(1).max(4096),
@@ -752,16 +797,89 @@ export const pluginsSubmissionPrecheckOutputSchema = z.object({
   name: z.string().min(1).max(100),
   description: z.string().max(500),
   author: z.string().max(100).nullable(),
-  /**
-   * 实际用于上传的 `.kepcup` 包绝对路径：入参是源码目录时为本地打包产物（缓存于
-   * `~/.kepcup/cache/plugin-submission/`）；入参是 `.kepcup` 文件时与入参一致。旧客户端
-   * 不读此字段时继续上传入参路径（仅目录场景必须使用本字段）。
-   */
-  packagePath: z.string().min(1).max(4096).optional(),
   /** 独立预审 agent 的通过结论（含 warn 级发现）；仅在预审通过时返回。 */
   review: pluginSubmissionReviewResultSchema.optional(),
 });
 export type PluginsSubmissionPrecheckOutput = z.infer<typeof pluginsSubmissionPrecheckOutputSchema>;
+
+/**
+ * 本地待投稿条目（设置 → KepCup Connect → 我的插件 → 待投稿）的类型定义。「投稿新插件 / 投稿新版本 /
+ * 失败后重新选择文件」都会在原主进程（core）建一条本地条目并立刻在后台跑预审：
+ * 用户离开详情页、切 tab 或关闭页面都不中断预审；条目状态落盘（重启仍在），预审被
+ * 应用重启打断的条目在下次启动按 `failed` 处理（可重新选择文件）。删除条目只丢掉
+ * 本地记录，不会删除用户选择的 `.kepcup` 文件本身。
+ */
+export const pluginSubmissionDraftKindSchema = z.enum(['new', 'version']);
+export type PluginSubmissionDraftKind = z.infer<typeof pluginSubmissionDraftKindSchema>;
+
+export const pluginSubmissionDraftStatusSchema = z.enum(['prechecking', 'passed', 'failed']);
+export type PluginSubmissionDraftStatus = z.infer<typeof pluginSubmissionDraftStatusSchema>;
+
+export const pluginSubmissionDraftSchema = z.object({
+  id: z.string().min(1).max(64),
+  kind: pluginSubmissionDraftKindSchema,
+  /** version 投稿的目标插件 id（已上架插件的新版本 / 被拒绝插件的重新投稿）；new 为 null。 */
+  targetPluginId: pluginIdSchema.nullable(),
+  /** version 投稿要求包内版本号必须大于该值（发起时取服务器当前的 latestVersion）；无则 null。 */
+  minVersionExclusive: z.string().min(1).max(64).nullable(),
+  /** 用户选择的 `.kepcup` 绝对路径（不落文件内容；提交时主进程重新校验 sha256 / 大小）。 */
+  filePath: z.string().min(1).max(4096),
+  fileName: z.string().min(1).max(255),
+  status: pluginSubmissionDraftStatusSchema,
+  /** 预审通过时的完整结论（含 warn 级发现）；进行中 / 失败为 null。 */
+  precheck: pluginsSubmissionPrecheckOutputSchema.nullable(),
+  /** 预审失败原因（面向用户的可读文本，界面再包一层本地化前缀）；非失败为 null。 */
+  error: z.string().max(4000).nullable(),
+  /** 预审被拦截（block）时的审查结论（findings 供详情展示）；其它失败为 null。 */
+  review: pluginSubmissionReviewResultSchema.nullable(),
+  /** 最近一次发起（或重新选择文件）预审的时间（毫秒）；「待投稿」按它倒序，新的在前。 */
+  createdAt: z.number().int().min(0),
+  /** 最近一次状态变化时间（毫秒）。 */
+  updatedAt: z.number().int().min(0),
+});
+export type PluginSubmissionDraft = z.infer<typeof pluginSubmissionDraftSchema>;
+
+export const pluginsSubmissionDraftsListOutputSchema = z.object({
+  drafts: z.array(pluginSubmissionDraftSchema).max(100),
+});
+export type PluginsSubmissionDraftsListOutput = z.infer<
+  typeof pluginsSubmissionDraftsListOutputSchema
+>;
+
+export const pluginsSubmissionDraftStartInputSchema = z.object({
+  /** 传入已有待投稿条目 id = 重新选择文件：替换路径并在同一条目上重跑预审。 */
+  id: z.string().min(1).max(64).optional(),
+  kind: pluginSubmissionDraftKindSchema,
+  path: z.string().min(1).max(4096),
+  targetPluginId: pluginIdSchema.optional(),
+  minVersionExclusive: z.string().min(1).max(64).optional(),
+});
+export type PluginsSubmissionDraftStartInput = z.infer<
+  typeof pluginsSubmissionDraftStartInputSchema
+>;
+
+export const pluginsSubmissionDraftStartOutputSchema = z.object({
+  draft: pluginSubmissionDraftSchema,
+});
+export type PluginsSubmissionDraftStartOutput = z.infer<
+  typeof pluginsSubmissionDraftStartOutputSchema
+>;
+
+export const pluginsSubmissionDraftRemoveInputSchema = z.object({
+  id: z.string().min(1).max(64),
+});
+export type PluginsSubmissionDraftRemoveInput = z.infer<
+  typeof pluginsSubmissionDraftRemoveInputSchema
+>;
+
+/** `plugins.submission.draft` 事件：本地待投稿条目新增 / 状态变化 / 被删除（draft=null）。 */
+export const pluginsSubmissionDraftEventPayloadSchema = z.object({
+  id: z.string().min(1).max(64),
+  draft: pluginSubmissionDraftSchema.nullable(),
+});
+export type PluginsSubmissionDraftEventPayload = z.infer<
+  typeof pluginsSubmissionDraftEventPayloadSchema
+>;
 
 /**
  * `plugins.package.progress`（P1-1）：市场包流式下载进度（内容寻址缓存未命中才发生，节流

@@ -171,8 +171,8 @@ export const TEAM_SURFACE_IDS = [
   'power',
   'agents',
   'profile',
+  'connect',
   'contacts',
-  'schedules',
   'remote',
   'environment',
   'usage',
@@ -183,6 +183,8 @@ export const TEAM_SURFACE_IDS = [
   'mcp',
   'developer',
   'plugins',
+  // Removed settings section id (原「定时与监看」, removed from settings UI; kept for parity).
+  'schedules',
   // Shared EndpointCapabilityId values (host-capabilities.ts; desktop-only actions).
   'local-file-dialog',
   'open-external',

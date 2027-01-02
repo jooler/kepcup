@@ -33,6 +33,11 @@ export interface AppPaths {
   /** Installed plugin trees and the staging root (D104): `{home}/plugins/`. */
   pluginsDir: string;
   /**
+   * Local plugin-submission drafts ("我的 → 待投稿"): `{home}/plugin-submission-drafts.json`.
+   * Precheck runs in core in the background; the draft file survives UI unmount / restart.
+   */
+  pluginSubmissionDraftsPath: string;
+  /**
    * Private writable data of execution-type plugins (D125 补丁):
    * `{home}/plugin-data/`. One version-independent directory per plugin;
    * never the install tree (which is replaced on every update).
@@ -103,6 +108,7 @@ export function resolvePaths(homeOverride?: string): AppPaths {
     toolchainsDir: path.join(home, 'toolchains'),
     pluginsDir: path.join(home, 'plugins'),
     pluginDataDir: path.join(home, 'plugin-data'),
+    pluginSubmissionDraftsPath: path.join(home, 'plugin-submission-drafts.json'),
   };
 }
 

@@ -22,6 +22,7 @@ import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js'
 import type { AttachmentsService } from '../domain/attachments.js';
 import type { ToolGateway } from '../gateway/index.js';
 import { detachUploadedAttachments, uploadAttachmentPaths } from './attachment-paths.js';
+import { WORKFLOW_TASK_MARKER_PREFIX } from '../workflows/marker.js';
 
 /**
  * 任务管理工具（D75，docs/design/30-supervisor-and-tasks.md §4.1）：对话层用
@@ -828,9 +829,16 @@ export function buildTaskTools(input: {
         // false is ignored and said in the result.
         const background = backgroundTurn || params.background === true;
         const ignoredForeground = backgroundTurn && params.background === false;
+        const instruction = nonEmpty(params.instruction, 'instruction', TASK_INSTRUCTION_MAX_CHARS);
+        // D74：工作流任务的识别标记是任务简报第一行（宿主按它跳过 LLM 循环、直接执行
+        // workflow.md）。模型不能用 start_task 伪造它来绕过工具面限制（如后台禁用
+        // workflow_run、按 workflow 记账），这里直接拒绝。
+        if (instruction.startsWith(WORKFLOW_TASK_MARKER_PREFIX)) {
+          return fail('INVALID_INPUT', 'instruction 不能以保留的任务标记开头，请直接写任务说明');
+        }
         const started = await tasks.start(identity, {
           title: nonEmpty(params.title, 'title', TASK_TITLE_MAX_CHARS),
-          instruction: nonEmpty(params.instruction, 'instruction', TASK_INSTRUCTION_MAX_CHARS),
+          instruction,
           sourceMessageIds: ids,
           ...(writes !== undefined ? { writes } : {}),
           ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),

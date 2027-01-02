@@ -30,7 +30,9 @@ export type LlmPurpose =
   /** D156 通道路由 Agent（复用「后台任务模型」设置，background_main 链）。 */
   | 'message_routing'
   /** 插件投稿本地预审的独立安全审查 agent（pi loop，只读；走后台任务模型链）。 */
-  | 'plugin_review';
+  | 'plugin_review'
+  /** D74 工作流的 LLM 步骤（Bot 主模型链，单次调用无工具）。 */
+  | 'workflow';
 
 /**
  * 模型选取的唯一入口（所有推理调用的 purpose）：后台用途 + `conversation`
@@ -62,6 +64,8 @@ const BUILTIN_RULES: Readonly<Record<ModelPurpose, BuiltinRule>> = {
   // 组件制作（D87）：与发起任务同一个 Bot 主模型。
   widget_authoring: 'main_for_bot',
   widget_review: 'main_for_bot',
+  // 工作流 LLM 步骤：与发起任务同一个 Bot 主模型。
+  workflow: 'main_for_bot',
   // 整理类后台任务（2026-11 修订）：Bot 后台任务模型 → 全局后台任务模型 →
   // 各自的既有兜底（摘要 / 反思 / 整理 = 轻量链；画像 / Wiki / 技能 = 主模型链）。
   summary: 'background_light',

@@ -410,6 +410,26 @@ import {
   memosGroupsMoveInputSchema,
   memosGroupsDeleteInputSchema,
   memosMoveInputSchema,
+  checklistListInputSchema,
+  checklistListOutputSchema,
+  checklistIdInputSchema,
+  checklistCreateInputSchema,
+  checklistUpdateInputSchema,
+  checklistSetDoneInputSchema,
+  checklistItemOutputSchema,
+  checklistAddFeedbackInputSchema,
+  checklistAddFeedbackOutputSchema,
+  checklistListFeedbackInputSchema,
+  checklistListFeedbackOutputSchema,
+  okrListInputSchema,
+  okrListOutputSchema,
+  okrCreateInputSchema,
+  okrUpdateInputSchema,
+  okrGoalIdInputSchema,
+  okrAddKeyResultInputSchema,
+  okrUpdateKeyResultInputSchema,
+  okrDeleteKeyResultInputSchema,
+  okrGoalOutputSchema,
   memosMoveOutputSchema,
   todosMoveInputSchema,
   todosMoveOutputSchema,
@@ -466,6 +486,7 @@ import {
   mediaUnderstandImageInputSchema,
   mediaUnderstandImageOutputSchema,
   mergePatchOnto,
+  workflowActionNoteText,
   isArchivedConversation,
   type Conversation,
   type MemoryItem,
@@ -479,6 +500,8 @@ import { assertPluginServersIntact } from '../plugins/guards.js';
 import type { WatchService } from '../watch/service.js';
 import type { TriggerService } from '../trigger/service.js';
 import type { MemoService } from '../workbench/memo-service.js';
+import type { ChecklistService } from '../workbench/checklist-service.js';
+import type { OkrService } from '../okr/okr-service.js';
 import type { TodoService } from '../workbench/todo-service.js';
 import type { BoardService } from '../board/board-service.js';
 import { currentCaller } from './caller.js';
@@ -504,6 +527,8 @@ import { bindMcpbMethods } from './mcpb-bindings.js';
 import { bindPluginsMethods } from './plugins-bindings.js';
 import { bindAppsUiMethods } from './apps-ui-bindings.js';
 import { bindWidgetsUiMethods } from './widgets-ui-bindings.js';
+import { bindWorkflowsMethods } from './workflows-bindings.js';
+import { bindPresentMethods } from './present-bindings.js';
 import { bindMicroAppsMethods } from './micro-apps-bindings.js';
 import { bindFilesPreviewMethods } from './files-preview-bindings.js';
 import { bindAppsConnectionMethods } from './apps-connections-bindings.js';
@@ -1016,7 +1041,10 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         services.media!.transcribeSpeech(input, { loopType: 'voice_input' }),
     ),
     'media.rerank': method(mediaRerankInputSchema, mediaRerankOutputSchema, async (input) =>
-      services.media!.rerank(input),
+      // M4.5 P2 worker op `memory.rerank` 的 RPC 半边：无对话 / run 归属，用量记在
+      // memory 循环类型下（与记忆检索重排同一记账口径；token 按厂商 usage 入账）。
+      // 截断 / top_n 上限 / 缓存 / 并发合流都在 MediaService.rerank 内统一生效。
+      services.media!.rerank(input, { loopType: 'memory' }),
     ),
     'media.understandImage': method(
       mediaUnderstandImageInputSchema,
@@ -2321,7 +2349,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       tasksListByBotInputSchema,
       tasksListByBotOutputSchema,
       async (input) =>
-        orchestrator.tasks.listByBotPageViews(input.botId, input.limit, input.cursor),
+        orchestrator.tasks.listByBotPageViews(input.botId, input.limit, input.cursor, input.scope),
     ),
     // 项目组「任务」页：项目会话 + 其看板卡片子会话里的全部任务（含终态），
     // created_at 倒序；成员分组在渲染层按 TaskView.botId 做。
@@ -2695,11 +2723,16 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'environment.list': method(voidInput, environmentListOutputSchema, async () => ({
       installs: await services.environment!.listInstalls(),
       system: services.environment!.systemStatuses(),
+      runtimes: await services.environment!.runtimeStatuses(),
     })),
-    'environment.recheck': method(voidInput, environmentListOutputSchema, async () => ({
-      installs: await services.environment!.recheck(),
-      system: services.environment!.systemStatuses(),
-    })),
+    'environment.recheck': method(voidInput, environmentListOutputSchema, async () => {
+      const installs = await services.environment!.recheck();
+      return {
+        installs,
+        system: services.environment!.systemStatuses(),
+        runtimes: await services.environment!.runtimeStatuses(),
+      };
+    }),
     'environment.remove': method(environmentInstallIdInputSchema, okOutputSchema, async (input) => {
       await services.environment!.remove(input.id);
       return { ok: true as const };
@@ -2728,6 +2761,10 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // D73 P3 §7.5: apps.ui.open / close / callTool / openLink (MCP Apps rendering).
     ...bindAppsUiMethods(services).app,
     ...bindWidgetsUiMethods(services).app,
+    // D74 Bot 工作流（docs/design/74-bot-workflows.md）：右栏「产物 → 工作流」。
+    ...bindWorkflowsMethods(services).app,
+    // 右栏「产物 → 报告」（2027-01-01）：按 Bot 列出对话里发出的 report 展示卡。
+    ...bindPresentMethods(services).app,
     // D112 微应用：microApps.preflight（能力可用性预检）。
     ...bindMicroAppsMethods(services).app,
     // kepcup-file 目录预览（docs/design/47）：为 HTML 文件卡开 files.previewSession。
@@ -3218,13 +3255,13 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'schedules.list': method(schedulesListInputSchema, schedulesListOutputSchema, async (input) => {
       // 62.11 C13：有调用者时列表按调用者过滤；无调用者 = 现状。
       const principalId = callerPrincipal();
-      return {
-        schedules:
-          (await services.schedules?.listEntries(
-            input.conversationId,
-            principalId !== null ? principalId : undefined,
-          )) ?? [],
-      };
+      const schedules =
+        (await services.schedules?.listEntries(
+          input.conversationId,
+          principalId !== null ? principalId : undefined,
+        )) ?? [];
+      // D74 P1：下发给 UI 的 note 剥离工作流动作标记（含 inputs），存储里的原文供执行用。
+      return { schedules: schedules.map((entry) => stripWorkflowNote(entry)) };
     }),
     'schedules.cancel': method(
       schedulesCancelInputSchema,
@@ -3373,6 +3410,134 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         callerPrincipal(),
       ),
     })),
+    // 工作台待办清单（「待办」tab）：62.11 C13 归属口径同备忘——按调用者归属，
+    // 无调用者 = 单用户现状（不过滤、不校验）。
+    'checklist.list': method(checklistListInputSchema, checklistListOutputSchema, async (input) => {
+      const principalId = callerPrincipal();
+      return {
+        items: await requireChecklists(services).list({
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.query !== undefined ? { query: input.query } : {}),
+          ...(principalId !== null ? { ownerPrincipalId: principalId } : {}),
+        }),
+      };
+    }),
+    'checklist.create': method(
+      checklistCreateInputSchema,
+      checklistItemOutputSchema,
+      async (input) => ({
+        item: await requireChecklists(services).create({
+          title: input.title,
+          ...(input.notes !== undefined ? { notes: input.notes } : {}),
+          source: 'user',
+          ownerPrincipalId: callerPrincipal(),
+        }),
+      }),
+    ),
+    'checklist.update': method(
+      checklistUpdateInputSchema,
+      checklistItemOutputSchema,
+      async (input) => ({
+        item: await requireChecklists(services).update(
+          input.id,
+          {
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.notes !== undefined ? { notes: input.notes } : {}),
+          },
+          { source: 'user', ownerPrincipalId: callerPrincipal() },
+        ),
+      }),
+    ),
+    'checklist.setDone': method(
+      checklistSetDoneInputSchema,
+      checklistItemOutputSchema,
+      async (input) => ({
+        item: await requireChecklists(services).setDone(input.id, input.done, {
+          source: 'user',
+          ownerPrincipalId: callerPrincipal(),
+        }),
+      }),
+    ),
+    'checklist.delete': method(
+      checklistIdInputSchema,
+      checklistItemOutputSchema,
+      async (input) => ({
+        item: await requireChecklists(services).delete(input.id, {
+          source: 'user',
+          ownerPrincipalId: callerPrincipal(),
+        }),
+      }),
+    ),
+    // 反馈：用户与 Bot 都可对任意（有权看到的）条目写反馈；作者由调用方身份决定（RPC = 用户）。
+    'checklist.addFeedback': method(
+      checklistAddFeedbackInputSchema,
+      checklistAddFeedbackOutputSchema,
+      async (input) =>
+        await requireChecklists(services).addFeedback(input.itemId, input.content, {
+          source: 'user',
+          ownerPrincipalId: callerPrincipal(),
+        }),
+    ),
+    'checklist.listFeedback': method(
+      checklistListFeedbackInputSchema,
+      checklistListFeedbackOutputSchema,
+      async (input) => ({
+        feedback: await requireChecklists(services).listFeedback(input.itemId, callerPrincipal()),
+      }),
+    ),
+
+    // Bot OKR（右栏任务 tab 顶部，docs/design/75-bot-okr.md）：62.11 C13 归属口径同备忘 / 待办
+    // ——按调用者归属，无调用者 = 单用户现状（不过滤、不校验）。
+    'okr.list': method(okrListInputSchema, okrListOutputSchema, async (input) => {
+      const principalId = callerPrincipal();
+      return await requireOkrs(services).list({
+        botId: input.botId,
+        ...(input.scope !== undefined ? { scope: input.scope } : {}),
+        ...(principalId !== null ? { ownerPrincipalId: principalId } : {}),
+      });
+    }),
+    'okr.create': method(okrCreateInputSchema, okrGoalOutputSchema, async (input) => ({
+      goal: await requireOkrs(services).create({
+        botId: input.botId,
+        title: input.title,
+        ...(input.keyResults !== undefined ? { keyResults: input.keyResults } : {}),
+        ownerPrincipalId: callerPrincipal(),
+      }),
+    })),
+    'okr.update': method(okrUpdateInputSchema, okrGoalOutputSchema, async (input) => ({
+      goal: await requireOkrs(services).update(
+        input.goalId,
+        { title: input.title },
+        callerPrincipal(),
+      ),
+    })),
+    'okr.delete': method(okrGoalIdInputSchema, okrGoalOutputSchema, async (input) => ({
+      goal: await requireOkrs(services).delete(input.goalId, callerPrincipal()),
+    })),
+    'okr.addKeyResult': method(okrAddKeyResultInputSchema, okrGoalOutputSchema, async (input) => ({
+      goal: await requireOkrs(services).addKeyResult(input.goalId, input.title, callerPrincipal()),
+    })),
+    'okr.updateKeyResult': method(
+      okrUpdateKeyResultInputSchema,
+      okrGoalOutputSchema,
+      async (input) => ({
+        goal: await requireOkrs(services).updateKeyResult(
+          input.keyResultId,
+          {
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.done !== undefined ? { done: input.done } : {}),
+          },
+          callerPrincipal(),
+        ),
+      }),
+    ),
+    'okr.deleteKeyResult': method(
+      okrDeleteKeyResultInputSchema,
+      okrGoalOutputSchema,
+      async (input) => ({
+        goal: await requireOkrs(services).deleteKeyResult(input.keyResultId, callerPrincipal()),
+      }),
+    ),
 
     // --- 辅助阅读便签（main.db stickies；删除对话随 conversations FK 级联）。
     // 62.11 C13：归属只作用于 scope='global' 行（创建落调用者、列表按调用者
@@ -3456,7 +3621,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       sidebarSectionsCollapseInputSchema,
       sidebarLayoutOutputSchema,
       async (input) => {
-        const layout = await domain.sidebar.setCollapsed(input.id, input.collapsed);
+        const layout = await domain.sidebar.setCollapsed(input.id, input.collapsed, input.hidden);
         publish('sidebar.changed', { layout });
         return { layout };
       },
@@ -3556,28 +3721,35 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // --- triggers (D146)。62.11 C13：按调用者归属（同 watches 口径）。 ---
     'triggers.list': method(triggersListInputSchema, triggersListOutputSchema, async (input) => {
       const principalId = callerPrincipal();
-      return {
-        triggers:
-          (await services.triggers?.listEntries(
-            input.conversationId,
-            principalId !== null ? principalId : undefined,
-          )) ?? [],
-      };
+      const triggers =
+        (await services.triggers?.listEntries(
+          input.conversationId,
+          principalId !== null ? principalId : undefined,
+        )) ?? [];
+      // D74 P1：同 schedules.list，RPC 出口剥离工作流动作标记。
+      return { triggers: triggers.map((entry) => stripWorkflowNote(entry)) };
     }),
-    'triggers.get': method(triggerIdInputSchema, triggerGetOutputSchema, async (input) => ({
-      trigger: (await services.triggers?.get(input.id)) ?? null,
-    })),
+    'triggers.get': method(triggerIdInputSchema, triggerGetOutputSchema, async (input) => {
+      const trigger = (await services.triggers?.get(input.id)) ?? null;
+      return { trigger: trigger === null ? null : stripWorkflowNote(trigger) };
+    }),
     'triggers.pause': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
       const triggers = requireTriggers(services);
-      return { trigger: await triggers.pause(input.id, callerPrincipal()) };
+      return {
+        trigger: stripWorkflowNote(await triggers.pause(input.id, callerPrincipal())),
+      };
     }),
     'triggers.resume': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
       const triggers = requireTriggers(services);
-      return { trigger: await triggers.resume(input.id, callerPrincipal()) };
+      return {
+        trigger: stripWorkflowNote(await triggers.resume(input.id, callerPrincipal())),
+      };
     }),
     'triggers.cancel': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
       const triggers = requireTriggers(services);
-      return { trigger: await triggers.cancel(input.id, callerPrincipal()) };
+      return {
+        trigger: stripWorkflowNote(await triggers.cancel(input.id, callerPrincipal())),
+      };
     }),
 
     // --- W8 共享浏览器资料 ---------------------------------------------------
@@ -3805,6 +3977,16 @@ function requireMemos(services: CoreServices): MemoService {
   return services.memos;
 }
 
+function requireChecklists(services: CoreServices): ChecklistService {
+  if (!services.checklists) throw new AppError('NOT_IMPLEMENTED', '工作台待办服务未就绪');
+  return services.checklists;
+}
+
+function requireOkrs(services: CoreServices): OkrService {
+  if (!services.okrs) throw new AppError('NOT_IMPLEMENTED', 'Bot OKR 服务未就绪');
+  return services.okrs;
+}
+
 function requireWatches(services: CoreServices): WatchService {
   if (!services.watches) throw new AppError('NOT_IMPLEMENTED', '监看服务未就绪');
   return services.watches;
@@ -3827,6 +4009,15 @@ async function watchAfterMutation(
 function requireTriggers(services: CoreServices): TriggerService {
   if (!services.triggers) throw new AppError('NOT_IMPLEMENTED', '触发器服务未就绪');
   return services.triggers;
+}
+
+/**
+ * D74 P1：RPC 出口的展示对象剔除 note 开头的工作流动作标记（`<!--kepcup-run-workflow:{…}-->`，
+ * 含 inputs）；存储里的原始 note 不动（执行时靠它解析动作）。schedules / triggers 共用。
+ */
+function stripWorkflowNote<T extends { note: string }>(entry: T): T {
+  const stripped = workflowActionNoteText(entry.note);
+  return stripped === entry.note ? entry : { ...entry, note: stripped };
 }
 
 /** D94: 分享接收服务（Share Extension 投递与失败恢复）。 */

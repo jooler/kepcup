@@ -387,20 +387,35 @@ export function storedTriggerParts(batch: TriggerBatch): Array<{
 export interface MailboxHooks {
   /** No turn is running for this mailbox: start one with this batch. */
   startRun(batch: TriggerBatch): Promise<string | null>;
+  /**
+   * A turn is running for this mailbox: try to inject the batch into the
+   * loop that is executing right now (steer — 对话轮运行中到达的用户新消息
+   * 直接注入当前思考 Loop, docs/design/02-execution.md §Mailbox). Returns
+   * true when the running loop took it in — the batch is then NOT buffered.
+   * False (or a rejection) falls back to buffering for the next turn, exactly
+   * like a mailbox without this hook.
+   */
+  steer?(batch: TriggerBatch): Promise<boolean>;
 }
 
 /**
  * One mailbox per "Bot + conversation": the supervisor-turn serializer (D75
- * design 30 §2.1 / D2 revised). At most one turn at a time; batches arriving
- * while a turn runs are never steered into it — they are buffered and merged
- * into the next turn when the running one releases the mailbox, so the bot
- * decides about them with the whole picture (answer, start / inject / cancel
- * a task).
+ * design 30 §2.1 / D2 revised). At most one turn at a time. A batch arriving
+ * while a turn runs is first offered to `hooks.steer`: a user's new message
+ * is steered straight into the running thinking loop so the bot sees it
+ * without waiting for the turn to end. What cannot be steered — non-user
+ * batches, batches that cannot share that turn (`canShareTurn`), engines that
+ * do not take steers, or a batch arriving as the loop is already closing — is
+ * buffered and merged into the next turn when the running one releases the
+ * mailbox, so the bot decides about them with the whole picture (answer,
+ * start / inject / cancel a task).
  */
 export class Mailbox {
   readonly #key: string;
   readonly #hooks: MailboxHooks;
   #running = false;
+  /** Bumped each time a turn starts here: a steer verdict from an older turn is stale. */
+  #generation = 0;
   #buffer: TriggerBatch[] = [];
 
   constructor(key: string, hooks: MailboxHooks) {
@@ -427,16 +442,48 @@ export class Mailbox {
   }
 
   /**
-   * Delivers the batch: starts a turn when idle (returns its run id), else
-   * buffers it for the next turn (returns null).
+   * Delivers the batch: starts a turn when idle (returns its run id). While a
+   * turn runs, first offers the batch to `hooks.steer` (the running loop
+   * takes it in mid-flight, nothing is buffered); when steering is not
+   * possible it buffers the batch for the next turn (returns null).
    */
   async deliver(batch: TriggerBatch): Promise<string | null> {
+    if (batch.messages.length === 0) return null;
+    for (;;) {
+      if (!this.#running) return await this.#start(batch);
+      // 运行中：先试直接注入正在执行的思考 Loop（steer）。引擎收下即返回，
+      // 同一条消息不会既被注入又进下一轮的缓冲。
+      const generation = this.#generation;
+      const steered =
+        this.#hooks.steer !== undefined ? await this.#hooks.steer(batch).catch(() => false) : false;
+      if (steered) return null;
+      // 判定期间本轮可能已经结算（mailbox 已释放）或已经换成了新的一轮
+      // （释放后又起了一轮）：回到循环头按当前状态重新判定，绝不把批塞进
+      // 没人消费的缓冲，也不把一个旧判定的结果套在新的一轮上。
+      if (!this.#running || this.#generation !== generation) continue;
+      this.#buffer.push(batch);
+      return null;
+    }
+  }
+
+  /**
+   * Buffers the batch for the next turn without offering it to `hooks.steer`
+   * (a released turn re-delivers its unconsumed steered batches this way, so
+   * a stale steer verdict can never swallow them again); starts a turn right
+   * away when the mailbox is idle.
+   */
+  async deliverBuffered(batch: TriggerBatch): Promise<string | null> {
     if (batch.messages.length === 0) return null;
     if (this.#running) {
       this.#buffer.push(batch);
       return null;
     }
+    return await this.#start(batch);
+  }
+
+  async #start(batch: TriggerBatch): Promise<string | null> {
     this.#running = true;
+    this.#generation += 1;
     try {
       return await this.#hooks.startRun(batch);
     } catch (error) {

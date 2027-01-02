@@ -231,11 +231,17 @@ export class ZipArchive {
         }
         unpacked += entrySize;
         if (unpacked > limits.maxUnpackedBytes) throw error('包解压后体积超过上限');
-        // Unix mode bits only mean something when the archive was made on Unix (host 3).
-        const unixMode = versionMadeBy >> 8 === 3 ? (externalAttrs >>> 16) & 0xffff : 0;
+        // Unix mode bits only mean something when the archive was made on Unix (host 3) or
+        // macOS (host 19) — Go's archive/zip accepts both creators, so symlink / mode
+        // detection here must match it (host 19 archives are common for macOS-built plugins).
+        const host = versionMadeBy >> 8;
+        const unixMode = host === 3 || host === 19 ? (externalAttrs >>> 16) & 0xffff : 0;
         const isSymlink = (unixMode & 0xf000) === 0xa000;
         entries.push({
           name,
+          // Directory entries are identified by the trailing slash only, matching the
+          // Connect server (`submission_package.go`); unix ModeDir / MS-DOS dir attribute
+          // bits alone do not mark a directory.
           isDirectory: name.endsWith('/'),
           unixMode,
           isSymlink,

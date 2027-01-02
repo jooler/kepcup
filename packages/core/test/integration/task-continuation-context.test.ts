@@ -221,8 +221,9 @@ describe('长任务多轮续跑：任务来源 / 任务链 / 压缩锚点 / 结�
     const conv = await openDirect(core, bot.id);
 
     const taskStep = step().inTask().hold().replyText('T1-RESULT 第一步做完');
-    // skip_reply 不做发送前吸收（pre-send check 只覆盖最终回复与 send_message），
-    // 所以 U2 轮挂起期间到达的任务结果与 U3 都会留在 mailbox 缓冲里，release 时合并成一轮。
+    // skip_reply 不做发送前吸收（pre-send check 只覆盖最终回复与 send_message）；
+    // 用户新消息会被中途 steer 进 U2 轮，所以这里用「编辑 U2 已见消息」的
+    // message_edited 事件批（不能 steer，留在 mailbox 缓冲里）与任务结果合并成一轮。
     const u2Step = step()
       .inTurn()
       .expect((req) => req.lastUserText().includes('顺便问个事'))
@@ -232,8 +233,8 @@ describe('长任务多轮续跑：任务来源 / 任务链 / 压缩锚点 / 结�
       .inTurn()
       .expect(
         (req) =>
-          req.lastUserText().includes('再补一句') &&
-          req.lastUserText().includes('<trigger reason="direct">'),
+          req.lastUserText().includes('<trigger reason="task"') &&
+          req.lastUserText().includes('event="message_edited"'),
       )
       .replyText('好的，记下了');
     const reminderTurn = step()
@@ -241,7 +242,7 @@ describe('长任务多轮续跑：任务来源 / 任务链 / 压缩锚点 / 结�
       .expect(
         (req) =>
           req.lastUserText().includes('<trigger reason="task"') &&
-          !req.lastUserText().includes('<trigger reason="direct">'),
+          !req.lastUserText().includes('event="message_edited"'),
       )
       .replyText('任务 长任务甲 已完成，已无后续步骤');
 
@@ -271,31 +272,33 @@ describe('长任务多轮续跑：任务来源 / 任务链 / 压缩锚点 / 结�
     expect(tasks).toHaveLength(1);
     const taskId = tasks[0]!.id;
 
-    await sendBatch(core, conv.id, ['顺便问个事']);
+    const u2Sent = await sendBatch(core, conv.id, ['顺便问个事']);
     await waitFor(() => (u2Step.consumed ? true : null), {
       label: 'U2 turn held',
       timeoutMs: 20_000,
     });
-    // Task settles while U2's turn is running → its result buffers; U3 buffers too.
+    // Task settles while U2's turn is running → its result buffers; the edit of the
+    // message U2 already saw buffers as a message_edited event batch too.
     taskStep.release();
     await waitTaskStatus(stack, taskId, 'completed');
-    await sendBatch(core, conv.id, ['再补一句']);
+    await core.rpc.call('messages.edit', { id: u2Sent[0]!.id, text: '顺便问个事（改）' });
     u2Step.release();
     await waitVisible(stack, conv.id, '好的，记下了');
     await waitIdle(stack, bot.id, conv.id);
 
-    // Merged batch: the bot answered the user but neither continued nor declared
-    // the task result → the consumption gate leaves it unconsumed.
+    // Merged batch (task result + message_edited): the bot answered but neither
+    // continued nor declared the task result → the consumption gate leaves it unconsumed.
     expect((await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt).toBeNull();
     const mergedRequest = llm
       .requestsFor('mock-main')
       .filter(
         (req) =>
           !isTaskRequest(req) &&
-          req.lastUserText().includes('再补一句') &&
-          req.lastUserText().includes('<trigger reason="direct">'),
+          req.lastUserText().includes('<trigger reason="task"') &&
+          req.lastUserText().includes('event="message_edited"'),
       )
       .at(-1);
+    expect(mergedRequest).toBeDefined();
     expect(mergedRequest!.lastUserText()).toContain('<task_chain>');
     expect(mergedRequest!.lastUserText()).toContain('长任务甲');
 
@@ -310,7 +313,7 @@ describe('长任务多轮续跑：任务来源 / 任务链 / 压缩锚点 / 结�
         (req) =>
           !isTaskRequest(req) &&
           req.lastUserText().includes('<trigger reason="task"') &&
-          !req.lastUserText().includes('<trigger reason="direct">'),
+          !req.lastUserText().includes('event="message_edited"'),
       )
       .at(-1);
     expect(reminderRequest).toBeDefined();
@@ -419,8 +422,8 @@ describe('长任务多轮续跑：任务来源 / 任务链 / 压缩锚点 / 结�
       .inTurn()
       .expect(
         (req) =>
-          req.lastUserText().includes('再补一句') &&
-          req.lastUserText().includes('<trigger reason="direct">'),
+          req.lastUserText().includes('<trigger reason="task"') &&
+          req.lastUserText().includes('event="message_edited"'),
       )
       .replyText('好的，记下了');
     const reminderTurn = step()
@@ -428,7 +431,7 @@ describe('长任务多轮续跑：任务来源 / 任务链 / 压缩锚点 / 结�
       .expect(
         (req) =>
           req.lastUserText().includes('<trigger reason="task"') &&
-          !req.lastUserText().includes('<trigger reason="direct">'),
+          !req.lastUserText().includes('event="message_edited"'),
       )
       .replyText('知道了，稍后处理');
 
@@ -453,11 +456,13 @@ describe('长任务多轮续跑：任务来源 / 任务链 / 压缩锚点 / 结�
     await waitFor(() => (taskStep.consumed ? true : null), { label: 'task request held' });
     const tasks = await domain(stack).runs.listTasks({ conversationId: conv.id, botId: bot.id });
     const taskId = tasks[0]!.id;
-    await sendBatch(core, conv.id, ['顺便问个事']);
+    const u2Sent = await sendBatch(core, conv.id, ['顺便问个事']);
     await waitFor(() => (u2Step.consumed ? true : null), { label: 'U2 turn held' });
     taskStep.release();
     await waitTaskStatus(stack, taskId, 'completed');
-    await sendBatch(core, conv.id, ['再补一句']);
+    // 用户新消息会被 steer 进运行中的轮；编辑已见消息走 message_edited 事件批（缓冲），
+    // 与任务结果在 release 时合并成一轮。
+    await core.rpc.call('messages.edit', { id: u2Sent[0]!.id, text: '顺便问个事（改）' });
     u2Step.release();
     await waitVisible(stack, conv.id, '好的，记下了');
     await waitIdle(stack, bot.id, conv.id);

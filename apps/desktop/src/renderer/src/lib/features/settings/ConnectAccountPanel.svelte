@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 个人资料 → KepCup Connect：手机验证码登录（已有账号直接登录；首次使用的手机号
+   * 设置 → KepCup Connect → 账户：手机验证码登录（已有账号直接登录；首次使用的手机号
    * 由 Connect 后端自动创建账号后登录），登录后可修改头像、昵称与简介。
    * 仅桌面端点渲染（父组件按 ENDPOINT_KIND 与 platform.connectAccount 可用性决定是否显示入口）。
    *

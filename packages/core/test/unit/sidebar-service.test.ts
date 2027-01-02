@@ -123,28 +123,146 @@ describe('SidebarService', () => {
     await expect(service.move('missing', null)).rejects.toThrow(/不存在/);
   });
 
-  it('折叠可持久化；移进折叠的分组会自动展开', async () => {
+  it('折叠可持久化（按条折叠的隐藏集合）；移进折叠的分组会自动展开', async () => {
     await service.create({ id: 'ssc_a', name: '甲' });
-    await service.setCollapsed('ssc_a', true);
-    await service.setCollapsed(SIDEBAR_UNASSIGNED_ID, true);
-    expect((await service.layout()).collapsed).toEqual({
+    await service.setCollapsed('ssc_a', true, ['conv_1', 'conv_2']);
+    await service.setCollapsed(SIDEBAR_UNASSIGNED_ID, true, ['conv_3']);
+    const folded = await service.layout();
+    expect(folded.collapsed).toEqual({
       ssc_a: true,
       [SIDEBAR_UNASSIGNED_ID]: true,
     });
+    expect(folded.hiddenEntries).toEqual({
+      ssc_a: ['conv_1', 'conv_2'],
+      [SIDEBAR_UNASSIGNED_ID]: ['conv_3'],
+    });
 
+    // 移进折叠着的分组：目标自动展开（折叠标记与隐藏集合一起清掉）
     const assigned = await service.assign('conv_1', 'ssc_a');
     expect(assigned.collapsed).toEqual({ [SIDEBAR_UNASSIGNED_ID]: true });
+    expect(assigned.hiddenEntries).toEqual({ [SIDEBAR_UNASSIGNED_ID]: ['conv_3'] });
     expect(assigned.assignments).toEqual({ conv_1: 'ssc_a' });
 
     // 用户移回未指定会展开它；后台清理（unassign）不展开。
     expect((await service.assign('conv_1', null)).collapsed).toEqual({});
-    await service.setCollapsed(SIDEBAR_UNASSIGNED_ID, true);
+    expect((await service.assign('conv_1', null)).hiddenEntries).toEqual({});
+    await service.setCollapsed(SIDEBAR_UNASSIGNED_ID, true, ['conv_1']);
     const cleaned = await service.unassign('conv_1');
     expect(cleaned.assignments).toEqual({});
     expect(cleaned.collapsed).toEqual({ [SIDEBAR_UNASSIGNED_ID]: true });
+    expect(cleaned.hiddenEntries).toEqual({ [SIDEBAR_UNASSIGNED_ID]: ['conv_1'] });
 
     expect((await service.setCollapsed(SIDEBAR_UNASSIGNED_ID, false)).collapsed).toEqual({});
-    await expect(service.setCollapsed('missing', true)).rejects.toThrow(/不存在/);
+    expect((await service.layout()).hiddenEntries).toEqual({});
+    await expect(service.setCollapsed('missing', true, ['conv_1'])).rejects.toThrow(/不存在/);
+  });
+
+  it('折叠传入空 / 全无效的隐藏集合 → 视为展开（不落折叠标记）；写入时去空去重限长', async () => {
+    await service.create({ id: 'ssc_a', name: '甲' });
+    const empty = await service.setCollapsed('ssc_a', true, []);
+    expect(empty.collapsed).toEqual({});
+    expect(empty.hiddenEntries).toEqual({});
+    const invalid = await service.setCollapsed('ssc_a', true, ['  ', '', 'conv_1']);
+    expect(invalid.hiddenEntries).toEqual({ ssc_a: ['conv_1'] });
+    const deduped = await service.setCollapsed('ssc_a', true, ['conv_1', 'conv_1', ' conv_2 ']);
+    expect(deduped.hiddenEntries).toEqual({ ssc_a: ['conv_1', 'conv_2'] });
+    // 展开清掉隐藏集合
+    const unfolded = await service.setCollapsed('ssc_a', false, ['conv_1']);
+    expect(unfolded.collapsed).toEqual({});
+    expect(unfolded.hiddenEntries).toEqual({});
+    // 旧版只有 collapsed=1、没有隐藏集合的行（旧整组折叠）按展开读
+    await db
+      .prepare(
+        "update sidebar_sections set collapsed = 1, hidden_entries = null where id = 'ssc_a'",
+      )
+      .run();
+    const legacy = await service.layout();
+    expect(legacy.collapsed).toEqual({});
+    expect(legacy.hiddenEntries).toEqual({});
+    // 坏 JSON 也当空
+    await db
+      .prepare(
+        "update sidebar_sections set collapsed = 1, hidden_entries = 'not-json' where id = 'ssc_a'",
+      )
+      .run();
+    expect((await service.layout()).collapsed).toEqual({});
+  });
+
+  it('分配 Connect 会话进折叠的分组也会展开它', async () => {
+    await service.create({ id: 'ssc_im', name: '真人' });
+    await service.syncConnectItems([
+      {
+        conversationId: 'im_1',
+        itemKind: 'human',
+        title: '甲',
+        lastPreview: null,
+        unreadCount: 0,
+        lastActiveAt: null,
+      },
+    ]);
+    await service.setCollapsed('ssc_im', true, ['im_2']);
+    const moved = await service.assignConnect('im_1', 'ssc_im');
+    expect(moved.collapsed).toEqual({});
+    expect(moved.hiddenEntries).toEqual({});
+  });
+
+  it('会话移出源分组时从源分组隐藏集合移除（本地 / Connect / 未指定）', async () => {
+    await service.create({ id: 'ssc_a', name: '甲' });
+    await service.create({ id: 'ssc_b', name: '乙' });
+    await service.assign('conv_1', 'ssc_a');
+    await service.assign('conv_2', 'ssc_a');
+    await service.setCollapsed('ssc_a', true, ['conv_1', 'conv_2']);
+    // 移走 conv_2：源分组隐藏集合只留 conv_1
+    const movedOne = await service.assign('conv_2', 'ssc_b');
+    expect(movedOne.hiddenEntries).toEqual({ ssc_a: ['conv_1'] });
+    expect(movedOne.collapsed).toEqual({ ssc_a: true });
+    // 再移走 conv_1：源分组隐藏集合清空，折叠一并结束
+    const movedAll = await service.assign('conv_1', 'ssc_b');
+    expect(movedAll.hiddenEntries).toEqual({});
+    expect(movedAll.collapsed).toEqual({});
+    // 后台清理 unassign 同样从源分组隐藏集合移除
+    await service.assign('conv_1', 'ssc_a');
+    await service.setCollapsed('ssc_a', true, ['conv_1']);
+    const cleaned = await service.unassign('conv_1');
+    expect(cleaned.hiddenEntries).toEqual({});
+    expect(cleaned.collapsed).toEqual({});
+    // 从「未指定」移进命名分组：清掉未指定的隐藏集合（目标展开）
+    await service.setCollapsed(SIDEBAR_UNASSIGNED_ID, true, ['conv_3']);
+    const fromUnassigned = await service.assign('conv_3', 'ssc_b');
+    expect(fromUnassigned.hiddenEntries).toEqual({});
+    expect(fromUnassigned.collapsed).toEqual({});
+  });
+
+  it('Connect 会话移出源分组时从源分组隐藏集合移除', async () => {
+    await service.create({ id: 'ssc_im', name: '真人' });
+    await service.create({ id: 'ssc_im2', name: '朋友' });
+    await service.syncConnectItems([
+      {
+        conversationId: 'im_1',
+        itemKind: 'human',
+        title: '甲',
+        lastPreview: null,
+        unreadCount: 0,
+        lastActiveAt: null,
+      },
+      {
+        conversationId: 'im_2',
+        itemKind: 'human',
+        title: '乙',
+        lastPreview: null,
+        unreadCount: 0,
+        lastActiveAt: null,
+      },
+    ]);
+    await service.assignConnect('im_1', 'ssc_im');
+    await service.assignConnect('im_2', 'ssc_im');
+    await service.setCollapsed('ssc_im', true, ['im_1', 'im_2']);
+    const moved = await service.assignConnect('im_2', 'ssc_im2');
+    expect(moved.hiddenEntries).toEqual({ ssc_im: ['im_1'] });
+    expect(moved.collapsed).toEqual({ ssc_im: true });
+    const cleared = await service.assignConnect('im_1', null);
+    expect(cleared.hiddenEntries).toEqual({});
+    expect(cleared.collapsed).toEqual({});
   });
 
   it('归属与置顶是稀疏行：移回未指定且未置顶时删行', async () => {
@@ -191,6 +309,7 @@ describe('SidebarService', () => {
       order: ['sec_old', SIDEBAR_UNASSIGNED_ID, 'sec_ghost'],
       assignments: { conv_1: 'sec_old', conv_2: 'sec_ghost', conv_missing: 'sec_old' },
       collapsed: { sec_old: true, sec_ghost: true, [SIDEBAR_UNASSIGNED_ID]: true },
+      hiddenEntries: { sec_old: ['conv_1'], sec_ghost: ['conv_1'] },
       pinned: { conv_2: true, conv_missing: true },
       leaders: {},
       connectItems: [],
@@ -201,10 +320,9 @@ describe('SidebarService', () => {
     expect(imported.layout.order).toEqual(['sec_old', SIDEBAR_UNASSIGNED_ID]);
     // 指向已删除分组的归属被丢掉；不存在的会话不落行
     expect(imported.layout.assignments).toEqual({ conv_1: 'sec_old' });
-    expect(imported.layout.collapsed).toEqual({
-      sec_old: true,
-      [SIDEBAR_UNASSIGNED_ID]: true,
-    });
+    // 只有带隐藏集合的折叠才导入；旧版整组折叠（只有 collapsed、无 hiddenEntries）按展开
+    expect(imported.layout.collapsed).toEqual({ sec_old: true });
+    expect(imported.layout.hiddenEntries).toEqual({ sec_old: ['conv_1'] });
     expect(imported.layout.pinned).toEqual({ conv_2: true });
 
     // 第二次导入不再生效（库里已有分组状态）
@@ -213,12 +331,35 @@ describe('SidebarService', () => {
       order: ['sec_other', SIDEBAR_UNASSIGNED_ID],
       assignments: {},
       collapsed: {},
+      hiddenEntries: {},
       pinned: {},
       leaders: {},
       connectItems: [],
     });
     expect(again.imported).toBe(false);
     expect(again.layout.sections).toEqual([{ id: 'sec_old', name: '旧分组' }]);
+  });
+
+  it('旧 localStorage 导入：折叠事实来源统一为 hiddenEntries（collapsed 不单独生效）', async () => {
+    const imported = await service.importLayout({
+      sections: [{ id: 'sec_old', name: '旧分组' }],
+      order: ['sec_old', SIDEBAR_UNASSIGNED_ID],
+      assignments: {},
+      collapsed: {},
+      hiddenEntries: { sec_old: ['conv_1'], [SIDEBAR_UNASSIGNED_ID]: ['conv_2'] },
+      pinned: {},
+      leaders: {},
+      connectItems: [],
+    });
+    expect(imported.imported).toBe(true);
+    expect(imported.layout.collapsed).toEqual({
+      sec_old: true,
+      [SIDEBAR_UNASSIGNED_ID]: true,
+    });
+    expect(imported.layout.hiddenEntries).toEqual({
+      sec_old: ['conv_1'],
+      [SIDEBAR_UNASSIGNED_ID]: ['conv_2'],
+    });
   });
 
   it('长度上限按 code point 截断（导入 / 建组共用 cleanName）', async () => {

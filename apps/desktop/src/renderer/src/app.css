@@ -218,7 +218,11 @@ html.platform-mac main {
  *   弧心、半径 = 圆角半径（±0.5px 过渡带抗锯齿），楔形填 --background。不能把
  *   --background 铺到侧栏父容器上：macOS vibrancy / Win 亚克力下半透明的
  *   --sidebar 会失去衬底材质（见上方 vibrancy / acrylic 块）。
- * - z-index 60 盖过栏内最高的 z-50（头部 / 调宽手柄 / 手柄高亮线）；
+ * - z-index 30：高于栏内内容（徽标 / 行 z-10、更新圆钮 z-20），低于全屏遮罩 /
+ *   弹框层（z-40 起；dialog / sheet 遮罩与内容 z-50）。任何全屏遮罩打开时都会压在
+ *   楔形之上一并压暗（明暗主题一致）——旧值 60 高于遮罩，弹框打开时两角露出未压暗的
+ *   --background 亮块。头部（transparent）与调宽手柄虽在 z-50，但其不透明内容不进
+ *   楔形填色区；手柄高亮线按圆角半径内缩（见 AppSidebar.svelte），不画进圆角。
  *   pointer-events: none 不挡拖拽与点击。right: -1px 让楔形盖住 1px 的 border-r
  *   （绝对定位的基准是 padding box，右缘在边框内侧）。
  * 半径由组件内联 --sidebar-window-corner-radius 注入；Linux / Web / 窄屏为 0，
@@ -232,7 +236,7 @@ html.platform-mac main {
 .sidebar-window-corners::after {
   content: '';
   position: absolute;
-  z-index: 60;
+  z-index: 30;
   width: var(--sidebar-window-corner-radius, 0px);
   height: var(--sidebar-window-corner-radius, 0px);
   pointer-events: none;

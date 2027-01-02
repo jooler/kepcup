@@ -2,7 +2,7 @@
   import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
-  import { X, Monitor, Pencil, Info, Blocks, ListTodo, GitBranch } from '@lucide/svelte';
+  import { X, Monitor, Pencil, Info, Package, ListTodo, GitBranch } from '@lucide/svelte';
   import type { BotProfile, GitStatusResult } from '@kepcup/shared';
   import { t, errorText, type MessageKey } from '$lib/i18n';
   import { connections, type SourceId } from '$lib/rpc/connections.svelte';
@@ -32,8 +32,8 @@
     type BotConfigSection,
   } from '$lib/features/bot-panel/bot-config-sections';
   import BotMenu from './BotMenu.svelte';
-  import BotWidgetsTab from './BotWidgetsTab.svelte';
-  import BotTasksPanel from './BotTasksPanel.svelte';
+  import BotArtifactsTab from './BotArtifactsTab.svelte';
+  import BotTasksTab from './BotTasksTab.svelte';
   import BotGitTab from './BotGitTab.svelte';
   import MemberContactPanel from './MemberContactPanel.svelte';
   import DetailHeader from './DetailHeader.svelte';
@@ -231,10 +231,10 @@
     | { kind: 'watches' };
   let detail = $state<PanelDetail | null>(null);
   let workdirSelector = $state<WorkdirSelector | null>(null);
-  /** tab 条的固定顺序（任务 / 组件 / Git / 配置）与图标。 */
+  /** tab 条的固定顺序（任务 / 产物 / Git / 配置）与图标。 */
   const PANEL_TABS: Array<{ id: PanelTab; icon: typeof Info }> = [
     { id: 'tasks', icon: ListTodo },
-    { id: 'widgets', icon: Blocks },
+    { id: 'artifacts', icon: Package },
     { id: 'git', icon: GitBranch },
     { id: 'detail', icon: Info },
   ];
@@ -254,7 +254,7 @@
   /** 各 tab 的文案键（tab 条）。 */
   const TAB_LABEL_KEYS: Record<PanelTab, MessageKey> = {
     detail: 'rightPanel.tabDetail',
-    widgets: 'rightPanel.tabWidgets',
+    artifacts: 'rightPanel.tabArtifacts',
     tasks: 'rightPanel.tabTasks',
     git: 'rightPanel.tabGit',
   };
@@ -1079,11 +1079,12 @@
       </div>
 
       {#if viewTab === 'tasks'}
-        <!-- 任务 tab（D116，默认第一位）：该 Bot 拉起的全部任务，行点击进主区任务详情页。
-             外层只留纵向 padding：水平留白下沉到 BotTasksPanel 各子元素，
-             滚动容器横向贴到面板最右缘，滚动条不再右侧留 16px 空隙。 -->
+        <!-- 任务 tab（D116 + OKR，默认第一位）：顶部 OKR 区（目标 - 关键结果），
+             下方是该 Bot 拉起的全部任务，行点击进主区任务详情页。外层只留纵向
+             padding：水平留白下沉到 BotTasksTab / BotTasksPanel 各子元素，滚动
+             容器横向贴到面板最右缘，滚动条不再右侧留 16px 空隙。 -->
         <div class="flex min-h-0 flex-1 flex-col py-4">
-          <BotTasksPanel botId={bot.id} source={panelSource} />
+          <BotTasksTab botId={bot.id} source={panelSource} />
         </div>
       {:else if viewTab === 'git' && conversation}
         <!-- Git tab：工作目录是 git 仓库时动态出现；高保真 VS Code 源代码管理
@@ -1104,13 +1105,14 @@
             />
           {/key}
         </div>
-      {:else if viewTab === 'widgets'}
-        <!-- 组件 tab（D117）：卡片直运行 + 「…」菜单 + 详情下钻。 -->
+      {:else if viewTab === 'artifacts'}
+        <!-- 产物 tab（D74）：首屏分类（组件 / 工作流）+ 各自二级页；团队来源隐藏工作流。 -->
         <div class="flex min-h-0 flex-1 flex-col p-4">
-          <BotWidgetsTab
+          <BotArtifactsTab
             botId={bot.id}
             conversationId={conversation?.id}
             source={panelSource}
+            teamMode={teamConversation}
             readOnly={teamConversation}
           />
         </div>

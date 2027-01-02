@@ -580,12 +580,25 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 | 强制点 | 行为 |
 |---|---|
 | 网关文件工具 `checkPath` | 对围栏 Bot 的 `~/.ssh` 读 / 写直接 `forbidden`（`SSH_FENCE`），不可授权、不进审批卡；`read` / `ls` / `find` / `grep` / 附件 / 写入都覆盖 |
-| `bash` 命令围栏 | 在 sandbox / unsandboxed 判决之前：程序 family 为 `ssh` / `scp` / `sftp` / `ssh-copy-id` / `ssh-keyscan` → `SSH_FENCE`；`rsync` 带远端 `host:path` 或 `-e ssh` / `--rsh=ssh` → `SSH_FENCE`；`git` 的 SSH / ext 远端、SSH 配置覆盖或未显式给出 HTTPS / 本地路径的远端子命令 → `SSH_FENCE`；`flock -c` 等携带命令串的 wrapper 递归检查；命令文本命中 `~/.ssh` / `$HOME/.ssh` / `%USERPROFILE%\.ssh` → 尽力拒绝。`git_remote` 工具在围栏生效时同样拒绝 SSH 传输 / 配置覆盖，并对子进程禁用 SSH / ext 协议 |
+| `bash` 命令围栏 | 在 sandbox / unsandboxed 判决之前：程序 family 为 `ssh` / `scp` / `sftp` / `ssh-copy-id` / `ssh-keyscan` → `SSH_FENCE`；`rsync` 带远端 `host:path` 或 `-e ssh` / `--rsh=ssh` → `SSH_FENCE`；`git` 见下方「git 的 SSH 策略」；`flock -c` 等携带命令串的 wrapper 递归检查；命令文本命中 `~/.ssh` / `$HOME/.ssh` / `%USERPROFILE%\.ssh` → 尽力拒绝。`git_remote` 工具在围栏生效时与 bash **同一策略**（`ssh/fence.ts` 的 `evaluateGitCommand`），放行时若走的是 GitHub SSH 传输则保留 SSH 传输，否则仍对子进程禁用 SSH / ext 协议（`GIT_ALLOW_PROTOCOL=http:https:file` + `GIT_SSH_COMMAND=false`） |
 | 沙箱 | 继续保留 `~/.ssh` 敏感路径与 `NETWORK_PROGRAMS`；沙箱内本来就读不到 key |
 | 提示词 | 系统提示明确：远程执行用 `ssh_exec`；直连会被拒绝 |
 | 审计 | `ssh_fence_denied`：botId、conversationId、程序、拒绝原因；命令文本脱敏 / 截断 |
 
 围栏在 `bypass` 下同样生效（黑名单的一部分）；与 `NEVER_AUTO_DECIDED` 互补，堵住「`unsandboxed` 自动批准」的旁路。
+
+**git 的 SSH 策略（bash / script 与 `git_remote` 一致）**：
+
+| 情况 | 判决 |
+|---|---|
+| github.com 的 SSH 传输：`git@github.com:owner/repo`、`ssh://git@github.com[:port]/owner/repo`、`git+ssh://` / `ssh+git://`（显式 URL，或配置化 remote 名解析出的 URL） | 放行（push / pull / fetch / clone / ls-remote 等远程子命令；`git_remote` 保留 SSH 传输） |
+| HTTPS / HTTP / `file://` / 本地路径的 remote（显式参数或配置解析结果） | 放行（`git_remote` 仍对子进程禁用 SSH / ext 协议） |
+| 非 github 主机的 SSH 远端（含 `github.com.evil.example` 之类仿冒）、`ext::`、`-c` / `--config` / `--config-env` 覆盖、`--recurse-submodules`、`--upload-pack` / `--receive-pack` / `--exec` / `-u` 命令挂钩、`fetch --all` / `pull --all` / `--multiple` | `SSH_FENCE` |
+| 配置化 remote 名（`git push origin`、`git fetch` 的默认远端）：网关（`ssh/git-remote-config.ts`）读命令 cwd 仓库的本地 git 配置解析 URL——全部是 GitHub SSH / HTTPS / 本地路径才放行；解析不出（不在 git 仓库、remote 不存在）、配置含 `core.sshCommand` / `url.*.insteadOf` / `pushInsteadOf` / `include`、命令里有 `cd` 或 `git -C` / `--git-dir` / `--work-tree`（仓库可能不是 cwd 这个）、或没有 resolver 时 | `SSH_FENCE`（fail-closed） |
+| 命令无法解析（含 `#` / 变量展开 / glob / 赋值前缀等走 token 扫描的路径） | 保守：不启用 GitHub 放行与 remote 解析，维持原来的拒绝规则 |
+| `ssh` / `scp` / `sftp` / `ssh-copy-id` / `ssh-keyscan` / 带远端目标或 `-e ssh` 的 `rsync` | 始终 `SSH_FENCE`（不属于 git 通道） |
+
+remote 解析只读文件（`readFileSync`，不跑 shell / git 子进程），`push` 方向优先用 `remote.<name>.pushurl`（缺省回落 `url`）；`branch.<name>.pushRemote` / `remote.pushDefault` / `branch.<name>.remote` 决定不写远端名时的默认远端。审批层的 `blacklistSshFenceVerdict`（`approvals.ts`）用同一套策略与同一个 resolver（取 payload 的 `cwd`），避免 `bypass` 与 `auto` / `manual` 档判决不一致。
 
 ### 10.3 为什么不能只靠 `NETWORK_PROGRAMS`
 
@@ -596,6 +609,7 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 - 沙箱外任意代码（`python -c`、`node -e`、编译出的二进制）可以自行打开 socket；围栏不拦。
 - `docker` / `podman` / `kubectl` / 云 CLI / `gh` 等可以触达远端；围栏不拦。
 - ACP 外部智能体自带 shell 不受宿主围栏控制；P0/P1 不向其注入 SSH 工具，但也不能宣称其无法访问远端。
+- git 的 GitHub SSH 放行只解析**本地仓库配置**：用户全局 / 系统 git 配置（`~/.gitconfig` / `/etc/gitconfig`）里的 `url.*.insteadOf` / `core.sshCommand` 不在解析范围内（用户自己的配置，模型不能经围栏内路径改写；被用户自己改写成其它主机属于本机已失陷）。`git` 命令经脚本文件（`bash x.sh` 里再调 git）、或经 `eval` / 解释器内联代码构造的不在围栏内。
 - 如果产品需要「Bot 绝对无法绕过 broker」的硬边界，必须另立 per-Bot egress / 沙箱外执行策略；本设计不把围栏包装成完整网络隔离。
 
 ## 11. 审计与脱敏

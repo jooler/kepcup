@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import {
   existsSync,
   mkdtempSync,
@@ -11,8 +13,10 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '@kepcup/shared';
 import { buildPluginFixture, type PluginFixture } from '@kepcup/testkit';
 import { MarketplaceSync, type MarketplaceSyncEvents } from '../../src/plugins/marketplace-sync.js';
+import { createSafeFetch } from '../../src/apps/auth/safe-fetch.js';
 import {
   buildPluginIndex,
   makeMarketKey,
@@ -366,6 +370,147 @@ describe('download', () => {
     await expect(
       seam.download({ ...entry, downloadUrl: 'ftp://127.0.0.1:4567/package.kepcup' }),
     ).rejects.toMatchObject({ code: 'PLUGIN_INVALID' });
+  });
+
+  it('翻出网络守卫拒绝：带下载地址与原因，不归到 OAuth 文案，也不丢 details.endpoint', async () => {
+    const h = await harness();
+    const { entry } = await registerPackage(h, { downloadUrl: 'https://pkg.test/package.kepcup' });
+    const guardRejectingFetch = async () => {
+      throw new AppError('OAUTH_INSECURE_ENDPOINT', '不允许跨源重定向', {
+        endpoint: 'https://oss.example.com/plugins/x.kepcup',
+      });
+    };
+    const sync = h.make({ downloadFetch: guardRejectingFetch as never });
+    const error = await sync.download(entry).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AppError);
+    expect((error as AppError).code).toBe('PLUGIN_INVALID');
+    expect((error as AppError).message).toBe(
+      '插件包下载地址 https://oss.example.com/plugins/x.kepcup 被拒绝：不允许跨源重定向',
+    );
+    expect((error as AppError).details).toEqual({
+      endpoint: 'https://oss.example.com/plugins/x.kepcup',
+    });
+    // 没有 details.endpoint 时回落为请求地址（剥掉可能带令牌的 query）。
+    const noEndpointFetch = async () => {
+      throw new AppError('OAUTH_INSECURE_ENDPOINT', '端点必须使用 https');
+    };
+    const sync2 = h.make({ downloadFetch: noEndpointFetch as never });
+    await expect(sync2.download(entry)).rejects.toMatchObject({
+      code: 'PLUGIN_INVALID',
+      message: '插件包下载地址 https://pkg.test/package.kepcup 被拒绝：端点必须使用 https',
+      details: { endpoint: 'https://pkg.test/package.kepcup' },
+    });
+    // 非守卫错误（如网络超时）原样上抛。
+    const otherFetch = async () => {
+      throw new Error('socket hang up');
+    };
+    const sync3 = h.make({ downloadFetch: otherFetch as never });
+    await expect(sync3.download(entry)).rejects.toThrow('socket hang up');
+  });
+
+  it('错误文案里的 URL 一律剥掉 query（解锁令牌 / 预签名参数不落提示与会话）', async () => {
+    const h = await harness();
+    const { entry } = await registerPackage(h, {
+      downloadUrl: 'http://pkg.test/package.kepcup?unlockToken=SECRET',
+    });
+    const sync = h.make();
+    const unsafe = await sync.download(entry).catch((e: unknown) => e);
+    expect((unsafe as AppError).message).toBe('包下载地址不安全：http://pkg.test/package.kepcup');
+    expect(JSON.stringify(unsafe)).not.toContain('SECRET');
+
+    // 守卫错误 details.endpoint 带令牌时同样脱敏。
+    const { entry: allowed } = await registerPackage(h, {
+      downloadUrl: 'https://pkg.test/package.kepcup',
+    });
+    const tokenGuardFetch = async () => {
+      throw new AppError('OAUTH_INSECURE_ENDPOINT', '不允许跨源重定向', {
+        endpoint: 'https://oss.example.com/plugins/x.kepcup?unlockToken=SECRET',
+      });
+    };
+    const sync2 = h.make({ downloadFetch: tokenGuardFetch as never });
+    const error = await sync2.download(allowed).catch((e: unknown) => e);
+    expect((error as AppError).message).toBe(
+      '插件包下载地址 https://oss.example.com/plugins/x.kepcup 被拒绝：不允许跨源重定向',
+    );
+    expect((error as AppError).details).toEqual({
+      endpoint: 'https://oss.example.com/plugins/x.kepcup',
+    });
+    expect(JSON.stringify(error)).not.toContain('SECRET');
+  });
+
+  it('真实 302 跨源下载：下载通道跟随后拿到包，未开开关的通道仍被守卫拒绝且文案脱敏', async () => {
+    const pkg = await makePackage();
+    const servers: Server[] = [];
+    const listen = (
+      handler: (req: IncomingMessage, res: ServerResponse) => void,
+    ): Promise<{ url: string; hits: string[] }> =>
+      new Promise((resolve) => {
+        const hits: string[] = [];
+        const server = createServer((req, res) => {
+          hits.push(req.url ?? '');
+          handler(req, res);
+        });
+        servers.push(server);
+        server.listen(0, '127.0.0.1', () => {
+          const { port } = server.address() as AddressInfo;
+          resolve({ url: `http://127.0.0.1:${port}`, hits });
+        });
+      });
+    try {
+      const target = await listen((_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/octet-stream' });
+        res.end(pkg.bytes);
+      });
+      const source = await listen((_req, res) => {
+        // Connect 包下载端点：302 到 OSS 预签名地址（这里用另一端口的本机服务模拟跨源）。
+        res.writeHead(302, {
+          location: `${target.url}/oss/package.kepcup?X-Amz-Signature=SECRET`,
+        });
+        res.end();
+      });
+      const h = await harness();
+      const { entry } = await registerPackage(h, {
+        downloadUrl: `${source.url}/api/v1/plugins/demo/versions/1.0.0/package`,
+      });
+      h.publish([entry], NOW);
+      const loopbackHosts = [new URL(source.url).host, new URL(target.url).host];
+
+      const following = h.make({
+        downloadFetch: createSafeFetch({
+          loopbackHosts: [...loopbackHosts, '127.0.0.1'],
+          allowCrossOriginRedirects: true,
+        }),
+        testLoopbackHosts: loopbackHosts,
+      });
+      await following.sync();
+      const filePath = await following.download(following.entries()[0]!);
+      expect(readFileSync(filePath).equals(pkg.bytes)).toBe(true);
+      expect(source.hits).toEqual(['/api/v1/plugins/demo/versions/1.0.0/package']);
+      expect(target.hits).toEqual(['/oss/package.kepcup?X-Amz-Signature=SECRET']);
+
+      // 未开 allowCrossOriginRedirects 的通道（索引通道配置）遇到同一 302 被拒绝，
+      // 文案带地址与原因，且预签名 query 不出现在 message / details 里。
+      // 用独立 harness 避开上面刚写入的包缓存（缓存命中不会走网络）。
+      const h2 = await harness();
+      const { entry: strictEntry } = await registerPackage(h2, {
+        downloadUrl: `${source.url}/api/v1/plugins/demo/versions/1.0.0/package`,
+      });
+      h2.publish([strictEntry], NOW);
+      const strict = h2.make({
+        downloadFetch: createSafeFetch({ loopbackHosts: [...loopbackHosts, '127.0.0.1'] }),
+        testLoopbackHosts: loopbackHosts,
+      });
+      await strict.sync();
+      const rejected = await strict.download(strict.entries()[0]!).catch((e: unknown) => e);
+      expect((rejected as AppError).code).toBe('PLUGIN_INVALID');
+      const message = (rejected as AppError).message;
+      expect(message).toContain('被拒绝：不允许跨源重定向');
+      expect(message).toContain(`${target.url}/oss/package.kepcup`);
+      expect(message).not.toContain('SECRET');
+      expect(JSON.stringify(rejected)).not.toContain('SECRET');
+    } finally {
+      await Promise.all(servers.map((s) => new Promise<void>((r) => s.close(() => r()))));
+    }
   });
 
   it('reuses a valid cache hit and re-downloads a corrupted one', async () => {

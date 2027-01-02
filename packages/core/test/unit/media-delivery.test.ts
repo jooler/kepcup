@@ -78,6 +78,8 @@ beforeEach(() => {
   db.exec('alter table messages add column sender_principal_id text;');
   db.exec('alter table messages add column sender_name text;');
   db.exec('alter table messages add column updated_at integer;');
+  // 0045：conversations.archived_at（append 读 last_seq / archived_at 判定归档会话恢复）。
+  db.exec('alter table conversations add column archived_at integer;');
   db.prepare(
     "insert into conversations (id, type, created_at) values ('conv_1', 'group', 1)",
   ).run();

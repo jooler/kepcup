@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { i18n } from '$lib/i18n';
 import { setTeamHiddenSurfaces } from '$lib/features/team/surface-gate';
 import { resolveSettingsSection } from './sections';
 import {
+  isConnectSectionAvailable,
   settingsSectionSources,
   sectionLabel,
   visibleSectionSources,
@@ -47,6 +48,19 @@ describe('settings section labels follow locale switches', () => {
     }
   });
 
+  it('已移除的「定时与监看」分区不在导航清单里，标题也回退到「设置」', () => {
+    const prev = i18n.locale;
+    try {
+      i18n.setLocale('zh-CN');
+      expect(settingsSectionSources.map((s) => s.id)).not.toContain('schedules');
+      expect(visibleSectionSources(false).map((s) => s.id)).not.toContain('schedules');
+      expect(visibleSectionSources(true).map((s) => s.id)).not.toContain('schedules');
+      expect(sectionLabel('schedules' as never)).toBe('设置');
+    } finally {
+      i18n.setLocale(prev);
+    }
+  });
+
   it('关于分区在导航末位，标题随语言切换', () => {
     const prev = i18n.locale;
     try {
@@ -58,6 +72,75 @@ describe('settings section labels follow locale switches', () => {
       expect(sectionLabel('about')).toBe('About');
     } finally {
       i18n.setLocale(prev);
+    }
+  });
+
+  it('KepCup Connect 是桌面专属顶层分区：宽屏在个人资料正下方，窄屏同样出现，web 不出现', () => {
+    const prev = i18n.locale;
+    try {
+      i18n.setLocale('zh-CN');
+      // 非桌面（node 单测无 window）：不出现，sectionLabel 仍可解析。
+      expect(visibleSectionSources(false).map((s) => s.id)).not.toContain('connect');
+      expect(visibleSectionSources(true).map((s) => s.id)).not.toContain('connect');
+      expect(sectionLabel('connect')).toBe('KepCup Connect');
+
+      // 7 个必需方法不齐备（旧 preload / 只 stub status）按不可用处理。
+      vi.stubGlobal('window', { kepcup: { platform: { connectAccount: { status: vi.fn() } } } });
+      expect(visibleSectionSources(false).map((s) => s.id)).not.toContain('connect');
+      vi.unstubAllGlobals();
+
+      const api = {
+        status: vi.fn(),
+        sendCode: vi.fn(),
+        login: vi.fn(),
+        logout: vi.fn(),
+        getProfile: vi.fn(),
+        updateProfile: vi.fn(),
+        uploadAvatar: vi.fn(),
+      };
+      vi.stubGlobal('window', { kepcup: { platform: { connectAccount: api } } });
+      const wide = visibleSectionSources(false).map((s) => s.id);
+      expect(wide.indexOf('connect')).toBe(wide.indexOf('profile') + 1);
+      // 窄屏：个人资料藏进「我」tab，Connect 仍作为顶层分区出现在最前。
+      const narrow = visibleSectionSources(true).map((s) => s.id);
+      expect(narrow).toContain('connect');
+      expect(narrow.indexOf('connect')).toBe(0);
+      expect(narrow).not.toContain('profile');
+      expect(narrow).not.toContain('contacts');
+    } finally {
+      vi.unstubAllGlobals();
+      i18n.setLocale(prev);
+    }
+  });
+
+  it('isConnectSectionAvailable：同一口径供头像菜单等入口复用（能力齐全 + 未被团队隐藏）', () => {
+    try {
+      expect(isConnectSectionAvailable()).toBe(false);
+
+      vi.stubGlobal('window', {
+        kepcup: { platform: { connectAccount: { status: vi.fn() } } },
+      });
+      expect(isConnectSectionAvailable()).toBe(false);
+      vi.unstubAllGlobals();
+
+      const api = {
+        status: vi.fn(),
+        sendCode: vi.fn(),
+        login: vi.fn(),
+        logout: vi.fn(),
+        getProfile: vi.fn(),
+        updateProfile: vi.fn(),
+        uploadAvatar: vi.fn(),
+      };
+      vi.stubGlobal('window', { kepcup: { platform: { connectAccount: api } } });
+      expect(isConnectSectionAvailable()).toBe(true);
+
+      setTeamHiddenSurfaces(['connect']);
+      expect(isConnectSectionAvailable()).toBe(false);
+      expect(visibleSectionSources(false).map((s) => s.id)).not.toContain('connect');
+    } finally {
+      setTeamHiddenSurfaces([]);
+      vi.unstubAllGlobals();
     }
   });
 

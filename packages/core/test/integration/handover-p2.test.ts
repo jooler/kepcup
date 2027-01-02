@@ -434,8 +434,8 @@ describe('bot asset handover P2 (D88)', () => {
     expect(view.retire).toEqual({
       botId: alpha.id,
       botName: '阿尔法',
-      // 3 页里复制了 1 页；会话级组件没复制。
-      remaining: { memory: 0, wikiPages: 2, skills: 0, widgets: 1 },
+      // 3 页里复制了 1 页；会话级组件没复制；没工作流。
+      remaining: { memory: 0, wikiPages: 2, skills: 0, widgets: 1, workflows: 0 },
     });
     const history = await headMessages(betaRoot);
     expect(history.filter((message) => message === '从 阿尔法 复制 1 页')).toHaveLength(1);
@@ -501,7 +501,7 @@ describe('bot asset handover P2 (D88)', () => {
     expect((await core.services.handover!.view(approval.id))!.retire).toEqual({
       botId: alpha.id,
       botName: '阿尔法',
-      remaining: { memory: 0, wikiPages: 0, skills: 0, widgets: 0 },
+      remaining: { memory: 0, wikiPages: 0, skills: 0, widgets: 0, workflows: 0 },
     });
     // 接手方被删除：交出去的东西随它没了，不再引导删 A。
     await core.rpc.call('bots.delete', { id: beta.id });
@@ -655,6 +655,56 @@ describe('bot asset handover P2 (D88)', () => {
       error: expect.stringContaining('ENOTDIR'),
     });
     expect(view.retire).toBeNull();
+  }, 60_000);
+
+  it('D74 P2 工作流：退役提示 remaining.workflows 计数（移交后扣减、没移交的仍算剩余、全部 0 时省略）', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const alpha = await makeBot(core, '阿尔法');
+    const beta = await makeBot(core, '贝塔');
+    const alphaDirect = (await openDirect(core, alpha.id)).id;
+    const workflows = core.services.workflows!;
+    const flow = (id: string): string =>
+      `---\nid: ${id}\nname: ${id} 工作流\nsteps:\n  - id: run\n    type: llm\n    prompt: hi\n---\n`;
+    expect((await workflows.save(alpha.id, 'report', flow('report'))).ok).toBe(true);
+    expect((await workflows.save(alpha.id, 'digest', flow('digest'))).ok).toBe(true);
+    scriptFollowUp(stack);
+    // 只移交 report，digest 留在 A：移交的目录在阶段 5 从 A 删除，剩下的仍在 A 名下。
+    const approval = await propose(stack, alpha, alphaDirect, beta, ['workflow:report']);
+    await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
+    const view = await settled(stack, approval.id);
+    expect(view.status).toBe('completed');
+    expect(view.items.find((item) => item.key === 'workflow:report')?.status).toBe('done');
+    expect(view.retire).toMatchObject({
+      botId: alpha.id,
+      botName: '阿尔法',
+      remaining: { workflows: 1 },
+    });
+    expect((await workflows.list(alpha.id)).map((w) => w.workflowId)).toEqual(['digest']);
+    expect((await workflows.list(beta.id)).map((w) => w.workflowId)).toEqual(['report']);
+    const followUp = await waitFor(
+      async () =>
+        eventsOf(await listAllMessages(core, alphaDirect), BOT_HANDOVER_FOLLOWUP_EVENT)[0] ?? null,
+    );
+    expect((followUp.content as { text: string }).text).toContain(
+      '还留着没复制给对方的 工作流 1 个，删除会一并删掉',
+    );
+
+    // 再把剩下的 digest 也移交：A 名下已没有工作流，剩余为 0，提示里不再提工作流。
+    scriptFollowUp(stack);
+    const second = await propose(stack, alpha, alphaDirect, beta, ['workflow:digest']);
+    await core.rpc.call('approvals.decide', { id: second.id, approve: true });
+    const secondView = await settled(stack, second.id);
+    expect(secondView.status).toBe('completed');
+    expect(secondView.retire).toMatchObject({ remaining: { workflows: 0 } });
+    const followUps = eventsOf(
+      await listAllMessages(core, alphaDirect),
+      BOT_HANDOVER_FOLLOWUP_EVENT,
+    );
+    const latest = followUps[followUps.length - 1]!;
+    // 全部移交完：退役提示里不再列「还留着…」的工作流。
+    expect((latest.content as { text: string }).text).not.toContain('还留着没复制给对方的');
+    expect((latest.content as { text: string }).text).toContain('删除 阿尔法');
   }, 60_000);
 
   it('来源是管家：全部完成也不给退役；同路径单页条目在卡上置灰', async () => {

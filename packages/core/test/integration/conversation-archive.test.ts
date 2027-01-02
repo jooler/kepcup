@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Conversation } from '@kepcup/shared';
 import { createTestStack, makeBot, type TestStack } from '@kepcup/testkit';
 
@@ -61,6 +61,43 @@ describe('会话归档（RPC）', () => {
       conversations: Conversation[];
     };
     expect(listAfter.conversations.map((c) => c.id)).toContain(projectId);
+  }, 60_000);
+
+  it('归档会话收到新消息后自动回到列表并推送 conversation.updated', async () => {
+    const opened = (await stack.core.rpc.call('conversations.openDirect', {
+      botId: botB,
+    })) as { conversation: Conversation };
+    const conversationId = opened.conversation.id;
+    await stack.core.rpc.call('conversations.archive', { id: conversationId });
+
+    const updates: Conversation[] = [];
+    const off = stack.core.onEvent('conversation.updated', (payload) => {
+      updates.push((payload as { conversation: Conversation }).conversation);
+    });
+    try {
+      const domain = stack.core.services.domain;
+      expect(domain).not.toBeNull();
+      await domain!.messages.append({
+        conversationId,
+        senderType: 'bot',
+        senderBotId: botB,
+        kind: 'text',
+        text: '新消息到了',
+      });
+      await vi.waitFor(() =>
+        expect(
+          updates.some(
+            (conversation) => conversation.id === conversationId && conversation.archivedAt === null,
+          ),
+        ).toBe(true),
+      );
+      const list = (await stack.core.rpc.call('conversations.list')) as {
+        conversations: Conversation[];
+      };
+      expect(list.conversations.map((c) => c.id)).toContain(conversationId);
+    } finally {
+      off();
+    }
   }, 60_000);
 
   it('界面打开已归档的直聊 = 恢复它：同一个对话，历史延续', async () => {

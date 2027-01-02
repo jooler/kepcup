@@ -11,6 +11,9 @@ import {
   type RunStepType,
   type SetupRequirement,
   type TriggerReason,
+  type WorkflowLastRun,
+  type WorkflowRunHistoryItem,
+  type WorkflowsRunsOutput,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
 import {
@@ -63,8 +66,23 @@ interface RunRow {
   principal_id: string | null;
 }
 
-const ACTIVE_STATUSES_SQL = "('queued', 'running', 'waiting_approval', 'waiting_lease')";
-const TERMINAL_STATUSES_SQL = "('completed', 'failed', 'cancelled', 'interrupted')";
+/**
+ * 非终态 run 状态（进行中）：与 `TerminalRunStatus` 互斥穷尽 `RunStatus`。
+ * 导出给跨包消费方（team-server 按可见会话重算任务计数）共用同一口径，
+ * 避免各处硬编码状态列表后随枚举扩展静默漂移。
+ */
+export const ACTIVE_RUN_STATUSES = [
+  'queued',
+  'running',
+  'waiting_approval',
+  'waiting_lease',
+] as const;
+/** 终态 run 状态（已完成）：与 {@link ACTIVE_RUN_STATUSES} 互斥穷尽。 */
+export const TERMINAL_RUN_STATUSES = ['completed', 'failed', 'cancelled', 'interrupted'] as const;
+const statusSqlList = (statuses: readonly string[]): string =>
+  `(${statuses.map((status) => `'${status}'`).join(', ')})`;
+const ACTIVE_STATUSES_SQL = statusSqlList(ACTIVE_RUN_STATUSES);
+const TERMINAL_STATUSES_SQL = statusSqlList(TERMINAL_RUN_STATUSES);
 
 interface StepRow {
   id: string;
@@ -467,6 +485,14 @@ export class RunsService {
    * A supervisor turn absorbed batches buffered for its mailbox when it began
    * (D75 审查 M1): its trigger becomes the merged batch.
    */
+  /**
+   * D74 工作流：补写子 run 的 `parent_run_id`（RPC `workflows.run` 先建子 run 行
+   * 作为任务的 origin、任务行创建后再回填父子关系）。
+   */
+  async setParent(runId: string, parentRunId: string): Promise<void> {
+    await this.db.prepare('update runs set parent_run_id = ? where id = ?').run(parentRunId, runId);
+  }
+
   async setTrigger(
     id: string,
     trigger: {
@@ -724,6 +750,92 @@ export class RunsService {
       .slice(0, limit);
   }
 
+  /**
+   * D74 P1：某 Bot 每个工作流的最近一次运行（`workflows.list` 的 `lastRun`）。
+   * 归属依据是 workflow run 的第一条 `system` 步骤（`kind: 'workflow_start'` 带
+   * workflowId，零迁移）；同一 workflow 取最新一条，SQL 窗口函数一次取回。
+   */
+  async latestWorkflowRuns(botId: string): Promise<Map<string, WorkflowLastRun>> {
+    const workflowIdExpr = sqlJsonText(this.db.dialect, 's.payload_json', '$.workflowId');
+    const kindExpr = sqlJsonText(this.db.dialect, 's.payload_json', '$.kind');
+    const rows = (await this.db
+      .prepare(
+        `select r.id, r.status, r.ended_at, r.conversation_id, ${workflowIdExpr} as workflow_id,
+                row_number() over (partition by ${workflowIdExpr} order by r.created_at desc, r.id desc) as rn
+           from runs r join run_steps s on s.run_id = r.id
+          where r.loop_type = 'workflow' and r.bot_id = ? and s.type = 'system'
+            and ${kindExpr} = 'workflow_start'`,
+      )
+      .all(botId)) as Array<{
+      id: string;
+      status: string;
+      ended_at: number | null;
+      conversation_id: string | null;
+      workflow_id: string | null;
+      rn: number | string;
+    }>;
+    const map = new Map<string, WorkflowLastRun>();
+    for (const row of rows) {
+      if (Number(row.rn) !== 1 || row.workflow_id === null) continue;
+      map.set(row.workflow_id, {
+        runId: row.id,
+        status: row.status,
+        finishedAt: row.ended_at,
+        conversationId: row.conversation_id,
+      });
+    }
+    return map;
+  }
+
+  /**
+   * D74 P1：单个工作流的运行历史（键集分页，最新在前）。数据来自 runs 表 +
+   * workflow_start 标记步骤；不建新表、零迁移。
+   */
+  async workflowRunHistory(
+    botId: string,
+    workflowId: string,
+    opts: { limit: number; before?: { createdAt: number; runId: string } },
+  ): Promise<WorkflowsRunsOutput> {
+    const workflowIdExpr = sqlJsonText(this.db.dialect, 's.payload_json', '$.workflowId');
+    const kindExpr = sqlJsonText(this.db.dialect, 's.payload_json', '$.kind');
+    const limit = Math.max(1, Math.min(100, Math.floor(opts.limit)));
+    const clauses = [
+      "r.loop_type = 'workflow'",
+      'r.bot_id = ?',
+      "s.type = 'system'",
+      `${kindExpr} = 'workflow_start'`,
+      `${workflowIdExpr} = ?`,
+    ];
+    const params: Array<string | number> = [botId, workflowId];
+    if (opts.before !== undefined) {
+      clauses.push('(r.created_at < ? or (r.created_at = ? and r.id < ?))');
+      params.push(opts.before.createdAt, opts.before.createdAt, opts.before.runId);
+    }
+    const rows = (await this.db
+      .prepare(
+        `select r.* from runs r join run_steps s on s.run_id = r.id
+          where ${clauses.join(' and ')}
+          order by r.created_at desc, r.id desc limit ?`,
+      )
+      .all(...params, limit + 1)) as RunRow[];
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    const runs: WorkflowRunHistoryItem[] = page.map((row) => {
+      const run = rowToRun(row);
+      return {
+        runId: run.id,
+        taskId: run.parentRunId,
+        status: run.status,
+        createdAt: run.createdAt,
+        startedAt: run.startedAt,
+        finishedAt: run.endedAt,
+        errorSummary: run.error !== null ? run.error.slice(0, 2000) : null,
+        conversationId: run.conversationId,
+      };
+    });
+    return { runs, hasMore };
+  }
+
   async listActiveByConversation(conversationId: string): Promise<Run[]> {
     const rows = (await this.db
       .prepare(
@@ -792,23 +904,47 @@ export class RunsService {
     botId: string,
     limit: number,
     cursor: { createdAt: number; taskId: string } | null = null,
+    scope: 'all' | 'active' | 'done' = 'all',
   ): Promise<{ runs: Run[]; hasMore: boolean }> {
+    const scopeSql =
+      scope === 'active'
+        ? ` and status in ${ACTIVE_STATUSES_SQL}`
+        : scope === 'done'
+          ? ` and status in ${TERMINAL_STATUSES_SQL}`
+          : '';
     const rows = (
       cursor === null
         ? await this.db
             .prepare(
-              "select * from runs where loop_type = 'task' and bot_id = ? order by created_at desc, id desc limit ?",
+              `select * from runs where loop_type = 'task' and bot_id = ?${scopeSql} order by created_at desc, id desc limit ?`,
             )
             .all(botId, limit + 1)
         : await this.db
             .prepare(
-              "select * from runs where loop_type = 'task' and bot_id = ? and (created_at < ? or (created_at = ? and id < ?)) order by created_at desc, id desc limit ?",
+              `select * from runs where loop_type = 'task' and bot_id = ?${scopeSql} and (created_at < ? or (created_at = ? and id < ?)) order by created_at desc, id desc limit ?`,
             )
             .all(botId, cursor.createdAt, cursor.createdAt, cursor.taskId, limit + 1)
     ) as RunRow[];
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
     return { runs: page.map(rowToRun), hasMore };
+  }
+
+  /**
+   * 该 Bot 任务计数（轻量 COUNT，不构视图）：已完成总数（「已完成」条目右侧
+   * 总数，2027-01-02）与进行中计数复用同一遍历口径（loop_type='task'）。
+   */
+  async countTasksByBot(botId: string, scope: 'all' | 'active' | 'done' = 'all'): Promise<number> {
+    const scopeSql =
+      scope === 'active'
+        ? ` and status in ${ACTIVE_STATUSES_SQL}`
+        : scope === 'done'
+          ? ` and status in ${TERMINAL_STATUSES_SQL}`
+          : '';
+    const row = (await this.db
+      .prepare(`select count(*) as n from runs where loop_type = 'task' and bot_id = ?${scopeSql}`)
+      .get(botId)) as { n: number } | undefined;
+    return Number(row?.n ?? 0);
   }
 
   /**

@@ -20,6 +20,12 @@ import { t } from '$lib/i18n';
 import { isPreviewableMessage, latestPreviewMessage } from '../features/chats/message-preview';
 import { teamContext } from '../features/team/team-context.svelte';
 import { forgetChatPaneViewState } from '../features/chats/conversation-view-state';
+import { sidebarHidden } from '../features/sidebar/sidebar-hidden.svelte';
+import {
+  teamConversationEntryKey,
+  teamEntryKeysToRestore,
+  teamRosterEntryKey,
+} from '../features/sidebar/sidebar-hidden';
 
 /**
  * 聊天 store 的团队切片（T7 步骤 3，62.04 §7 多源化）：每个已融合团队来源
@@ -152,8 +158,8 @@ class TeamChatsState {
   /** 团队消息到达：未读 / 预览 / 提及角标 + 免打扰感知的通知。 */
   noteIncoming(source: SourceId, conversationId: string, message: Message): void {
     const hash = serverHashOf(source);
-    const slice = hash === null ? null : this.slices[hash];
-    if (!slice) return;
+    if (hash === null) return;
+    const slice = this.slices[hash];
     if (
       isInterimMessage(message) ||
       isEphemeralApprovalCard(message) ||
@@ -162,6 +168,18 @@ class TeamChatsState {
       return;
     }
     const display = messageVisibility.apply(source, conversationId, message);
+    const selfMemberId = this.selfMemberId(source);
+    const verdict = teamMessageArrival(display, selfMemberId);
+    // 收到别人的新可见消息：清除本地隐藏键（从对话列表移除的会话 / 名册条目自动回左栏）。
+    // 身份未就绪（selfMemberId 为 null）时分不清自己的回声，保守不恢复。
+    if (
+      selfMemberId !== null &&
+      !verdict.isOwnEcho &&
+      this.#isRestorableIncomingMessage(display)
+    ) {
+      this.#restoreHiddenOnIncoming(hash, conversationId, display);
+    }
+    if (!slice) return;
     const row = slice.conversations.find((entry) => entry.id === conversationId);
     const previewable = isPreviewableMessage(display);
     const latest = previewable && display.seq >= (row?.lastPreviewSeq ?? 0);
@@ -184,7 +202,6 @@ class TeamChatsState {
     // isSilentOnArrival 的单主体口径）——只静默自己的消息回声；工作台回执卡
     // 规则照搬（system_event + workbench origin，发送方必非 user）。判定与
     // 本机列表路径的团队会话共用一份（DEV-146，teamMessageArrival）。
-    const verdict = teamMessageArrival(display, this.selfMemberId(source));
     const { silent } = verdict;
     const mentioned = display.hidden !== true && verdict.mentioned;
     slice.conversations = slice.conversations.map((row) =>
@@ -207,6 +224,37 @@ class TeamChatsState {
     if (mentioned && !viewing && !silent) {
       const updatedRow = slice.conversations.find((entry) => entry.id === conversationId) ?? null;
       notifyTeamMessage(source, updatedRow, display);
+    }
+  }
+
+  /**
+   * 收到的新消息是否算「可见联系人消息」（文本 / 卡片 / 附件）：排除撤回、私有行、
+   * 隐藏消息、系统来源与系统事件（含可预览的 mail_status / watch_status / workdir
+   * 提示）。与本机 restoresArchivedConversation 同一口径：系统事件不恢复隐藏条目。
+   */
+  #isRestorableIncomingMessage(message: Message & { hidden?: boolean }): boolean {
+    if (message.status === 'recalled' || message.ownerBotId != null) return false;
+    if (message.hidden === true) return false;
+    if (message.senderType === 'system' || message.kind === 'system_event') return false;
+    return isPreviewableMessage(message) || (message.attachments?.length ?? 0) > 0;
+  }
+
+  /**
+   * 收到别人的新消息时清掉本地隐藏键（「从对话列表移除」的会话 / 名册行自动回到左栏）。
+   * 只在消息到达时触发，不因普通刷新 / 重连恢复隐藏条目。
+   */
+  #restoreHiddenOnIncoming(hash: string, conversationId: string, message: Message): void {
+    sidebarHidden.show(teamConversationEntryKey(hash, conversationId));
+    const row = this.slices[hash]?.conversations.find((entry) => entry.id === conversationId);
+    if (row !== undefined) {
+      for (const key of teamEntryKeysToRestore(hash, row)) sidebarHidden.show(key);
+      return;
+    }
+    // 会话行还没到（新会话的第一条消息）：先按发送方清掉对应名册键。
+    if (message.senderType === 'bot' && typeof message.senderBotId === 'string') {
+      sidebarHidden.show(teamRosterEntryKey(hash, 'bot', message.senderBotId));
+    } else if (message.senderType === 'user' && typeof message.senderPrincipalId === 'string') {
+      sidebarHidden.show(teamRosterEntryKey(hash, 'member', message.senderPrincipalId));
     }
   }
 

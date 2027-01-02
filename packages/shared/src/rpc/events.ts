@@ -47,6 +47,7 @@ import {
   pluginsChangedPayloadSchema,
   pluginsMarketplaceUpdatedPayloadSchema,
   pluginsPackageProgressPayloadSchema,
+  pluginsSubmissionDraftEventPayloadSchema,
 } from '../domain/plugins.js';
 import { sshHostStatusSchema } from '../domain/ssh.js';
 import { sidebarLayoutSchema } from '../domain/sidebar.js';
@@ -276,6 +277,40 @@ export const memosChangedPayloadSchema = z.object({
   /**
    * 62.11 C13：该备忘（或分组变化涉及的分组）的归属主体（团队层据此只下发给
    * 归属成员的连接）。无归属（单用户现状）= 字段不出现。
+   */
+  ownerPrincipalId: z.string().optional(),
+});
+
+/**
+ * A checklist item (工作台「待办」tab) was created / updated / ticked / deleted,
+ * or one of its feedback entries was added. `itemId` is the row that changed
+ * (`feedbackId` is present when the change was a feedback entry); the renderer
+ * re-pulls the list / feedback either way.
+ */
+export const checklistChangedPayloadSchema = z.object({
+  itemId: z.string().optional(),
+  /** The feedback entry that was added (only for feedback changes). */
+  feedbackId: z.string().optional(),
+  /**
+   * 62.11 C13：该条目的归属主体（团队层据此只下发给归属成员的连接）。
+   * 无归属（单用户现状）= 字段不出现。
+   */
+  ownerPrincipalId: z.string().optional(),
+});
+
+/**
+ * A bot OKR goal or one of its key results was created / updated / ticked /
+ * deleted (右栏 Bot 面板「任务」tab 顶部，docs/design/75-bot-okr.md). The
+ * renderer re-pulls `okr.list` for the bot either way.
+ */
+export const okrChangedPayloadSchema = z.object({
+  /** The goal affected (absent when the change is not tied to one goal). */
+  goalId: z.string().optional(),
+  /** The bot whose OKR changed. */
+  botId: z.string().optional(),
+  /**
+   * 62.11 C13：该目标的归属主体（团队层据此只下发给归属成员的连接）。
+   * 无归属（单用户现状）= 字段不出现。
    */
   ownerPrincipalId: z.string().optional(),
 });
@@ -556,6 +591,8 @@ export const rpcEventSchemas = {
   'todos.changed': todosChangedPayloadSchema,
   'board.changed': boardChangedPayloadSchema,
   'memos.changed': memosChangedPayloadSchema,
+  'checklist.changed': checklistChangedPayloadSchema,
+  'okr.changed': okrChangedPayloadSchema,
   wiki_ingested: wikiIngestedPayloadSchema,
   wiki_changed: wikiChangedPayloadSchema,
   'mcp.server_status': mcpServerStatusPayloadSchema,
@@ -597,6 +634,8 @@ export const rpcEventSchemas = {
   'plugins.marketplace.updated': pluginsMarketplaceUpdatedPayloadSchema,
   /** 插件市场包下载进度（D104 P1-1）：检视 / 安装拉取包时节流推送（received / total 字节）。 */
   'plugins.package.progress': pluginsPackageProgressPayloadSchema,
+  /** 本地待投稿条目（设置 → KepCup Connect → 我的插件 → 待投稿）：新增 / 预审状态变化 / 删除（draft=null）。 */
+  'plugins.submission.draft': pluginsSubmissionDraftEventPayloadSchema,
   /** 插件运行时（D125 P2）：执行型插件进程状态迁移（stopped/starting/ready/busy/error）。 */
   'plugin.runtime': pluginRuntimeStatePayloadSchema,
   /** SSH 运维（D152）：主机连接状态迁移；`ssh.hosts.list` 给初始快照。 */

@@ -101,6 +101,9 @@ describe('D153 background tool surface', () => {
         'update_delegation',
         'widget_craft',
         'widget_publish',
+        'workflow_delete',
+        'workflow_run',
+        'workflow_save',
       ].sort(),
     );
     expect([...BACKGROUND_DENIED_TASK_TOOLS].sort()).toEqual(
@@ -124,6 +127,9 @@ describe('D153 background tool surface', () => {
         'update_delegation',
         'widget_craft',
         'widget_publish',
+        'workflow_delete',
+        'workflow_run',
+        'workflow_save',
       ].sort(),
     );
   });

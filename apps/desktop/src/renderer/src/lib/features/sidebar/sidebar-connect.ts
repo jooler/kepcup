@@ -61,7 +61,10 @@ export interface MixedSidebarGroup<TConversation> {
   rows: MixedSidebarRow<TConversation>[];
   conversations: TConversation[];
   connects: ConnectSidebarView[];
+  /** 分组处于折叠（按条折叠）状态。 */
   collapsed: boolean;
+  /** 当前被隐藏的条目 id（group 内实际存在的，交集）；标题右侧数字统计它。 */
+  hiddenIds: string[];
   count: number;
 }
 
@@ -204,6 +207,35 @@ export function officialNotificationOf(
   if (total <= 0) return null;
   const target = firstUnread ?? first;
   return target === null ? null : { conversationId: target.conversationId, unreadCount: total };
+}
+
+/** 头像菜单「系统消息」条目的目标：要打开的官方账号会话（条目不显示角标，不携带未读数）。 */
+export type OfficialMessagesTarget = Pick<OfficialNotificationEntry, 'conversationId'>;
+
+/**
+ * 头像菜单「系统消息」条目的数据：官方账号会话不进左栏列表，底部通知圆钮又只在
+ * 有未读时渲染（看完即隐藏），导致事后想翻历史消息没有入口。这里不看「是否有未读」，
+ * 只要存在官方账号会话就返回目标：有未读时与通知圆钮同目标（第一个有未读的官方
+ * 会话）；全部已读时取最近活跃（lastActiveAt 最大）的官方会话，并列时取视图顺序第一个。
+ * 没有任何官方账号会话时返回 null（调用方不渲染该条目，避免死入口）。
+ */
+export function officialMessagesTargetOf(
+  views: readonly ConnectSidebarView[],
+): OfficialMessagesTarget | null {
+  const notification = officialNotificationOf(views);
+  if (notification !== null) return { conversationId: notification.conversationId };
+  let target: ConnectSidebarView | null = null;
+  for (const view of views) {
+    if (view.itemKind !== 'official') continue;
+    if (target === null) {
+      target = view;
+      continue;
+    }
+    const activity = view.lastActiveAt ?? Number.NEGATIVE_INFINITY;
+    const targetActivity = target.lastActiveAt ?? Number.NEGATIVE_INFINITY;
+    if (activity > targetActivity) target = view;
+  }
+  return target === null ? null : { conversationId: target.conversationId };
 }
 
 /** 正在查看的 Connect 会话 id：聊天页未挂载（未打开 / 在设置页等）时为 null。 */
@@ -435,12 +467,21 @@ export function layoutMixedSidebarSections<TConversation extends { id: string }>
     const rows = [...localRows, ...connectRows].sort(
       (a, b) => Number(b.pinned) - Number(a.pinned) || b.activity - a.activity,
     );
+    const rowIds = new Set(rows.map((row) => row.id));
+    // 隐藏集合按分组（本地会话与 Connect 会话共用同一分组、同一隐藏集合），
+    // 只算组内实际存在的条目：已删除 / 已移走的旧 id 不计入标题数字。
+    // 已知边界（S-4）：Connect 未就绪时 connects 为空，隐藏集合里的 Connect id 暂时
+    // 不在 rows 中，交集会少算（甚至暂时判为未折叠）；重连后 Connect 行回来即恢复。
+    const hiddenIds = (normalized.hiddenEntries[group.id] ?? []).filter((entryId) =>
+      rowIds.has(entryId),
+    );
     return {
       id: group.id,
       rows,
       conversations: group.conversations,
       connects: groupConnects,
-      collapsed: group.collapsed,
+      collapsed: hiddenIds.length > 0,
+      hiddenIds,
       count: rows.length,
     };
   });

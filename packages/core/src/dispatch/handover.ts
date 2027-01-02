@@ -113,6 +113,8 @@ export interface HandoverHostDeps {
         wikiPages: number;
         skills: number;
         widgets: number;
+        /** D74 P2：工作流（知识类，迁走后不计入剩余提示）。 */
+        workflows?: number;
       }>)
     | undefined;
   /**
@@ -174,12 +176,14 @@ function retireRemainingText(remaining: {
   wikiPages: number;
   skills: number;
   widgets: number;
+  workflows?: number;
 }): string {
   return [
     remaining.memory > 0 ? `记忆 ${remaining.memory} 条` : '',
     remaining.wikiPages > 0 ? `Wiki ${remaining.wikiPages} 页` : '',
     remaining.skills > 0 ? `技能 ${remaining.skills} 个` : '',
     remaining.widgets > 0 ? `组件 ${remaining.widgets} 个` : '',
+    (remaining.workflows ?? 0) > 0 ? `工作流 ${remaining.workflows} 个` : '',
   ]
     .filter((part) => part.length > 0)
     .join('、');
@@ -1705,13 +1709,15 @@ export class HandoverHost implements HandoverToolFacade {
 
   /**
    * 来源名下还留着、这次没有复制给接手方的知识类资产：总数减去本次 done 的条目（记忆条数、
-   * Wiki 复制的页数、技能个数、组件个数），下限 0。
+   * Wiki 复制的页数、技能个数、组件个数），下限 0。工作流是「move」：阶段 5 已从来源删掉
+   * 移交出去的工作流目录，所以直接取当前剩余总数（再减 done 会重复扣除）。
    */
   async #remaining(view: HandoverView): Promise<{
     memory: number;
     wikiPages: number;
     skills: number;
     widgets: number;
+    workflows: number;
   }> {
     const counts = await this.#safeCounts(view.fromBotId);
     const done = view.items.filter((item) => item.status === 'done');
@@ -1724,6 +1730,7 @@ export class HandoverHost implements HandoverToolFacade {
       wikiPages: Math.max(0, counts.wikiPages - wikiPages),
       skills: Math.max(0, counts.skills - copied('skill')),
       widgets: Math.max(0, counts.widgets - copied('widget')),
+      workflows: Math.max(0, counts.workflows ?? 0),
     };
   }
 
@@ -1732,6 +1739,7 @@ export class HandoverHost implements HandoverToolFacade {
     wikiPages: number;
     skills: number;
     widgets: number;
+    workflows?: number;
   }> {
     try {
       return (
@@ -1740,11 +1748,12 @@ export class HandoverHost implements HandoverToolFacade {
           wikiPages: 0,
           skills: 0,
           widgets: 0,
+          workflows: 0,
         }
       );
     } catch (error) {
       this.#deps.logger.warn({ botId, error: errorText(error) }, 'handover asset counts failed');
-      return { memory: 0, wikiPages: 0, skills: 0, widgets: 0 };
+      return { memory: 0, wikiPages: 0, skills: 0, widgets: 0, workflows: 0 };
     }
   }
 

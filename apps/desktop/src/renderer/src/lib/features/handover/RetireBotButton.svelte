@@ -30,7 +30,13 @@
     botId: string;
     botName: string;
     toBotId: string;
-    remaining: { memory: number; wikiPages: number; skills: number; widgets: number };
+    remaining: {
+      memory: number;
+      wikiPages: number;
+      skills: number;
+      widgets: number;
+      workflows?: number;
+    };
   } = $props();
 
   const bot = $derived(contacts.bots.find((candidate) => candidate.id === botId) ?? null);
@@ -44,6 +50,7 @@
         ['wikiPages', remaining.wikiPages],
         ['skills', remaining.skills],
         ['widgets', remaining.widgets],
+        ['workflows', remaining.workflows ?? 0],
       ] as const
     )
       .filter(([, count]) => count > 0)

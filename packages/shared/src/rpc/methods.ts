@@ -87,6 +87,7 @@ import {
 } from '../domain/collab.js';
 import { handoverViewSchema } from '../domain/handover.js';
 import {
+  SIDEBAR_HIDDEN_ENTRIES_MAX,
   SIDEBAR_SECTION_NAME_MAX_CHARS,
   sidebarBotGroupSchema,
   sidebarConnectItemKindSchema,
@@ -148,6 +149,36 @@ import {
   widgetsUiStorageInputSchema,
   widgetsUiStorageOutputSchema,
 } from '../domain/widgets-ui.js';
+import {
+  presentListReportsInputSchema,
+  presentListReportsOutputSchema,
+} from '../domain/present.js';
+import {
+  workflowsDeleteInputSchema,
+  workflowsDeleteOutputSchema,
+  workflowsDuplicateInputSchema,
+  workflowsDuplicateOutputSchema,
+  workflowsExportInputSchema,
+  workflowsExportOutputSchema,
+  workflowsGetInputSchema,
+  workflowsGetOutputSchema,
+  workflowsImportInputSchema,
+  workflowsImportOutputSchema,
+  workflowsListInputSchema,
+  workflowsListOutputSchema,
+  workflowsRestoreVersionInputSchema,
+  workflowsRestoreVersionOutputSchema,
+  workflowsRunInputSchema,
+  workflowsRunOutputSchema,
+  workflowsRunsInputSchema,
+  workflowsRunsOutputSchema,
+  workflowsSaveInputSchema,
+  workflowsSaveOutputSchema,
+  workflowsVersionGetInputSchema,
+  workflowsVersionGetOutputSchema,
+  workflowsVersionsInputSchema,
+  workflowsVersionsOutputSchema,
+} from '../domain/workflows.js';
 import {
   microAppsAiCancelInputSchema,
   microAppsAiChatInputSchema,
@@ -254,6 +285,7 @@ import {
   capabilityModelsSchema,
   embeddingStatusSchema,
   envInstallSchema,
+  envRuntimeStatusSchema,
   envSystemStatusSchema,
   episodeSchema,
   grantSchema,
@@ -271,6 +303,9 @@ import {
   runStepSchema,
   memoSchema,
   memoGroupSchema,
+  checklistItemSchema,
+  checklistFeedbackSchema,
+  okrGoalSchema,
   scheduleEntrySchema,
   scheduleSchema,
   settingsSchema,
@@ -324,8 +359,14 @@ import {
   pluginsMarketplaceListOutputSchema,
   pluginsMarketplaceDetailInputSchema,
   pluginsMarketplaceDetailOutputSchema,
+  pluginsMarketplaceSearchInputSchema,
+  pluginsMarketplaceSearchOutputSchema,
   pluginsSubmissionPrecheckInputSchema,
   pluginsSubmissionPrecheckOutputSchema,
+  pluginsSubmissionDraftsListOutputSchema,
+  pluginsSubmissionDraftStartInputSchema,
+  pluginsSubmissionDraftStartOutputSchema,
+  pluginsSubmissionDraftRemoveInputSchema,
   pluginsMarketplaceRefreshOutputSchema,
   pluginsUpdateInputSchema,
   pluginsUpdateOutputSchema,
@@ -388,9 +429,19 @@ import {
   GIT_LOG_MAX_LIMIT,
   GIT_LOG_MAX_SKIP,
   GIT_MUTATION_MAX_PATHS,
+  CHECKLIST_FEEDBACK_MAX_CHARS,
+  CHECKLIST_NOTES_MAX_CHARS,
+  CHECKLIST_TITLE_MAX_CHARS,
+  OKR_GOAL_TITLE_MAX_CHARS,
+  OKR_KEY_RESULTS_MAX,
+  OKR_KEY_RESULT_TITLE_MAX_CHARS,
   MEMO_BODY_MAX_CHARS,
   MEMO_GROUP_TITLE_MAX_CHARS,
   PROJECT_GOAL_MAX_CHARS,
+  RERANK_DOCUMENT_MAX_CHARS,
+  RERANK_MAX_DOCUMENTS,
+  RERANK_MAX_TOP_N,
+  RERANK_QUERY_MAX_CHARS,
   TASK_INSTRUCTION_MAX_CHARS,
   TODO_NOTES_MAX_CHARS,
   TODO_TITLE_MAX_CHARS,
@@ -888,6 +939,8 @@ export const settingsUpdateInputSchema = z.object({
    */
   pluginAutoCheckUpdates: z.boolean().optional(),
   pluginMarketplaceUrl: pluginMarketplaceUrlSchema.optional(),
+  /** 自定义 Node.js 可执行文件路径（绝对路径；'' = 自动检测）。 */
+  customNodePath: z.string().max(4096).optional(),
   pluginMarketplacePublicKey: pluginMarketplacePublicKeySchema.optional(),
   /** 用户个人资料（Profile）：显示名与头像引用（条目 `profile.user-name` / `profile.user-avatar`）。 */
   userProfileName: z.string().optional(),
@@ -1303,10 +1356,11 @@ export const mediaTranscribeSpeechOutputSchema = z.object({ text: z.string() });
 export const mediaRerankInputSchema = z.object({
   /** 省略时用 capabilityModels.rerank 的模型。 */
   model: z.string().min(1).optional(),
-  query: z.string().min(1).max(20_000),
-  documents: z.array(z.string().max(100_000)).min(1).max(200),
-  /** 只返回前 N 条；缺省全部返回。 */
-  topN: z.number().int().min(1).max(200).optional(),
+  /** 上限与 core `MediaService.rerank` 的截断 / 封顶同值（shared constants）。 */
+  query: z.string().min(1).max(RERANK_QUERY_MAX_CHARS),
+  documents: z.array(z.string().max(RERANK_DOCUMENT_MAX_CHARS)).min(1).max(RERANK_MAX_DOCUMENTS),
+  /** 只返回前 N 条；缺省取上限（RERANK_MAX_TOP_N）。 */
+  topN: z.number().int().min(1).max(RERANK_MAX_TOP_N).optional(),
 });
 export const mediaRerankOutputSchema = z.object({
   results: z.array(
@@ -2237,16 +2291,32 @@ export const tasksListByBotCursorSchema = z.object({
 });
 export type TasksListByBotCursor = z.infer<typeof tasksListByBotCursorSchema>;
 
+export const tasksListByBotScopeSchema = z.enum(['all', 'active', 'done']);
+export type TasksListByBotScope = z.infer<typeof tasksListByBotScopeSchema>;
+
 export const tasksListByBotInputSchema = z.object({
   botId: z.string().min(1),
   limit: z.number().int().min(1).max(200).default(TASKS_LIST_BY_BOT_PAGE_SIZE),
   /** Keyset 游标：上一页最后一行；省略 / null = 第一页。 */
   cursor: tasksListByBotCursorSchema.nullable().default(null),
+  /**
+   * 任务状态范围（2027-01-02）：
+   * - all（缺省，兼容旧客户端）= 全部任务；
+   * - active = 只列进行中（submitted / running，供任务 tab 主列表全部加载）；
+   * - done = 只列终态（completed / failed / cancelled / interrupted，供「已完成」二级页懒加载分页）。
+   */
+  scope: tasksListByBotScopeSchema.default('all'),
 });
 export const tasksListByBotOutputSchema = z.object({
   tasks: z.array(taskViewSchema),
   hasMore: z.boolean(),
   nextCursor: tasksListByBotCursorSchema.nullable(),
+  /**
+   * 该 Bot 已完成任务（终态）总数：轻量 COUNT，只在第一页（无游标）返回，
+   * 翻页响应省略（客户端沿用首屏值），供「已完成」条目直接展示总数而不拉全量
+   * 条目。团队端按成员会话可见性重算后返回；老版本 core 不返回（缺省 = 未知）。
+   */
+  doneCount: z.number().int().nonnegative().optional(),
 });
 /**
  * 左栏 Bot 条目的「进行中任务数」徽标：跨对话聚合每个 Bot 名下未结束的任务
@@ -2670,6 +2740,8 @@ export const environmentListOutputSchema = z.object({
   installs: z.array(envInstallSchema),
   /** Live detection of kind='system' items on this machine (macOS/Linux git). */
   system: z.array(envSystemStatusSchema),
+  /** 可选运行时（node / python / uv）的解析状态；旧数据缺字段按空数组。 */
+  runtimes: z.array(envRuntimeStatusSchema).default([]),
 });
 export const environmentInstallIdInputSchema = z.object({ id: z.string().min(1) });
 export const environmentReinstallOutputSchema = z.object({ install: envInstallSchema.nullable() });
@@ -3104,6 +3176,80 @@ export const memosMoveInputSchema = z.object({
 });
 export const memosMoveOutputSchema = z.object({ memo: memoSchema });
 
+// --- 工作台待办清单（工作台左侧「待办」tab；独立于事项 todos） -----------------------
+export const checklistListInputSchema = z.object({
+  /** all（默认）= 未完成 + 已完成；open = 只看未完成；done = 只看已完成。 */
+  status: z.enum(['all', 'open', 'done']).optional(),
+  /** 标题 / 说明里的关键词（不区分大小写的 LIKE）；上限与全局消息搜索一致。 */
+  query: z.string().max(200).optional(),
+});
+export const checklistListOutputSchema = z.object({
+  items: z.array(checklistItemSchema),
+});
+export const checklistIdInputSchema = z.object({ id: z.string().min(1) });
+export const checklistCreateInputSchema = z.object({
+  title: z.string().trim().min(1).max(CHECKLIST_TITLE_MAX_CHARS),
+  notes: z.string().max(CHECKLIST_NOTES_MAX_CHARS).optional(),
+});
+export const checklistUpdateInputSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().trim().min(1).max(CHECKLIST_TITLE_MAX_CHARS).optional(),
+  notes: z.string().max(CHECKLIST_NOTES_MAX_CHARS).optional(),
+});
+export const checklistSetDoneInputSchema = z.object({
+  id: z.string().min(1),
+  done: z.boolean(),
+});
+export const checklistItemOutputSchema = z.object({ item: checklistItemSchema });
+/** 写反馈：itemId 是待办 id；content 不能为空，上限同备注量级。作者身份由调用方决定（RPC = 用户）。 */
+export const checklistAddFeedbackInputSchema = z.object({
+  itemId: z.string().min(1),
+  content: z.string().trim().min(1).max(CHECKLIST_FEEDBACK_MAX_CHARS),
+});
+export const checklistAddFeedbackOutputSchema = z.object({
+  feedback: checklistFeedbackSchema,
+  /** 是否已把反馈投递给待办的 Bot 作者（用户创建的待办 / 作者本人写的反馈 / 投递失败 = false）。 */
+  notified: z.boolean(),
+});
+export const checklistListFeedbackInputSchema = z.object({ itemId: z.string().min(1) });
+export const checklistListFeedbackOutputSchema = z.object({
+  feedback: z.array(checklistFeedbackSchema),
+});
+
+// --- Bot OKR（右栏 Bot 面板「任务」tab，docs/design/75-bot-okr.md） -----------------
+export const okrListInputSchema = z.object({
+  botId: z.string().min(1),
+  /** all（默认）= 全部目标；active = 只看进行中；done = 只看已完成。 */
+  scope: z.enum(['all', 'active', 'done']).optional(),
+});
+export const okrListOutputSchema = z.object({
+  goals: z.array(okrGoalSchema),
+  /** 已完成目标总数（轻量 COUNT，不随 scope 变化）。 */
+  doneCount: z.number(),
+});
+export const okrKeyResultTitleSchema = z.string().trim().min(1).max(OKR_KEY_RESULT_TITLE_MAX_CHARS);
+export const okrCreateInputSchema = z.object({
+  botId: z.string().min(1),
+  title: z.string().trim().min(1).max(OKR_GOAL_TITLE_MAX_CHARS),
+  keyResults: z.array(okrKeyResultTitleSchema).max(OKR_KEY_RESULTS_MAX).optional(),
+});
+export const okrGoalIdInputSchema = z.object({ goalId: z.string().min(1) });
+export const okrUpdateInputSchema = z.object({
+  goalId: z.string().min(1),
+  title: z.string().trim().min(1).max(OKR_GOAL_TITLE_MAX_CHARS),
+});
+export const okrAddKeyResultInputSchema = z.object({
+  goalId: z.string().min(1),
+  title: okrKeyResultTitleSchema,
+});
+export const okrUpdateKeyResultInputSchema = z.object({
+  keyResultId: z.string().min(1),
+  title: okrKeyResultTitleSchema.optional(),
+  done: z.boolean().optional(),
+});
+export const okrDeleteKeyResultInputSchema = z.object({ keyResultId: z.string().min(1) });
+export const okrGoalOutputSchema = z.object({ goal: okrGoalSchema });
+
 // --- watches (W7) -------------------------------------------------------------------
 export const watchesListInputSchema = z.object({
   conversationId: z.string().min(1).optional(),
@@ -3174,6 +3320,11 @@ export const sidebarSectionsMoveInputSchema = z.object({
 export const sidebarSectionsCollapseInputSchema = z.object({
   id: z.string().min(1),
   collapsed: z.boolean(),
+  /**
+   * 折叠时被隐藏的条目 id（本地会话 / Connect 会话的 conversationId）；`collapsed`
+   * 为 true 时写入隐藏集合（缺省 = 空）；`collapsed` 为 false（展开）时忽略并清空。
+   */
+  hidden: z.array(z.string().min(1)).max(SIDEBAR_HIDDEN_ENTRIES_MAX).optional(),
 });
 /** 会话归属：sectionId 为 null = 移回「未指定」（用户操作，会展开目标）。 */
 export const sidebarAssignInputSchema = z.object({
@@ -3951,6 +4102,40 @@ export const rpcMethodSchemas = {
   'widgets.publish': { input: widgetsPublishInputSchema, output: widgetsPublishOutputSchema },
   // D117 组件直接运行（Bot 详情「组件」tab 卡片点击，docs/design/56 §3）。
   'widgets.runCard': { input: widgetsRunCardInputSchema, output: widgetsRunCardOutputSchema },
+  // D74 Bot 工作流（docs/design/74-bot-workflows.md）：右栏「产物 → 工作流」管理入口。
+  'workflows.list': { input: workflowsListInputSchema, output: workflowsListOutputSchema },
+  'workflows.get': { input: workflowsGetInputSchema, output: workflowsGetOutputSchema },
+  'workflows.run': { input: workflowsRunInputSchema, output: workflowsRunOutputSchema },
+  'workflows.delete': { input: workflowsDeleteInputSchema, output: workflowsDeleteOutputSchema },
+  // D74 桌面端「另存为新工作流」：复制 workflow.md + scripts/ 为新 id（不打包 .kepworkflow）。
+  'workflows.duplicate': {
+    input: workflowsDuplicateInputSchema,
+    output: workflowsDuplicateOutputSchema,
+  },
+  // D74 P1 桌面端编辑：保存 workflow.md（与 Bot 工具 workflow_save 同一实现）。
+  'workflows.save': { input: workflowsSaveInputSchema, output: workflowsSaveOutputSchema },
+  // D74 P1：运行历史 / 版本快照（es-git）。
+  'workflows.runs': { input: workflowsRunsInputSchema, output: workflowsRunsOutputSchema },
+  'workflows.versions': {
+    input: workflowsVersionsInputSchema,
+    output: workflowsVersionsOutputSchema,
+  },
+  'workflows.versionGet': {
+    input: workflowsVersionGetInputSchema,
+    output: workflowsVersionGetOutputSchema,
+  },
+  'workflows.restoreVersion': {
+    input: workflowsRestoreVersionInputSchema,
+    output: workflowsRestoreVersionOutputSchema,
+  },
+  // D74 P2：导出 / 导入 `.kepworkflow` 包（ZIP：manifest.json + workflow.md + scripts/**）。
+  'workflows.export': { input: workflowsExportInputSchema, output: workflowsExportOutputSchema },
+  'workflows.import': { input: workflowsImportInputSchema, output: workflowsImportOutputSchema },
+  // 右栏「产物 → 报告」（2027-01-01）：按 Bot 列出对话里发出的 report 展示卡（时间倒序）。
+  'present.listReports': {
+    input: presentListReportsInputSchema,
+    output: presentListReportsOutputSchema,
+  },
   // D112 微应用（docs/design/55-bot-micro-app-runtime.md）：能力面专属入口（预检 / 诊断 / 管理）。
   'microApps.preflight': {
     input: microAppsPreflightInputSchema,
@@ -4471,6 +4656,35 @@ export const rpcMethodSchemas = {
   'memos.groups.move': { input: memosGroupsMoveInputSchema, output: memosGroupOutputSchema },
   'memos.groups.delete': { input: memosGroupsDeleteInputSchema, output: okOutputSchema },
   'memos.move': { input: memosMoveInputSchema, output: memosMoveOutputSchema },
+  'checklist.list': { input: checklistListInputSchema, output: checklistListOutputSchema },
+  'checklist.create': { input: checklistCreateInputSchema, output: checklistItemOutputSchema },
+  'checklist.update': { input: checklistUpdateInputSchema, output: checklistItemOutputSchema },
+  'checklist.setDone': {
+    input: checklistSetDoneInputSchema,
+    output: checklistItemOutputSchema,
+  },
+  'checklist.delete': { input: checklistIdInputSchema, output: checklistItemOutputSchema },
+  'checklist.addFeedback': {
+    input: checklistAddFeedbackInputSchema,
+    output: checklistAddFeedbackOutputSchema,
+  },
+  'checklist.listFeedback': {
+    input: checklistListFeedbackInputSchema,
+    output: checklistListFeedbackOutputSchema,
+  },
+  'okr.list': { input: okrListInputSchema, output: okrListOutputSchema },
+  'okr.create': { input: okrCreateInputSchema, output: okrGoalOutputSchema },
+  'okr.update': { input: okrUpdateInputSchema, output: okrGoalOutputSchema },
+  'okr.delete': { input: okrGoalIdInputSchema, output: okrGoalOutputSchema },
+  'okr.addKeyResult': { input: okrAddKeyResultInputSchema, output: okrGoalOutputSchema },
+  'okr.updateKeyResult': {
+    input: okrUpdateKeyResultInputSchema,
+    output: okrGoalOutputSchema,
+  },
+  'okr.deleteKeyResult': {
+    input: okrDeleteKeyResultInputSchema,
+    output: okrGoalOutputSchema,
+  },
   'todos.move': { input: todosMoveInputSchema, output: todosMoveOutputSchema },
 
   // W7 确定性监看：右侧面板列表与对话内监看卡。
@@ -4964,9 +5178,26 @@ export const rpcMethodSchemas = {
     input: pluginsMarketplaceDetailInputSchema,
     output: pluginsMarketplaceDetailOutputSchema,
   },
+  'plugins.marketplace.search': {
+    input: pluginsMarketplaceSearchInputSchema,
+    output: pluginsMarketplaceSearchOutputSchema,
+  },
   'plugins.submission.precheck': {
     input: pluginsSubmissionPrecheckInputSchema,
     output: pluginsSubmissionPrecheckOutputSchema,
+  },
+  // 本地待投稿条目（设置 → KepCup Connect → 我的插件 → 待投稿）：列表 / 新建或重新选择文件并后台预审 / 删除。
+  'plugins.submission.drafts.list': {
+    input: voidInput,
+    output: pluginsSubmissionDraftsListOutputSchema,
+  },
+  'plugins.submission.drafts.start': {
+    input: pluginsSubmissionDraftStartInputSchema,
+    output: pluginsSubmissionDraftStartOutputSchema,
+  },
+  'plugins.submission.drafts.remove': {
+    input: pluginsSubmissionDraftRemoveInputSchema,
+    output: okOutput,
   },
   // D105 P1（todo/plugin-platform README §4.1）：插件配置与实例（通用 CRUD + materializer）。
   'plugins.config.get': {
@@ -5254,6 +5485,19 @@ export const APP_METHODS = [
   'widgets.delete',
   'widgets.publish',
   'widgets.runCard',
+  'workflows.list',
+  'workflows.get',
+  'workflows.run',
+  'workflows.delete',
+  'workflows.save',
+  'workflows.duplicate',
+  'workflows.runs',
+  'workflows.versions',
+  'workflows.versionGet',
+  'workflows.restoreVersion',
+  'workflows.export',
+  'workflows.import',
+  'present.listReports',
   'microApps.preflight',
   'microApps.ai.chat',
   'microApps.ai.sessionCreate',
@@ -5507,6 +5751,20 @@ export const APP_METHODS = [
   'memos.groups.move',
   'memos.groups.delete',
   'memos.move',
+  'checklist.list',
+  'checklist.create',
+  'checklist.update',
+  'checklist.setDone',
+  'checklist.delete',
+  'checklist.addFeedback',
+  'checklist.listFeedback',
+  'okr.list',
+  'okr.create',
+  'okr.update',
+  'okr.delete',
+  'okr.addKeyResult',
+  'okr.updateKeyResult',
+  'okr.deleteKeyResult',
   'todos.move',
   'watches.list',
   'watches.get',
@@ -5577,7 +5835,11 @@ export const APP_METHODS = [
   'plugins.marketplace.list',
   'plugins.marketplace.refresh',
   'plugins.marketplace.detail',
+  'plugins.marketplace.search',
   'plugins.submission.precheck',
+  'plugins.submission.drafts.list',
+  'plugins.submission.drafts.start',
+  'plugins.submission.drafts.remove',
   'plugins.config.get',
   'plugins.config.set',
   'plugins.instances.list',

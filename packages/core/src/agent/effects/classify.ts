@@ -241,6 +241,13 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   stage_done: 'none',
   submit_review: 'none',
 
+  // --- 工作流（D74 docs/design/74-bot-workflows.md）：定义读写是 Bot 自己的文件；运行 = 步骤各自记账 ---
+  workflow_list: 'none',
+  workflow_get: 'none',
+  workflow_save: 'local',
+  workflow_delete: 'local',
+  workflow_run: 'local',
+
   // --- 技能、引导、管家 ---
   create_skill: 'local',
   save_profile: 'local',
@@ -277,6 +284,27 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   create_memo: 'local',
   update_memo: 'local',
   delete_memo: 'local',
+  /**
+   * 工作台待办清单（「待办」tab，所有 Bot、对话轮与任务轮）：应用内状态，写入 = 本机清单
+   * 变更（含 Bot 创建时自动打开「显示工作台」的本地设置写入），不离开本机。
+   */
+  checklist_list: 'none',
+  checklist_add: 'local',
+  checklist_update: 'local',
+  checklist_set_done: 'local',
+  checklist_delete: 'local',
+  checklist_list_feedback: 'none',
+  checklist_add_feedback: 'local',
+  /**
+   * Bot OKR（右栏任务 tab 顶部，docs/design/75-bot-okr.md）：本机清单状态，不离开本机。
+   */
+  okr_list: 'none',
+  okr_create: 'local',
+  okr_update: 'local',
+  okr_delete: 'local',
+  okr_add_key_result: 'local',
+  okr_update_key_result: 'local',
+  okr_delete_key_result: 'local',
 
   // --- 对话内应用设置：查目录只读；修改 = 本机设置写入 / 出卡（回执卡可撤销）---
   settings_search: 'none',

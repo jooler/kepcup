@@ -2,21 +2,23 @@
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import MemoPane from './MemoPane.svelte';
+  import ChecklistPane from './ChecklistPane.svelte';
   import TodoDrawer from './TodoDrawer.svelte';
   import TodoPane from './TodoPane.svelte';
   import { useWorkbenchData, workbench } from './workbench.svelte';
 
   /**
    * 工作台（D90，docs/design/39-workbench.md §4）：宽屏主区的第二个视图，不进任何对话也能
-   * 统筹全局。双栏——左备忘（更宽）、右事项（按成员分道）；窄于阈值时折成「事项 / 备忘」两个 tab。
+   * 统筹全局。双栏——左栏顶部 tab「备忘｜待办」（当前 tab 记在 store），右栏事项（按成员分道）；
+   * 窄于阈值时折成「事项 / 备忘 / 待办」三个 tab。
    * 事项详情以居中弹框打开。数据由 `workbench` store 拉取并订阅
-   * todos / memos / schedules 的 changed 事件，只在本视图挂载期间有效。
+   * todos / memos / schedules / checklist 的 changed 事件，只在本视图挂载期间有效。
    */
   /** 本视图宽度低于此值时折成 tab（双栏各留 ≥ 320px 才不挤）。 */
   const TABS_BELOW = 760;
 
   let width = $state(1200);
-  let tab = $state<'todos' | 'memos'>('todos');
+  let tab = $state<'todos' | 'memos' | 'checklist'>('todos');
   // E2E seam（仅真 e2e 生效：TEST_HOOKS 产物 + window.kepcup.isE2e，dev 下不生效）：
   // CI runner 的显示空间可能小于默认窗口（mac runner 只有 1024×677），双栏里
   // memo 侧收不进而走 tab。工作台挂载时刻读一次并贯穿生命周期，断言与显示空间
@@ -30,6 +32,26 @@
   const tabbed = $derived(!forcedWide && width < TABS_BELOW);
 
   useWorkbenchData();
+
+  type LeftTab = 'memos' | 'checklist';
+
+  /** 宽屏左栏 tab 的方向键切换（roving tabindex：只有激活项可 Tab 聚焦）。 */
+  function onLeftTabKeydown(event: KeyboardEvent, current: LeftTab): void {
+    let next: LeftTab | null = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      next = current === 'memos' ? 'checklist' : 'memos';
+    } else if (event.key === 'Home') {
+      next = 'memos';
+    } else if (event.key === 'End') {
+      next = 'checklist';
+    }
+    if (next === null) return;
+    event.preventDefault();
+    workbench.leftTab = next;
+    const tablist =
+      event.currentTarget instanceof HTMLElement ? event.currentTarget.parentElement : null;
+    tablist?.querySelector<HTMLElement>(`[data-testid="workbench-left-tab-${next}"]`)?.focus();
+  }
 </script>
 
 <div
@@ -47,7 +69,7 @@
           class="app-no-drag ml-auto inline-flex rounded-lg border bg-muted/40 p-0.5"
           role="tablist"
         >
-          {#each ['todos', 'memos'] as const as id (id)}
+          {#each ['todos', 'memos', 'checklist'] as const as id (id)}
             <button
               type="button"
               role="tab"
@@ -58,7 +80,13 @@
               onclick={() => (tab = id)}
               data-testid={`workbench-tab-${id}`}
             >
-              {id === 'todos' ? t('workbench.tabTodos') : t('workbench.tabMemos')}
+              {#if id === 'todos'}
+                {t('workbench.tabTodos')}
+              {:else if id === 'memos'}
+                {t('workbench.tabMemos')}
+              {:else}
+                {t('workbench.tabChecklist')}
+              {/if}
             </button>
           {/each}
         </div>
@@ -79,19 +107,63 @@
     {/if}
 
     <div class="flex min-h-0 flex-1 gap-8 px-5 pb-4">
-      {#if !tabbed || tab === 'memos'}
+      {#if !tabbed || tab === 'memos' || tab === 'checklist'}
         <section
           class="flex min-h-0 min-w-0 flex-[3] flex-col gap-3"
-          aria-label={t('workbench.memo.title')}
+          aria-label={t('workbench.left.label')}
         >
           {#if !tabbed}
-            <h2
-              class="mx-auto w-full max-w-4xl shrink-0 border-b border-border pb-2 text-sm font-medium text-muted-foreground"
+            <!-- 宽屏左栏顶部 tab：备忘｜待办（默认停在备忘）；窄屏由页头的 tab 组切换。
+                 简易下划线 tab（与 ModelsAgentsSection / 扩展中心同款）：激活项无背景，
+                 文字更亮（text-foreground），底部 2px 指示器用 -mb-px 正好压住容器下边框，
+                 指示器颜色与激活文字同 token（border-foreground）。 -->
+            <div
+              class="mx-auto flex w-full max-w-4xl shrink-0 items-center gap-1 border-b border-border"
+              role="tablist"
+              aria-label={t('workbench.left.label')}
             >
-              {t('workbench.memo.title')}
-            </h2>
+              {#each ['memos', 'checklist'] as const as id (id)}
+                <button
+                  id={`workbench-left-tab-${id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={workbench.leftTab === id}
+                  aria-controls={`workbench-left-panel-${id}`}
+                  tabindex={workbench.leftTab === id ? 0 : -1}
+                  class="-mb-px shrink-0 cursor-pointer border-b-2 px-2.5 py-1.5 text-sm whitespace-nowrap transition-colors {workbench.leftTab ===
+                  id
+                    ? 'border-foreground font-medium text-foreground'
+                    : 'border-transparent text-muted-foreground hover:text-foreground'}"
+                  onclick={() => (workbench.leftTab = id)}
+                  onkeydown={(event) => onLeftTabKeydown(event, id)}
+                  data-testid={`workbench-left-tab-${id}`}
+                >
+                  {id === 'memos' ? t('workbench.tabMemos') : t('workbench.tabChecklist')}
+                </button>
+              {/each}
+            </div>
           {/if}
-          <MemoPane />
+          {#if (!tabbed && workbench.leftTab === 'checklist') || (tabbed && tab === 'checklist')}
+            <div
+              id="workbench-left-panel-checklist"
+              role="tabpanel"
+              aria-labelledby={tabbed ? undefined : 'workbench-left-tab-checklist'}
+              class="flex min-h-0 flex-1 flex-col"
+              data-testid="workbench-left-panel-checklist"
+            >
+              <ChecklistPane />
+            </div>
+          {:else}
+            <div
+              id="workbench-left-panel-memos"
+              role="tabpanel"
+              aria-labelledby={tabbed ? undefined : 'workbench-left-tab-memos'}
+              class="flex min-h-0 flex-1 flex-col"
+              data-testid="workbench-left-panel-memos"
+            >
+              <MemoPane />
+            </div>
+          {/if}
         </section>
       {/if}
       {#if !tabbed || tab === 'todos'}

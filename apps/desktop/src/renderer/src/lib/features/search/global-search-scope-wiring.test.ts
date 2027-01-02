@@ -26,6 +26,13 @@ describe('GlobalSearchDialog 搜索范围设置面板', () => {
     expect(buttonTag).toContain('app-no-drag');
   });
 
+  it('设置候选含 KepCup Connect（按平台能力门控，section=connect）', () => {
+    expect(SOURCE).toContain('getConnectAccountApi() !== null');
+    expect(SOURCE).toContain("id: 'nav-connect'");
+    expect(SOURCE).toContain("section: 'connect'");
+    expect(SOURCE).toContain("t('settings.navConnect')");
+  });
+
   it('面板内分「对话」「联系人」两组、共六个范围选项', () => {
     expect(SOURCE).toContain("t('search.scopeConversations')");
     expect(SOURCE).toContain("t('search.scopeContacts')");

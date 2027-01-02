@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { PluginInspectOutput, SetupRequirement } from '@kepcup/shared';
-  import { errorText, t } from '$lib/i18n';
+  import { errorReasonText, t } from '$lib/i18n';
+  import { toast } from 'svelte-sonner';
   import { core } from '$lib/rpc/client.svelte';
+  import { environmentStore } from '$lib/stores/environment.svelte';
   import { getChatSession } from './chat-session-context';
   import { plugins } from '$lib/features/plugins/plugins.svelte';
   import {
@@ -9,9 +11,11 @@
     clearPluginSensitive,
     initialPluginForm,
     missingPluginConfig,
+    preservePluginForm,
     type PluginForm,
   } from '$lib/features/plugins/plugin-install';
   import PluginConsentPanel from '$lib/features/plugins/PluginConsentPanel.svelte';
+  import { RuntimeRecheck } from '$lib/features/settings/runtime-recheck.svelte';
   import { Button } from '$lib/components/ui/button';
 
   /**
@@ -43,33 +47,59 @@
 
   function reasonOf(caught: unknown): string {
     const message = (caught as Error | undefined)?.message;
-    return errorText(
+    return errorReasonText(
       codeOf(caught),
       message !== undefined && message !== '' ? message : String(caught),
     );
   }
 
+  /** 检视（挂载 / 点「重新检测」后）；`preserveForm` 时保留已填的 user_config。 */
+  async function loadInfo(
+    target: Extract<SetupRequirement, { kind: 'confirm-plugin-install' }>,
+    preserveForm = false,
+  ): Promise<boolean> {
+    const previousForm = preserveForm ? form : null;
+    loading = true;
+    error = '';
+    try {
+      const result = (await core.call('plugins.inspect', {
+        source: { kind: 'marketplace', id: target.pluginId, version: target.version },
+      })) as PluginInspectOutput;
+      info = result;
+      const initial = initialPluginForm(result);
+      form = previousForm === null ? initial : preservePluginForm(result, initial, previousForm);
+      return true;
+    } catch (caught) {
+      error = t('plugins.inspectFailed', { reason: reasonOf(caught) });
+      return false;
+    } finally {
+      loading = false;
+    }
+  }
+
   $effect(() => {
-    void requirement;
+    const target = requirement;
     info = null;
     error = '';
     dismissed = false;
-    loading = true;
-    const target = requirement;
-    void (async () => {
-      try {
-        const result = (await core.call('plugins.inspect', {
-          source: { kind: 'marketplace', id: target.pluginId, version: target.version },
-        })) as PluginInspectOutput;
-        info = result;
-        form = initialPluginForm(result);
-      } catch (caught) {
-        error = t('plugins.inspectFailed', { reason: reasonOf(caught) });
-      } finally {
-        loading = false;
-      }
-    })();
+    void loadInfo(target);
   });
+
+  /**
+   * 「重新检测」运行时（缺 Node 时）：先 `environment.recheck` 让 core 失效登录 shell PATH /
+   * 版本缓存，再重新检视；node 就绪后确认按钮自动恢复可用。
+   */
+  const runtimeRecheck = new RuntimeRecheck({
+    recheck: () => environmentStore.recheck(),
+    refresh: () => loadInfo(requirement, true),
+  });
+
+  async function recheckRuntime(): Promise<void> {
+    const result = await runtimeRecheck.run();
+    if (result === null) return;
+    if (result.rechecked && result.refreshed) toast.success(t('settings.envRecheckDone'));
+    else toast.error(t('settings.envActionFailed'));
+  }
 
   async function confirm(): Promise<void> {
     const current = info;
@@ -111,7 +141,14 @@
     {:else if error !== ''}
       <p class="text-xs text-destructive" data-testid="plugins-bot-error">{error}</p>
     {:else if info !== null}
-      <PluginConsentPanel bind:form {info} {missing} testid="plugins-bot-consent" />
+      <PluginConsentPanel
+        bind:form
+        {info}
+        {missing}
+        testid="plugins-bot-consent"
+        onRecheckRuntime={() => void recheckRuntime()}
+        recheckingRuntime={runtimeRecheck.busy}
+      />
     {/if}
 
     <div class="flex items-center gap-2">

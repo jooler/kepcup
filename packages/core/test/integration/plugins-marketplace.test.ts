@@ -816,4 +816,77 @@ describe('plugins marketplace integration (P1-1)', () => {
       { timeout: 5_000, interval: 50 },
     );
   }, 60_000);
+  it('市场搜索走后端并把服务端命中而本地索引没有的条目并入本地（plugins.marketplace.search）', async () => {
+    const { stack, market, officialKey } = await setup();
+    const indexed = await makePackage({ id: 'io.official/indexed', version: '1.0.0' });
+    const searched = await makePackage({ id: 'io.kepcup/mcp-github', version: '0.1.0' });
+    market.servePackage(OFFICIAL_BASE, indexed);
+    market.servePackage(OFFICIAL_BASE, searched);
+    const indexedEntry = pluginIndexEntryFor(
+      {
+        path: indexed.path,
+        sha256: indexed.sha256,
+        size: indexed.size,
+        manifest: { id: indexed.id, version: indexed.version } as never,
+      },
+      { downloadUrl: `${OFFICIAL_BASE}/${indexed.sha256}.kepcup` },
+    );
+    const searchedEntry = pluginIndexEntryFor(
+      {
+        path: searched.path,
+        sha256: searched.sha256,
+        size: searched.size,
+        manifest: { id: searched.id, version: searched.version } as never,
+      },
+      {
+        tier: 'community',
+        downloadUrl: `${OFFICIAL_BASE}/${searched.sha256}.kepcup`,
+        summary: { name: 'GitHub 连接', description: '连接 GitHub 账号', author: 'KepCup' },
+      },
+    );
+    market.publish({
+      base: OFFICIAL_BASE,
+      key: officialKey,
+      generatedAt: T1,
+      entries: [indexedEntry],
+    });
+    const query = 'github 连接';
+    market.put(
+      `${OFFICIAL_BASE}/search?q=${encodeURIComponent(query)}&limit=20`,
+      Buffer.from(JSON.stringify({ entries: [searchedEntry] })),
+    );
+    expect((await refresh(stack)).status.state).toBe('ok');
+    expect((await marketList(stack)).entries.map((entry) => entry.id)).toEqual([indexed.id]);
+
+    const result = (await stack.core.rpc.call('plugins.marketplace.search', { query })) as {
+      entries: Array<{
+        id: string;
+        tier: string;
+        version: string;
+        compatible: boolean;
+        installed: unknown;
+      }>;
+    };
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0]).toMatchObject({
+      id: searched.id,
+      version: '0.1.0',
+      tier: 'community',
+      compatible: true,
+      installed: null,
+    });
+
+    // 服务端命中而本地索引没有的条目已并入本地市场列表：后续 list 看得到，也能解析安装。
+    const after = await marketList(stack);
+    expect(after.entries.map((entry) => entry.id).sort()).toEqual([indexed.id, searched.id].sort());
+    const inspect = (await stack.core.rpc.call('plugins.inspect', {
+      source: { kind: 'marketplace', id: searched.id },
+    })) as PluginInspectOutput;
+    expect(inspect).toMatchObject({
+      id: searched.id,
+      version: '0.1.0',
+      origin: 'marketplace',
+      tier: 'community',
+    });
+  }, 60_000);
 });

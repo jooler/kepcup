@@ -69,7 +69,9 @@ import {
   type TaskChanges,
   type TaskEventContent,
   type TextMentionCandidate,
+  type WorkflowInputValue,
 } from '@kepcup/shared';
+import type { SandboxNetworkPolicy } from '../sandbox/types.js';
 import type { MailService } from '../mail/service.js';
 import type { SettingsCatalogHost } from '../settings/host.js';
 import {
@@ -117,6 +119,7 @@ import {
 } from '../agent/context/system-prompt.js';
 import {
   buildConversationDelta,
+  buildMidTurnSteerContent,
   buildTriggerSegment,
   type ConversationTailMode,
   type RenderMessageOptions,
@@ -128,11 +131,26 @@ import { buildPeerTasksSegment, buildTasksSegment } from '../agent/context/tasks
 import type {
   AgentEngine,
   AgentSessionMode,
+  EngineEvent,
   EngineUsage,
   RunHandle,
+  RunOutcome,
   RunIdentity,
+  RunSpec,
+  ToolContext,
   ToolDefinition,
+  ToolResult,
 } from '../agent/types.js';
+import type { WorkflowService } from '../workflows/service.js';
+import {
+  buildWorkflowTaskInstruction,
+  parseWorkflowTaskInstruction,
+  type WorkflowTaskSpec,
+} from '../workflows/marker.js';
+import type { WorkflowToolFacade } from '../tools/workflow-tools.js';
+import { formatWorkflowRunResult } from '../tools/workflow-tools.js';
+import { executeToolSafely } from '../agent/tool-execution.js';
+import type { EffectRecorder } from '../agent/effects/recorder.js';
 import type {
   BotVisibilityHook,
   ExtraBotsProvider,
@@ -144,6 +162,7 @@ import type {
 } from '../principal/types.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import {
+  canShareTurn,
   isPreSendInterruptBatch,
   isUserFacingReason,
   Mailbox,
@@ -257,6 +276,8 @@ import type { ScheduleToolFacade } from '../tools/schedule-tools.js';
 import type { TriggerToolFacade } from '../tools/trigger-tools.js';
 import type { WatchToolFacade } from '../tools/watch-tools.js';
 import { WORKBENCH_OWN_READ_TOOLS, type WorkbenchToolFacade } from '../tools/workbench-tools.js';
+import type { ChecklistToolFacade } from '../tools/checklist-tools.js';
+import type { OkrToolFacade } from '../tools/okr-tools.js';
 import { applyProfileChanges } from '../memory/service.js';
 import type { RetrievalAudience } from '../memory/retrieve.js';
 import {
@@ -373,6 +394,18 @@ export interface OrchestratorWatchFacade extends WatchToolFacade {
  */
 export const SETUP_DISMISSED_EVENT = 'task_setup_dismissed';
 
+/**
+ * 空闲 30 秒 OKR 提醒（docs/design/75-bot-okr.md）：Bot 任务清零 30 秒后仍有未
+ * 完成的关键结果时注入的内部事件（`internal: true`，不作为对话内容展示）。
+ */
+export const OKR_REMINDER_EVENT = 'okr_reminder';
+
+/**
+ * 工作台待办反馈（docs/design/39-workbench.md §2.5）：数字员工创建的待办收到反馈时
+ * 投给创建它的 Bot 作者的内部事件（`internal: true`，不作为对话内容展示）。
+ */
+export const CHECKLIST_FEEDBACK_EVENT = 'checklist_feedback';
+
 /** D140-1: per-file detail carried on a settled task's TaskChanges (capped). */
 const TASK_CHANGES_FILES_MAX = 50;
 
@@ -478,6 +511,11 @@ export interface OrchestratorDeps {
    */
   effects?: ToolEffectsStore;
   /**
+   * D74 工作流 tool 步骤的副作用记录器（与引擎工具同一份 recorder）：让工作流里
+   * 的 send_message / 外部工具也进台账。缺省 = 只记审批不记台账（精简装配）。
+   */
+  effectRecorder?: EffectRecorder;
+  /**
    * D72 外部智能体引擎：`runtime.agent.id` 解析为外部智能体的 Bot 的任务由它
    * 驱动（三态：'' 跟随应用默认、'builtin' 显式内置——两者都不用它）；
    * 缺省（精简测试装配）时这类 Bot 的 run 以失败结算。`discardSession`（P5）
@@ -499,6 +537,11 @@ export interface OrchestratorDeps {
    * 改走外部 Agent。缺省 = 只用内置模型（P6 之前的行为）。
    */
   llmRouter?: LlmRouter;
+  /**
+   * D74 Bot 工作流（docs/design/74-bot-workflows.md）：工具门面与任务执行都用它；
+   * 缺省（精简装配 / 老测试夹具）= 不注册工作流工具、工作流任务直接失败。
+   */
+  workflows?: WorkflowService | null;
   /**
    * D72 P4 本机 Agent 状态（AgentsService）：run 门禁按安装 / 登录状态给出
    * 结构化 setup（`{kind:'agent'}`），run 因未登录失败时回写登录态。缺省
@@ -622,6 +665,16 @@ export interface OrchestratorDeps {
    * （缺省 = 管家没有这些工具）。
    */
   workbench?: WorkbenchToolFacade | undefined;
+  /**
+   * 工作台待办清单（工作台左侧「待办」tab，lazy facade from start.ts）：所有 Bot 的
+   * checklist_* 工具（缺省 = 不注册）。
+   */
+  checklist?: ChecklistToolFacade | undefined;
+  /**
+   * Bot OKR（右栏任务 tab 顶部，docs/design/75-bot-okr.md，lazy facade from start.ts）：
+   * 所有 Bot 的 okr_* 工具（缺省 = 不注册）。
+   */
+  okr?: OkrToolFacade | undefined;
   /**
    * Current board-card facts for a card conversation's prompt (D103 §7.1).
    * Read on every run so an edited card is what the bot sees. Null when the
@@ -873,6 +926,8 @@ export type OrchestratorMemoryFacade = Omit<
     principalScoped?: boolean;
     /** Optional precomputed audience override (host-provided). */
     audience?: RetrievalAudience;
+    /** 本次注入所属的 run（重排用量归因）。 */
+    runId?: string | null;
   }): Promise<string>;
   /** Registers the post-run reflection job (dedupe run:{runId}). */
   registerReflection(input: {
@@ -923,15 +978,51 @@ interface AgentSeen {
   ids: Map<string, number>;
 }
 
-/** A running supervisor turn (D75: turns are never steered). */
+/**
+ * A running supervisor turn. A user's new message arriving meanwhile is
+ * steered into the running loop (`#steerIntoRunningTurn`) — the entry keeps
+ * the turn's current trigger batch so a steer can check `canShareTurn` and
+ * fold the message into the run's trigger record.
+ */
 interface ActiveRunEntry {
   handle: RunHandle;
   conversationId: string;
   botId: string;
-  /** Highest message seq the turn has seen (its context and trigger). */
+  /** Highest message seq the turn has seen (its context, trigger, steered-in messages). */
   cutoffSeq: number;
   /** D153: background transactions never drive the sidebar's running indicator. */
   background: boolean;
+  /** The turn's trigger batch; the refreshed trigger after an in-run absorption. */
+  batch: TriggerBatch;
+  /**
+   * 中途 steer 并入本轮触发批之后（#flushStagedSteers）：同步本地 batch，
+   * 并重算本轮的投递上下文（定时来源标签不再挂到回复上 / 语音标记 / 工具面
+   * batchMessages 与合并后的批同步；工作台批不进 steer，不在此列）。
+   */
+  onSteerFolded?: () => void;
+}
+
+/**
+ * 一条已登记、等引擎下一个事件再交给引擎的 steer 批：登记时按数据库现状刷新并
+ * 构建好注入正文（宿主说明 + 触发段），flush 时同步交给引擎（handle.steer）。
+ */
+interface StagedTurnSteer {
+  batch: TriggerBatch;
+  text: string;
+  images: Array<{ mimeType: string; base64: string }>;
+}
+
+/**
+ * 可作为「用户新消息」直接 steer 进运行中对话轮（思考 Loop）的批：批是单聊
+ * 直发（全部来源段 reason `direct`）且带用户消息。workbench 派发 / 更新也走
+ * `direct`，但它们与普通轮不同轮（`canShareTurn`），由调用方再判定。
+ */
+function isUserMessageSteerBatch(batch: TriggerBatch): boolean {
+  if (batch.background === true) return false;
+  const parts = triggerParts(batch);
+  if (parts.length === 0) return false;
+  if (!parts.every((part) => part.reason === 'direct')) return false;
+  return batch.messages.some((message) => message.senderType === 'user');
 }
 
 /** 触发批里是否含用户语音消息（53 号修订 v3：显式 RPC 丢失时的本轮兜底）。 */
@@ -1043,6 +1134,26 @@ export class Orchestrator {
    */
   readonly #turnTaskHolds = new Map<string, Set<string>>();
   readonly #activeRuns = new Map<string, ActiveRunEntry>();
+  /**
+   * 已登记、尚未交给引擎的 steer 批（#steerIntoRunningTurn 登记，引擎的下一个
+   * 事件里 #flushStagedSteers 交给引擎）：登记到交给引擎之间撤回仍然生效
+   * （#cancelStagedSteersForMessage），本轮收尾前都没交出去的由
+   * #releaseTurnMailbox 交回 mailbox 缓冲、由下一轮处理。
+   */
+  readonly #turnSteerStaged = new Map<string, StagedTurnSteer[]>();
+  /**
+   * 已交给引擎（handle.steer 收下）、但模型还没看到（之后尚未发出新的模型请求）
+   * 的批，按 turn run id：首个 `request` 引擎事件即表示模型看到了它们、清掉；
+   * 到释放时仍未清掉的由 #releaseTurnMailbox 交回 mailbox 缓冲，不丢消息。
+   * 也用于 `send_message` 发送前检查。
+   */
+  readonly #turnPendingSteers = new Map<string, TriggerBatch[]>();
+  /**
+   * 本轮的触发记录写入串行链（#writeTurnTriggerRecord 的中途 steer 写与
+   * #absorbFromMailbox 的 runs.setTrigger 写）：SQLite 同步驱动下调用序即落库序，
+   * 但 PG / team-server 等异步驱动可能后写先至、互相覆盖——按 run 串行排队。
+   */
+  readonly #triggerWrites = new Map<string, Promise<void>>();
   /**
    * Task ids this process observed in a terminal state (settlement / run.status): the
    * synchronous `startBlocked` guard consults it to drop tasks that were open when the
@@ -1238,6 +1349,29 @@ export class Orchestrator {
         // Synchronous, before any await: the same turn's next start_task may consult the
         // `startBlocked` guard, and a just-cancelled task must already count as terminal.
         this.#noteTaskLifecycle(run);
+        // D74：工作流任务在真正执行前就被停止（排队中取消 / 执行前失败）时，RPC 预建的
+        // `loop_type='workflow'` 子 run 还停在 queued——这里兜底置为终态，否则它会永久
+        // queued 并计入 runs.listActive()（挡住更新闸门等）。已经开跑的子 run 由执行体
+        // 自己结算（状态已不是 queued），不在此列。
+        if (run.loopType === 'task' && run.status !== 'completed' && deps.workflows != null) {
+          try {
+            const children = await deps.runs.listActiveByParent(run.id);
+            for (const child of children) {
+              if (child.loopType !== 'workflow' || child.status !== 'queued') continue;
+              const terminal = run.status === 'cancelled' ? 'cancelled' : 'failed';
+              await deps.runs.update(child.id, {
+                status: terminal,
+                summary: `工作流任务未执行即结束（${run.status}）`,
+                error: `工作流任务未执行即结束（${run.status}）`,
+              });
+            }
+          } catch (error) {
+            deps.logger.warn(
+              { runId: run.id, error: error instanceof Error ? error.message : String(error) },
+              'workflow orphan run settle failed',
+            );
+          }
+        }
         await deps.grants.expireForRun(run.id);
         // D140-3：task / once 的网络放行随 run 结束失效（与 once 授权同位置）。
         await deps.taint?.expireNetworkForRun(run.id);
@@ -2062,9 +2196,10 @@ export class Orchestrator {
    * D90 事项更新通知: tells the executor of an in-flight dispatch that the todo's title / notes
    * changed. A visible user message (`origin: 'workbench'`, `todoUpdate: true`, the in-flight
    * dispatch's `todoRunId`), delivered to the mailbox exactly like a typed one: a running
-   * conversation turn does not see it — it is buffered and starts the NEXT turn when the running one
-   * releases the mailbox (D75: batches are never steered into a running turn), so the executor's
-   * tasks keep running and the new turn decides from `<tasks>` whether to `inject_task`.
+   * conversation turn does not see it — a workbench batch is never steered into a running turn
+   * (`canShareTurn`), it is buffered and starts the NEXT turn when the running one releases the
+   * mailbox, so the executor's tasks keep running and the new turn decides from `<tasks>` whether
+   * to `inject_task`.
    *
    * Direct chat: the delivery gate. Group: @ the bots that took THAT dispatch (its @ mentions at
    * the time — the lead bot then, not the todo's current one — plus the bots whose turn the
@@ -2501,6 +2636,8 @@ export class Orchestrator {
       principalId != null ? { principalId } : undefined,
     );
     this.#deps.publish('message.updated', { conversationId: message.conversationId, message });
+    // 还没交给引擎的中途 steer 批里的旧文本作废（交给引擎之后改不动它）。
+    this.#cancelStagedSteersForMessage(message.id);
     const notified = this.#notifyRunningLoops(message.conversationId, message);
     if (!notified) {
       // No running loop: the edit becomes a fresh trigger.
@@ -2536,13 +2673,16 @@ export class Orchestrator {
       principalId != null ? { principalId } : undefined,
     );
     this.#deps.publish('message.updated', { conversationId: message.conversationId, message });
+    // 已登记、还没交给引擎的中途 steer 批不再注入（已交给引擎的收不回来）。
+    this.#cancelStagedSteersForMessage(message.id);
     return message;
   }
 
   /**
    * Turns that already saw the edited message get it again in their next
-   * turn (an `event` trigger, `message_edited` — D75: turns are never
-   * steered). False when no running turn saw it (the edit is a fresh trigger).
+   * turn (an `event` trigger, `message_edited`; edit notices are always
+   * buffered — only a user's new message is steered into the running loop).
+   * False when no running turn saw it (the edit is a fresh trigger).
    */
   #notifyRunningLoops(conversationId: string, message: Message): boolean {
     let notified = false;
@@ -2803,6 +2943,17 @@ export class Orchestrator {
     });
   }
 
+  /**
+   * Teardown drop of one active turn: the entry and any steered batches it still
+   * holds (staged / pending) — the conversation or bot is going away, its mailbox
+   * is cleared, so nothing may be re-delivered to a new turn later (S8).
+   */
+  #dropActiveRun(runId: string): void {
+    this.#activeRuns.delete(runId);
+    this.#turnSteerStaged.delete(runId);
+    this.#turnPendingSteers.delete(runId);
+  }
+
   /** Used by lifecycle: cancels everything active for a conversation. */
   async abortRunsForConversation(conversationId: string): Promise<void> {
     // Drop the group-turn state BEFORE settling: a settle during teardown must
@@ -2819,7 +2970,7 @@ export class Orchestrator {
     // Only drop entries (and buffered batches) of THIS conversation: other
     // conversations' loops keep running (BR-P01-002).
     for (const [runId, entry] of [...this.#activeRuns.entries()]) {
-      if (entry.conversationId === conversationId) this.#activeRuns.delete(runId);
+      if (entry.conversationId === conversationId) this.#dropActiveRun(runId);
     }
     this.#mailboxes.clearWhere({ conversationId });
     for (const run of await this.#deps.runs.listActiveByConversation(conversationId)) {
@@ -2837,7 +2988,7 @@ export class Orchestrator {
     }
     await this.#deps.approvals.cancelPendingForBot(botId);
     for (const [runId, entry] of [...this.#activeRuns.entries()]) {
-      if (entry.botId === botId) this.#activeRuns.delete(runId);
+      if (entry.botId === botId) this.#dropActiveRun(runId);
     }
     this.#mailboxes.clearWhere({ botId });
     for (const run of await this.#deps.runs.listActiveByBot(botId)) {
@@ -2860,7 +3011,7 @@ export class Orchestrator {
     await this.#deps.approvals.cancelPendingForBotInConversation(botId, conversationId);
     for (const [runId, entry] of [...this.#activeRuns.entries()]) {
       if (entry.botId === botId && entry.conversationId === conversationId) {
-        this.#activeRuns.delete(runId);
+        this.#dropActiveRun(runId);
       }
     }
     this.#mailboxes.clearWhere({ botId, conversationId });
@@ -2977,6 +3128,8 @@ export class Orchestrator {
       return true;
     }
     await this.#deliverEventMessage(botId, conversationId, event, message, {
+      // 62.11 C13：直投路径同样把触发归属带给批次（此前只在免打扰停放时写进 payload）。
+      ...(options.ownerPrincipalId != null ? { ownerPrincipalId: options.ownerPrincipalId } : {}),
       ...(background ? { background: true } : {}),
     });
     return true;
@@ -3017,6 +3170,10 @@ export class Orchestrator {
       return;
     }
     await this.#deliverEventMessage(bot.id, conversation.id, payload.event, message, {
+      // 62.11 C13：停放时写进 payload 的触发归属，重投时继续带给批次。
+      ...(typeof payload.ownerPrincipalId === 'string'
+        ? { ownerPrincipalId: payload.ownerPrincipalId }
+        : {}),
       // D153: a flag parked with the job survives the quiet-hours detour.
       ...(payload.background === true ? { background: true } : {}),
     });
@@ -3067,6 +3224,88 @@ export class Orchestrator {
       internal: true,
       ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
     });
+  }
+
+  /**
+   * 空闲 30 秒 OKR 提醒（docs/design/75-bot-okr.md）：与监看提醒同一条内部事件通道
+   * （不向 UI 推送；免打扰时段停放到结束）。返回是否投递成功。
+   */
+  async deliverOkrReminderToBot(input: {
+    botId: string;
+    conversationId: string;
+    text: string;
+    /** 62.11 C13：目标的归属主体（团队层）；缺省 = 现状。 */
+    ownerPrincipalId?: string | null;
+  }): Promise<boolean> {
+    return await this.deliverEventToBot(
+      input.botId,
+      input.conversationId,
+      OKR_REMINDER_EVENT,
+      input.text,
+      {
+        internal: true,
+        ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
+      },
+    );
+  }
+
+  /**
+   * 工作台待办反馈（docs/design/39-workbench.md §2.5）：数字员工创建的待办收到反馈时，
+   * 把「待办 + 反馈」作为内部事件投给创建它的 Bot 作者（唤醒一轮处理后续），与 OKR
+   * 提醒同一条内部事件通道（不向 UI 推送；免打扰时段停放到结束）。返回是否投递成功。
+   */
+  async deliverChecklistFeedbackToBot(input: {
+    botId: string;
+    text: string;
+    /** 62.11 C13：待办的归属主体（团队层）；缺省 = 现状。 */
+    ownerPrincipalId?: string | null;
+  }): Promise<boolean> {
+    const conversationId = await this.#resolveDirectConversationForBot(
+      input.botId,
+      input.ownerPrincipalId ?? null,
+    );
+    if (conversationId === null) {
+      this.#deps.logger.warn(
+        { botId: input.botId, ownerPrincipalId: input.ownerPrincipalId ?? null },
+        'checklist feedback delivery skipped: no usable direct conversation',
+      );
+      return false;
+    }
+    return await this.deliverEventToBot(
+      input.botId,
+      conversationId,
+      CHECKLIST_FEEDBACK_EVENT,
+      input.text,
+      {
+        internal: true,
+        ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
+      },
+    );
+  }
+
+  /**
+   * 给 Bot 挑一条可用的直聊对话；找不到返回 null（调用方只记 warn，不投递）。
+   *
+   * 显式给了归属主体（团队端）时只接受同归属的直聊：投进无归属（owner NULL）的
+   * 会话会让那一轮 run 的 principal 为空，owner-scoped 工具（`checklist_list` 等）
+   * 随之失去归属过滤，所以宁可不投递也不回退到别的会话。个人版（无归属主体）照旧
+   * 取第一条可写直聊。
+   */
+  async #resolveDirectConversationForBot(
+    botId: string,
+    ownerPrincipalId: string | null,
+  ): Promise<string | null> {
+    try {
+      const directs = await this.#deps.conversations.listDirectByBot(botId);
+      const usable = directs.filter(
+        (conversation) =>
+          !conversation.readOnly &&
+          (ownerPrincipalId === null || conversation.ownerPrincipalId === ownerPrincipalId),
+      );
+      return usable[0]?.id ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -4137,7 +4376,10 @@ export class Orchestrator {
   }
 
   #createMailbox(key: string): Mailbox {
-    return new Mailbox(key, { startRun: async (batch) => this.#startTurn(batch) });
+    return new Mailbox(key, {
+      startRun: async (batch) => this.#startTurn(batch),
+      steer: async (batch) => await this.#steerIntoRunningTurn(batch),
+    });
   }
 
   /**
@@ -5834,6 +6076,10 @@ export class Orchestrator {
     const taskWorktree =
       exec.kind === 'task' ? await this.#deps.workdirs.taskWorktreeOfTask(exec.task) : null;
     const loopType = isTask ? ('task' as const) : ('turn' as const);
+    // D74：RPC `workflows.run` 建的任务在简报第一行带工作流标记 —— 这类任务不走
+    // LLM 循环，而是由 WorkflowService 按 workflow.md 的步骤顺序直接执行。
+    const workflowSpec: WorkflowTaskSpec | null =
+      exec.kind === 'task' ? parseWorkflowTaskInstruction(exec.brief.instruction) : null;
     // D151 P0.5「系统提示词易变段下沉」：本 run 读一次回滚开关。开启时
     // `<my_state>` / `<relevant_memories>` / 当前时间 / `<workdir>` 移出 system，
     // 放进对话段之后的 `<run_context>`（内置引擎；外部智能体的 run 段已有这些）。
@@ -5848,13 +6094,23 @@ export class Orchestrator {
     let todoSource: { todoId: string; todoRunId: string; todoTitle: string } | null = null;
     /** The object passed to `buildResponseTools`; pre-send absorption mutates it in place. */
     let responseDeps: ResponseToolDeps | null = null;
+    /** Serial number of the latest refreshTurnDelivery call (stale results are dropped). */
+    let deliveryRefreshSeq = 0;
     const refreshTurnDelivery = async (): Promise<void> => {
       if (isTask) return;
-      voiceTurn = this.#isVoiceTurn(batch.conversationId, batch.messages);
-      scheduleSource = await this.#scheduleSourceOf(batch);
-      todoSource = await this.#todoSourceOf(batch);
+      const seq = ++deliveryRefreshSeq;
+      // 调用时的 batch 快照：多次 await 期间可能有更新的刷新（或中途 steer 改写
+      // 了 batch）先完成，这一轮的旧结果不能覆盖新值。
+      const snapshot = batch;
+      const nextVoiceTurn = this.#isVoiceTurn(snapshot.conversationId, snapshot.messages);
+      const nextScheduleSource = await this.#scheduleSourceOf(snapshot);
+      const nextTodoSource = await this.#todoSourceOf(snapshot);
+      if (seq !== deliveryRefreshSeq) return;
+      voiceTurn = nextVoiceTurn;
+      scheduleSource = nextScheduleSource;
+      todoSource = nextTodoSource;
       if (responseDeps !== null) {
-        responseDeps.batchMessages = batch.messages;
+        responseDeps.batchMessages = snapshot.messages;
         if (voiceTurn) responseDeps.voiceMode = true;
         else delete responseDeps.voiceMode;
         if (scheduleSource !== null) responseDeps.scheduleSource = scheduleSource;
@@ -5883,6 +6139,9 @@ export class Orchestrator {
           error,
           ...(setup !== undefined ? { setup } : {}),
           ...(resultText !== undefined ? { resultText } : {}),
+          // D74：工作流任务失败不走自动重试——步骤可能已经发过消息 / 写过文件 / 调过
+          // 外部接口，从第 1 步重跑会把副作用重复最多 8 档。
+          ...(workflowSpec !== null ? { retryable: false } : {}),
         });
         return tail ? async () => this.#taskHost.settleTail(runId) : null;
       }
@@ -5988,13 +6247,14 @@ export class Orchestrator {
       // `{kind:'agent'}` → 对话内 Agent 设置卡，完成后自动重试）。
       // `runtime.agent` is the bot's task engine — a task of an external-agent
       // bot runs on the agent in a session of its own (§8.5); a turn never does.
-      const agentId = isTask ? await this.#taskAgentIdOf(bot) : '';
+      const agentId = isTask && workflowSpec === null ? await this.#taskAgentIdOf(bot) : '';
       // D151 P0.5：「易变段下沉」只对内置引擎生效。外部智能体（ACP）的 run 段
       // （buildAgentRunContext）本就携带当前时间 / 记忆 / workdir，且会话在 Agent
       // 进程内单调追加、没有「system + 对话段」前缀可保——保持旧 system 拼法
       // （含 lazy workdir），避免 fallback / session prompt 少段。
       const stableBuiltinPrompt = promptCacheStability && agentId.length === 0;
-      const engine = isTask ? await this.#engineFor(bot) : this.#deps.engine;
+      const engine =
+        isTask && workflowSpec === null ? await this.#engineFor(bot) : this.#deps.engine;
       if (agentId.length > 0) {
         if (engine === null) {
           await settle('failed', '外部智能体引擎不可用');
@@ -6014,7 +6274,7 @@ export class Orchestrator {
           );
           return;
         }
-      } else if (modelRef.length === 0) {
+      } else if (modelRef.length === 0 && workflowSpec === null) {
         // The setup card retries this trigger once a model is configured.
         handled = true;
         await settle('failed', '未配置模型：请在设置页选择默认主模型或在员工配置中指定', {
@@ -6117,7 +6377,23 @@ export class Orchestrator {
       } | null> => {
         if (isTask || agentId.length > 0) return null;
         const next = await this.#absorbPreSend(runId, batch);
-        if (next === null) return null;
+        if (next === null) {
+          // 新消息已被直接 steer 进本轮、但还没到达模型（仍在引擎的 steering 队列
+          // 里）：这条 send_message 仍是按旧信息生成的，取消发送；下一个模型请求
+          // 就会带上注入的新消息，届时由模型重新决定怎么回复。
+          if (
+            target === 'send_message' &&
+            ((this.#turnPendingSteers.get(runId)?.length ?? 0) > 0 ||
+              (this.#turnSteerStaged.get(runId)?.length ?? 0) > 0)
+          ) {
+            const skipClause =
+              responseDeps?.mustReply === true ? '' : '，或在已无需回应时调用 skip_reply';
+            return {
+              content: `发送已取消：在你生成这条消息期间，用户又发来了新消息（已直接注入你正在进行的这一轮）。请结合这条新消息重新决定如何回复（重写、补充${skipClause}）。`,
+            };
+          }
+          return null;
+        }
         batch = next.batch;
         await refreshTurnDelivery();
         const speech = this.#turnSpeech.get(runId);
@@ -6130,6 +6406,10 @@ export class Orchestrator {
               event: 'pre_send_absorbed',
               target,
               messageIds: next.absorbed.messages.map((message) => message.id),
+              // 吸收进来的来源批 reason：合并去重后它们可能不再出现在
+              // trigger_parts_json 里（如 message_edited 的消息本就在 direct 段），
+              // 访谈自动收口守卫据此保守跳过。
+              partReasons: storedTriggerParts(next.absorbed).map((part) => part.reason),
             },
           });
         } catch (error) {
@@ -6493,7 +6773,7 @@ export class Orchestrator {
               memoryFacade.writeMemory(botId, conversationId, input),
             // C11 / C12：工具链路把本次运行主体带下去（检索受众、写入归属、
             // 画像桶）；单用户（无主体）= 旧行为。
-            recall: (botId, conversationId, query, kind, principalId) =>
+            recall: (botId, conversationId, query, kind, principalId, _principalScoped, options) =>
               memoryFacade.recall(
                 botId,
                 conversationId,
@@ -6501,6 +6781,7 @@ export class Orchestrator {
                 kind,
                 principalId,
                 this.#deps.principals !== undefined,
+                options,
               ),
             getUserProfile: (opts) => memoryFacade.getUserProfile(opts),
             profileCard: (principalKey) => memoryFacade.profileCard(principalKey),
@@ -6618,6 +6899,41 @@ export class Orchestrator {
         this.#deps.media?.entrySummariesFor !== undefined && identity.botId !== null
           ? await this.#deps.media.entrySummariesFor(identity.botId).catch(() => undefined)
           : undefined;
+      // D74：工作流工具门面的 per-run 绑定（`workflow_run` 的 tool 步骤要用本轮
+      // 工具面；responseTools 在 toolDeps 之后构建，用可变引用晚绑定）。
+      const workflowToolsRef: { tools: ToolDefinition[] } = { tools: [] };
+      const workflowFacade: WorkflowToolFacade | undefined =
+        this.#deps.workflows != null
+          ? {
+              list: async ({ botId }) => await this.#deps.workflows!.list(botId),
+              get: async ({ botId, workflowId }) =>
+                await this.#deps.workflows!.get(botId, workflowId),
+              save: async ({ botId, workflowId, content }) =>
+                await this.#deps.workflows!.save(botId, workflowId, content),
+              delete: async ({ botId, workflowId }) =>
+                await this.#deps.workflows!.delete(botId, workflowId),
+              run: async (runInput) => {
+                const result = await this.#runWorkflowSync({
+                  identity: runInput.identity,
+                  workflowId: runInput.workflowId,
+                  ...(runInput.inputs !== undefined ? { inputs: runInput.inputs } : {}),
+                  signal: runInput.signal,
+                  progress: runInput.progress,
+                  tools: workflowToolsRef.tools,
+                  network,
+                  conversationId: batch.conversationId,
+                  spill: toolOutputSpill,
+                });
+                return result;
+              },
+              runBackground: async (runInput) =>
+                await this.#runWorkflowBackgroundTool({
+                  identity: runInput.identity,
+                  workflowId: runInput.workflowId,
+                  ...(runInput.inputs !== undefined ? { inputs: runInput.inputs } : {}),
+                }),
+            }
+          : undefined;
       const toolDeps: ResponseToolDeps = {
         ...(scheduleSource !== null ? { scheduleSource } : {}),
         ...(todoSource !== null ? { todoSource } : {}),
@@ -6653,6 +6969,8 @@ export class Orchestrator {
             }
           : {}),
         ...(this.#deps.schedule !== undefined ? { schedule: this.#deps.schedule } : {}),
+        ...(this.#deps.checklist !== undefined ? { checklist: this.#deps.checklist } : {}),
+        ...(this.#deps.okr !== undefined ? { okr: this.#deps.okr } : {}),
         ...(this.#deps.watch !== undefined ? { watch: this.#deps.watch } : {}),
         ...(this.#deps.trigger !== undefined ? { trigger: this.#deps.trigger } : {}),
         ...(this.#deps.mail !== undefined
@@ -6695,6 +7013,7 @@ export class Orchestrator {
             }),
         // D81：组件工具只在任务分支注册（tools/index.ts），门面这里无条件给。
         ...(this.#deps.widgets != null ? { widgets: this.#deps.widgets } : {}),
+        ...(workflowFacade !== undefined ? { workflows: workflowFacade } : {}),
         // D87 P4 L1：展示卡对话轮与任务都有（只发一条卡片消息）。
         present: {
           emit: async ({ identity: presenter, kind, title, data }) => {
@@ -7003,6 +7322,8 @@ export class Orchestrator {
               // C12：受众由 service 从运行主体推导（owner 兜底；null = 现状全量）。
               principalId: runPrincipalId,
               ...(this.#deps.principals !== undefined ? { principalScoped: true } : {}),
+              // 重排用量归因到本次 run（未配置重排模型 / 未触发重排时无影响）。
+              runId,
             }),
           }
         : {
@@ -7365,6 +7686,7 @@ export class Orchestrator {
             : {}),
         }),
       });
+      workflowToolsRef.tools = responseTools;
       // 62.11 C8 提示词同步：最终工具名集合（含宿主工具、已过策略）驱动
       // buildSystemPrompt 的 has* 标志，被拒工具不再被静态规则点名。
       const finalToolNames = new Set(responseTools.map((tool) => tool.name));
@@ -7471,7 +7793,7 @@ export class Orchestrator {
         groupLeaderMembersPromise ??= this.#groupLeaderMemberSummaries(bot.id, botGroup.sectionId);
         return groupLeaderMembersPromise;
       };
-      const handle = engine!.startRun({
+      const engineSpec: RunSpec = {
         identity,
         model: modelRef,
         // D145 M2（Phase B）：codemode 只进内置引擎的任务 run（O2 任务面 only，
@@ -7719,145 +8041,196 @@ export class Orchestrator {
         // not fail a turn for taking more steps, dispatched or not. Tasks stay
         // on TASK_MAX_TURNS (0 = unlimited; wall + token budget remain).
         limits: { maxTurns: isTask ? TASK_MAX_TURNS : TURN_MAX_TURNS },
-      });
+      };
+      const handle: RunHandle =
+        workflowSpec !== null && this.#deps.workflows != null
+          ? this.#startWorkflowHandle({
+              workflowSpec,
+              identity,
+              botId: batch.botId,
+              conversationId: batch.conversationId,
+              network,
+              tools: responseTools,
+              spill: toolOutputSpill,
+              ...(exec.kind === 'task' ? { controlSignal: exec.control.signal } : {}),
+            })
+          : engine!.startRun(engineSpec);
 
       startedHandle = handle;
       handled = true;
-      let unsubscribeSteerConfirm: () => void = () => {};
-      if (exec.kind === 'task') {
-        // D75: tasks are not mailbox runs — steering a task is inject_task,
-        // through the task host (buffered injects are flushed here). A steer
-        // the engine really took in confirms its inject entry (审查 L4).
-        const control = exec.control;
-        unsubscribeSteerConfirm = handle.onEvent(async (event) => {
-          if (event.type !== 'steer') return;
-          // The engine dispatches listeners synchronously and does not await
-          // them: this one reads the database, so it carries its own exit.
-          try {
-            const shown = await control.steerConfirmed(event.payload.text);
-            // The agent session saw the inject's source messages: a continuation's
-            // delta does not repeat them (P5 审查 #3).
-            if (agentRun === null) return;
-            for (const id of shown) {
-              const message = await messages.getById(id);
-              if (message !== null) agentRun.session.seen.ids.set(message.id, message.seq);
-            }
-          } catch (error) {
-            if (isDbClosedError(error)) return;
-            this.#deps.logger.warn(
-              { runId, error: error instanceof Error ? error.message : String(error) },
-              'confirming a steered task inject failed',
-            );
-          }
-        });
-        control.attach(handle);
-      } else {
-        // D75: a turn is never steered — batches arriving meanwhile wait in
-        // the mailbox for the next turn. The entry serves cancel / teardown,
-        // edit notices and the chain budget.
-        this.#activeRuns.set(runId, {
-          handle,
-          conversationId: batch.conversationId,
-          botId: batch.botId,
-          cutoffSeq: maxMessageSeq([recent, batch.messages]),
-          background: backgroundRun,
-        });
-      }
-
-      const unsubscribe = this.#persistSteps(runId, batch.conversationId, handle, backgroundRun);
-      const unsubscribeUntrusted = handle.onEvent((event) => {
-        if (event.type === 'tool_call' && isUntrustedReadTool(event.payload.toolName)) {
-          untrusted.touched = true;
-          if (!WORKBENCH_OWN_READ_TOOLS.has(event.payload.toolName)) {
-            workbenchExternal.touched = true;
-          }
-        }
-      });
-      const unsubscribeSetup = handle.onEvent((event) => {
-        if (event.type !== 'tool_result') return;
-        if ((event.payload as { errorCode?: string }).errorCode !== TOOL_SETUP_REQUIRED) return;
-        // 工具报告缺设置：中断本 run（engine 侧产出 cancelled），settle 阶段
-        // 依据 setupHit 改判 failed + 结构化 setup（retry 只接受 failed）。
-        // 延迟到微任务之外：此刻正处引擎工具执行的 await 链内，同步 abort
-        // 不会被消化；mailbox 释放前 done promise 均会兑现，无泄漏窗口。
-        setTimeout(() => handle.abort('setup required'), 0);
-      });
-      // A route restart moved the run onto another model: keep the run row
-      // (status line / run detail / retry info) in step with what is being
-      // used. The scheduler's concurrency slot stays on the start-time
-      // provider — only the tail of this run changed.
-      const unsubscribeRouteSwitch = handle.onEvent(async (event) => {
-        if (event.type !== 'route_switched') return;
-        // Same synchronous dispatch: keep the failure out of the emitter.
-        try {
-          const updated = await this.#deps.runs.update(runId, {
-            provider: event.payload.provider,
-            model: event.payload.model,
+      let toolUsage: ToolUsageTracker | null = null;
+      let outcome;
+      const unsubscribes: Array<() => void> = [];
+      try {
+        if (exec.kind === 'task') {
+          // D75: tasks are not mailbox runs — steering a task is inject_task,
+          // through the task host (buffered injects are flushed here). A steer
+          // the engine really took in confirms its inject entry (审查 L4).
+          const control = exec.control;
+          unsubscribes.push(
+            handle.onEvent(async (event) => {
+              if (event.type !== 'steer') return;
+              // The engine dispatches listeners synchronously and does not await
+              // them: this one reads the database, so it carries its own exit.
+              try {
+                const shown = await control.steerConfirmed(event.payload.text);
+                // The agent session saw the inject's source messages: a continuation's
+                // delta does not repeat them (P5 审查 #3).
+                if (agentRun === null) return;
+                for (const id of shown) {
+                  const message = await messages.getById(id);
+                  if (message !== null) agentRun.session.seen.ids.set(message.id, message.seq);
+                }
+              } catch (error) {
+                if (isDbClosedError(error)) return;
+                this.#deps.logger.warn(
+                  { runId, error: error instanceof Error ? error.message : String(error) },
+                  'confirming a steered task inject failed',
+                );
+              }
+            }),
+          );
+          control.attach(handle);
+        } else {
+          // 运行中的对话轮：条目服务取消 / 清理、编辑通知、链预算与用户新消息的
+          // 中途注入（#steerIntoRunningTurn）。
+          this.#activeRuns.set(runId, {
+            handle,
+            conversationId: batch.conversationId,
+            botId: batch.botId,
+            cutoffSeq: maxMessageSeq([recent, batch.messages]),
+            background: backgroundRun,
+            batch,
+            onSteerFolded: () => {
+              const current = this.#activeRuns.get(runId);
+              if (current === undefined) return;
+              batch = current.batch;
+              void refreshTurnDelivery();
+            },
           });
-          this.#deps.publish('run.status', { run: updated });
-        } catch (error) {
-          if (isDbClosedError(error)) return;
-          this.#deps.logger.warn(
-            { runId, error: error instanceof Error ? error.message : String(error) },
-            'recording a route switch failed',
+        }
+
+        unsubscribes.push(this.#persistSteps(runId, batch.conversationId, handle, backgroundRun));
+        if (exec.kind !== 'task') {
+          // 引擎事件泵：`request` 事件（请求体组装完毕、即将发出）表示此前交给引擎
+          // 的 steer 已被模型看到，清掉待消费记录；每个事件都把已登记的 steer 交给
+          // 引擎（#flushStagedSteers）——下一个模型请求 / 轮次检查自然带上它们。
+          // 注册在 #persistSteps 之后：一次事件触发的 steer 步骤落库晚于触发它的
+          // 那条事件（step 时间线不倒置）。
+          unsubscribes.push(
+            handle.onEvent((event) => {
+              if (event.type === 'request') this.#turnPendingSteers.delete(runId);
+              this.#flushStagedSteers(runId);
+            }),
           );
         }
-      });
-      const unsubscribeInterim = await this.#deliverInterimTexts(
-        runId,
-        batch,
-        handle,
-        isTask ? runId : null,
-        // D153: a background run never surfaces narration (the task keeps its
-        // detail-page status, but no `run.progress`).
-        backgroundRun,
-      );
-      // 按工具的内置任务上下文消耗（内容估算）：定位哪个工具把上下文顶到
-      // 压缩阈值。外部 Agent 的工具内容只是宿主侧渲染，数值会偏低，不记录；
-      // 记账失败不影响任务（tracker 只吞同步异常，异步拒绝要在这里兜住）。
-      const toolUsage =
-        isTask && agentRun === null
-          ? new ToolUsageTracker({
-              record: async (entry) => {
-                try {
-                  await this.#deps.usage.recordTool({
-                    runId,
-                    botId: batch.botId,
-                    conversationId: batch.conversationId,
-                    loopType: 'task',
-                    toolName: entry.toolName,
-                    callTokens: entry.callTokens,
-                    resultTokens: entry.resultTokens,
-                  });
-                } catch (error) {
-                  // The database closed under a background task (shutdown): silent.
-                  if (isDbClosedError(error)) return;
-                  this.#deps.logger.warn(
-                    { runId, error: error instanceof Error ? error.message : String(error) },
-                    'tool usage recording failed',
-                  );
-                }
-              },
-            })
-          : null;
-      const unsubscribeToolUsage =
-        toolUsage === null
-          ? () => {}
-          : handle.onEvent((event) => {
-              if (event.type === 'tool_call') toolUsage.call(event.payload);
-              else if (event.type === 'tool_result') toolUsage.result(event.payload);
-            });
-      let outcome;
-      try {
+        unsubscribes.push(
+          handle.onEvent((event) => {
+            if (event.type === 'tool_call' && isUntrustedReadTool(event.payload.toolName)) {
+              untrusted.touched = true;
+              if (!WORKBENCH_OWN_READ_TOOLS.has(event.payload.toolName)) {
+                workbenchExternal.touched = true;
+              }
+            }
+          }),
+        );
+        unsubscribes.push(
+          handle.onEvent((event) => {
+            if (event.type !== 'tool_result') return;
+            if ((event.payload as { errorCode?: string }).errorCode !== TOOL_SETUP_REQUIRED) return;
+            // 工具报告缺设置：中断本 run（engine 侧产出 cancelled），settle 阶段
+            // 依据 setupHit 改判 failed + 结构化 setup（retry 只接受 failed）。
+            // 延迟到微任务之外：此刻正处引擎工具执行的 await 链内，同步 abort
+            // 不会被消化；mailbox 释放前 done promise 均会兑现，无泄漏窗口。
+            setTimeout(() => handle.abort('setup required'), 0);
+          }),
+        );
+        // A route restart moved the run onto another model: keep the run row
+        // (status line / run detail / retry info) in step with what is being
+        // used. The scheduler's concurrency slot stays on the start-time
+        // provider — only the tail of this run changed.
+        unsubscribes.push(
+          handle.onEvent(async (event) => {
+            if (event.type !== 'route_switched') return;
+            // Same synchronous dispatch: keep the failure out of the emitter.
+            try {
+              const updated = await this.#deps.runs.update(runId, {
+                provider: event.payload.provider,
+                model: event.payload.model,
+              });
+              this.#deps.publish('run.status', { run: updated });
+            } catch (error) {
+              if (isDbClosedError(error)) return;
+              this.#deps.logger.warn(
+                { runId, error: error instanceof Error ? error.message : String(error) },
+                'recording a route switch failed',
+              );
+            }
+          }),
+        );
+        unsubscribes.push(
+          await this.#deliverInterimTexts(
+            runId,
+            batch,
+            handle,
+            isTask ? runId : null,
+            // D153: a background run never surfaces narration (the task keeps its
+            // detail-page status, but no `run.progress`).
+            backgroundRun,
+          ),
+        );
+        // 按工具的内置任务上下文消耗（内容估算）：定位哪个工具把上下文顶到
+        // 压缩阈值。外部 Agent 的工具内容只是宿主侧渲染，数值会偏低，不记录；
+        // 记账失败不影响任务（tracker 只吞同步异常，异步拒绝要在这里兜住）。
+        toolUsage =
+          isTask && agentRun === null
+            ? new ToolUsageTracker({
+                record: async (entry) => {
+                  try {
+                    await this.#deps.usage.recordTool({
+                      runId,
+                      botId: batch.botId,
+                      conversationId: batch.conversationId,
+                      loopType: 'task',
+                      toolName: entry.toolName,
+                      callTokens: entry.callTokens,
+                      resultTokens: entry.resultTokens,
+                    });
+                  } catch (error) {
+                    // The database closed under a background task (shutdown): silent.
+                    if (isDbClosedError(error)) return;
+                    this.#deps.logger.warn(
+                      { runId, error: error instanceof Error ? error.message : String(error) },
+                      'tool usage recording failed',
+                    );
+                  }
+                },
+              })
+            : null;
+        if (toolUsage !== null) {
+          const tracker = toolUsage;
+          unsubscribes.push(
+            handle.onEvent((event) => {
+              if (event.type === 'tool_call') tracker.call(event.payload);
+              else if (event.type === 'tool_result') tracker.result(event.payload);
+            }),
+          );
+        }
         outcome = await handle.done;
       } finally {
-        unsubscribe();
-        unsubscribeSetup();
-        unsubscribeUntrusted();
-        unsubscribeInterim();
-        unsubscribeRouteSwitch();
-        unsubscribeSteerConfirm();
-        unsubscribeToolUsage();
+        // 从 #activeRuns.set 到 handle.done 之间的每一步都可能在 await 中抛错：
+        // 清理必须在 finally 里兜住（否则残留的 active 条目会让后续 steer 落进
+        // 一个已死的 run，该对话的中途注入从此永远「假收下」丢消息）。
+        for (const unsubscribe of unsubscribes.reverse()) {
+          try {
+            unsubscribe();
+          } catch (error) {
+            this.#deps.logger.warn(
+              { runId, error: error instanceof Error ? error.message : String(error) },
+              'unsubscribing a run listener failed',
+            );
+          }
+        }
         toolUsage?.clear();
         if (exec.kind === 'task') exec.control.detach();
         else this.#activeRuns.delete(runId);
@@ -8331,16 +8704,224 @@ export class Orchestrator {
     runId: string,
     batch: TriggerBatch,
   ): Promise<{ batch: TriggerBatch; absorbed: TriggerBatch } | null> {
-    const mailbox = this.#mailboxes.get(batch.botId, batch.conversationId);
-    if (mailbox === null || !mailbox.isRunning || !this.#activeRuns.has(runId)) return null;
-    if (mailbox.peekShareable(batch, isPreSendInterruptBatch).length === 0) return null;
-    const res = await this.#absorbFromMailbox(runId, batch, isPreSendInterruptBatch);
-    if (res === null || res.absorbed === null) return null;
     const active = this.#activeRuns.get(runId);
-    if (active !== undefined) {
-      active.cutoffSeq = Math.max(active.cutoffSeq, ...res.absorbed.messages.map((m) => m.seq));
+    const mailbox = this.#mailboxes.get(batch.botId, batch.conversationId);
+    if (active === undefined || mailbox === null || !mailbox.isRunning) return null;
+    // 以条目的当前触发批为准：中途 steer 进来的用户消息已并入它（否则合并时会丢
+    // 掉那些消息的触发记录，也让 canShareTurn 的判断基于最新批）。
+    const current = active.batch;
+    if (mailbox.peekShareable(current, isPreSendInterruptBatch).length === 0) return null;
+    const res = await this.#absorbFromMailbox(runId, current, isPreSendInterruptBatch);
+    if (res === null || res.absorbed === null) return null;
+    const live = this.#activeRuns.get(runId);
+    if (live !== undefined) {
+      live.cutoffSeq = Math.max(live.cutoffSeq, ...res.absorbed.messages.map((m) => m.seq));
+      live.batch = res.batch;
     }
     return { batch: res.batch, absorbed: res.absorbed };
+  }
+
+  /**
+   * 用户新消息到达时该对话的 mailbox 正忙（有一个对话轮在跑）：试着把它直接
+   * steer 进正在执行的思考 Loop（docs/design/02-execution.md §Mailbox）。
+   *
+   * 只在以下条件全满足时登记，返回 true（mailbox 不再缓冲这条批）：
+   * - 批是用户此刻发出的单聊消息（全部来源段 reason `direct`、带用户消息；
+   *   workbench 派发 / 更新虽是 `direct`，但 `canShareTurn` 不认它们与普通轮同轮）；
+   * - 对话不是项目组 / Bot 间会话（项目组按轮次排队、Bot 间会话没有用户——保持既有行为）；
+   * - 该 Bot 在这个对话的对话轮引擎已启动（`#activeRuns` 有条目）且
+   *   `canShareTurn` 认可与本轮同批（后台批、委派批、不可同轮的回合批都不会被注入）。
+   *
+   * 登记只是排队（#turnSteerStaged）：真正调用 `handle.steer` 在引擎的下一个事件里
+   * （#flushStagedSteers），模型下一次请求就会看到它；交给引擎之前撤回 / 编辑仍然
+   * 生效（#cancelStagedSteersForMessage）。引擎拒收（loop 已收尾）或到释放都没交出
+   * 去的批由 #releaseTurnMailbox 交回 mailbox 缓冲、由下一轮处理。
+   * 其余情况返回 false，由 mailbox 缓冲到下一轮（与改动前一致）。
+   */
+  async #steerIntoRunningTurn(batch: TriggerBatch): Promise<boolean> {
+    try {
+      if (!isUserMessageSteerBatch(batch)) return false;
+      let runId: string | null = null;
+      let active: ActiveRunEntry | undefined;
+      for (const [id, entry] of this.#activeRuns) {
+        if (entry.botId !== batch.botId || entry.conversationId !== batch.conversationId) continue;
+        runId = id;
+        active = entry;
+        break;
+      }
+      if (runId === null || active === undefined) return false;
+      if (!canShareTurn(active.batch, batch)) return false;
+      const conv = await this.#deps.conversations.get(batch.conversationId);
+      if (conv === null || conv.type === 'project' || conv.type === 'bot_direct') return false;
+      // 触发批按数据库现状刷新（最新编辑、已撤回的去掉），同步查表。
+      const lookup = new Map<string, Message | null>();
+      for (const message of batch.messages) {
+        lookup.set(message.id, await this.#deps.messages.getById(message.id));
+      }
+      const refreshed = refreshTriggerBatch(batch, (id) => lookup.get(id) ?? null);
+      // 整批都被撤回了：没有可注入的内容，也不必再为它起下一轮。
+      if (refreshed === null) return true;
+      // 刷新期间（多次 DB 读）本轮可能已经收尾：条目已删或已换成别的轮次。
+      // 绝不能把批写进已死 run 的登记表——mailbox 会以为已收下，既不交付模型
+      // 也不进下一轮（违反「不丢消息」）。退回缓冲 / 起下一轮。
+      if (this.#activeRuns.get(runId) !== active) return false;
+      const renderOptions: RenderMessageOptions = {
+        ...(await this.#renderOptionsFor(refreshed.messages)),
+        selfBotId: batch.botId,
+      };
+      // 渲染是最后一处 await：期间本轮同样可能已经收尾，写登记表前再复查一次。
+      if (this.#activeRuns.get(runId) !== active) return false;
+      const triggerXml = triggerParts(refreshed)
+        .map((part) =>
+          buildTriggerSegment({
+            reason: part.reason,
+            messages: part.messages,
+            options: renderOptions,
+            ...(part.extraAttributes !== undefined
+              ? { extraAttributes: part.extraAttributes }
+              : {}),
+          }),
+        )
+        .join('\n');
+      const staged = this.#turnSteerStaged.get(runId) ?? [];
+      staged.push({
+        batch: refreshed,
+        text: buildMidTurnSteerContent(triggerXml),
+        images: this.#triggerImages(refreshed.messages),
+      });
+      this.#turnSteerStaged.set(runId, staged);
+      return true;
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'staging a user message steer for the running turn failed; buffering it for the next turn',
+      );
+      return false;
+    }
+  }
+
+  /**
+   * 把本轮已登记、还没交给引擎的 steer 批交给引擎（同步；在引擎事件监听里调用）。
+   * 引擎收下：并入本轮触发批（canShareTurn 基准）与 runs 的触发记录，并登记为待
+   * 消费（#turnPendingSteers，下一个 request 事件清掉）；引擎拒收（loop 已收尾）：
+   * 留在登记表里，等释放时交回缓冲。
+   */
+  #flushStagedSteers(runId: string): void {
+    const staged = this.#turnSteerStaged.get(runId);
+    if (staged === undefined || staged.length === 0) return;
+    const active = this.#activeRuns.get(runId);
+    if (active === undefined) return;
+    // 先摘下来再交：handle.steer 会同步发 steer 事件，重入的监听会再次进到这里。
+    this.#turnSteerStaged.delete(runId);
+    const kept: StagedTurnSteer[] = [];
+    const accepted: TriggerBatch[] = [];
+    try {
+      for (const item of staged) {
+        try {
+          const ok = active.handle.steer(
+            item.text,
+            item.images.length > 0 ? { images: item.images } : undefined,
+          );
+          if (ok) accepted.push(item.batch);
+          else kept.push(item);
+        } catch (error) {
+          // 单条抛错不能丢掉已摘下的同批（含未处理项与 kept）：把这条按 kept 放回，
+          // 也不让异常冒进引擎的同步事件分发。
+          kept.push(item);
+          this.#deps.logger.warn(
+            { runId, error: error instanceof Error ? error.message : String(error) },
+            'steering a staged user message failed; keeping it for the next turn',
+          );
+        }
+      }
+    } finally {
+      if (kept.length > 0) {
+        const late = this.#turnSteerStaged.get(runId) ?? [];
+        this.#turnSteerStaged.set(runId, [...late, ...kept]);
+      }
+    }
+    if (accepted.length === 0) return;
+    let merged = active.batch;
+    for (const batch of accepted) merged = mergeTriggerBatches([merged, batch]);
+    active.batch = merged;
+    active.cutoffSeq = Math.max(
+      active.cutoffSeq,
+      maxMessageSeq(accepted.map((item) => item.messages)),
+    );
+    const pending = this.#turnPendingSteers.get(runId) ?? [];
+    pending.push(...accepted);
+    this.#turnPendingSteers.set(runId, pending);
+    // 用户新消息并入本轮：投递上下文跟着重算（定时来源标签不再挂到 replies、
+    // 语音标记与工具面的 batchMessages 同步），并把本地 batch 指向合并后的批。
+    try {
+      active.onSteerFolded?.();
+    } catch (error) {
+      this.#deps.logger.warn(
+        { runId, error: error instanceof Error ? error.message : String(error) },
+        'refreshing turn delivery after a steer folded in failed',
+      );
+    }
+    void this.#writeTurnTriggerRecord(runId, merged);
+    this.#deps.logger.info(
+      { runId, messageIds: accepted.flatMap((item) => item.messages.map((m) => m.id)) },
+      'user message steered into the running turn',
+    );
+  }
+
+  /**
+   * 按 run 串行排队一次触发记录写入（先排队先落库）：中途 steer 的后台写与
+   * #absorbFromMailbox 的同步吸收写不能彼此覆盖（PG / team-server 异步驱动）。
+   */
+  #enqueueTriggerWrite(runId: string, write: () => Promise<void>): Promise<void> {
+    const previous = this.#triggerWrites.get(runId) ?? Promise.resolve();
+    const next = previous.then(write, write);
+    const tracked = next
+      .catch(() => {})
+      .finally(() => {
+        if (this.#triggerWrites.get(runId) === tracked) this.#triggerWrites.delete(runId);
+      });
+    this.#triggerWrites.set(runId, tracked);
+    return next;
+  }
+
+  /** 把本轮的触发批写回 runs.trigger_*（中途 steer 后在后台写，失败只 warn）。 */
+  async #writeTurnTriggerRecord(runId: string, merged: TriggerBatch): Promise<void> {
+    await this.#enqueueTriggerWrite(runId, async () => {
+      try {
+        const run = await this.#deps.runs.setTrigger(runId, {
+          reason: merged.reason,
+          messageIds: merged.messages.map((message) => message.id),
+          parts: storedTriggerParts(merged),
+          retryOfRunId: merged.retryOf ?? null,
+        });
+        this.#deps.publish('run.status', { run });
+      } catch (error) {
+        this.#deps.logger.warn(
+          { runId, error: error instanceof Error ? error.message : String(error) },
+          'recording a steered user message on the turn failed',
+        );
+      }
+    });
+  }
+
+  /**
+   * 消息被撤回 / 编辑：撤掉还没交给引擎的 steer 批（#turnSteerStaged）里含它的
+   * 登记——那批文本已过时或已撤回，不能送去模型。撤回是「作废、不再投递」（没有
+   * 缓冲路径）；编辑另走编辑通知（bufferMessageEdit / 下一轮重新触发）。已交给
+   * 引擎的 steer（含 #turnPendingSteers 里的）收不回来，模型仍可能看到旧文本。
+   */
+  #cancelStagedSteersForMessage(messageId: string): void {
+    for (const [runId, items] of [...this.#turnSteerStaged]) {
+      let changed = false;
+      const kept: StagedTurnSteer[] = [];
+      for (const item of items) {
+        if (item.batch.messages.some((message) => message.id === messageId)) changed = true;
+        else kept.push(item);
+      }
+      if (!changed) continue;
+      if (kept.length === 0) this.#turnSteerStaged.delete(runId);
+      else this.#turnSteerStaged.set(runId, kept);
+    }
   }
 
   /**
@@ -8412,16 +8993,18 @@ export class Orchestrator {
       (stored?.episodeId !== refreshed.episode.id ||
         (stored.episodeHop ?? 0) < refreshed.episode.hop);
     if (buffered.length > 0 || before !== after || episodeChanged) {
-      const run = await this.#deps.runs.setTrigger(runId, {
-        reason: refreshed.reason,
-        messageIds: refreshed.messages.map((message) => message.id),
-        parts: storedTriggerParts(refreshed),
-        retryOfRunId: refreshed.retryOf ?? null,
-        ...(episodeChanged && refreshed.episode !== undefined
-          ? { episode: refreshed.episode }
-          : {}),
+      await this.#enqueueTriggerWrite(runId, async () => {
+        const run = await this.#deps.runs.setTrigger(runId, {
+          reason: refreshed.reason,
+          messageIds: refreshed.messages.map((message) => message.id),
+          parts: storedTriggerParts(refreshed),
+          retryOfRunId: refreshed.retryOf ?? null,
+          ...(episodeChanged && refreshed.episode !== undefined
+            ? { episode: refreshed.episode }
+            : {}),
+        });
+        this.#deps.publish('run.status', { run });
       });
-      this.#deps.publish('run.status', { run });
     }
     this.#holdTaskEntries(runId, refreshed);
     return { batch: refreshed, absorbed };
@@ -8528,7 +9111,31 @@ export class Orchestrator {
         );
       }
     }
+    // 本轮已终态：任何退出路径都不该留下 active 条目（崩溃兜底），先清掉再复投。
+    this.#activeRuns.delete(runId);
     const mailbox = this.#mailboxes.for(batch.botId, batch.conversationId);
+    // 尚未被模型看到的中途注入批（已登记未交出 / 交给引擎后本轮到结束都没再发过
+    // 模型请求）：交回 mailbox 缓冲、由下一轮处理——不丢消息。
+    const unconsumedSteers = [
+      ...(this.#turnSteerStaged.get(runId) ?? []).map((item) => item.batch),
+      ...(this.#turnPendingSteers.get(runId) ?? []),
+    ];
+    this.#turnSteerStaged.delete(runId);
+    this.#turnPendingSteers.delete(runId);
+    if (unconsumedSteers.length > 0) {
+      for (const pending of unconsumedSteers) {
+        try {
+          // 复投只走缓冲入口（绕开 steer）：不依赖「#activeRuns 条目已删」这个
+          // 假设——崩溃路径即使留下残留条目，也不会再把批复投回死 run 的登记表。
+          await mailbox.deliverBuffered(pending);
+        } catch (error) {
+          this.#deps.logger.warn(
+            { runId, error: error instanceof Error ? error.message : String(error) },
+            're-buffering an unconsumed steer failed',
+          );
+        }
+      }
+    }
     try {
       await mailbox.release();
     } catch (error) {
@@ -9364,6 +9971,526 @@ export class Orchestrator {
     });
   }
   /** Persists engine events as (redacted) run steps. */
+  // --- D74 Bot 工作流（docs/design/74-bot-workflows.md）----------------------
+
+  /**
+   * `workflows.run` RPC：以任务体系运行一个工作流（任务卡 / 可取消 / 占任务并发 /
+   * 进任务列表）。任务简报第一行带工作流标记（`buildWorkflowTaskInstruction`），
+   * `#executeRun` 据此跳过 LLM 循环、直接交给 WorkflowService 按步骤执行。
+   */
+  async startWorkflowTask(input: {
+    botId: string;
+    conversationId: string;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue> | undefined;
+    /** D74 P1：由排期 / 触发器动作发起时带上的触发原因（计入每日主动上限）。 */
+    triggerReason?: 'scheduled' | 'trigger' | undefined;
+    /** 归属主体（排期 / 触发器归属随行）。 */
+    principalId?: string | null | undefined;
+  }): Promise<{ taskId: string; runId: string }> {
+    const workflows = this.#deps.workflows;
+    if (workflows == null) throw new AppError('NOT_IMPLEMENTED', '工作流模块未就绪');
+    const { workflow } = await workflows.readWorkflow(input.botId, input.workflowId);
+    const validation = await workflows.validateRunInputs(
+      input.botId,
+      input.workflowId,
+      input.inputs,
+    );
+    if (!validation.ok) throw new AppError('INVALID_INPUT', validation.error);
+    const child = await workflows.createWorkflowRun({
+      botId: input.botId,
+      conversationId: input.conversationId,
+      workflowId: input.workflowId,
+      parentRunId: null,
+      ...(input.triggerReason !== undefined ? { triggerReason: input.triggerReason } : {}),
+      ...(input.principalId !== undefined ? { principalId: input.principalId } : {}),
+    });
+    // 预建子 run 的 id 写进任务标记：执行时按 id 复用（不靠 parent_run_id 反查，避免
+    // setParent 与任务启动的竞态导致执行体再建一条子 run）。
+    const spec: WorkflowTaskSpec = {
+      workflowId: input.workflowId,
+      inputs: input.inputs ?? {},
+      runId: child.runId,
+    };
+    let taskId: string;
+    try {
+      const identity: RunIdentity = {
+        runId: child.runId,
+        botId: input.botId,
+        conversationId: input.conversationId,
+        loopType: 'workflow',
+      };
+      const started = await this.#taskHost.start(identity, {
+        title: (workflow.name || input.workflowId).slice(0, 80),
+        instruction: buildWorkflowTaskInstruction(spec, workflow.name || input.workflowId),
+        sourceMessageIds: [],
+        writes: true,
+      });
+      taskId = started.taskId;
+    } catch (error) {
+      await this.#deps.runs
+        .update(child.runId, {
+          status: 'failed',
+          error: error instanceof Error ? error.message : String(error),
+        })
+        .catch(() => {});
+      throw error;
+    }
+    // 任务已建：之后任何失败都不能再抛回作业层（否则作业重试会再建一条任务 + 子 run，
+    // 工作流步骤重复执行）。setParent 只是加速关联，#startWorkflowHandle 执行时会兜底补写。
+    try {
+      await this.#deps.runs.setParent(child.runId, taskId);
+    } catch (error) {
+      this.#deps.logger.warn(
+        {
+          taskId,
+          runId: child.runId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'workflow child run parent link failed (will be set at execution time)',
+      );
+    }
+    return { taskId, runId: child.runId };
+  }
+
+  /**
+   * P1：校验一个工作流是否能以给定输入运行（schedule / trigger 创建动作时预检）。
+   * 不抛异常，返回可读错误。
+   */
+  async validateWorkflowRun(input: {
+    botId: string;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue> | undefined;
+  }): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
+    const workflows = this.#deps.workflows;
+    if (workflows == null) return { ok: false, error: '工作流模块未就绪' };
+    try {
+      const { workflow } = await workflows.readWorkflow(input.botId, input.workflowId);
+      const validation = await workflows.validateRunInputs(
+        input.botId,
+        input.workflowId,
+        input.inputs,
+      );
+      if (!validation.ok) return { ok: false, error: validation.error };
+      return { ok: true, name: workflow.name || input.workflowId };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * P1：提交后台运行工作流（入队 `workflow_run` 作业）。作业只负责用任务体系建一条
+   * 工作流任务（`startWorkflowTask`），执行与副作用由该任务 run 承担——作业本身不
+   * 重复执行步骤，失败重试也不会重复跑已启动的任务。
+   */
+  async enqueueWorkflowRun(input: {
+    botId: string;
+    conversationId: string;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue> | undefined;
+  }): Promise<{ jobId: string }> {
+    const workflows = this.#deps.workflows;
+    if (workflows == null) throw new AppError('NOT_IMPLEMENTED', '工作流模块未就绪');
+    const validation = await workflows.validateRunInputs(
+      input.botId,
+      input.workflowId,
+      input.inputs,
+    );
+    if (!validation.ok) throw new AppError('INVALID_INPUT', validation.error);
+    const jobId = await this.#deps.jobs.enqueue({
+      type: 'workflow_run',
+      botId: input.botId,
+      conversationId: input.conversationId,
+      payload: { workflowId: input.workflowId, inputs: input.inputs ?? {} },
+      priority: 2,
+    });
+    return { jobId };
+  }
+
+  /** jobs-runner `workflow_run` 分支：用任务体系启动工作流任务（不在此执行步骤）。 */
+  async runWorkflowJob(job: JobRow): Promise<void> {
+    let payload: { workflowId?: unknown; inputs?: unknown };
+    try {
+      payload = JSON.parse(job.payload_json) as { workflowId?: unknown; inputs?: unknown };
+    } catch {
+      this.#deps.logger.warn({ jobId: job.id }, 'workflow_run job with malformed payload');
+      return;
+    }
+    if (typeof payload.workflowId !== 'string' || payload.workflowId.length === 0) {
+      this.#deps.logger.warn({ jobId: job.id }, 'workflow_run job missing workflowId');
+      return;
+    }
+    if (job.bot_id === null || job.conversation_id === null) {
+      this.#deps.logger.warn({ jobId: job.id }, 'workflow_run job missing bot / conversation');
+      return;
+    }
+    const inputs: Record<string, WorkflowInputValue> = {};
+    if (
+      payload.inputs !== null &&
+      typeof payload.inputs === 'object' &&
+      !Array.isArray(payload.inputs)
+    ) {
+      for (const [key, value] of Object.entries(payload.inputs as Record<string, unknown>)) {
+        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+          inputs[key] = value;
+        }
+      }
+    }
+    try {
+      await this.startWorkflowTask({
+        botId: job.bot_id,
+        conversationId: job.conversation_id,
+        workflowId: payload.workflowId,
+        ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
+      });
+    } catch (error) {
+      // 一律不重试（不 rethrow）：startWorkflowTask 若在任务已建之后失败，作业重试会
+      // 再建一条任务 + 子 run，同一工作流的步骤 / 副作用会重复执行。失败记日志，并在
+      // 对话里落一条可见提示（之前只 warn，用户与模型都以为已在后台运行）。
+      const message = error instanceof Error ? error.message : String(error);
+      this.#deps.logger.warn(
+        { jobId: job.id, workflowId: payload.workflowId, error: message },
+        'workflow_run job failed (not retried)',
+      );
+      if (!(await this.#conversationExists(job.conversation_id))) return;
+      try {
+        await this.#appendSystemMessage(
+          job.conversation_id,
+          'host_notice',
+          `后台运行工作流「${payload.workflowId}」未能启动：${message}`,
+        );
+      } catch (notifyError) {
+        this.#deps.logger.warn(
+          {
+            jobId: job.id,
+            error: notifyError instanceof Error ? notifyError.message : String(notifyError),
+          },
+          'workflow_run job failure notice failed',
+        );
+      }
+    }
+  }
+
+  async #conversationExists(conversationId: string): Promise<boolean> {
+    try {
+      return (await this.#deps.conversations.get(conversationId)) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  /** `workflow_run` 工具的后台分支：入队后台作业并返回回执。 */
+  async #runWorkflowBackgroundTool(input: {
+    identity: RunIdentity;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue> | undefined;
+  }): Promise<ToolResult> {
+    const botId = input.identity.botId;
+    const conversationId = input.identity.conversationId;
+    if (botId === null) {
+      return { ok: false, content: '当前没有员工身份，不能运行工作流', errorCode: 'INVALID_INPUT' };
+    }
+    if (conversationId === null) {
+      return { ok: false, content: '后台运行工作流需要对话上下文', errorCode: 'INVALID_INPUT' };
+    }
+    try {
+      const { jobId } = await this.enqueueWorkflowRun({
+        botId,
+        conversationId,
+        workflowId: input.workflowId,
+        ...(input.inputs !== undefined ? { inputs: input.inputs } : {}),
+      });
+      return {
+        ok: true,
+        content: `已提交后台运行工作流 \`${input.workflowId}\`（作业 ${jobId}）：宿主会创建一条工作流任务（任务列表可见、可取消、占任务并发），完成后按任务结果回到本对话，无需等待。`,
+      };
+    } catch (error) {
+      if (error instanceof AppError) {
+        return {
+          ok: false,
+          content: `工作流无法运行：${error.message}`,
+          errorCode: error.code,
+        };
+      }
+      return {
+        ok: false,
+        content: `工作流无法运行：${error instanceof Error ? error.message : String(error)}`,
+        errorCode: 'WORKFLOW_FAILED',
+      };
+    }
+  }
+
+  /** 工作流任务（或 `workflow_run` 工具）执行时对 `tool` 步骤的调用：与模型工具同一实现。 */
+  async #invokeWorkflowTool(input: {
+    tools: readonly ToolDefinition[];
+    name: string;
+    args: Record<string, unknown>;
+    parentIdentity: RunIdentity;
+    signal: AbortSignal;
+    progress: (text: string) => void;
+    toolCallId?: string | undefined;
+    spill?: ToolOutputSpill | undefined;
+  }): Promise<ToolResult> {
+    const tool = input.tools.find((entry) => entry.name === input.name);
+    if (tool === undefined) {
+      return {
+        ok: false,
+        content: `本轮工具面没有工具 \`${input.name}\`，无法作为工作流 tool 步骤调用`,
+        errorCode: 'INVALID_INPUT',
+      };
+    }
+    const ctx: ToolContext = {
+      identity: input.parentIdentity,
+      ...(input.toolCallId !== undefined ? { toolCallId: input.toolCallId } : {}),
+      signal: input.signal,
+      terminate: () => {},
+      progress: (text) => input.progress(text),
+    };
+    return await executeToolSafely(tool, input.args, ctx, this.#deps.effectRecorder, input.spill);
+  }
+
+  /** 任务路径的工作流执行：把 WorkflowService 的步骤执行包成一个 RunHandle 交给既有结算骨架。 */
+  #startWorkflowHandle(input: {
+    workflowSpec: WorkflowTaskSpec;
+    identity: RunIdentity;
+    botId: string;
+    conversationId: string;
+    network: SandboxNetworkPolicy;
+    tools: ToolDefinition[];
+    spill?: ToolOutputSpill | undefined;
+    controlSignal?: AbortSignal;
+  }): RunHandle {
+    const workflows = this.#deps.workflows!;
+    const controller = new AbortController();
+    const listeners = new Set<(event: EngineEvent) => void>();
+    const emit = (event: EngineEvent): void => {
+      for (const listener of [...listeners]) {
+        try {
+          listener(event);
+        } catch (error) {
+          this.#deps.logger.warn(
+            { error: error instanceof Error ? error.message : String(error) },
+            'workflow handle event listener failed',
+          );
+        }
+      }
+    };
+    const onControlAbort = (): void => {
+      controller.abort(input.controlSignal?.reason);
+    };
+    if (input.controlSignal !== undefined) {
+      if (input.controlSignal.aborted) controller.abort(input.controlSignal.reason);
+      else input.controlSignal.addEventListener('abort', onControlAbort, { once: true });
+    }
+    const done: Promise<RunOutcome> = (async () => {
+      try {
+        let childRunId: string | null = null;
+        try {
+          // 1) 首选任务标记里预建的子 run：按 id 复用（不依赖 parent_run_id 的写入时机，
+          //    避免 setParent 与任务启动并发时再建一条子 run）。
+          const precreated = input.workflowSpec.runId;
+          if (precreated !== undefined) {
+            const row = await this.#deps.runs.get(precreated).catch(() => null);
+            if (
+              row !== null &&
+              row.loopType === 'workflow' &&
+              (row.status === 'queued' || row.status === 'running')
+            ) {
+              childRunId = row.id;
+            }
+          }
+          // 2) 旧标记（无 runId）或预建行已终结：按父 run 找仍活动的子 run。
+          if (childRunId === null) {
+            const active = await this.#deps.runs.listActiveByParent(input.identity.runId);
+            const existing = active.find((run) => run.loopType === 'workflow');
+            childRunId = existing?.id ?? null;
+          }
+          if (childRunId === null) {
+            childRunId = (
+              await workflows.createWorkflowRun({
+                botId: input.botId,
+                conversationId: input.conversationId,
+                workflowId: input.workflowSpec.workflowId,
+                parentRunId: input.identity.runId,
+              })
+            ).runId;
+          } else {
+            const row = await this.#deps.runs.get(childRunId).catch(() => null);
+            if (row !== null && row.parentRunId !== input.identity.runId) {
+              await this.#deps.runs.setParent(childRunId, input.identity.runId).catch(() => {});
+            }
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return {
+            status: 'failed' as const,
+            finalText: '',
+            skipReply: false,
+            usage: [],
+            error: { code: 'WORKFLOW_FAILED', message },
+          };
+        }
+        const result = await workflows.execute({
+          botId: input.botId,
+          conversationId: input.conversationId,
+          workflowId: input.workflowSpec.workflowId,
+          inputs: input.workflowSpec.inputs,
+          runId: childRunId,
+          executorIdentity: input.identity,
+          network: input.network,
+          signal: controller.signal,
+          spill: input.spill,
+          invokeTool: async (name, args, ctx) =>
+            await this.#invokeWorkflowTool({
+              tools: input.tools,
+              name,
+              args,
+              parentIdentity: input.identity,
+              signal: ctx.signal,
+              progress: ctx.progress,
+              toolCallId: ctx.toolCallId,
+              spill: input.spill,
+            }),
+          onProgress: (text) => {
+            emit({ type: 'progress', payload: { text } });
+          },
+        });
+        if (result.status === 'completed') {
+          return {
+            status: 'completed' as const,
+            finalText: result.summary,
+            skipReply: false,
+            usage: [],
+          };
+        }
+        if (result.status === 'cancelled') {
+          return {
+            status: 'cancelled' as const,
+            finalText: '',
+            skipReply: true,
+            usage: [],
+            error: { code: 'WORKFLOW_CANCELLED', message: result.error ?? '工作流已取消' },
+          };
+        }
+        return {
+          status: 'failed' as const,
+          finalText: '',
+          skipReply: false,
+          usage: [],
+          error: { code: 'WORKFLOW_FAILED', message: result.error ?? result.summary },
+        };
+      } catch (error) {
+        return {
+          status: 'failed' as const,
+          finalText: '',
+          skipReply: false,
+          usage: [],
+          error: {
+            code: 'WORKFLOW_FAILED',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        };
+      } finally {
+        if (input.controlSignal !== undefined) {
+          input.controlSignal.removeEventListener('abort', onControlAbort);
+        }
+      }
+    })();
+    return {
+      steer: () => false,
+      abort: (reason: string) => {
+        controller.abort(reason);
+      },
+      onEvent: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      tokensSoFar: () => 0,
+      done,
+    };
+  }
+
+  /** `workflow_run` 工具（任务轮同步嵌套执行）：创建子 run 并在当前任务里等它结束。 */
+  async #runWorkflowSync(input: {
+    identity: RunIdentity;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue> | undefined;
+    signal: AbortSignal;
+    progress: (text: string) => void;
+    tools: readonly ToolDefinition[];
+    network: SandboxNetworkPolicy;
+    conversationId: string | null;
+    spill?: ToolOutputSpill | undefined;
+  }): Promise<ToolResult> {
+    const workflows = this.#deps.workflows;
+    if (workflows == null) {
+      return { ok: false, content: '工作流模块未就绪', errorCode: 'NOT_IMPLEMENTED' };
+    }
+    const botId = input.identity.botId;
+    if (botId === null) {
+      return { ok: false, content: '当前没有员工身份，不能运行工作流', errorCode: 'INVALID_INPUT' };
+    }
+    const validation = await workflows.validateRunInputs(botId, input.workflowId, input.inputs);
+    if (!validation.ok) {
+      return {
+        ok: false,
+        content: `工作流无法运行：${validation.error}`,
+        errorCode: 'INVALID_INPUT',
+      };
+    }
+    let childRunId: string;
+    try {
+      childRunId = (
+        await workflows.createWorkflowRun({
+          botId,
+          conversationId: input.conversationId,
+          workflowId: input.workflowId,
+          parentRunId: input.identity.runId,
+        })
+      ).runId;
+    } catch (error) {
+      return {
+        ok: false,
+        content: `无法创建运行记录：${error instanceof Error ? error.message : String(error)}`,
+        errorCode: 'WORKFLOW_FAILED',
+      };
+    }
+    const result = await workflows.execute({
+      botId,
+      conversationId: input.conversationId,
+      workflowId: input.workflowId,
+      inputs: input.inputs,
+      runId: childRunId,
+      executorIdentity: input.identity,
+      network: input.network,
+      signal: input.signal,
+      spill: input.spill,
+      invokeTool: async (name, args, ctx) =>
+        await this.#invokeWorkflowTool({
+          tools: input.tools,
+          name,
+          args,
+          parentIdentity: input.identity,
+          signal: ctx.signal,
+          progress: ctx.progress,
+          toolCallId: ctx.toolCallId,
+          spill: input.spill,
+        }),
+      onProgress: input.progress,
+    });
+    return formatWorkflowRunResult({
+      ok: result.ok,
+      summary: result.summary,
+      runId: result.runId,
+      status: result.status,
+      ...(result.error !== undefined ? { error: result.error } : {}),
+      ...(result.failedStepId !== undefined ? { failedStepId: result.failedStepId } : {}),
+      ...(result.failedSteps !== undefined ? { failedSteps: result.failedSteps } : {}),
+    });
+  }
+
   #persistSteps(
     runId: string,
     conversationId: string,
@@ -9470,6 +10597,21 @@ export class Orchestrator {
       // 合并批可能夹带其他来源（如与 relay / 事件合并）：只认整批都是 direct。
       const storedParts = await this.#deps.runs.triggerPartsOf(run.id);
       if (storedParts !== null && storedParts.some((part) => part.reason !== 'direct')) return;
+      // 发送前吸收（pre-send check）进来的批可能是非直聊来源（message_edited 事件、
+      // relay 等）：被编辑的消息本来就在 direct 段里，去重后 trigger_parts_json 里
+      // 看不出来——按吸收时记下的来源 reason 同样保守不处理。
+      const triggeredSteps = await this.#deps.runs.stepsFor(run.id, { includeRequest: false });
+      for (const step of triggeredSteps) {
+        if (step.type !== 'system') continue;
+        const payload = step.payload as { event?: unknown; partReasons?: unknown };
+        if (payload.event !== 'pre_send_absorbed') continue;
+        if (
+          Array.isArray(payload.partReasons) &&
+          payload.partReasons.some((reason) => reason !== 'direct')
+        ) {
+          return;
+        }
+      }
       let maxTriggerSeq: number | null = null;
       for (const id of run.triggerMessageIds) {
         const trigger = await this.#deps.messages.getById(id);

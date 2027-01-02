@@ -73,6 +73,14 @@ export const ID_PREFIXES = {
   tdr: 'tdr_',
   /** 工作台备忘（D90，main.db memos）；与记忆条目 `mem_` 无关。 */
   memo: 'memo_',
+  /** 工作台待办清单条目（main.db checklist_items）；独立于事项 `todo_`。 */
+  chk: 'chk_',
+  /** 工作台待办反馈（main.db checklist_feedback）。 */
+  chkf: 'chkf_',
+  /** Bot OKR 目标（main.db okr_goals，docs/design/75-bot-okr.md）。 */
+  okr: 'okr_',
+  /** Bot OKR 关键结果（main.db okr_key_results）。 */
+  okrk: 'okrk_',
   /** 工作台备忘分组（D90，main.db memo_groups）。 */
   mmg: 'mmg_',
   /** 左栏对话分组（main.db sidebar_sections）；旧版 localStorage 的 `sec_` id 导入时原样保留。 */

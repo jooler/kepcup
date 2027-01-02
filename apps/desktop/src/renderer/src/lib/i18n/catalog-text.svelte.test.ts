@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   agentText,
   connectorDescription,
+  errorReasonText,
   errorText,
   connectorUnavailableText,
   i18n,
@@ -83,5 +84,34 @@ describe('errorText：兼容性 / 升级类错误带明细', () => {
     expect(text).not.toContain('socket hang up');
     // 无映射码回退到原始 message（现状不变）。
     expect(errorText('SOMETHING_UNMAPPED', '原始信息')).toBe('原始信息');
+  });
+});
+
+describe('errorReasonText：通用文案后附 core 的具体原因', () => {
+  it('插件包下载被拒：保留映射文案，并带上地址与原因', () => {
+    i18n.setLocale('zh-CN');
+    const detail =
+      '插件包下载地址 https://oss.example.com/plugins/a.kepcup 被拒绝：不允许跨源重定向';
+    const text = errorReasonText('PLUGIN_INVALID', detail);
+    expect(text).toContain('插件包无效');
+    expect(text).toContain('https://oss.example.com/plugins/a.kepcup');
+    expect(text).toContain('不允许跨源重定向');
+    expect(errorReasonText('OAUTH_INSECURE_ENDPOINT', '端点必须使用 https')).toContain(
+      '端点必须使用 https',
+    );
+  });
+
+  it('映射文案已含原因时不重复拼接；无码错误原样返回', () => {
+    i18n.setLocale('zh-CN');
+    const incompatible = errorReasonText(
+      'PLUGIN_INCOMPATIBLE',
+      '需要 KepCup >=0.5.14，当前 0.5.13',
+    );
+    expect(incompatible).toBe(
+      errorText('PLUGIN_INCOMPATIBLE', '需要 KepCup >=0.5.14，当前 0.5.13'),
+    );
+    expect(incompatible.match(/0\.5\.13/g)).toHaveLength(1);
+    expect(errorReasonText(undefined, '原始信息')).toBe('原始信息');
+    expect(errorReasonText('PLUGIN_INVALID', '')).toBe(errorText('PLUGIN_INVALID', ''));
   });
 });

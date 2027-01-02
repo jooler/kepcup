@@ -55,6 +55,13 @@
   import { teamDirectChatOf, teamDirectCollabSemanticsOf } from './team-direct-chat';
   import { teamBotModeOf } from '$lib/features/team/team-bots.svelte';
   import MessageAttachments from './MessageAttachments.svelte';
+  import {
+    quotePreviewText,
+    quoteSenderLabel,
+    quoteSourceOfMessage,
+    quotedSnapshotLine,
+  } from './message-quote-text';
+  import { isReportCardMessage } from '$lib/features/present/report-card';
   import QuotedMedia from './QuotedMedia.svelte';
   import FileArtifacts from '$lib/features/files/FileArtifacts.svelte';
   import {
@@ -306,6 +313,14 @@
       quoted.senderType === 'bot' &&
       messageVisibility.isHidden(session.source, quoted.conversationId, quoted.id),
   );
+  const quotedSource = $derived.by(() =>
+    quoted === null
+      ? null
+      : quoteSourceOfMessage(quoted, {
+          untitled: t('present.untitled'),
+          conclusion: t('present.report.conclusion'),
+        }),
+  );
   const quotedName = $derived.by(() => {
     if (quoted === null) return '';
     if (quoted.senderType === 'user') {
@@ -322,8 +337,17 @@
       }
       return settingsStore.userDisplayName;
     }
-    return quoted.senderBotId !== null ? chat.botName(quoted.senderBotId) : '';
+    return quoteSenderLabel({
+      senderBotId: quotedSource?.senderBotId ?? null,
+      isReportCard: isReportCardMessage(quoted),
+      botName: (botId) => chat.botName(botId),
+      reportLabel: t('present.report.subtitle'),
+    });
   });
+  /** 引用块预览文本：普通消息取正文、report 报告卡取卡片可读文本（同引用口径）。 */
+  const quotedPreviewText = $derived(
+    quotedSource === null ? '' : quotePreviewText(quotedSource.text),
+  );
   /** 引用块里的被引用附件（图片缩略图 / 文件 chip）：映射成 QuotedMedia 的轻量形状。 */
   const quotedAttachments = $derived(
     quoted === null
@@ -334,6 +358,21 @@
           mime: a.mime,
           size: a.size,
         })),
+  );
+  /**
+   * 被引用目标不在当前加载窗口（PAGE_SIZE=60）时，用引用时留下的快照渲染引用行
+   * （右栏「产物 → 报告」可以引用早于窗口的报告）；快照也没有（重启后 / 别端发送）
+   * 退化为占位提示，而不是整条引用行消失。
+   */
+  const quotedFallback = $derived(
+    quoted === null && message.replyTo !== null ? session.quoteSnapshotOf(message.replyTo) : null,
+  );
+  const quotedFallbackLine = $derived(
+    quotedSnapshotLine(quotedFallback, {
+      userDisplayName: settingsStore.userDisplayName,
+      botName: (botId) => chat.botName(botId),
+      reportLabel: t('present.report.subtitle'),
+    }),
   );
 
   let menuPos = $state<{ x: number; y: number } | null>(null);
@@ -509,7 +548,8 @@
     isCompactArtifactsOnly(message, {
       rendersAsUser,
       hasShownAttachments: shownAttachments.length > 0,
-      hasQuoted: quoted !== null || quotedHidden,
+      // 引用行现在在有 replyTo 时总会渲染（窗口内 / 快照回退 / 占位），都算有引用了。
+      hasQuoted: quoted !== null || quotedHidden || message.replyTo !== null,
       isTeamPeer: teamPeer !== null,
       isDelegatedBy: delegatedBy !== null,
       isProjectChat,
@@ -895,12 +935,33 @@
                 ? t('messages.quotedDeleted')
                 : t('messages.quotedLine', {
                     name: quotedName,
-                    text: 'text' in quoted.content ? quoted.content.text.slice(0, 60) : '',
+                    text: quotedPreviewText,
                   })}
             </span>
             {#if quoted.status !== 'recalled' && quotedAttachments.length > 0}
               <QuotedMedia attachments={quotedAttachments} />
             {/if}
+          </div>
+        {:else if quotedFallbackLine !== null}
+          <div
+            class="mt-0.5 flex max-w-full items-center gap-1 rounded-md border-l-2 border-muted-foreground/40 bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground"
+            data-testid="quoted-line"
+            data-quoted-fallback="true"
+          >
+            <span class="min-w-0 truncate">
+              {t('messages.quotedLine', {
+                name: quotedFallbackLine.name,
+                text: quotedFallbackLine.text,
+              })}
+            </span>
+          </div>
+        {:else if message.replyTo !== null}
+          <div
+            class="mt-0.5 flex max-w-full items-center rounded-md border-l-2 border-muted-foreground/40 bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground"
+            data-testid="quoted-line"
+            data-quoted-earlier="true"
+          >
+            <span class="min-w-0 truncate">{t('messages.quotedEarlier')}</span>
           </div>
         {/if}
 

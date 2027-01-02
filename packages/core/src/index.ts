@@ -108,6 +108,8 @@ export { passesAudience, formatMemoryLine, RELEVANT_MEMORY_HEADER } from './memo
 // M4 记忆桥接（Go pgvector 检索回退）：预算裁剪复用 core 的检索口径。
 export { truncateToBudget } from './agent/tokens.js';
 export type { UsageLedgerRow } from './domain/usage.js';
+// M8 任务计数（team-server 按可见会话重算 doneCount）：run 状态口径的唯一来源。
+export { ACTIVE_RUN_STATUSES, TERMINAL_RUN_STATUSES } from './domain/runs.js';
 export { PrincipalOps, type PrincipalCardInput, type PrincipalCardPatch } from './principal/ops.js';
 export { FrameCodec, RelayProtocolError } from './remote/codec.js';
 export type { SessionKeys } from './remote/codec.js';

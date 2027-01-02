@@ -39,7 +39,7 @@ function runsDb(): SqliteDatabase {
   db.exec(
     `create table runs (
        bot_id text, trigger_reason text, created_at integer, principal_id text,
-       output_message_ids_json text, status text
+       output_message_ids_json text, status text, loop_type text
      )`,
   );
   openDbs.push(db);
@@ -69,6 +69,8 @@ function makeHarness(
     behavior?: Record<string, unknown>;
     failEnqueue?: boolean;
     failDeliver?: boolean;
+    /** false = 模拟目标 Bot 没有该工作流（移交校验拒绝）。 */
+    workflowAvailable?: boolean;
   } = {},
 ) {
   const clock = new TestClock();
@@ -93,8 +95,11 @@ function makeHarness(
   };
   const conversations = {
     get: () => ({ id: 'conv_1', readOnly: false, type: 'direct', directBotId: 'bot_1' }),
-    memberBotIds: () => ['bot_1'],
+    // conv_2 属于目标 Bot bot_2（移交测试用）。
+    memberBotIds: (id?: string) => (id === 'conv_2' ? ['bot_2'] : ['bot_1']),
   };
+  const startedWorkflows: Array<Record<string, unknown>> = [];
+  const validatedWorkflows: Array<Record<string, unknown>> = [];
   const orchestrator = {
     deliverTriggerToBot: (input: Delivered) => {
       if (options.failDeliver === true) throw new Error('mailbox down');
@@ -106,8 +111,26 @@ function makeHarness(
         )
         .run(input.botId, clock.now());
     },
+    startWorkflowTask: async (input: Record<string, unknown>) => {
+      startedWorkflows.push(input);
+      return { taskId: 'task_1', runId: 'run_1' };
+    },
+    validateWorkflowRun: async (input: Record<string, unknown>) => {
+      validatedWorkflows.push(input);
+      if (options.workflowAvailable === false) {
+        return { ok: false as const, error: '找不到工作流' };
+      }
+      return { ok: true as const, name: String(input['workflowId'] ?? '') };
+    },
   };
   const published: Array<{ event: string; payload: unknown }> = [];
+  const appendedCards: Array<Record<string, unknown>> = [];
+  const messages = {
+    append: async (input: Record<string, unknown>) => {
+      appendedCards.push(input);
+      return { id: `msg_${appendedCards.length}`, conversationId: input['conversationId'] };
+    },
+  };
   const service = new TriggerService({
     db: createSqliteDatabase(main),
     runsDb: createSqliteDatabase(runs),
@@ -119,9 +142,21 @@ function makeHarness(
     conversations: conversations as never,
     jobs: jobs as never,
     orchestrator: orchestrator as never,
+    messages: messages as never,
     publish: (event, payload) => published.push({ event, payload }),
   });
-  return { clock, main, runs, enqueued, delivered, published, service };
+  return {
+    clock,
+    main,
+    runs,
+    enqueued,
+    delivered,
+    startedWorkflows,
+    validatedWorkflows,
+    published,
+    appendedCards,
+    service,
+  };
 }
 
 function fireJob(triggerId: string, bootId: string): JobRow {
@@ -137,6 +172,24 @@ afterEach(() => {
 });
 
 describe('D146 条件触发器：app_start 评估与幂等', () => {
+  it('创建回执卡带上发起方快照 ownerBotId（bot_direct 卡片按发起方对齐用）', async () => {
+    const h = makeHarness();
+    const created = await h.service.create({
+      botId: 'bot_1',
+      conversationId: 'conv_1',
+      kind: 'app_start',
+      note: '回执快照',
+    });
+    expect(created.botId).toBe('bot_1');
+    expect(h.appendedCards).toHaveLength(1);
+    expect(h.appendedCards[0]).toMatchObject({
+      conversationId: 'conv_1',
+      senderType: 'system',
+      kind: 'card',
+      cardType: 'trigger',
+      cardOwnerBotId: 'bot_1',
+    });
+  });
   it('每个启动评估一次：入队 trigger_fire，去重键按 (触发器, boot) 固定', async () => {
     const h = makeHarness();
     const created = await h.service.create({
@@ -382,5 +435,92 @@ describe('D146 条件触发器：护栏与失败', () => {
     });
     const bootId = await h.service.recordBoot();
     expect(await h.service.evaluateAppStart(bootId)).toBe(0);
+  });
+});
+
+describe('D74 P1 条件触发器联动工作流（触发时运行工作流）', () => {
+  it('note 带动作标记时调 startWorkflowTask，不投递唤醒消息', async () => {
+    const h = makeHarness();
+    const created = await h.service.create({
+      botId: 'bot_1',
+      conversationId: 'conv_1',
+      kind: 'app_start',
+      note: '<!--kepcup-run-workflow:{"workflowId":"alert-triage","inputs":{"host":"h1"}}-->\n排查告警',
+      title: '运行工作流 告警排查',
+      once: true,
+    });
+    const bootId = await h.service.recordBoot();
+    await h.service.runFireJob(fireJob(created.id, bootId));
+    expect(h.delivered).toHaveLength(0);
+    expect(h.startedWorkflows).toEqual([
+      {
+        botId: 'bot_1',
+        conversationId: 'conv_1',
+        workflowId: 'alert-triage',
+        inputs: { host: 'h1' },
+        // B-I1：计入触发器自己的每日 / 每小时计数（与普通触发同口径）。
+        triggerReason: 'trigger',
+        principalId: null,
+      },
+    ]);
+    expect((await h.service.get(created.id))?.status).toBe('done');
+  });
+
+  it('每日上限：当日由触发器动作发起且已完成 / 失败的 workflow 子 run 计入计数', async () => {
+    const h = makeHarness();
+    // 直接验证 sentCount 的 SQL 口径：trigger_reason='trigger' 的 workflow 子 run
+    // 即使没有 output 消息、状态已终态（任务结果卡另落），也计入当天计数。
+    const insert = h.runs.prepare(
+      "insert into runs (bot_id, trigger_reason, created_at, principal_id, output_message_ids_json, status, loop_type) values (?, 'trigger', ?, null, '[]', ?, 'workflow')",
+    );
+    insert.run('bot_1', h.clock.now() - 1000, 'completed');
+    insert.run('bot_1', h.clock.now() - 1000, 'failed');
+    insert.run('bot_1', h.clock.now() - 1000, 'cancelled');
+    expect(await h.service.sentCount('bot_1', h.clock.now() - 60_000, null)).toBe(2);
+  });
+
+  it('移交：带工作流动作的触发器先校验目标 Bot 有该工作流，缺则拒绝', async () => {
+    const h = makeHarness({ workflowAvailable: false });
+    const created = await h.service.create({
+      botId: 'bot_1',
+      conversationId: 'conv_1',
+      kind: 'app_start',
+      note: '<!--kepcup-run-workflow:{"workflowId":"alert-triage","inputs":{}}-->\n排查告警',
+    });
+    await expect(
+      h.service.transferTo(created.id, { botId: 'bot_2', conversationId: 'conv_2' }),
+    ).rejects.toThrow(/没有可运行的工作流「alert-triage」/);
+    expect(h.validatedWorkflows).toEqual([
+      { botId: 'bot_2', workflowId: 'alert-triage', inputs: {} },
+    ]);
+    // 被拒绝后触发器仍在原 Bot 名下。
+    expect((await h.service.get(created.id))?.botId).toBe('bot_1');
+  });
+
+  it('移交：目标 Bot 有该工作流时放行', async () => {
+    const h = makeHarness();
+    // 外键：目标 Bot 与其对话行。
+    h.main
+      .prepare(
+        "insert into bots (id, name, profile_json, status, created_at, updated_at) values ('bot_2', '阿二', '{}', 'active', 0, 0)",
+      )
+      .run();
+    h.main
+      .prepare(
+        "insert into conversations (id, type, direct_bot_id, read_only, created_at) values ('conv_2', 'direct', 'bot_2', 0, 0)",
+      )
+      .run();
+    const created = await h.service.create({
+      botId: 'bot_1',
+      conversationId: 'conv_1',
+      kind: 'app_start',
+      note: '<!--kepcup-run-workflow:{"workflowId":"alert-triage","inputs":{}}-->\n排查告警',
+    });
+    const moved = await h.service.transferTo(created.id, {
+      botId: 'bot_2',
+      conversationId: 'conv_2',
+    });
+    expect(moved.botId).toBe('bot_2');
+    expect(h.validatedWorkflows).toHaveLength(1);
   });
 });

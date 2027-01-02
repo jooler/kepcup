@@ -197,6 +197,10 @@
       priority: ESCAPE_PRIORITY.overlay,
       onEscape: (event) => {
         if (blurEditableTarget(event)) return;
+        // 右栏「产物 → 报告」的报告浮层视觉上压在本层之上：并排形态下先开报告、
+        // 之后窗口缩到抽屉形态时，抽屉层反而比报告层后注册——返回 false 让位给
+        // 下一层的 ReportViewer，一次 Esc 只关报告，不依赖注册顺序。
+        if (reportViewer.current?.host === 'panel') return false;
         shell.rightPanelCollapsed = true;
       },
     });
@@ -230,6 +234,18 @@
   const messageViewerOpen = $derived(messageViewer.open && messageViewer.current?.host === 'chats');
   /** 报告阅读浮层与消息全屏查看同为 pane 内覆盖层（只盖对话，右栏可见）。 */
   const reportViewerOpen = $derived(reportViewer.open && reportViewer.current?.host === 'chats');
+  /**
+   * 右栏「产物 → 报告」打开的报告文档（host 'panel'，session null）：同样只盖对话组件、
+   * 不盖右栏，对话（ChatView）常驻底层，关闭浮层即恢复（不卸载重建）。
+   * - 宽屏并排：进本对话 pane 的覆盖层栈（z-40，压过任务 / Git diff / 表格等二级页）；
+   * - 宽屏中窄抽屉：右栏是压在对话右侧的抽屉（z-40），本区在 wide 容器挂右侧让出抽屉
+   *   （`PANEL_DRAWER_WIDTH`）的覆盖层（z-[35]，压过遮罩 z-30、在抽屉之下）；
+   * - 窄屏：右栏本身是全屏覆盖层（BotDetailOverlay z-40），由 BotReportsTab 在其上挂浮层。
+   */
+  const panelReportOpen = $derived(reportViewer.open && reportViewer.current?.host === 'panel');
+  const paneReportOpen = $derived(reportViewerOpen || (panelReportOpen && !narrow && !drawerMode));
+  /** 任一报告浮层开着：对话内容 inert + aria-hidden（不论是会话内还是右栏打开）。 */
+  const reportOpen = $derived(reportViewerOpen || panelReportOpen);
   /** 表格全屏查看浮层（对话消息里的表格）同为 pane 内覆盖层，层级最高（可叠在任务详情 / Git diff 上）。 */
   const tableViewerOpen = $derived(tableViewer.open && tableViewer.current?.host === 'chats');
   const anyOverlayOpen = $derived(
@@ -238,7 +254,7 @@
       taskId !== null ||
       gitDiffTarget !== null ||
       messageViewerOpen ||
-      reportViewerOpen ||
+      reportOpen ||
       tableViewerOpen,
   );
   setMessageViewerHost('chats');
@@ -277,13 +293,13 @@
         inert={taskId !== null ||
           gitDiffTarget !== null ||
           messageViewerOpen ||
-          reportViewerOpen ||
+          reportOpen ||
           tableViewerOpen ||
           pairConversationId !== null}
         aria-hidden={taskId !== null ||
         gitDiffTarget !== null ||
         messageViewerOpen ||
-        reportViewerOpen ||
+        reportOpen ||
         tableViewerOpen ||
         pairConversationId !== null
           ? 'true'
@@ -301,13 +317,13 @@
         inert={taskId !== null ||
           gitDiffTarget !== null ||
           messageViewerOpen ||
-          reportViewerOpen ||
+          reportOpen ||
           tableViewerOpen ||
           delegationId !== null}
         aria-hidden={taskId !== null ||
         gitDiffTarget !== null ||
         messageViewerOpen ||
-        reportViewerOpen ||
+        reportOpen ||
         tableViewerOpen ||
         delegationId !== null
           ? 'true'
@@ -323,21 +339,24 @@
            保持可见；会话常驻下层（inert + isolate）供跟手返回露出。 -->
       <div
         class="absolute inset-0 z-[15] flex min-h-0 min-w-0"
-        inert={taskId !== null || gitDiffTarget !== null || tableViewerOpen}
-        aria-hidden={taskId !== null || gitDiffTarget !== null || tableViewerOpen
+        inert={taskId !== null || gitDiffTarget !== null || tableViewerOpen || panelReportOpen}
+        aria-hidden={taskId !== null || gitDiffTarget !== null || tableViewerOpen || panelReportOpen
           ? 'true'
           : undefined}
       >
         <MessageViewer />
       </div>
     {/if}
-    {#if reportViewerOpen}
-      <!-- 报告阅读浮层：与消息全屏查看同为会话内二级页（z-15），只盖对话 pane，
-           不盖右栏；下层对话隔离并 inert。 -->
+    {#if paneReportOpen}
+      <!-- 报告阅读浮层：只盖对话 pane，不盖右栏；下层对话隔离并 inert、不卸载。
+           会话内报告（host 'chats'）沿用会话内二级页层级 z-15；右栏「产物 → 报告」打开
+           的文档（host 'panel'）是浮在本组件上层的最新动作，压过任务 / Git diff / 表格
+           （z-40），避免被下层二级页遮住。 -->
       <div
-        class="absolute inset-0 z-[15] flex min-h-0 min-w-0"
-        inert={taskId !== null || gitDiffTarget !== null || tableViewerOpen}
-        aria-hidden={taskId !== null || gitDiffTarget !== null || tableViewerOpen
+        class="absolute inset-0 flex min-h-0 min-w-0 {panelReportOpen ? 'z-40' : 'z-[15]'}"
+        inert={!panelReportOpen && (taskId !== null || gitDiffTarget !== null || tableViewerOpen)}
+        aria-hidden={!panelReportOpen &&
+        (taskId !== null || gitDiffTarget !== null || tableViewerOpen)
           ? 'true'
           : undefined}
       >
@@ -347,8 +366,10 @@
     {#if taskId !== null}
       <div
         class="absolute inset-0 z-20 flex min-h-0 min-w-0"
-        inert={gitDiffTarget !== null || tableViewerOpen}
-        aria-hidden={gitDiffTarget !== null || tableViewerOpen ? 'true' : undefined}
+        inert={gitDiffTarget !== null || tableViewerOpen || panelReportOpen}
+        aria-hidden={gitDiffTarget !== null || tableViewerOpen || panelReportOpen
+          ? 'true'
+          : undefined}
       >
         {#key taskId}
           <TaskRunView {taskId} />
@@ -359,8 +380,8 @@
       {#key gitDiffTarget.kind === 'commit' ? `${gitDiffTarget.source}:${gitDiffTarget.conversationId}:commit:${gitDiffTarget.commit}:${gitDiffTarget.path}` : `${gitDiffTarget.source}:${gitDiffTarget.conversationId}:status:${gitDiffTarget.path}:${gitDiffTarget.staged ? 'staged' : 'unstaged'}`}
         <div
           class="absolute inset-0 z-30 flex min-h-0 min-w-0"
-          inert={tableViewerOpen}
-          aria-hidden={tableViewerOpen ? 'true' : undefined}
+          inert={tableViewerOpen || panelReportOpen}
+          aria-hidden={tableViewerOpen || panelReportOpen ? 'true' : undefined}
         >
           <GitDiffView target={gitDiffTarget} />
         </div>
@@ -369,7 +390,11 @@
     {#if tableViewerOpen}
       <!-- 表格全屏查看浮层：与消息全屏 / 报告阅读同为对话 pane 内覆盖层，只盖对话
            组件、不盖左栏与右栏；层级最高，可从任务详情等二级页里打开（z-[35]）。 -->
-      <div class="absolute inset-0 z-[35] flex min-h-0 min-w-0">
+      <div
+        class="absolute inset-0 z-[35] flex min-h-0 min-w-0"
+        inert={panelReportOpen}
+        aria-hidden={panelReportOpen ? 'true' : undefined}
+      >
         <TableViewer />
       </div>
     {/if}
@@ -441,6 +466,17 @@
         transition:fade={{ duration: motionMs(MOTION.enter) }}
         aria-label={t('shell.rightPanelHide')}
       ></button>
+    {/if}
+    {#if drawerMode && panelReportOpen}
+      <!-- 抽屉形态右栏（z-40）压在对话右侧：报告只盖对话区域，右边界让出抽屉宽度，
+           压过遮罩（z-30）、在抽屉之下（z-[35]）。对话组件仍常驻底层（mainViews 已 inert）。 -->
+      <div
+        class="absolute inset-y-0 left-0 z-[35] flex min-h-0 min-w-0 flex-col bg-background"
+        style:right={drawerOpen ? `${PANEL_DRAWER_WIDTH}px` : '0px'}
+        data-testid="report-panel-drawer-overlay"
+      >
+        <ReportViewer />
+      </div>
     {/if}
   </div>
 {/if}

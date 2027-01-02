@@ -1,4 +1,5 @@
 import {
+  AppError,
   STORAGE_BACKUPS_KEEP_DEFAULT,
   STORAGE_COMPRESS_OLD_REQUESTS_DEFAULT_DAYS,
   STORAGE_OLD_RUNS_PRUNE_DEFAULT_DAYS,
@@ -216,4 +217,67 @@ export function buildCleanupActions(
     }
   }
   return { actions, invalid };
+}
+
+const STORAGE_ERROR_REASON_MAX_CHARS = 160;
+/** 展示只保留 160 字，超长输入先截断再跑正则（避免对整段大字符串做回溯）。 */
+const STORAGE_ERROR_REASON_MAX_INPUT_CHARS = 2000;
+
+/**
+ * 设置 → 存储页展示的错误原因。AppError 默认只显示错误码，但 INTERNAL 只有一个
+ * 「INTERNAL」无从排查：附上 core 给的可读原因，压成单行，并把疑似绝对路径
+ * （本机目录）替换为 `<path>`、截断，不把用户路径带进界面。
+ */
+export function storageErrorReason(error: unknown): string {
+  if (error instanceof AppError) {
+    if (error.code !== 'INTERNAL') return error.code;
+    const reason = sanitizeInternalReason(error.message);
+    return reason.length === 0 ? error.code : `${error.code}: ${reason}`;
+  }
+  // 非 AppError 也走同一脱敏口径：别处抛的 Error 同样可能带本机路径。
+  const message = error instanceof Error ? error.message : String(error);
+  const reason = sanitizeInternalReason(message);
+  return reason.length > 0 ? reason : error instanceof Error ? error.name : 'Error';
+}
+
+function sanitizeInternalReason(message: unknown): string {
+  if (typeof message !== 'string') return '';
+  const singleLine = message.replace(/\s+/g, ' ').trim();
+  if (singleLine.length === 0) return '';
+  const redacted = redactPaths(singleLine.slice(0, STORAGE_ERROR_REASON_MAX_INPUT_CHARS));
+  if (redacted.length <= STORAGE_ERROR_REASON_MAX_CHARS) return redacted;
+  let cut = STORAGE_ERROR_REASON_MAX_CHARS;
+  // 不把代理对（emoji 等）切成孤立的高位代理。
+  const unit = redacted.charCodeAt(cut - 1);
+  if (unit >= 0xd800 && unit <= 0xdbff) cut -= 1;
+  return `${redacted.slice(0, cut)}…`;
+}
+
+function redactPaths(text: string): string {
+  // 先把非 file 的 URL 摘出来原样保留：URL 的 host / path 不是本机路径，不能让下面的
+  // `/…` 规则剥成 `<path>`（`file://` 仍是本机文件，留给下面统一脱敏）。
+  const urls: string[] = [];
+  const masked = text.replace(/\b([a-z][a-z0-9+.-]*):\/\/[^\s'"()<>]+/gi, (raw, scheme: string) => {
+    if (scheme.toLowerCase() === 'file') return raw;
+    urls.push(raw);
+    return `\uE000${urls.length - 1}\uE001`;
+  });
+  const redacted = masked
+    // 1) 引号内的路径（Node 的 fs 错误默认形如 `open '/Users/…'`）：引号里可含空格、
+    //    撇号、括号（`Application Support`、`O'Brien`、`Projects (2024)`），整段替换、
+    //    引号保留；`'(?=\w)` 让目录名里的撇号不算结束引号。
+    .replace(/'((?:\/|[A-Za-z]:[\\/]|\\\\|file:\/{1,3}|~[\\/])(?:[^']|'(?=\w))*)'/gi, "'<path>'")
+    .replace(/"((?:\/|[A-Za-z]:[\\/]|\\\\|file:\/{1,3}|~[\\/])(?:[^"]|"(?=\w))*)"/gi, '"<path>"')
+    // 2) 未加引号的：file:/…、UNC `\\server\share`、盘符 `C:\` 与 `C:/`。
+    .replace(/(?<![\w])file:\/{1,3}[^\s'"()<>]*/gi, '<path>')
+    .replace(/\\\\[^\s'"()<>]+/g, '<path>')
+    .replace(/(?<![\w])[A-Za-z]:[\\/][^\s'"()<>]*/g, '<path>')
+    // 3) 未加引号的 POSIX / `~/` 路径（含紧跟冒号后的 `path:/Users/…`）。允许含空格，
+    //    但只有后续片段仍像路径（含分隔符、扩展名点或冒号）才并入，避免把紧跟其后的
+    //    普通文案整段吞掉。
+    .replace(/(?<![\w/])(?:~\/|\/)[^\s'"()<>]+(?: [^\s'"()<>]*[\\/.:][^\s'"()<>]*)*/g, '<path>');
+  return redacted.replace(
+    /\uE000(\d+)\uE001/g,
+    (_, index: string) => urls[Number(index)] ?? '<url>',
+  );
 }

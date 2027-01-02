@@ -1,6 +1,6 @@
 # 实研派投稿（shiyanpai-post）— 标准 Agent Skill
 
-把图文 / 视频帖子投稿到实研派（[app.shiypai.com](https://app.shiypai.com)）的标准 **Agent Skill**：一份 `SKILL.md` + 一个单文件 Node CLI。
+把图文组图、视频、写长文与市集帖子投稿到实研派（[app.shiypai.com](https://app.shiypai.com)）的标准 **Agent Skill**：一份 `SKILL.md` + 一个单文件 Node CLI。0.4.0 对应 CLI 1.2.0：四种投稿类型统一用 `--content-kind` 指定（`image` / `video` / `longform` / `market`）；新增 `resubmit`（审核拒绝帖重提）、`--collection-id`、`--demand-amount`（市集需求金额）、视频本机 MP4 自动解析宽高与可选 ffmpeg 截帧、视频大小上限读后台配置（默认 200MB）；`--demands` 全类型可用但最多 1 条。
 
 - 支持 [Agent Skills 开放标准](https://agentskills.io)：`SKILL.md`（frontmatter 含 `name`、`description`）+ `references/` + `scripts/`，可被 Claude Code、Codex、Cursor、Gemini CLI 等直接加载。
 - 运行时**零 npm 依赖**，只需要 Node.js ≥ 20（`scripts/shiyanpai-post.mjs` 已内嵌 marked 与 sanitize-html）。
@@ -101,10 +101,11 @@ node <技能目录>/scripts/shiyanpai-post.mjs <命令> [选项]
 | `login --phone <手机号>` | 两段式第 1 步：发送短信验证码 |
 | `login --verify <验证码>` | 两段式第 2 步：验证并保存凭证 |
 | `logout` | 删除本机保存的凭证与待验证状态 |
-| `context` | 登录状态、投稿字段说明 `parameters` 与两个站点的标签 |
-| `tags [--site 首页\|市集]` | 拉取当前站点可用标签（不传 `--site` 返回两组） |
+| `context` | 登录状态、投稿字段说明 `parameters`、平台投稿配置 `contentConfig` 与两个站点的类别 `categories` |
+| `categories [--site 首页\|市集]` | 拉取可用类别与是否必须选类别（不传 `--site` 返回两组） |
 | `submissions [选项]` | 查询我的投稿审核状态、驳回原因与能否重投（只读；默认文本，`--json` 输出 JSON） |
 | `submit <选项> --confirm` | 提交投稿（**必须带 `--confirm`**） |
+| `resubmit --post-id <id> <选项> --confirm` | 审核拒绝帖重提（`POST /post/resubmit/{id}`，参数同 `submit`，不支持 `--draft-id`；`--allow-copy` / `--declare-original` 不传则保留原帖原值） |
 
 ### submissions 选项
 
@@ -127,34 +128,56 @@ node <技能目录>/scripts/shiyanpai-post.mjs submissions --status failed --jso
 
 审核结果字段：`status`（`reviewing` 审核中 / `published` 已发布 / `failed` 发布失败 / `unknown`）、`statusText`、`auditResult`（1 / 2 / 3）、`rejectReason`（无驳回时为 `null`）、`rePublishable`（是否可修改后重新提交）、`gmtCreated` / `publishTime` 等。通常只有三档状态与驳回原因，**没有人工审核意见、审核人、审核时间或 AI 审核明细**；审核结果没有推送，只能按需查询。`failed` / `auditResult=3` 不是终态：AI 拒稿后后台人工仍可能复核改判为通过，可稍后重新查询。
 
-### submit 选项
+### submit / resubmit 选项
+
+四种投稿类型用 `--content-kind` 指定（兼容 0.3.0 的 `--post-type` + `--site` + 是否传 `--images`）：
 
 ```text
---post-type <图文|视频>       默认 图文
---site <首页|市集>            默认 首页
+--content-kind <image|video|longform|market>  投稿类型（推荐显式传）
+  image     图文组图：--images 1–54 张 + 纯文本描述（--content ≤1000 字）
+  video     视频：--video（MP4）+ 封面 + 宽高（本机 MP4 自动解析）+ 正文描述（≤1000 字）
+  longform  写长文：只有文字，自动排版成页面图投稿（原文纯文本随帖保存）
+  market    市集：--summary（≤100 字）+ --content 详细说明（必填 ≤1000 字）+ 纯图或带视频；
+            可传 --demand-amount（显式金额）或 --demands（最多 1 条）；不支持 --collection-id
+--post-type <图文|视频>       旧参数（兼容），默认 图文
+--site <首页|市集>            旧参数（兼容），默认 首页；市集请用 --content-kind market
 --title <文本>                必填，≤255 字
---summary <文本>              ≤100 字（视频帖的说明写这里）
---content <Markdown>          正文（与 --content-html 二选一）
---content-file <路径>         从文件读 Markdown；传 - 从 stdin 读
---content-html <HTML>
---content-html-file <路径>
---cover <地址|本机路径>       必填；http(s)、data: URI 或本机绝对路径（≤20MB）
---tags <标签[,标签...]>       标签 id 或名称（必须来自 tags 命令），可重复传
---video <地址|本机路径>       视频帖必填；MP4，≤20MB
---video-width <正整数>
+--summary <文本>              首页帖 ≤500 字；市集帖简要说明 ≤100 字；写长文留空自动取正文前 120 字
+--images <图片>               可重复，≤54 张；image 必填；market 纯图必填 / 带视频可选截帧；video / longform 不要传
+--content <文本> / --content-file <路径>   按类型：组图描述 / 视频描述 / 长文 Markdown 源 / 市集详细说明；- 从 stdin 读
+--content-html <HTML> / --content-html-file <路径>   已排版 HTML，仅 longform 作排版源；与 --content 二选一
+--cover <地址|本机路径>       image 可省略（默认首图）；video 可省略（装了 ffmpeg 自动截帧）；longform 自定义封面页；market 可省略
+--category-id <正整数>        类别 id（来自 categories 命令；按站点区分；平台要求必填时必须传）
+--allow-copy <true|false>     是否允许复制全文，默认 true（resubmit 不传则保留原帖原值）
+--declare-original            声明原创（默认不声明；resubmit 不传则保留原帖原值）
+--video <地址|本机路径>       video 必填；market 带视频时必填；MP4，默认上限 200MB（读后台配置 app_video_max_size_mb）
+--video-width <正整数>        本机 MP4 自动解析可省略；远程 URL 必须显式传
 --video-height <正整数>
---demands <JSON数组>          仅市集帖；或 --demands-file <路径>
---draft-id <正整数>           从草稿发布时带上
+--demands <JSON数组>          全类型可选、最多 1 条；或 --demands-file <路径>
+--demand-amount <整数>        仅市集：显式需求金额（0–999999），与 --demands 二选一
+--collection-id <正整数>      合集 id（image / video / longform；市集不支持）
+--draft-id <正整数>           仅 submit：从草稿发布时带上
+--post-id <正整数>            仅 resubmit：要重提的帖子 id
 --confirm                     用户明确确认后由 Agent 加上
 ```
 
+```sh
+# 审核拒绝帖重提（POST /post/resubmit/{id}，参数同 submit，不支持 --draft-id；
+# 不传 --allow-copy / --declare-original 时保留原帖原值，要改就显式传）
+node <技能目录>/scripts/shiyanpai-post.mjs resubmit --post-id 4321 --confirm \
+  --content-kind image --title "改后标题" --content "修改后的描述" --images ./new.png
+```
+
+> 写长文的页面图由本机 KepCup 桌面端的渲染桥出图（`<主目录>/.kepcup/runtime/poster-render-bridge.json`，可用 `SHIYANPAI_RENDER_BRIDGE_FILE` 覆盖）；桌面端未运行时返回 `RENDER_UNAVAILABLE`，改用 `--images` 发组图。
+> 视频只支持 MP4（平台无转码接口）：非 MP4 / MOV 本地直接报 `VIDEO_TYPE` 并给出 `ffmpeg` 转码命令与各平台安装指引，CLI 不会自动转码或安装；本机装了 ffmpeg 时视频未传 `--cover` 会自动截帧（10 秒超时，失败降级）。
+
 ### 从草稿发布（`--draft-id`）
 
-CLI 不读取平台草稿的内容（没有「读取草稿」命令）。带 `--draft-id` 提交时，先把要发布草稿的要点（草稿 ID、标题、简介、正文要点 / 字数、标签、封面来源、站点与帖子类型）整理给用户看，**经用户明确确认后**再加 `--confirm --draft-id <ID>` 提交。发布成功后平台会删除该草稿。
+CLI 不读取平台草稿的内容（没有「读取草稿」命令）。带 `--draft-id` 提交时，先把要发布草稿的要点（草稿 ID、标题、简介、正文要点 / 字数、类别、封面 / 组图来源、站点与帖子类型）整理给用户看，**经用户明确确认后**再加 `--confirm --draft-id <ID>` 提交。发布成功后平台会删除该草稿。
 
 ## 提交前必须由用户确认（对 Agent 的硬规则）
 
-1. 调用 `submit` 前，先把要提交的内容展示给用户，至少包括：发布站点（首页 / 市集）与帖子类型（图文 / 视频）、标题、简介、标签（名称 / id）、封面来源、正文要点（字数、结构、图片数量与来源；视频则给路径与宽高）、市集帖的需求卡片（如有）；草稿流再附上草稿 ID。
+1. 调用 `submit` / `resubmit` 前，先把要提交的内容展示给用户，至少包括：投稿类型（图文组图 / 视频 / 写长文 / 市集）与站点、标题、摘要、类别、封面来源、正文要点（字数、结构、图片数量与来源；写长文说明会排版成页面图；视频则给路径与宽高）、是否声明原创 / 允许复制全文、需求卡片或市集需求金额（如有，全类型最多 1 条）、合集 id（如有）；草稿流再附上草稿 ID；重提附上帖子 id。
 2. 只有用户明确同意（例如「确认提交」「可以发」）后，才在命令里加 `--confirm`。用户改了任何内容，就重新展示、重新确认。
 3. 不带 `--confirm` 时 CLI 会在本地直接拒绝（`CONFIRM_REQUIRED`），不读取正文文件、不访问网络、不上传任何内容。不要尝试绕过。
 4. 提交后帖子进入「敏感词 + 人工审核」，审核通过前不会在 App 展示。响应的 `postId` 可用于 `submissions --post-id <postId>` 查询审核结果；仅查询到 `published` 才能说审核通过，**不要说「已经发布成功」**。
@@ -164,7 +187,7 @@ CLI 不读取平台草稿的内容（没有「读取草稿」命令）。带 `--
 
 - 成功：stdout 输出一份 JSON（2 空格缩进），退出码 0。
 - 失败：stderr 输出 `错误（CODE）：可读说明`，退出码 1。
-- 常见错误码：`CONFIRM_REQUIRED`、`AUTH_MISSING` / `AUTH_EXPIRED` / `AUTH`、`CREDENTIALS_CORRUPT`、`PENDING_MISSING` / `PENDING_EXPIRED`、`LOGIN_FAILED`、`SMS_RATE_LIMIT`、`UNKNOWN_TAG`、`MISSING_*` 等参数错误、`NETWORK` / `HTTP` / `TIMEOUT`。详细字段与规则见 `references/submission-fields.md`。
+- 常见错误码：`CONFIRM_REQUIRED`、`AUTH_MISSING` / `AUTH_EXPIRED` / `AUTH`、`CREDENTIALS_CORRUPT`、`PENDING_MISSING` / `PENDING_EXPIRED`、`LOGIN_FAILED`、`SMS_RATE_LIMIT`、`CATEGORY_REQUIRED` / `CATEGORY_INVALID`、`CONTENT_KIND_CONFLICT`、`VIDEO_TYPE` / `VIDEO_TOO_LARGE` / `MISSING_VIDEO` / `MISSING_COVER`、`DEMANDS_INVALID`、`COLLECTION_NOT_ALLOWED`、`RENDER_UNAVAILABLE` / `LONG_FORM_*`、`MISSING_*` 等参数错误、`NETWORK` / `HTTP` / `TIMEOUT`。详细字段与规则见 `references/submission-fields.md`。
 
 ## 开发与测试
 
@@ -176,18 +199,20 @@ node --test test/cli.test.mjs test/skill.test.mjs test/bundle.test.mjs
 
 - 构建期依赖锁在 `build-deps/package.json` + `build-deps/package-lock.json`（esbuild 0.28.2 / marked 18.0.11 / sanitize-html 2.17.0）；`build.mjs` 用 `npm ci` 装到系统临时目录（用完清理），不污染仓库（需要联网）。
 - 构建脚本输出确定性的单文件 ESM（带 `#!/usr/bin/env node` 与可执行位），产物入库；`test/bundle.test.mjs` 会重建到临时目录并与入库产物比对 sha256（离线时自动跳过并说明原因）。
-- 测试全部使用本机 mock HTTP server（不访问真实网络），覆盖：两段式 / 交互式登录、0600 凭据、`status` 脱敏、`context` / `tags`、`submissions`（状态 / 类型 / 站点筛选、分页、`--post-id` 跨页匹配与未找到、空 `rejectReason`、非法参数、401）、`submit` 的 `--confirm` 门槛与请求体、`--draft-id`、HTML 清洗、本地图片 / `data:` URI 上传、`--demands-file`、`logout` 清 pending、`AUTH_EXPIRED` 清凭据、错误映射与凭据失效、损坏凭证提示、输出 / 错误脱敏、`SKILL.md` frontmatter 与硬规则关键字。
+- 测试全部使用本机 mock HTTP server（不访问真实网络），覆盖：两段式 / 交互式登录、0600 凭据、`status` 脱敏、`context` / `categories`、`submissions`（状态 / 类型 / 站点筛选、分页、`--post-id` 跨页匹配与未找到、空 `rejectReason`、非法参数、401）、`submit` 的 `--confirm` 门槛与请求体、`--draft-id`、HTML 清洗、本地图片 / `data:` URI 上传、`--demands-file`、`logout` 清 pending、`AUTH_EXPIRED` 清凭据、错误映射与凭据失效、损坏凭证提示、输出 / 错误脱敏、`SKILL.md` frontmatter 与硬规则关键字。
 - `test/cli.test.mjs` 直接导入构建后的 `scripts/shiyanpai-post.mjs` 的 `main()`，以注入 `baseUrl` / `configDir` / stdin / stdout / stderr 的方式端到端测试；真正运行时 `baseUrl` 固定为正式接口，不接受环境变量覆盖。
 
 ## 已知限制
 
 - 实研派使用的是 App 私有接口（`/wechat/*`，无公开文档、无版本承诺）；平台改版时需更新 `src/api.mjs` 并重新构建。
 - 单账号；不支持多账号 / 多目标切换。
-- 封面必填；视频只支持 MP4（≤20MB），必须显式提供宽高，不自动截帧。
+- 封面：图文组图可省略（默认第一张）；视频可省略（本机装了 ffmpeg 时自动截帧，否则需传 `--cover`）；写长文用模板封面页或 `--cover` 自定义封面页；市集三级回退。视频只支持 MP4（平台无转码接口；默认上限 200MB，以后台 `app_video_max_size_mb` 为准；与旧实测 OSS policy 20MB 的冲突待真机确认）；本机 MP4 自动解析宽高，远程 URL 必须显式提供。
+- 写长文依赖本机 KepCup 桌面端的渲染桥；排版按字符宽度估算分页（≤54 页，超出报 `LONG_FORM_TOO_LONG`），正文不支持插图。
 - 不支持编辑 / 删除已发布帖子。
 - 审核结果通常只能查到三档状态（审核中 / 已发布 / 发布失败；未识别文案为 `unknown`）与驳回原因；没有人工审核意见、审核人、审核时间或 AI 审核明细，也没有推送，只能按需查询。
 - `GET /post/mine` 不支持按 id 过滤：`submissions --post-id` 是 CLI 按提交时间倒序逐页（每页 50 条，最多 20 页 = 最近 1000 条）本地匹配，超出未命中返回 `truncated: true`；翻页期间若列表变化可能影响排序。
-- 平台侧只接受已有标签，不能创建新标签。
+- 类别按站点区分，只能用 `categories` 返回的类别；标签已废弃；合集仅 image / video / longform 支持（市集不支持）。
+- `/post/mine` 不返回 `publishExt`：列表行只能按 `postType` + `publishSite` 区分图文 / 视频与首页 / 市集，无法区分图文组图、写长文与市集。
 - 交互式登录的提示写到 stderr，stdout 保持纯 JSON；管道喂入两行（手机号、验证码）也能完成登录。
 - 上传失败时不会在同一次命令内自动重试（重跑命令即可重新获取签名）。
 

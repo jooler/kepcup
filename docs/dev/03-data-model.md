@@ -75,6 +75,8 @@
 | main | `0096_bot_direct_pairs.ts`（SQLite 96 / PG 8） | D157：`conversations` 增 `pair_key` + 唯一部分索引 `conversations_one_pair_per_bots`（`type='bot_direct' AND pair_key IS NOT NULL`）；`delegations` 增普通索引 `delegations_exchange`；新表 `bot_chat_state`（自由对话往返熔断 / 冷却，按配对键一行）。存量独立交换会话的合并由启动时一次性 JS 迁移 `domain/bot-direct-migration.ts` 完成（marker `__data_migration:bot_direct_pairs_v1`） |
 | main | `0099_sidebar_group_leader.ts`（SQLite 99 / PG 11） | 分组负责人（分组大管家）挂在左栏命名分组上：`sidebar_sections` 增可空 `leader_bot_id` + 部分唯一索引 `sidebar_sections_leader`（`leader_bot_id IS NOT NULL`，一个 Bot 至多负责一组）；重建 `approvals`：kind CHECK 追加 `group_leader_action`（跨成员写操作确认卡）。应用未分发，不写旧数据迁移；此前误按 `bot.kind` 做的 `bots.group_leader` / `bots_one_active_group_leader` 已从迁移与模型中移除 |
 | main | `0100_connect_conversation_sidebar.ts`（SQLite 100 / PG 12） | Connect 真人会话左栏映射：新表 `connect_conversation_sidebar`（`connect_conversation_id` 主键、`section_id` FK→`sidebar_sections(id)` `ON DELETE SET DEFAULT`、`item_kind` human/bot/official、`title` / `last_preview` / `unread_count` / `last_active_at` 最小展示元数据）；不碰 `conversation_sidebar` 外键，不把 Connect 会话投影进 `conversations` |
+| main | `0105_checklist_items.ts`（SQLite 105 / PG 17） | 工作台「待办」清单（design 39 §2.5，独立于事项 `todos`）：新表 `checklist_items`（`id chk_...`、`title` / `notes`、`done` + `done_at`、`source user/bot` + `bot_id`、`owner_principal_id`、`created_at` / `updated_at`）；索引 `checklist_items_owner`、`checklist_items_order`（`done, created_at DESC, id DESC`） |
+| main | `0107_checklist_feedback.ts`（SQLite 107 / PG 19） | 工作台待办反馈（design 39 §2.5）：新表 `checklist_feedback`（`id chkf_...`、`item_id` → `checklist_items.id`（硬删随条目删除）、`content`、`author_source user/bot` + `author_bot_id`、`created_at`、`owner_principal_id`）；索引 `checklist_feedback_item`（`item_id, created_at, id`）、`checklist_feedback_owner` |
 | runs | `0017_run_principal.sql` | T1（C7）：`runs` 增 `principal_id` + 索引 `(principal_id, created_at)` |
 | runs | `0018_task_worktree.sql` | D140-4：`runs` 增 `task_isolation`（NULL \| 'worktree'）、`task_worktree_path`、`task_worktree_base`（创建起点 oid，应用回工作目录时作三方合并 base） |
 | memory | `0005_source_principal.sql` | T2（C12）：`memory_items` 增可空 `source_principal_id` |
@@ -226,6 +228,7 @@ CREATE TABLE sidebar_sections (
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL,
   leader_bot_id TEXT,                      -- 0099：该命名分组的负责人 Bot id（未指定恒 NULL）
+  hidden_entries TEXT,                     -- 0104：按条折叠时被隐藏的条目 id（JSON 数组；NULL = 无隐藏）
   CHECK ((id = 'unassigned') = (name IS NULL))
 );
 CREATE INDEX sidebar_sections_order ON sidebar_sections(position);
@@ -251,6 +254,7 @@ CREATE INDEX conversation_sidebar_section ON conversation_sidebar(section_id);
 - **删会话**：物理删除会话时偏好行随 `ON DELETE CASCADE` 清掉；归档（`archived_at` 非空）的会话保留偏好，恢复后回到原分组。
 - **旧数据**：渲染层 localStorage 键 `kepcup.sidebar.sections.v1` 只在库为空时经 `sidebar.import` 迁入一次（未知会话 / 分组丢弃），成功后渲染层删键。
 - **分组负责人**（0099）：`sidebar_sections.leader_bot_id` 指向负责该命名分组的 Bot（`sidebar_sections_leader` partial unique 保证一个 Bot 至多负责一组）；`sidebar_layout.leaders` 恒输出 `{sectionId: botId}` 映射。移出负责人单聊 / 删除 Bot / 删除其单聊 / 删除分组会清掉标记；归档保留。写入与清理见下文 `bots` 的说明。
+- **按条折叠**（0104）：`sidebar_sections.hidden_entries` 存该分组折叠时被隐藏的条目 id（本地会话 / Connect 会话的 conversationId，JSON 字符串数组）；`collapsed` 与它同置同清（折叠 = `collapsed` 1 + 非空数组，展开 = 0 + NULL，空集合视为展开）；`sidebar_layout.hiddenEntries` 恒输出 `{sectionId: string[]}`（缺省 `{}`）。写入走 `sidebar.sections.collapse { id, collapsed, hidden? }`，写入时去空去重并限 `SIDEBAR_HIDDEN_ENTRIES_MAX`=2000 条；`sidebar.assign` / `sidebar.unassign` / `sidebar.connect.assign` 展开目标（清两者），会话被移出源分组时同时从源分组隐藏集合移除该条目（集合变空一并清折叠标记）；隐藏条目在新消息 / 新任务后由渲染层经同 RPC 从集合中移除（集合变空则 `collapsed` 归 0）。被删条目的旧 id 不单独回填清理，渲染层按「与组内现有条目取交集」计数与过滤，并在下次折叠 / 展开时清掉（写入时丢弃不在组内的陈旧 id）。折叠事实来源统一为 `hiddenEntries`（`collapsed` 由集合非空推出）：渲染层 `normalizeSidebarSections` 与 `sidebar.import` 同口径，旧版整组折叠（只有 `collapsed`、无隐藏集合）按展开导入。迁移 0104 把旧的 `collapsed = 1` 清零（旧整组折叠无法无损映射，升级后按展开显示）。
 
 #### connect_conversation_sidebar（0100）
 
@@ -432,7 +436,7 @@ CREATE TABLE usage_ledger (
 CREATE INDEX usage_by_bot_day ON usage_ledger(bot_id, created_at);
 ```
 
-媒体调用（`MediaService`：embed / rerank / 图片理解 / 语音转写与合成 / 图片与视频生成）成功后各记一行：一次调用一行，`provider` = 厂商 id，`model` = 实际模型 id，token 为 0（适配器暂不上报）、`cost_usd` 为 NULL；次数按行统计，`usage.summary` 的 `calls` 即行数。无所属 run 的调用（记忆、语音输入）`run_id` 取 `media_` 前缀的合成 id。连通性测试（`testCapability`）不记账。
+媒体调用（`MediaService`：embed / rerank / 图片理解 / 语音转写与合成 / 图片与视频生成）成功后各记一行：一次调用一行，`provider` = 厂商 id，`model` = 实际模型 id，`cost_usd` 为 NULL；rerank 解析厂商响应里的 `usage` 把 token 记入 `input_tokens`（未上报时记 0），其余适配器暂不上报、token 记 0；次数按行统计，`usage.summary` 的 `calls` 即行数。重排命中进程内缓存（同 query / 候选正文 / top_n / 模型端点）或合流到同 key 在途请求时不发厂商请求、不另记行。rerank 的用量归属：run 注入与 `recall_memory` 工具透传所属 bot / 会话 / run；显式 `memory.rerank` 与 `media.rerank` RPC 无归属，`run_id` 取 `media_` 前缀的合成 id（`loop_type = memory`）；麦克风语音输入等其它无所属 run 的调用同样取合成 id。连通性测试（`testCapability`）不记账。
 
 ### tool_usage_ledger（main 0073）
 
@@ -931,6 +935,33 @@ CREATE TABLE memo_groups (                           -- 0063：用户自建的�
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE checklist_items (                       -- 0105：工作台「待办」tab 的勾选待办（独立于事项 todos）
+  id                 TEXT PRIMARY KEY,               -- chk_...
+  title              TEXT NOT NULL,                  -- <= 200 字（CHECKLIST_TITLE_MAX_CHARS）
+  notes              TEXT NOT NULL DEFAULT '',       -- <= 2000 字（CHECKLIST_NOTES_MAX_CHARS）
+  done               INTEGER NOT NULL DEFAULT 0,
+  done_at            INTEGER,
+  source             TEXT NOT NULL CHECK (source IN ('user', 'bot')),
+  bot_id             TEXT,                           -- source = 'bot' 时记创建的 Bot
+  created_at         INTEGER NOT NULL,
+  updated_at         INTEGER NOT NULL,
+  owner_principal_id TEXT                            -- 62.11 C13：可空归属主体（NULL = 单用户现状）
+);
+CREATE INDEX checklist_items_owner ON checklist_items(owner_principal_id);
+CREATE INDEX checklist_items_order ON checklist_items(done, created_at DESC, id DESC);
+
+CREATE TABLE checklist_feedback (                      -- 0107：待办条目的反馈（谁写谁是作者）
+  id                 TEXT PRIMARY KEY,                 -- chkf_...
+  item_id            TEXT NOT NULL,                    -- checklist_items.id（硬删随条目删除）
+  content            TEXT NOT NULL,                    -- <= 2000 字（CHECKLIST_FEEDBACK_MAX_CHARS）
+  author_source      TEXT NOT NULL CHECK (author_source IN ('user', 'bot')),
+  author_bot_id      TEXT,                             -- author_source = 'bot' 时记写反馈的 Bot
+  created_at         INTEGER NOT NULL,
+  owner_principal_id TEXT                              -- 跟随条目归属（NULL = 单用户现状）
+);
+CREATE INDEX checklist_feedback_item ON checklist_feedback(item_id, created_at, id);
+CREATE INDEX checklist_feedback_owner ON checklist_feedback(owner_principal_id);
 ```
 
 - **执行者编码**：Bot 执行者 = `assignee_bot_id` 非空、`assignee_project_id` 空；项目组执行者 = `assignee_project_id` 非空（`assignee_bot_id` 可选，作覆盖的负责 Bot）；都空 = 未指派。shared 层表示为 `TodoAssignee`（`{kind:'bot', botId}` / `{kind:'project', projectId, leadBotId}` / `null`；`leadBotId` 记指派时解析的负责人，派发时按会话现状取生效负责人 `assignee.leadBotId ?? conversation.leadBotId`）。`assignee_bot_id` 与 `assignee_project_id` 都不设 FK：Bot 行是占位行、id 不复用；项目组若用 `ON DELETE SET NULL`，删除后「项目组 + 负责 Bot」会被读成 Bot 执行者、「项目组已解散」的原因也丢了，所以由 TodoService（`lifecycle.deleteConversation` 的显式钩子）与对账处理。
@@ -940,7 +971,9 @@ CREATE TABLE memo_groups (                           -- 0063：用户自建的�
 - **备忘**：删除是软删（`deleted_at`），`MEMO_TRASH_RETENTION_MS`（30 天）后在启动时 `MemoStore.purgeTrashed(before)` 物理清理；`memos_live` 同时服务「最近删除」。`todos.memo_id` 不设 FK，备忘清理不影响事项。
 - **备忘排序**（0046 → 0063）：live 列表按 `pinned desc, position asc, id desc`。`position`（0063）是手动拖拽排序键，迁移按当时的 `sort_at` 顺序回填——拖动之前看到的一切不变；新备忘取未分组最小 `position` 之前（组顶），改正文与置顶切换都**不动 position**（置顶靠 `pinned desc` 浮组顶）。`sort_at` 保留为旧键（仍只在置顶变化时刷新），不再参与 live 排序。软删 / 恢复不动 `position`，恢复后回到原位。分组（`memo_groups`）删除时组内备忘 `group_id` 置空（FK 兜底 + 服务显式清空），备忘本身不删。
 - 检索用 `LIKE`（量级千条以内）。
-- 存储层：`core/src/workbench/todo-store.ts`、`memo-store.ts`（纯持久化；状态机、校验、排期、派发在 TodoService / MemoService）。
+- **待办清单**（`checklist_items`，0105）：工作台左侧「待办」tab 的简单勾选清单，与 `todos` 完全独立（设计见 [design 39 §2.5](../design/39-workbench.md)）。排序 `done asc, created_at desc, id desc`（`checklist_items_order`）；`source = 'bot'` 时 `bot_id` 记创建者；硬删无回收站；`source` 只区分用户 / Bot，创建后的改删不再改来源。编辑 / 勾选 / 删除只允许创建者（谁创建谁处置）；非创建者只能写反馈。
+- **待办反馈**（`checklist_feedback`，0107）：一条待办可多条反馈，作者由写反馈的调用方决定（`author_source` + `author_bot_id`），按 `created_at asc, id asc` 排序，硬删随条目删除。待办由 Bot 创建时，反馈提交后宿主把「待办 + 反馈」作为内部事件 `checklist_feedback` 投给创建它的 Bot 作者（同 OKR 提醒的 `deliverEventToBot` 通道）。
+- 存储层：`core/src/workbench/todo-store.ts`、`memo-store.ts`、`checklist-store.ts`（纯持久化；状态机、校验、排期、派发在 TodoService / MemoService / ChecklistService）。
 
 ### board_columns / board_cards（项目看板，D103，迁移 0050）
 

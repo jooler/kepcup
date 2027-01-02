@@ -183,7 +183,7 @@ export function categoryMarketEntries(
   return sortMarketLatest(entries.filter((entry) => categoryKeysOf(entry).includes(category)));
 }
 
-/** 认证 / 社区可见性：默认只看认证插件，展开社区后才包含社区条目；不改动入参。 */
+/** 认证 / 社区可见性：默认展示全部已上架插件（含社区）；`showCommunity=false`（收起社区）时只看认证插件；不改动入参。 */
 export function visibleMarketEntries(
   entries: readonly PluginMarketEntry[],
   showCommunity: boolean,

@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import { getSettingItem, settingsSchema, type Bot, type Settings } from '@kepcup/shared';
 import { botProfile } from '@kepcup/testkit';
 import { buildItemAdapters } from '../../src/settings/contributions/index.js';
@@ -943,6 +946,65 @@ describe('environment toolchains read adapter', () => {
       values: null,
       secrets: {},
       summary: '还看不到工具链状态',
+    });
+  });
+
+  describe('customNodePath validity', () => {
+    const tmpDirs: string[] = [];
+    afterEach(() => {
+      for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+    function fakeExecutable(name: string): string {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'kepcup-node-path-'));
+      tmpDirs.push(dir);
+      const file = path.join(dir, name);
+      writeFileSync(file, '');
+      chmodSync(file, 0o755);
+      return file;
+    }
+    const environment = {
+      listInstalls: async () => [{ id: 'env_row_ok', status: 'installed' as const }],
+      systemStatuses: () => [{ item: 'git', available: true }],
+    };
+
+    it('counts an invalid custom Node path as a problem and says so in the summary', async () => {
+      const { adapters } = harness({ customNodePath: '/nope/node' }, {}, environment);
+      const snapshot = await adapters(item('environment.toolchains')).read(
+        item('environment.toolchains'),
+        target,
+      );
+      expect(snapshot.status).toBe('partial');
+      expect(snapshot.summary).toBe('已安装 2 项，失败或缺失 1 项（自定义 Node 路径不可用）');
+    });
+
+    it('rejects an executable that is not node (/usr/bin/python3-like path)', async () => {
+      const python = fakeExecutable('python3');
+      const { adapters } = harness({ customNodePath: python }, {}, environment);
+      const snapshot = await adapters(item('environment.toolchains')).read(
+        item('environment.toolchains'),
+        target,
+      );
+      expect(snapshot.summary).toBe('已安装 2 项，失败或缺失 1 项（自定义 Node 路径不可用）');
+    });
+
+    it('accepts a valid executable named node without adding a problem', async () => {
+      const node = fakeExecutable('node');
+      const { adapters } = harness({ customNodePath: node }, {}, environment);
+      const snapshot = await adapters(item('environment.toolchains')).read(
+        item('environment.toolchains'),
+        target,
+      );
+      expect(snapshot.status).toBe('configured');
+      expect(snapshot.summary).toBe('已安装 2 项，失败或缺失 0 项');
+    });
+
+    it('empty customNodePath means auto-detect (no problem)', async () => {
+      const { adapters } = harness({ customNodePath: '   ' }, {}, environment);
+      const snapshot = await adapters(item('environment.toolchains')).read(
+        item('environment.toolchains'),
+        target,
+      );
+      expect(snapshot.summary).toBe('已安装 2 项，失败或缺失 0 项');
     });
   });
 });

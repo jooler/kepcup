@@ -8,6 +8,10 @@ describe('resolveSettingsSection', () => {
     expect(resolveSettingsSection('plugins')).toEqual({ section: 'general' });
   });
 
+  it('已移除的 schedules（原「定时与监看」）旧深链 / 持久化 id 回退「通用」', () => {
+    expect(resolveSettingsSection('schedules')).toEqual({ section: 'general' });
+  });
+
   it('其余分区原样返回', () => {
     expect(resolveSettingsSection('models')).toEqual({ section: 'models' });
     expect(resolveSettingsSection('general')).toEqual({ section: 'general' });
@@ -27,5 +31,6 @@ describe('settingsSectionExtensionTarget', () => {
   it('真实分区返回 null（正常打开设置分区）', () => {
     expect(settingsSectionExtensionTarget('models')).toBeNull();
     expect(settingsSectionExtensionTarget('general')).toBeNull();
+    expect(settingsSectionExtensionTarget('schedules')).toBeNull();
   });
 });

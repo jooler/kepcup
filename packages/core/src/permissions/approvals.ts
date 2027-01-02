@@ -65,6 +65,7 @@ import {
   blacklistSshFenceVerdict,
   type BlacklistVerdict,
 } from './blacklist.js';
+import { createGitRemoteResolver } from '../ssh/git-remote-config.js';
 import type {
   PermissionDecisionContext,
   PermissionDecisionRequest,
@@ -141,6 +142,11 @@ export interface ApprovalOutcome {
   duplicate?: 'completed' | 'denied';
   /** The waiting window elapsed (APPROVAL_TTL_MS): cancelled, not user-refused. */
   expired?: true;
+  /**
+   * 委托第二轮机（2027-01-02）：本裁决由发起方 A（配对会话的另一方 Bot）的
+   * 完全控制档作出时，记发起方 Bot id（调用方审计 / 标注用）。
+   */
+  delegatedByBotId?: string;
 }
 
 /**
@@ -200,6 +206,17 @@ export interface ApprovalsDeps {
    * （网关已在更早的入口硬拒）。
    */
   sshFence?: { activeFor(identity: RunIdentity): Promise<boolean> };
+  /**
+   * 委托第二轮机（2027-01-02）：Bot 间配对会话（bot_direct）里没有委派行的
+   * bot_chat 轮 / 其派出的任务，执行方 B 按自身档位要弹卡时，回看发起方 A
+   * （配对的另一方 Bot）的权限档位。返回非 null 且 mode 为 bypass → 按完全控制
+   * 黑名单口径直接裁决（命中直接拒绝、其余放行，不出卡）；null / manual → 原流程。
+   * 有委派行的 run 由 `permissionMode` 的 resolveScope 直接继承发起对话的档位，
+   * 不经过这里。缺省 = 不启用第二轮机（单测 / 未装配）。
+   */
+  delegatorPermission?: (
+    identity: RunIdentity,
+  ) => Promise<{ mode: PermissionMode; botId: string } | null>;
   /**
    * 决策模型（D155 后续，决策模型的第一个场景）：仅在现有工具鉴权已经判定
    * 「需要弹卡」之后调用；返回 `safe` 才免卡，其余结论（needs_approval /
@@ -472,24 +489,7 @@ export class ApprovalsService {
       return this.#dedupedOutcome(identity, kind, payload, gate);
     }
     if (bypass) {
-      if (gate !== null) {
-        // 非 MCP 类别的「已完成重复」是 `repeat`（结果已知，上次已执行成功），
-        // 与 `uncertain`（上次结果未知）分开：前者不重复执行、原因写明已完成，
-        // 后者不自动重放、原因写明结果未知。
-        const repeat = gate.verdict === 'repeat';
-        const reason = repeat
-          ? '上一次相同操作已完成，完全控制档不会重复执行，请先核实结果或换一种方式'
-          : '上一次相同操作的结果未知，完全控制档不会自动重放，请先核实结果';
-        this.#deps.audit(identity, 'approval_auto', {
-          kind,
-          via: 'bypass',
-          approved: false,
-          refused: true,
-          category: repeat ? 'completed-prior-effect' : 'uncertain-prior-effect',
-          reason,
-        });
-        throw new AppError('DUPLICATE_EFFECT', reason);
-      }
+      this.#refuseBypassRepeat(identity, kind, gate);
       return this.#bypassDecide(identity, kind, payload);
     }
     const flagged = gate !== null ? { ...payload, priorEffect: priorEffectOf(gate) } : payload;
@@ -510,6 +510,20 @@ export class ApprovalsService {
       !sensitiveAccessHeld
     ) {
       return this.#autoDecide(identity, kind, payload, viaOf(tier));
+    }
+    // 委托第二轮机（2027-01-02）：执行方 B 按自身档位要弹卡时，若发起方 A（配对
+    // 会话的另一方 Bot）是完全控制，再按 A 的档位裁决一次——不在黑名单 → 直接
+    // 放行；命中黑名单 → 直接拒绝并给出原因（都不出卡）。A 非完全控制（manual /
+    // auto）/ 无发起方归属 → 维持原流程。界面发起的 MCP 写操作（app_ui +
+    // requireHuman）在完全控制档下仍保留人工确认，第二轮机同样不越过。
+    // 顺序在决策模型之前（审查 L2）：A 是完全可以控制时由第二轮机直接裁决，不先
+    // 调模型（否则模型 safe 会把这次裁决记成 via:'decision'），也不因模型未知而降级。
+    const delegatorBotId = bypassKeepsHumanCard(payload, options)
+      ? null
+      : await this.#delegatorBypass(identity);
+    if (delegatorBotId !== null) {
+      this.#refuseBypassRepeat(identity, kind, gate, delegatorBotId);
+      return this.#bypassDecide(identity, kind, payload, delegatorBotId);
     }
     // 决策模型（第一个场景）：现有静态鉴权已经确定「需要弹卡」之后，再交给
     // 用户配置的决策模型判断是否真的需要弹卡。只有 safe 才免卡；其余（包括
@@ -739,12 +753,18 @@ export class ApprovalsService {
    * 完全控制（bypass）档黑名单模式：先过黑名单（命中：不建卡、审计、抛错——
    * 错误文案就是拒绝原因，直接进工具结果），不在黑名单的按 bypass 免卡放行
    * （不看去重标记 / 污点 / NEVER_AUTO_DECIDED / requireHuman）。
+   *
+   * `delegatedByBotId`：本裁决来自委托第二轮机（执行方 B 的档位要弹卡、发起方 A
+   * 是完全控制）时填发起方 Bot id，只用于审计与日志标注，裁决口径与直接完全控制
+   * 完全一致。
    */
   async #bypassDecide(
     identity: RunIdentity,
     kind: ApprovalKind,
     payload: Record<string, unknown>,
+    delegatedByBotId?: string,
   ): Promise<ApprovalOutcome> {
+    const via = delegatedByBotId !== undefined ? { delegatedByBotId } : {};
     const blocked = await this.#bypassBlacklistVerdict(identity, kind, payload);
     if (blocked !== null) {
       this.#deps.audit(identity, 'approval_auto', {
@@ -754,14 +774,83 @@ export class ApprovalsService {
         refused: true,
         category: blocked.category,
         reason: blocked.reason,
+        ...via,
       });
       this.#deps.logger.info(
-        { kind, via: 'bypass', refused: true, category: blocked.category, reason: blocked.reason },
+        {
+          kind,
+          via: 'bypass',
+          refused: true,
+          category: blocked.category,
+          reason: blocked.reason,
+          ...via,
+        },
         'bypass request refused by blacklist',
       );
-      throw new AppError(blocked.code, blocked.reason);
+      throw new AppError(
+        blocked.code,
+        blocked.reason,
+        delegatedByBotId !== undefined ? { delegatedByBotId } : undefined,
+      );
     }
-    return this.#autoDecide(identity, kind, payload, 'bypass');
+    return this.#autoDecide(identity, kind, payload, 'bypass', undefined, delegatedByBotId);
+  }
+
+  /**
+   * 委托第二轮机（2027-01-02）：发起方（delegator）为完全控制时返回其 Bot id
+   * （`start.ts` 装配的 `delegatorPermission`：bot_direct 配对会话中无委派行的
+   * bot_chat 轮 / 其派出的任务 → 配对的另一方 Bot 的私聊档位）。未装配 / 查询
+   * 失败 / 非完全控制 → null，走原流程。
+   */
+  async #delegatorBypass(identity: RunIdentity): Promise<string | null> {
+    const lookup = this.#deps.delegatorPermission;
+    if (lookup === undefined) return null;
+    try {
+      const tier = await lookup(identity);
+      return tier !== null && tier.mode === 'bypass' ? tier.botId : null;
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'delegator permission lookup failed; keeping the card',
+      );
+      return null;
+    }
+  }
+
+  /**
+   * 完全控制（及委托第二轮机）下 W4 去重门的拒绝：同一效果此前已完成或结果
+   * 未知时既不放行也不重放，直接报错（不建卡）。
+   */
+  #refuseBypassRepeat(
+    identity: RunIdentity,
+    kind: ApprovalKind,
+    gate: EffectApprovalGate | null,
+    delegatedByBotId?: string,
+  ): void {
+    if (gate === null) return;
+    // 非 MCP 类别的「已完成重复」是 `repeat`（结果已知，上次已执行成功），与
+    // `uncertain`（上次结果未知）分开：前者不重复执行、原因写明已完成，后者不
+    // 自动重放、原因写明结果未知。第二轮机（B 并非完全控制）文案写明是委托发起方
+    // 的完全控制档裁决，不冒充执行方自己的档位。
+    const repeat = gate.verdict === 'repeat';
+    const actor = delegatedByBotId !== undefined ? '委托发起方（完全控制档）' : '完全控制档';
+    const reason = repeat
+      ? `上一次相同操作已完成，${actor}不会重复执行，请先核实结果或换一种方式`
+      : `上一次相同操作的结果未知，${actor}不会自动重放，请先核实结果`;
+    this.#deps.audit(identity, 'approval_auto', {
+      kind,
+      via: 'bypass',
+      approved: false,
+      refused: true,
+      category: repeat ? 'completed-prior-effect' : 'uncertain-prior-effect',
+      reason,
+      ...(delegatedByBotId !== undefined ? { delegatedByBotId } : {}),
+    });
+    throw new AppError(
+      'DUPLICATE_EFFECT',
+      reason,
+      delegatedByBotId !== undefined ? { delegatedByBotId } : undefined,
+    );
   }
 
   /**
@@ -775,15 +864,30 @@ export class ApprovalsService {
     kind: ApprovalKind,
     payload: Record<string, unknown>,
     onDecided: (outcome: ApprovalOutcome) => void | Promise<void>,
+    options: { requireHuman?: boolean } = {},
   ): Promise<Approval> {
     const tier = await this.#tier(identity);
-    if (tier.mode === 'bypass') {
+    const keepHuman = bypassKeepsHumanCard(payload, options);
+    if (tier.mode === 'bypass' && !keepHuman) {
       const outcome = await this.#bypassDecide(identity, kind, payload);
       await onDecided(outcome);
       return outcome.approval;
     }
-    if (tierAutoDecides(tier.mode, kind) && !NEVER_AUTO_DECIDED.has(kind)) {
+    if (
+      tier.mode !== 'bypass' &&
+      tierAutoDecides(tier.mode, kind) &&
+      !NEVER_AUTO_DECIDED.has(kind)
+    ) {
       const outcome = await this.#autoDecideSync(identity, kind, payload, viaOf(tier));
+      await onDecided(outcome);
+      return outcome.approval;
+    }
+    // 委托第二轮机（审查 M2，与 `request` 同一口径）：执行方 B 按自身档位要弹卡
+    //（含 bypass 档保留人工确认的 app_ui + requireHuman），发起方 A 为完全控制时
+    // 按同一黑名单规则直接裁决（未命中放行 / 命中抛错拒绝，都不建卡）。
+    const delegatorBotId = keepHuman ? null : await this.#delegatorBypass(identity);
+    if (delegatorBotId !== null) {
+      const outcome = await this.#bypassDecide(identity, kind, payload, delegatorBotId);
       await onDecided(outcome);
       return outcome.approval;
     }
@@ -1099,7 +1203,16 @@ export class ApprovalsService {
           );
         }
         if (active) {
-          const fenced = blacklistSshFenceVerdict(command, process.platform, this.#deps.homeDir);
+          // Same git policy as the gateway: configured remote names resolve against
+          // the command cwd's repository config (GitHub SSH allowed, others fenced).
+          const cwd = typeof payload['cwd'] === 'string' ? payload['cwd'] : undefined;
+          const resolver = createGitRemoteResolver(cwd);
+          const fenced = blacklistSshFenceVerdict(
+            command,
+            process.platform,
+            this.#deps.homeDir,
+            resolver,
+          );
           if (fenced !== null) return fenced;
         }
       }
@@ -1118,8 +1231,11 @@ export class ApprovalsService {
     payload: Record<string, unknown>,
     via: AutoVia,
     modelDecision?: PermissionDecisionResult,
+    delegatedByBotId?: string,
   ): Promise<ApprovalOutcome> {
-    return Promise.resolve(await this.#autoDecideSync(identity, kind, payload, via, modelDecision));
+    return Promise.resolve(
+      await this.#autoDecideSync(identity, kind, payload, via, modelDecision, delegatedByBotId),
+    );
   }
 
   async #autoDecideSync(
@@ -1128,6 +1244,7 @@ export class ApprovalsService {
     payload: Record<string, unknown>,
     via: AutoVia,
     modelDecision?: PermissionDecisionResult,
+    delegatedByBotId?: string,
   ): Promise<ApprovalOutcome> {
     // D155: command / unsandboxed are no longer denied by a data-directory
     // text floor here — the execution guard is the single floor for them
@@ -1195,6 +1312,7 @@ export class ApprovalsService {
       via,
       approved: status === 'approved',
       refused: touches,
+      ...(delegatedByBotId !== undefined ? { delegatedByBotId } : {}),
       ...(modelDecision !== undefined
         ? {
             decisionModel: {
@@ -1221,6 +1339,7 @@ export class ApprovalsService {
     // `via` is recorded for every source: the Bot-detail summary / clear count only
     // `unattended` rows (plus legacy rows without `via`); `auto` / `bypass` rows stay
     // in the audit trail for auditability but are excluded from that summary.
+    const delegatedVia = delegatedByBotId !== undefined ? { delegatedByBotId } : {};
     if (kind === 'egress' || payload['tainted'] === true) {
       this.#deps.audit(identity, 'egress_tainted', {
         approvalId: approval.id,
@@ -1229,17 +1348,18 @@ export class ApprovalsService {
         target: egressTargetOf(kind, payload).slice(0, EGRESS_AUDIT_TARGET_MAX_CHARS),
         approved: status === 'approved',
         via,
+        ...delegatedVia,
       });
     }
     this.#deps.logger.info(
-      { approvalId: approval.id, kind, via, approved: status === 'approved' },
+      { approvalId: approval.id, kind, via, approved: status === 'approved', ...delegatedVia },
       'automatic approval decision',
     );
     await this.#publishConversation(approval.conversationId);
     if (status === 'denied') {
-      return { approval: withCard, decision: 'denied' };
+      return { approval: withCard, decision: 'denied', ...delegatedVia };
     }
-    return { approval: withCard, decision: 'approved' };
+    return { approval: withCard, decision: 'approved', ...delegatedVia };
   }
 
   // --- deciding -------------------------------------------------------------
@@ -2496,6 +2616,7 @@ export class ApprovalsService {
       runId: approval.runId,
       approvalId: approval.id,
       cardType: approval.kind,
+      ...(approval.botId !== null ? { cardOwnerBotId: approval.botId } : {}),
       ...(record ? { cardRecord: true } : {}),
     };
     const ephemeral = isEphemeralApprovalCardType(approval.kind);

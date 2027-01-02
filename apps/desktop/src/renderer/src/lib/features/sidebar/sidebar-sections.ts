@@ -7,10 +7,18 @@
  * 与这里的 `SidebarSectionsState` 一致。缺省所有对话都在「未指定」；只有这一组时
  * 界面不画组名。建了自定义分组后，「未指定」也作为可折叠、可拖拽排序的一组留在
  * 列表里。
+ *
+ * 折叠（按条折叠，2027-01）：折叠分组只隐藏「没有正在执行任务、没有未读、不是当前
+ * 打开」的条目（`hiddenEntries[sectionId]` 记录这批条目 id）；之后已显示的条目即使
+ * 变成符合隐藏条件也不自动收回去，只有新消息 / 新任务 / 被打开会让隐藏条目立刻恢复
+ * 显示（从隐藏集合移除）；折叠要等用户真的点开再折叠一次才重新计算。
+ * `collapsed` 与 `hiddenEntries` 同置同清（不变量：collapsed[id] ⇔ hiddenEntries[id]
+ * 非空）。
  */
 
 import {
   SIDEBAR_CONNECT_ITEM_KINDS,
+  SIDEBAR_HIDDEN_ENTRIES_MAX,
   SIDEBAR_SECTION_NAME_MAX_CHARS,
   SIDEBAR_UNASSIGNED_ID,
   type SidebarConnectItem,
@@ -33,7 +41,11 @@ export type SidebarSectionsState = SidebarLayout;
 export interface SectionGroup<T> {
   id: string;
   conversations: T[];
+  /** 分组处于折叠（按条折叠）状态。 */
   collapsed: boolean;
+  /** 当前被隐藏的条目 id（group 内实际存在的，交集）。 */
+  hiddenIds: string[];
+  /** 分组内条目总数（不是隐藏数）。 */
   count: number;
 }
 
@@ -51,6 +63,7 @@ export function emptySidebarSections(): SidebarSectionsState {
     order: [UNASSIGNED_SECTION_ID],
     assignments: {},
     collapsed: {},
+    hiddenEntries: {},
     pinned: {},
     leaders: {},
     connectItems: [],
@@ -119,18 +132,26 @@ export function normalizeSidebarSections(input: unknown): SidebarSectionsState {
     }
   }
 
-  const collapsed: Record<string, boolean> = {};
+  // 折叠（按条折叠）：以 hiddenEntries 为准，collapsed 由「隐藏集合非空」推出（两者
+  // 同置同清）。旧版整组折叠只有 collapsed=true、没有隐藏集合，无法无损映射为按条
+  // 隐藏，统一按展开处理（两个字段都不保留）。
+  const hiddenEntries: Record<string, string[]> = {};
   if (
-    raw.collapsed !== null &&
-    typeof raw.collapsed === 'object' &&
-    !Array.isArray(raw.collapsed)
+    raw.hiddenEntries !== null &&
+    typeof raw.hiddenEntries === 'object' &&
+    !Array.isArray(raw.hiddenEntries)
   ) {
-    for (const [sectionId, value] of Object.entries(raw.collapsed)) {
-      if (value !== true) continue;
+    for (const [sectionId, value] of Object.entries(raw.hiddenEntries)) {
       if (sectionId !== UNASSIGNED_SECTION_ID && !known.has(sectionId)) continue;
-      collapsed[sectionId] = true;
+      const ids = normalizeHiddenEntryIds(value);
+      if (ids.length > 0) hiddenEntries[sectionId] = ids;
     }
   }
+  const collapsed: Record<string, boolean> = {};
+  // 只有「未指定」时组名隐藏、不可折叠：残留的隐藏集合（例如删掉最后一个自定义分组前）
+  // 一并丢弃，否则下次新建分组时「未指定」一出现就是折叠的。
+  if (sections.length === 0) delete hiddenEntries[UNASSIGNED_SECTION_ID];
+  for (const sectionId of Object.keys(hiddenEntries)) collapsed[sectionId] = true;
 
   const pinned: Record<string, boolean> = {};
   if (raw.pinned !== null && typeof raw.pinned === 'object' && !Array.isArray(raw.pinned)) {
@@ -156,7 +177,23 @@ export function normalizeSidebarSections(input: unknown): SidebarSectionsState {
 
   const connectItems = normalizeConnectItems(raw.connectItems, known);
 
-  return { sections, order, assignments, collapsed, pinned, leaders, connectItems };
+  return { sections, order, assignments, collapsed, hiddenEntries, pinned, leaders, connectItems };
+}
+
+/** 归一隐藏条目 id 列表：去空、去重、限长（与 core 写入校验同口径）。 */
+export function normalizeHiddenEntryIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim();
+    if (id.length === 0 || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+    if (ids.length >= SIDEBAR_HIDDEN_ENTRIES_MAX) break;
+  }
+  return ids;
 }
 
 function isConnectItemKind(value: unknown): value is SidebarConnectItemKind {
@@ -242,18 +279,26 @@ export function assignConnectConversation(
   const existingIndex = normalized.connectItems.findIndex(
     (item) => item.conversationId === conversationId,
   );
+  const previousSection =
+    existingIndex >= 0 ? normalized.connectItems[existingIndex]?.sectionId : undefined;
+  // 会话移出源分组：从源分组的隐藏集合里移除，否则旧 id 残留在源分组，折叠判定会
+  // 把它当隐藏条目（与渲染的交集口径不一致）。
+  const base =
+    previousSection !== undefined && previousSection !== target
+      ? removeHiddenEntry(normalized, previousSection, conversationId)
+      : normalized;
   let connectItems: SidebarConnectItem[];
   if (existingIndex >= 0) {
     if (normalized.connectItems[existingIndex]?.sectionId === target) {
-      connectItems = normalized.connectItems;
+      connectItems = base.connectItems;
     } else {
-      connectItems = normalized.connectItems.map((item, index) =>
+      connectItems = base.connectItems.map((item, index) =>
         index === existingIndex ? { ...item, sectionId: target } : item,
       );
     }
   } else {
     connectItems = [
-      ...normalized.connectItems,
+      ...base.connectItems,
       {
         conversationId,
         sectionId: target,
@@ -265,7 +310,7 @@ export function assignConnectConversation(
       },
     ];
   }
-  return expanded({ ...normalized, connectItems }, target);
+  return expanded({ ...base, connectItems }, target);
 }
 
 /**
@@ -299,6 +344,7 @@ export function hasSidebarState(state: SidebarSectionsState): boolean {
     state.sections.length > 0 ||
     Object.keys(state.assignments).length > 0 ||
     Object.keys(state.collapsed).length > 0 ||
+    Object.keys(state.hiddenEntries).length > 0 ||
     Object.keys(state.pinned).length > 0
   );
 }
@@ -368,6 +414,7 @@ export function layoutSidebarSections<T extends { id: string }>(
           id: UNASSIGNED_SECTION_ID,
           conversations: sorted,
           collapsed: false,
+          hiddenIds: [],
           count: sorted.length,
         },
       ],
@@ -386,10 +433,15 @@ export function layoutSidebarSections<T extends { id: string }>(
     showHeaders: true,
     groups: normalized.order.map((id) => {
       const conversations = buckets.get(id) ?? [];
+      const present = new Set(conversations.map((item) => item.id));
+      const hiddenIds = (normalized.hiddenEntries[id] ?? []).filter((entryId) =>
+        present.has(entryId),
+      );
       return {
         id,
         conversations,
-        collapsed: normalized.collapsed[id] === true,
+        collapsed: hiddenIds.length > 0,
+        hiddenIds,
         count: conversations.length,
       };
     }),
@@ -406,10 +458,38 @@ export function visibleSectionGroups<T>(groups: readonly SectionGroup<T>[]): Sec
 }
 
 function expanded(state: SidebarSectionsState, sectionId: string): SidebarSectionsState {
-  if (state.collapsed[sectionId] !== true) return state;
+  const collapsedFlag = state.collapsed[sectionId] === true;
+  const hidden = state.hiddenEntries[sectionId] ?? [];
+  if (!collapsedFlag && hidden.length === 0) return state;
   const collapsed = { ...state.collapsed };
   delete collapsed[sectionId];
-  return { ...state, collapsed };
+  const hiddenEntries = { ...state.hiddenEntries };
+  delete hiddenEntries[sectionId];
+  return { ...state, collapsed, hiddenEntries };
+}
+
+/**
+ * 从某分组的隐藏集合里移除一个条目（会话被移出源分组时用）：集合空了同时清掉折叠
+ * 标记（collapsed 与 hiddenEntries 同置同清）。没有命中时返回原引用。
+ */
+function removeHiddenEntry(
+  state: SidebarSectionsState,
+  sectionId: string,
+  entryId: string,
+): SidebarSectionsState {
+  const hidden = state.hiddenEntries[sectionId];
+  if (hidden === undefined || !hidden.includes(entryId)) return state;
+  const remaining = hidden.filter((id) => id !== entryId);
+  const hiddenEntries = { ...state.hiddenEntries };
+  const collapsed = { ...state.collapsed };
+  if (remaining.length === 0) {
+    delete hiddenEntries[sectionId];
+    delete collapsed[sectionId];
+  } else {
+    hiddenEntries[sectionId] = remaining;
+    collapsed[sectionId] = true;
+  }
+  return { ...state, collapsed, hiddenEntries };
 }
 
 /**
@@ -457,10 +537,12 @@ export function assignConversation(
   const current = sectionIdOf(normalized, conversationId);
   let next = normalized;
   if (current !== target) {
-    const assignments = { ...normalized.assignments };
+    // 移出源分组时把该会话从源分组的隐藏集合移除（旧 id 不残留在源分组）。
+    next = removeHiddenEntry(normalized, current, conversationId);
+    const assignments = { ...next.assignments };
     if (target === UNASSIGNED_SECTION_ID) delete assignments[conversationId];
     else assignments[conversationId] = target;
-    next = { ...normalized, assignments };
+    next = { ...next, assignments };
   }
   return expanded(next, target);
 }
@@ -471,10 +553,12 @@ export function unassignConversation(
   conversationId: string,
 ): SidebarSectionsState {
   const normalized = normalizeSidebarSections(state);
-  if (normalized.assignments[conversationId] === undefined) return normalized;
-  const assignments = { ...normalized.assignments };
+  const current = normalized.assignments[conversationId];
+  if (current === undefined) return normalized;
+  const cleanup = removeHiddenEntry(normalized, current, conversationId);
+  const assignments = { ...cleanup.assignments };
   delete assignments[conversationId];
-  return { ...normalized, assignments };
+  return { ...cleanup, assignments };
 }
 
 /** 切换置顶。置顶只影响所在分组内的先后，不改变分组归属。 */
@@ -521,32 +605,100 @@ export function deleteSection(
   }
   const collapsed = { ...normalized.collapsed };
   delete collapsed[sectionId];
+  const hiddenEntries = { ...normalized.hiddenEntries };
+  delete hiddenEntries[sectionId];
   const sections = normalized.sections.filter((section) => section.id !== sectionId);
   // 没有自定义分组时组名不显示、「未指定」不可折叠；残留的折叠标记会在下次
   // 新建分组时让「未指定」一出现就是收起的。
-  if (sections.length === 0) delete collapsed[UNASSIGNED_SECTION_ID];
+  if (sections.length === 0) {
+    delete collapsed[UNASSIGNED_SECTION_ID];
+    delete hiddenEntries[UNASSIGNED_SECTION_ID];
+  }
   return normalizeSidebarSections({
     ...normalized,
     sections,
     order: normalized.order.filter((id) => id !== sectionId),
     assignments,
     collapsed,
+    hiddenEntries,
   });
 }
 
+/** 分组当前被隐藏的条目 id（没折叠 / 不存在时为空）。 */
+export function hiddenEntryIds(state: SidebarSectionsState, sectionId: string): string[] {
+  return state.hiddenEntries[sectionId] ?? [];
+}
+
+/**
+ * 点击分组标题：展开（清空隐藏集合）或折叠（按本次算出的可隐藏条目 hideIds 写入隐藏
+ * 集合）。折叠时没有任何可隐藏条目 → 保持展开（不落空折叠标记）；collapsed 与
+ * hiddenEntries 同置同清。
+ */
+/**
+ * 点击分组标题：展开（清空隐藏集合）或折叠（按本次算出的可隐藏条目 hideIds 写入隐藏
+ * 集合）。折叠时没有任何可隐藏条目 → 保持展开（不落空折叠标记）；collapsed 与
+ * hiddenEntries 同置同清。
+ *
+ * `presentIds` 为分组内当前实际存在的条目 id：给定时折叠态按「隐藏集合与 presentIds
+ * 的交集」判定（与渲染口径一致，已删除 / 已移走的陈旧 id 不算折叠），折叠 / 展开时
+ * 顺手清掉陈旧 id；未给定（旧调用方 / 纯逻辑测试）时按隐藏集合本身判定。
+ */
 export function toggleSectionCollapsed(
   state: SidebarSectionsState,
   sectionId: string,
+  hideIds: readonly string[] = [],
+  presentIds?: readonly string[],
 ): SidebarSectionsState {
   const normalized = normalizeSidebarSections(state);
   const known =
     sectionId === UNASSIGNED_SECTION_ID ||
     normalized.sections.some((section) => section.id === sectionId);
   if (!known) return normalized;
-  const collapsed = { ...normalized.collapsed };
-  if (collapsed[sectionId] === true) delete collapsed[sectionId];
-  else collapsed[sectionId] = true;
-  return { ...normalized, collapsed };
+  const rawHidden = normalized.hiddenEntries[sectionId] ?? [];
+  const effectiveHidden =
+    presentIds === undefined
+      ? rawHidden
+      : rawHidden.filter((entryId) => presentIds.includes(entryId));
+  if (effectiveHidden.length > 0) {
+    return expanded(normalized, sectionId);
+  }
+  const ids = normalizeHiddenEntryIds(hideIds);
+  if (ids.length === 0) {
+    // 没有可隐藏条目：保持展开；残留的陈旧隐藏 id 顺手清掉（不留对不上界面的状态）。
+    return rawHidden.length > 0 ? expanded(normalized, sectionId) : normalized;
+  }
+  return {
+    ...normalized,
+    collapsed: { ...normalized.collapsed, [sectionId]: true },
+    hiddenEntries: { ...normalized.hiddenEntries, [sectionId]: ids },
+  };
+}
+
+/**
+ * 把已隐藏的条目从隐藏集合中移除（新消息 / 新任务 / 被打开等显示信号）：立刻在分组
+ * 里显示出来。隐藏集合清空时同时清折叠标记（与 collapsed 同置同清）。无变化时原样
+ * 返回同一引用，调用方据此跳过写入。
+ */
+export function revealHiddenEntries(
+  state: SidebarSectionsState,
+  sectionId: string,
+  ids: readonly string[],
+): SidebarSectionsState {
+  const hidden = state.hiddenEntries[sectionId];
+  if (hidden === undefined || hidden.length === 0) return state;
+  const drop = new Set(ids);
+  if (!hidden.some((id) => drop.has(id))) return state;
+  const remaining = hidden.filter((id) => !drop.has(id));
+  const hiddenEntries = { ...state.hiddenEntries };
+  const collapsed = { ...state.collapsed };
+  if (remaining.length === 0) {
+    delete hiddenEntries[sectionId];
+    delete collapsed[sectionId];
+  } else {
+    hiddenEntries[sectionId] = remaining;
+    collapsed[sectionId] = true;
+  }
+  return { ...state, collapsed, hiddenEntries };
 }
 
 /**

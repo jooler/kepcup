@@ -216,6 +216,27 @@ describe('reading entries', () => {
     }
   });
 
+  it('flags symlink entries for macOS-made archives (host 19) too', async () => {
+    const dir = await tmp();
+    const file = path.join(dir, 'link-macos.bin');
+    await writeFile(
+      file,
+      buildZip([
+        { name: 'link', data: '/etc/passwd', symlink: true, host: 19, deflate: false },
+        { name: 'link/', data: '/etc/passwd', symlink: true, host: 19, deflate: false },
+      ]),
+    );
+    const zip = await ZipArchive.open(file, {
+      error: (m) => new PackageGuardError(m),
+      label: '.kepcup',
+    });
+    try {
+      expect(zip.entries.map((entry: ZipEntry) => entry.isSymlink)).toEqual([true, true]);
+    } finally {
+      await zip.close();
+    }
+  });
+
   it('rejects reading an entry whose payload no longer matches its CRC', async () => {
     const bytes = buildZip([{ name: 'a.txt', data: 'payload-to-corrupt', deflate: false }]);
     const index = bytes.indexOf('payload-to-corrupt');

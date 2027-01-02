@@ -6,6 +6,7 @@ import {
   retrieveRelevant,
   rrfMerge,
   RETRIEVAL_FTS_LIMIT,
+  RETRIEVAL_RERANK_MIN_MARGIN,
 } from '../../src/memory/retrieve.js';
 import type { MemoryItem } from '@kepcup/shared';
 import type { MemoryStore } from '../../src/memory/store.js';
@@ -279,5 +280,113 @@ describe('hybrid retrieval', () => {
     expect(refreshed).toBe(true);
     expect(result.items.map((entry) => entry.id)).toEqual(['a']);
     expect(used).toEqual(['a']); // markUsed went through the refreshed store
+  });
+
+  it('only calls rerank when filtered candidates are clearly more than top-K', async () => {
+    const makeItems = (count: number) =>
+      Array.from({ length: count }, (_, i) => item({ id: `m${String(i)}`, content: `文档${String(i)}` }));
+    const used: string[] = [];
+    // Default topK = MEMORY_TOPK(8)；阈值 = 8 + 4 = 12：11 条不重排，12 条才重排。
+    let calls = 0;
+    const below = await retrieveRelevant({
+      store: makeStore(makeItems(11), [], used),
+      embedder: null,
+      queryText: '查询',
+      filters: { isProject: false, now: 1 },
+      rerank: async () => {
+        calls += 1;
+        return [0];
+      },
+    });
+    expect(calls).toBe(0);
+    expect(below.items).toHaveLength(8);
+
+    const candidates = makeItems(8 + RETRIEVAL_RERANK_MIN_MARGIN);
+    const seenDocs: string[][] = [];
+    const order = candidates.map((_, i) => candidates.length - 1 - i);
+    const atThreshold = await retrieveRelevant({
+      store: makeStore(candidates, [], used),
+      embedder: null,
+      queryText: '查询',
+      filters: { isProject: false, now: 1 },
+      rerank: async (_query, documents) => {
+        calls += 1;
+        expect(documents).toHaveLength(candidates.length);
+        seenDocs.push(documents);
+        return order;
+      },
+    });
+    expect(calls).toBe(1);
+    expect(seenDocs[0]).toEqual(candidates.map((entry) => entry.content));
+    expect(atThreshold.items.map((entry) => entry.id)).toEqual(
+      order.slice(0, 8).map((index) => candidates[index]!.id),
+    );
+  });
+
+  it('reranks when topK exceeds 16 (threshold caps at the 20-candidate ceiling)', async () => {
+    const candidates = Array.from({ length: 20 }, (_, i) =>
+      item({ id: `big${String(i)}`, content: `文档${String(i)}` }),
+    );
+    let calls = 0;
+    const order = candidates.map((_, i) => candidates.length - 1 - i);
+    const result = await retrieveRelevant({
+      store: makeStore(candidates, [], []),
+      embedder: null,
+      queryText: '查询',
+      filters: { isProject: false, now: 1 },
+      topK: 20,
+      rerank: async () => {
+        calls += 1;
+        return order;
+      },
+    });
+    // 旧阈值 topK+4=24 > 候选上限 20，会永远不重排；阈值封顶后 20 条候选即触发。
+    expect(calls).toBe(1);
+    expect(result.items).toHaveLength(20);
+    expect(result.items.map((entry) => entry.id)).toEqual(
+      order.map((index) => candidates[index]!.id),
+    );
+  });
+
+  it('filters by kind before the rerank threshold and candidate documents', async () => {
+    const facts = Array.from({ length: 9 }, (_, i) =>
+      item({ id: `f${String(i)}`, kind: 'fact', content: `事实 ${String(i)}` }),
+    );
+    const lessons = Array.from({ length: 3 }, (_, i) =>
+      item({ id: `l${String(i)}`, kind: 'lesson', content: `教训 ${String(i)}` }),
+    );
+    const items = [...facts, ...lessons];
+    let calls = 0;
+    const result = await retrieveRelevant({
+      store: makeStore(items, [], []),
+      embedder: null,
+      queryText: '查询',
+      filters: { isProject: false, now: 1 },
+      kind: 'lesson',
+      rerank: async () => {
+        calls += 1;
+        return [0];
+      },
+    });
+    // 只剩 3 条 lesson，不足阈值 → 不重排，且返回结果全部是 lesson。
+    expect(calls).toBe(0);
+    expect(result.items).toHaveLength(3);
+    expect(result.items.every((entry) => entry.kind === 'lesson')).toBe(true);
+
+    // 同批候选不限 kind 时足阈值，重排只收到过滤后的文档。
+    const rerankDocs: string[][] = [];
+    const unfiltered = await retrieveRelevant({
+      store: makeStore(items, [], []),
+      embedder: null,
+      queryText: '查询',
+      filters: { isProject: false, now: 1 },
+      rerank: async (_query, documents) => {
+        rerankDocs.push(documents);
+        return documents.map((_, i) => i);
+      },
+    });
+    expect(rerankDocs).toHaveLength(1);
+    expect(rerankDocs[0]).toHaveLength(items.length);
+    expect(unfiltered.items).toHaveLength(8);
   });
 });

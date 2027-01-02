@@ -23,6 +23,7 @@
     STORAGE_CATEGORY_LABEL_KEYS,
     buildCleanupActions,
     initialStorageParamValues,
+    storageErrorReason,
   } from './storage-section';
 
   /**
@@ -50,24 +51,19 @@
     void refresh();
   });
 
-  function errorReason(error: unknown): string {
-    if (error instanceof AppError) return error.code;
-    return String((error as Error).message ?? error);
-  }
-
   function cleanupErrorMessage(error: unknown): string {
     const code = error instanceof AppError ? error.code : null;
     if (code === 'STORAGE_CLEANUP_BUSY') return t('storage.errorBusy');
     if (code === 'INVALID_INPUT') return t('storage.errorInvalid');
     if (code === 'NOT_IMPLEMENTED') return t('storage.errorUnavailable');
-    return t('storage.cleanupFailed', { reason: code ?? errorReason(error) });
+    return t('storage.cleanupFailed', { reason: storageErrorReason(error) });
   }
 
   function loadErrorMessage(error: unknown): string {
     if (error instanceof AppError && error.code === 'NOT_IMPLEMENTED') {
       return t('storage.errorUnavailable');
     }
-    return t('storage.loadFailed', { reason: errorReason(error) });
+    return t('storage.loadFailed', { reason: storageErrorReason(error) });
   }
 
   async function refresh(): Promise<void> {

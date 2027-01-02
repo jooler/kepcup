@@ -150,4 +150,63 @@ describe('reportViewer state', () => {
     });
     expect(reportViewerRequestStale(doc)).toBe(false);
   });
+
+  it('右栏独立文档（host panel、session null）不判失效、不参与 park / restore', () => {
+    reportViewer.show(
+      reportDocument({
+        host: 'panel',
+        session: null,
+        messageId: 'msg_r1',
+        messageSeq: 3,
+        conversationId: 'conv_other',
+      }),
+    );
+    expect(reportViewer.open).toBe(true);
+    expect(reportViewer.current?.host).toBe('panel');
+    expect(reportViewerRequestStale(reportViewer.current)).toBe(false);
+    // 离开当前会话（park）不收进缓存、也不关掉这个浮层。
+    reportViewer.park('conv_current');
+    expect(reportViewer.open).toBe(true);
+    expect(reportViewer.current?.host).toBe('panel');
+    reportViewer.restore('conv_other');
+    expect(reportViewer.current?.host).toBe('panel');
+    reportViewer.close();
+    expect(reportViewer.open).toBe(false);
+  });
+
+  it('右栏独立文档不清掉其它会话缓存的报告', () => {
+    reportViewer.show(reportDocument({ conversationId: 'conv_1' }));
+    reportViewer.park('conv_1');
+    expect(reportViewer.open).toBe(false);
+    reportViewer.show(
+      reportDocument({
+        host: 'panel',
+        session: null,
+        conversationId: 'conv_1',
+        messageId: 'msg_panel',
+      }),
+    );
+    expect(reportViewer.current?.host).toBe('panel');
+    reportViewer.close();
+    reportViewer.restore('conv_1');
+    expect(reportViewer.open).toBe(true);
+    expect(reportViewer.current?.messageId).toBe('msg_1');
+  });
+
+  it('右栏独立文档开着时 restore：不挡该会话缓存的报告恢复（它让位）', () => {
+    reportViewer.show(reportDocument({ messageId: 'msg_1', conversationId: 'conv_1' }));
+    reportViewer.park('conv_1');
+    reportViewer.show(
+      reportDocument({
+        host: 'panel',
+        session: null,
+        messageId: 'msg_panel',
+        conversationId: 'conv_1',
+      }),
+    );
+    expect(reportViewer.current?.messageId).toBe('msg_panel');
+    reportViewer.restore('conv_1');
+    expect(reportViewer.current?.messageId).toBe('msg_1');
+    expect(reportViewer.current?.host).toBe('chats');
+  });
 });

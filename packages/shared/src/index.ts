@@ -28,6 +28,7 @@ export * from './domain/apps-ui.js';
 export * from './domain/iframe-defaults.js';
 export * from './domain/file-preview.js';
 export * from './domain/widgets-ui.js';
+export * from './domain/workflows.js';
 export * from './domain/widget-craft.js';
 export * from './domain/micro-app.js';
 export * from './micro-app-sdk/spec.js';
@@ -58,7 +59,6 @@ export * from './domain/plugins.js';
 // types.ts（`sshExecApprovalPayloadSchema`），事件在 rpc/events.ts（`ssh.host_status`）。
 export * from './domain/ssh.js';
 export * from './domain/plugin-index.js';
-export * from './domain/plugin-submission.js';
 export * from './domain/readme-media.js';
 export * from './domain/handover.js';
 export * from './domain/stickies.js';

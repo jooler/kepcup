@@ -8,13 +8,20 @@
  */
 
 /**
- * 右栏 tab 的固定顺序（与 RightPanel 的 PANEL_TABS 一致）：任务 / 组件 /
+ * 右栏 tab 的固定顺序（与 RightPanel 的 PANEL_TABS 一致）：任务 / 产物 /
  * Git（仅工作目录是 git 仓库时由 RightPanel 动态加入）/
  * 配置（原「详情」，tab id 保持 detail 以兼容已持久化的记录）。
+ * D74（docs/design/74-bot-workflows.md §3.5.1）：原「组件」tab（widgets）
+ * 改名「产物」（artifacts）；存储里的旧值 `widgets` 读取时归一为 `artifacts`。
  */
-export const PANEL_TAB_ORDER = ['tasks', 'widgets', 'git', 'detail'] as const;
+export const PANEL_TAB_ORDER = ['tasks', 'artifacts', 'git', 'detail'] as const;
 const PANEL_TAB_IDS = PANEL_TAB_ORDER;
 export type PanelTab = (typeof PANEL_TAB_ORDER)[number];
+
+/** 旧 tab id → 现 tab id（持久化记录兼容迁移）。 */
+const LEGACY_PANEL_TABS: Readonly<Record<string, PanelTab>> = {
+  widgets: 'artifacts',
+};
 
 /** 该对话类型下可见的 tab，按 {@link PANEL_TAB_ORDER} 固定顺序。 */
 export function visiblePanelTabs(_type: string | null): PanelTab[] {
@@ -39,6 +46,15 @@ function isPanelTab(value: unknown): value is PanelTab {
   return typeof value === 'string' && (PANEL_TAB_IDS as readonly string[]).includes(value);
 }
 
+/** 把存储里的 tab 值归一成现行 PanelTab（旧 `widgets` → `artifacts`；非法值 null）。 */
+export function normalizePanelTab(value: unknown): PanelTab | null {
+  if (isPanelTab(value)) return value;
+  if (typeof value === 'string' && value in LEGACY_PANEL_TABS) {
+    return LEGACY_PANEL_TABS[value] ?? null;
+  }
+  return null;
+}
+
 /** 读整张表；损坏 / 非对象 / 非法值一律丢弃（不阻塞恢复）。 */
 function readTabs(storage: PanelTabStorage): Map<string, PanelTab> {
   const tabs = new Map<string, PanelTab>();
@@ -48,7 +64,8 @@ function readTabs(storage: PanelTabStorage): Map<string, PanelTab> {
     const parsed: unknown = JSON.parse(raw);
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return tabs;
     for (const [conversationId, value] of Object.entries(parsed)) {
-      if (isPanelTab(value)) tabs.set(conversationId, value);
+      const normalized = normalizePanelTab(value);
+      if (normalized !== null) tabs.set(conversationId, normalized);
     }
   } catch {
     // 尽力而为：解析失败按没有记录处理。

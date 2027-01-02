@@ -1173,6 +1173,85 @@ export interface paths {
         patch: operations["adminUpdateImSettings"];
         trace?: never;
     };
+    "/api/v1/admin/broadcasts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：广播列表
+         * @description 按发布时间倒序键集分页（`published_at DESC, id DESC`，`limit` 默认 20，1–100）；每项含投递状态与统计。
+         */
+        get: operations["adminListBroadcasts"];
+        put?: never;
+        /**
+         * 管理端：创建广播（发送给全部活跃用户）
+         * @description 创建系统广播：同步落库并快照发起时 `users.status=active` 且未软删的用户（之后新注册的用户不补发），立即返回
+         *     （`status=pending`，201）；后台单 worker 按创建顺序（seq FIFO）逐广播通过「KepCup 官方」IM 官方账号给每个用户的 official 会话
+         *     发一条 `messageType=text` 消息：`body` 为完整可读正文（旧版客户端不认识 payload 时直接显示正文，必须自包含），
+         *     仅当某条广播因广播级错误进入退避时，其后广播可能先于它投递（同用户跨广播顺序可能倒置，属有意取舍）；
+         *     `payload` 为 `{"v":1,"event":"broadcast","broadcastId":"<uuid>","severity":"info|warning|critical","title?","actionUrl?","actionLabel?","publishedAt"}`。
+         *     客户端识别条件：`senderType=official && messageType=text && payload.event=broadcast && broadcastId 非空`。
+         *     幂等：每个用户的 `clientMessageId` 由 `broadcastId` + `userId` 确定性派生，重复投递只保留一条。
+         *     受 `im.official_messaging_enabled` 约束（关闭 403 `OFFICIAL_MESSAGING_DISABLED`）；官方账号停用 403 `OFFICIAL_ACCOUNT_DISABLED`。
+         *     `actionUrl` 仅接受 http/https（非法 / 含 userinfo / 非法端口 400）；`body` 上限为生效的 `im.quota.message_max_length`
+         *     （默认 2000，服务端按生效配额校验）；整体 payload（含标题 / 链接等生成字段）超过 4KB 返回 400 `INVALID_REQUEST`。
+         *     可选 `Idempotency-Key` 请求头：同一管理员用同一 key 重复创建时返回首次创建的广播（201，不重复快照 / 投递），
+         *     该 key 已被其它广播使用时 409 `IDEMPOTENCY_KEY_CONFLICT`。
+         *     写审计 `admin.broadcast_created`（metadata 只含计数与开关，不含正文）。
+         */
+        post: operations["adminCreateBroadcast"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/broadcasts/{broadcastId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 管理端：广播详情（含投递统计） */
+        get: operations["adminGetBroadcast"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/broadcasts/{broadcastId}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：重试广播的失败接收者
+         * @description 把该广播终态 `failed` 的接收者重置为 `pending`（attempt_count 归零）并让广播重新入队，后台 worker 立即续投；
+         *     广播因广播级错误达到最大尝试次数转 `failed`（接收者仍为 pending）时同样重新入队，并重置广播级 attempt_count 与 errorCode；
+         *     仍在 pending 的接收者退避也一并清空，重新入队后立即续投。
+         *     沿用同一 `clientMessageId`（由 broadcastId + userId 确定性派生），已成功投递 / 幂等跳过的用户不会重复收到。
+         *     广播仍处于 `pending` / `sending`（投递中或退避等待）时返回 409 `BROADCAST_IN_PROGRESS`；
+         *     已 `completed` 且没有 `failed` 接收者时不做改动原样返回 200。
+         *     写审计 `admin.broadcast_retried`（metadata 只含 broadcastId、重置数量与前一状态）。
+         */
+        post: operations["adminRetryBroadcast"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/im/conversations": {
         parameters: {
             query?: never;
@@ -1900,6 +1979,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/plugins/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 搜索已上架插件（名称 / id / 描述 / 作者 / 能力摘要）
+         * @description 在市场里按关键词搜索服务端已上架（`published`）插件，条目字段与市场索引 `PluginIndexEntry` 一致，
+         *     按 `updatedAt` 降序、`id` 升序返回，最多 `limit` 条（默认 20，上限 50）。
+         *     关键词按空白分词，所有词都必须命中（大小写不敏感子串，匹配 id / 名称 / 描述 / 作者 / 能力摘要）；
+         *     空白或超长（> 100 字符）关键词返回 400 `INVALID_REQUEST`。
+         *     `Cache-Control: public, max-age=60`；错误：503 `PLUGIN_SERVICE_UNAVAILABLE`。
+         */
+        get: operations["searchPlugins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/plugins/{pluginId}": {
         parameters: {
             query?: never;
@@ -2039,11 +2142,11 @@ export interface paths {
         /**
          * 提交新插件投稿（用 uploadId，可选加密 + 密码）
          * @description 使用 `POST /api/v1/me/plugins/uploads` 得到的 `uploadId` 提交投稿，进入 `pending_review`。
-         *     服务端校验暂存对象 sha256 / size、合法 `.kepcup` ZIP、manifest 与「单文件 ≤5000 行」；
+         *     服务端校验暂存对象 sha256 / size、合法 `.kepcup` ZIP 与 manifest；
          *     `encrypted=true` 时必须带 `password`（8-128 字节），服务端流式加密后写入最终对象并只保存
          *     `password_verifier`。`readmeMarkdown` 中的 `kepcup-media://{mediaKey}` 引用会校验归属（必须是当前用户上传的
          *     README 图片）并绑定到该插件（每插件最多 20 张）；非本人 / 不存在 / 已被其他插件占用的引用不绑定，
-         *     超出上限 / 无效引用在响应 `readmeMediaWarnings` 中提示。错误：400 `PLUGIN_PACKAGE_INVALID` / `PLUGIN_PACKAGE_LINE_LIMIT`、
+         *     超出上限 / 无效引用在响应 `readmeMediaWarnings` 中提示。错误：400 `PLUGIN_PACKAGE_INVALID`、
          *     404 `PLUGIN_UPLOAD_NOT_FOUND`、409 `PLUGIN_VERSION_EXISTS`、413 `PLUGIN_PACKAGE_TOO_LARGE`、
          *     429 `PLUGIN_RATE_LIMITED`。
          */
@@ -2216,6 +2319,14 @@ export interface paths {
         /**
          * 管理端：通过审核并上架
          * @description 审核单 `pending → approved`，发布插件 / 新版本，推进索引 `generatedAt`，写审计 `admin.plugin_review_approved`。
+         *     `official` 显式 `true` / `false` 时设为 `verified` 官方插件 / `community` 社区插件（`new_plugin` 与 `new_version` 一致）；
+         *     `official` 省略或 `null` 时按审核类型区分：`new_plugin` 按提交者当前是否为官方作者决定；
+         *     `new_version` 保留既有 `plugins.tier` 不变（不静默升降级）。
+         *
+         *     事务提交且插件在公开索引可查后，由「KepCup 官方」IM 官方账号给投稿人发一条 1:1 官方通知：
+         *     `messageType=text`，正文为可读文案，`payload` 为
+         *     `{"event":"plugin_review_approved","pluginId","pluginName","version","reviewId","approvedAt"}`；
+         *     同一 reviewId 幂等只发一条；通知发送失败不影响审核结果（只记日志）。
          */
         post: operations["adminApprovePluginReview"];
         delete?: never;
@@ -2321,6 +2432,51 @@ export interface paths {
          */
         post: operations["adminDestroyPlugin"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugin-official-authors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：官方作者列表
+         * @description 返回全部官方作者（按添加时间倒序），含昵称、脱敏手机号与添加时间；已软删账号（`users.deleted_at` 非空）不返回。
+         */
+        get: operations["adminListPluginOfficialAuthors"];
+        put?: never;
+        /**
+         * 管理端：添加官方作者
+         * @description 从已注册用户中选择用户加入官方作者名单；已存在时幂等成功并返回已有条目（不写审计）。
+         *     用户不存在（或已删除）返回 404 `NOT_FOUND`。实际新增时写审计 `admin.plugin_official_author_added`。
+         */
+        post: operations["adminAddPluginOfficialAuthor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/plugin-official-authors/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 管理端：移除官方作者
+         * @description 从官方作者名单移除（不存在时幂等成功，不写审计）；实际移除时写审计 `admin.plugin_official_author_removed`。不影响已上架插件的 `tier`（不回溯）。
+         */
+        delete: operations["adminRemovePluginOfficialAuthor"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2916,7 +3072,15 @@ export interface components {
             messageType: components["schemas"]["ImMessageType"];
             /** @description 文本正文；image / video / voice / file 为 caption（语音可选转写文本）；system 为空串；撤回后清空 */
             text: string;
-            /** @description 仅 system 消息的结构化系统事件字段，或 voice 消息的 `{durationMs}` */
+            /**
+             * @description 结构化 payload：system 消息的系统事件字段；voice 消息的 `{durationMs}`；
+             *     官方账号（senderType=`official`）的 text 消息可携带通知 payload，例如：
+             *     - 插件审核通过通知 `{"event":"plugin_review_approved","pluginId":"...","pluginName":"...","version":"...","reviewId":"...","approvedAt":"..."}`
+             *       （`event`+`pluginId` 必有，客户端据此刷新扩展中心 → 市场并立即拉一次「我的插件」）；
+             *     - 系统广播 `{"v":1,"event":"broadcast","broadcastId":"...","title":"...","severity":"info|warning|critical","actionUrl":"https://...","actionLabel":"...","publishedAt":"..."}`
+             *       （`event`+`broadcastId` 必有；客户端据此在官方会话内渲染广播卡片，旧版客户端直接显示正文）。
+             *     其它用户发送的消息不返回 payload。
+             */
             payload?: {
                 [key: string]: unknown;
             };
@@ -3595,6 +3759,9 @@ export interface components {
             entries: components["schemas"]["PluginIndexEntry"][];
             revoked: components["schemas"]["PluginIndexRevoked"][];
         };
+        PluginSearchResult: {
+            entries: components["schemas"]["PluginIndexEntry"][];
+        };
         PluginDetailVersion: {
             version: string;
             sha256: string;
@@ -3745,6 +3912,8 @@ export interface components {
             submitterUserId?: string;
             submitterDisplayName?: string | null;
             submitterPhoneMasked?: string | null;
+            /** @description 提交者当前是否为官方作者（`new_plugin` 审核通过且未显式指定 official 时据此决定插件 tier） */
+            submitterOfficialAuthor?: boolean;
             note?: string | null;
             rejectReason?: string | null;
             /** Format: uuid */
@@ -3766,11 +3935,10 @@ export interface components {
             items: components["schemas"]["AdminPluginReview"][];
             nextCursor: string | null;
         };
-        /** @description 服务端预审结果（包元数据 / manifest 事实 / 单文件行数规则 / README 媒体提示） */
+        /** @description 服务端预审结果（包元数据 / manifest 事实 / README 媒体提示） */
         AdminPluginReviewPrecheck: {
             package: components["schemas"]["AdminPluginReviewPrecheckPackage"];
             manifest?: components["schemas"]["AdminPluginReviewPrecheckManifest"];
-            lineLimit: components["schemas"]["AdminPluginReviewPrecheckLineLimit"];
             readmeMedia?: components["schemas"]["AdminPluginReviewPrecheckReadmeMedia"];
         };
         AdminPluginReviewPrecheckPackage: {
@@ -3795,10 +3963,6 @@ export interface components {
                 [key: string]: string;
             };
         };
-        AdminPluginReviewPrecheckLineLimit: {
-            maxLinesPerFile: number;
-            passed: boolean;
-        };
         /** @description README 媒体预审提示（仅审核单详情返回；列表接口不返回该字段） */
         AdminPluginReviewPrecheckReadmeMedia: {
             /** @description 已绑定到该插件的 README 转存图片数量 */
@@ -3810,8 +3974,81 @@ export interface components {
             /** @description 面向审核后台 / 投稿人的提示文案 */
             notices: string[];
         };
+        /** @enum {string} */
+        AdminBroadcastSeverity: "info" | "warning" | "critical";
+        /** @enum {string} */
+        AdminBroadcastStatus: "pending" | "sending" | "completed" | "failed";
+        AdminCreateBroadcastRequest: {
+            /** @description 可选标题（≤80 字）；仅用于客户端广播卡片标题，不写入正文 */
+            title?: string;
+            severity?: components["schemas"]["AdminBroadcastSeverity"];
+            /** @description 正文（支持 Markdown）；上限为生效的 `im.quota.message_max_length`（默认 2000 字符，服务端按生效配额校验）；必须自包含完整可读（旧版客户端只显示正文） */
+            body: string;
+            /** @description 可选跳转链接，仅 http/https（非法 400） */
+            actionUrl?: string;
+            /** @description 可选按钮文案（≤20 字，默认「查看详情」）；仅当 actionUrl 存在时生效 */
+            actionLabel?: string;
+        };
+        AdminBroadcast: {
+            /**
+             * Format: uuid
+             * @description broadcastId（同时写入消息 payload.broadcastId）
+             */
+            id: string;
+            title: string | null;
+            severity: components["schemas"]["AdminBroadcastSeverity"];
+            body: string;
+            actionUrl: string | null;
+            actionLabel: string | null;
+            status: components["schemas"]["AdminBroadcastStatus"];
+            /** @description 发起时快照的活跃用户数 */
+            totalRecipients: number;
+            /** @description 新投递成功数 */
+            sentCount: number;
+            /** @description 幂等命中已存在消息的跳过数（重复 fanout / 重启续发） */
+            deduplicatedCount: number;
+            /** @description 被审核拦截数（official_strict=true 命中 block） */
+            blockedCount: number;
+            /** @description 终态投递失败数（不可重试错误或超过最大尝试次数）；可用重试接口重新入队 */
+            failedCount: number;
+            /** @description 广播级错误最后一次错误码（退避时记录，转 failed 后保留，重新入队 / 完成清空；仅错误码，不含正文） */
+            errorCode: string | null;
+            /** Format: uuid */
+            createdByAdminId: string | null;
+            /** Format: date-time */
+            publishedAt: string;
+            /** Format: date-time */
+            startedAt: string | null;
+            /** Format: date-time */
+            finishedAt: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AdminBroadcastListResponse: {
+            items: components["schemas"]["AdminBroadcast"][];
+            nextCursor: string | null;
+        };
+        AdminPluginOfficialAuthor: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+            phoneMasked?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        AdminPluginOfficialAuthorListResponse: {
+            items: components["schemas"]["AdminPluginOfficialAuthor"][];
+        };
+        AdminAddPluginOfficialAuthorRequest: {
+            /** Format: uuid */
+            userId: string;
+        };
         AdminApprovePluginReviewRequest: {
             note?: string;
+            /** @description 是否设为官方插件（true → tier=verified，false → tier=community）；省略或 null 时按审核类型区分：new_plugin 按提交者是否为官方作者决定，new_version 保留既有 tier 不变 */
+            official?: boolean | null;
         };
         AdminRejectPluginReviewRequest: {
             reason: string;
@@ -4071,6 +4308,7 @@ export interface components {
         ReportId: string;
         AttachmentId: string;
         OfficialAccountId: string;
+        BroadcastId: string;
         FriendRequestId: string;
         /**
          * @description 插件 id（`<namespace>/<name>`，如 `io.github.alice/doc-tools`）。推荐在路径里把 `/` percent-encode 成 `%2F`
@@ -5890,6 +6128,126 @@ export interface operations {
             504: components["responses"]["GatewayTimeout"];
         };
     };
+    adminListBroadcasts: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 广播分页 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBroadcastListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminCreateBroadcast: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 可选幂等键（≤128 字符）；同一管理员重复提交返回首次创建的广播。 */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminCreateBroadcastRequest"];
+            };
+        };
+        responses: {
+            /** @description 已创建（待后台异步投递）；命中 Idempotency-Key 时返回首次创建的广播 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBroadcast"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminGetBroadcast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                broadcastId: components["parameters"]["BroadcastId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 广播详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBroadcast"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminRetryBroadcast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                broadcastId: components["parameters"]["BroadcastId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 重试已受理（重新入队）或无失败接收者时原样返回 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBroadcast"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
     listConversations: {
         parameters: {
             query?: {
@@ -6946,6 +7304,34 @@ export interface operations {
             504: components["responses"]["GatewayTimeout"];
         };
     };
+    searchPlugins: {
+        parameters: {
+            query: {
+                /** @description 搜索关键词（1–100 字符） */
+                q: string;
+                /** @description 返回条数上限（1–50，默认 20） */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 搜索命中的插件条目 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginSearchResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
     getPluginDetail: {
         parameters: {
             query?: never;
@@ -7619,6 +8005,85 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListPluginOfficialAuthors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 官方作者列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPluginOfficialAuthorListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminAddPluginOfficialAuthor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminAddPluginOfficialAuthorRequest"];
+            };
+        };
+        responses: {
+            /** @description 官方作者条目 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPluginOfficialAuthor"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminRemovePluginOfficialAuthor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已移除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];

@@ -53,6 +53,7 @@ import {
 import type { CoreLogger } from '../infra/logger.js';
 import { isModelRouteChangedError } from './model-retry.js';
 import { providerTestSessionId } from './model-session-id.js';
+import { vendorErrorCodeForStatus } from '../media/http.js';
 
 /** pi-ai 只接受 text / image 输入（video / audio 当前只是模型元数据）。 */
 export function piModelInput(input: readonly ModelInput[] | undefined): ('text' | 'image')[] {
@@ -912,23 +913,33 @@ export function mapProviderError(error: unknown): AppError {
   const lower = message.toLowerCase();
   // SDK provider errors carry the HTTP status even when the message does not
   // mention it; prefer the status so 401/429 stay classified across adapters.
-  const status = httpStatusOf(error);
-  if (status === 401 || status === 403) {
-    return new AppError('PROVIDER_AUTH_FAILED', message);
+  // 401/402/403/429 的错误码与媒体 HTTP 基座同一口径：403 / 429 可能是额度 /
+  // 欠费（PROVIDER_QUOTA），不能一律归成认证失败（见 media/http.ts 注释）。
+  const status = httpStatusOf(error) ?? statusFromErrorMessage(message);
+  if (status === 401 || status === 402 || status === 403 || status === 429) {
+    return new AppError(vendorErrorCodeForStatus(status, message), message);
   }
-  if (status === 429) {
-    return new AppError('PROVIDER_RATE_LIMITED', message);
+  // 429 限流文案里可能夹带其它数字（如 "Used 403"），先判限流 / 配额，
+  // 再看 401/403 数字，避免把限流误判成鉴权失败。
+  if (
+    lower.includes('429') ||
+    lower.includes('rate limit') ||
+    lower.includes('too many requests')
+  ) {
+    return new AppError(vendorErrorCodeForStatus(429, message), message);
+  }
+  if (lower.includes('401')) {
+    return new AppError(vendorErrorCodeForStatus(401, message), message);
+  }
+  if (lower.includes('403')) {
+    return new AppError(vendorErrorCodeForStatus(403, message), message);
   }
   if (
-    lower.includes('401') ||
     lower.includes('api key') ||
     lower.includes('unauthorized') ||
     lower.includes('invalid api key')
   ) {
     return new AppError('PROVIDER_AUTH_FAILED', message);
-  }
-  if (lower.includes('429') || lower.includes('rate limit')) {
-    return new AppError('PROVIDER_RATE_LIMITED', message);
   }
   if (
     lower.includes('econnrefused') ||
@@ -954,4 +965,84 @@ function httpStatusOf(error: unknown): number | undefined {
   if (error === null || typeof error !== 'object') return undefined;
   const status = (error as { status?: unknown }).status;
   return typeof status === 'number' ? status : undefined;
+}
+
+/**
+ * 从错误文案里取 HTTP 状态码。pi-ai 把供应商错误包成纯 Error，形如
+ * `403: {"type":"RegionError",...}`（或 "HTTP 403 ..." / "status code 403"）——
+ * 只认带上下文的形态，避免限流文案里的「Used 403」被当成 403。
+ */
+function statusFromErrorMessage(message: string): number | undefined {
+  const match =
+    /^\s*(?:http\s+)?(401|402|403|404|408|409|422|429|5\d\d)\b/i.exec(message) ??
+    /\b(?:http(?:\s+status)?|status(?:\s+code)?|code)\s*[:=]?\s*(401|402|403|404|408|409|422|429|5\d\d)\b/i.exec(
+      message,
+    );
+  return match?.[1] !== undefined ? Number(match[1]) : undefined;
+}
+
+/**
+ * 失败分类：`permanent` = 重试不会恢复的配置 / 区域 / 鉴权 / 模型不存在类错误
+ * （403 RegionError「This model is not available in your country」、401、无效 Key、
+ * 未知模型），后台 job 遇到它必须立即终态失败并停止重试；`transient` = 限流 / 网络 /
+ * 5xx 之类，可以按退避重试。非厂商错误返回 null。
+ */
+export type ProviderFailureKind = 'permanent' | 'transient';
+
+const PROVIDER_ERROR_CODES: ReadonlySet<string> = new Set([
+  'PROVIDER_AUTH_FAILED',
+  'PROVIDER_RATE_LIMITED',
+  'PROVIDER_QUOTA',
+  'PROVIDER_UNAVAILABLE',
+  'PROVIDER_UNREACHABLE',
+]);
+
+/**
+ * 文案层的永久错误标记：只保留带明确语义的措辞（区域限制、Key / 权限、
+ * 模型不存在 / 不支持），不匹配裸数字 401/403——那种判断在 mapProviderError
+ * 里按结构化状态或带上下文的文案完成，避免 429 文案里出现「Used 403」之类
+ * 被误判。5xx 过载的「temporarily not available」也不在永久之列。
+ */
+const PERMANENT_PROVIDER_MESSAGE =
+  /regionerror|not available in your (?:country|region)|invalid api key|incorrect api key|unauthorized|permission_denied|unknown model|invalid model|model[^.\n]{0,60}(?:not found|does not exist|not supported|unsupported|(?<!temporarily )not available)/i;
+
+function isPermanentProviderMessage(message: string): boolean {
+  return PERMANENT_PROVIDER_MESSAGE.test(message);
+}
+
+export function providerFailureKind(error: unknown): ProviderFailureKind | null {
+  const code =
+    error !== null && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  const details =
+    error !== null && typeof error === 'object'
+      ? (error as { details?: unknown }).details
+      : undefined;
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : String(error ?? '');
+  // 调用方已判定为永久失败（如记忆整理把主模型永久错误包装后重抛）时直接认。
+  if (
+    details !== null &&
+    typeof details === 'object' &&
+    (details as { permanent?: unknown }).permanent === true
+  ) {
+    return 'permanent';
+  }
+  if (code === 'NOT_FOUND' && /model/i.test(message)) return 'permanent';
+  if (typeof code !== 'string' || !PROVIDER_ERROR_CODES.has(code)) {
+    // 没有厂商错误码时只认明确的区域 / 模型不可用标记，避免把普通业务错误当厂商失败。
+    if (/regionerror/i.test(message) || /not available in your (?:country|region)/i.test(message)) {
+      return 'permanent';
+    }
+    return null;
+  }
+  if (code === 'PROVIDER_AUTH_FAILED') return 'permanent';
+  // 限流与配额 / 欠费是瞬时 / 可恢复状态（等窗口或充值即可）：不套文案的永久规则，
+  // 否则 429 响应正文里出现独立数字 403 之类会被误判成永久失败、一次即终态。
+  if (code === 'PROVIDER_RATE_LIMITED' || code === 'PROVIDER_QUOTA') return 'transient';
+  if (code === 'PROVIDER_UNAVAILABLE' && isPermanentProviderMessage(message)) return 'permanent';
+  return 'transient';
 }

@@ -1,7 +1,7 @@
 import { AppError, VENDOR_DESCRIPTORS } from '@kepcup/shared';
 import { fetchBinaryBase64, trimTrailingSlash, vendorFetch } from '../http.js';
 import { openAICompatibleEmbed } from '../embeddings.js';
-import { parseRerankResults } from '../rerank.js';
+import { parseRerankResults, parseRerankUsage } from '../rerank.js';
 import { openAICompatibleUnderstandImage } from '../vision.js';
 import { speechMimeType } from '../types.js';
 import { createRealtimeSession } from '../realtime.js';
@@ -236,6 +236,7 @@ export const dashscopeAdapter: VendorAdapter = {
     );
     const data = response.json() as {
       output?: { results?: Array<{ index?: number; relevance_score?: number }> };
+      usage?: unknown;
     };
     const results = parseRerankResults(data.output ?? {});
     if (results.length === 0) {
@@ -243,7 +244,8 @@ export const dashscopeAdapter: VendorAdapter = {
         body: response.bodyText.slice(0, 300),
       });
     }
-    return { results };
+    const usage = parseRerankUsage(data.usage);
+    return { results, ...(usage !== undefined ? { usage } : {}) };
   },
 
   understandImage(

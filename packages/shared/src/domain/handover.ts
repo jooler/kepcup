@@ -14,7 +14,8 @@ import { butlerProposedBotSchema } from './types.js';
 /**
  * 资产类型（适配器的 `type`）。P0：model / app / mcp / mail / schedule；P1：watch / skill /
  * memory；P2：wiki / widget（后台 `handover_copy` 作业）；D152：ssh（SSH 主机绑定，
- * 只在启用 SSH 运维的桌面宿主出现；命令授权不随行）。
+ * 只在启用 SSH 运维的桌面宿主出现；命令授权不随行）；D74 P2：workflow（Bot 工作流，
+ * 目录迁到接手方，移交成功后在阶段 5 清理来源目录）。
  */
 export const handoverAssetTypeSchema = z.enum([
   'model',
@@ -28,6 +29,7 @@ export const handoverAssetTypeSchema = z.enum([
   'memory',
   'wiki',
   'widget',
+  'workflow',
   'ssh',
 ]);
 export type HandoverAssetType = z.infer<typeof handoverAssetTypeSchema>;
@@ -175,7 +177,8 @@ export const handoverViewSchema = z.object({
    * 冲突）、接手方仍在、来源 Bot 仍在且不是管家、来源名下已没有任何「移交类」资产（邮箱、
    * 连接应用、MCP、定时任务、网页监看）时，结果卡给出「删除 {A}」按钮（走既有 D18 删除
    * 确认，不自动删）。`remaining` = 来源名下还留着、这次没有复制给接手方的知识类资产（卡上
-   * 提示删除会一并删掉）。null = 不出按钮。
+   * 提示删除会一并删掉）。`workflows` = D74 P2 工作流（Bot Home 文件，缺省 0 兼容旧数据）。
+   * null = 不出按钮。
    */
   retire: z
     .object({
@@ -187,8 +190,10 @@ export const handoverViewSchema = z.object({
           wikiPages: z.number().int().default(0),
           skills: z.number().int().default(0),
           widgets: z.number().int().default(0),
+          /** D74 P2：来源名下还留着的工作流个数（本次没有移交的）。 */
+          workflows: z.number().int().default(0),
         })
-        .default({ memory: 0, wikiPages: 0, skills: 0, widgets: 0 }),
+        .default({ memory: 0, wikiPages: 0, skills: 0, widgets: 0, workflows: 0 }),
     })
     .nullable()
     .default(null),

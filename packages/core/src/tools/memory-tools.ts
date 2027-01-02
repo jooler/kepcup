@@ -41,6 +41,8 @@ export interface MemoryToolFacade {
     principalId?: string | null,
     /** 团队多成员部署：主体为空 fail-closed（只检索共享条目）。 */
     principalScoped?: boolean,
+    /** 本次工具调用所属的 run：重排用量归因（缺省只记 bot / 会话）。 */
+    options?: { runId?: string | null },
   ): Promise<RetrievedMemories>;
   /** C11: entries of ONE principal domain (the speaking run's by default). */
   getUserProfile(opts?: {
@@ -253,6 +255,7 @@ export function buildMemoryTools(input: {
         params.kind,
         principalId,
         input.principalScoped,
+        { runId: identity.runId },
       );
       if (result.items.length === 0) return { ok: true, content: '没有找到相关记忆。' };
       const lines = result.items.map((item) => `- [${item.id}] (${item.kind}) ${item.content}`);

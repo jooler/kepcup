@@ -20,6 +20,7 @@ export const LOOP_KEYS: Record<LoopType, MessageKey> = {
   voice_reply: 'usage.loop.voice_reply',
   micro_app: 'usage.loop.micro_app',
   message_routing: 'usage.loop.message_routing',
+  workflow: 'usage.loop.workflow',
 };
 
 export function loopLabel(loopType: LoopType): string {

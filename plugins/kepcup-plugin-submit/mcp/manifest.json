@@ -1,0 +1,42 @@
+{
+  "manifest_version": "0.3",
+  "name": "kepcup-plugin-submit",
+  "display_name": "KepCup 插件投稿",
+  "version": "0.1.0",
+  "description": "KepCup 插件投稿：短信验证码登录 Connect，本地预检与开发者指南，投稿与版本管理，README 图片上传。",
+  "author": {
+    "name": "KepCup"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server.mjs"],
+      "env": {
+        "KEPCUP_PLUGIN_SUBMIT_NOTE": "${user_config.note}",
+        "KEPCUP_PLUGIN_SUBMIT_PHONE": "${user_config.phone}"
+      }
+    }
+  },
+  "user_config": {
+    "note": {
+      "type": "string",
+      "title": "备注",
+      "description": "选填。给这个条目起一个便于识别的备注（如「我的投稿账号」），Bot 会在工具描述里看到它。",
+      "required": false
+    },
+    "phone": {
+      "type": "string",
+      "title": "Connect 账号手机号",
+      "description": "必填。Connect 账号的 E.164 手机号（带 +、无空格，如 +8613800000000）。插件与终端登录命令按这个手机号定位同一份本机登录凭据；手机号不会写入凭据文件。",
+      "required": true
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  }
+}

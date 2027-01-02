@@ -1,5 +1,14 @@
 import { Type } from 'typebox';
-import { scheduleDisplayTitle, type Schedule, type ScheduleOrigin } from '@kepcup/shared';
+import {
+  buildWorkflowActionNote,
+  isValidWorkflowId,
+  parseWorkflowActionNote,
+  scheduleDisplayTitle,
+  workflowActionNoteText,
+  type Schedule,
+  type ScheduleOrigin,
+  type WorkflowInputValue,
+} from '@kepcup/shared';
 import type { RunIdentity, ToolDefinition } from '../agent/types.js';
 import { untrustedBlock } from '../infra/data-boundary.js';
 
@@ -48,6 +57,15 @@ export interface ScheduleToolFacade {
   contextSection(botId: string, conversationId: string): Promise<string>;
   /** Display title of a schedule (scheduled-turn reply tag). */
   displayTitle(scheduleId: string): Promise<string | null>;
+  /**
+   * D74 P1：创建「到点运行工作流」的定时任务前预检工作流（存在、输入合法）。
+   * 缺省（精简测试夹具）时只做 id 格式检查。
+   */
+  validateWorkflowAction?(input: {
+    botId: string;
+    workflowId: string;
+    inputs?: Record<string, WorkflowInputValue>;
+  }): Promise<{ ok: true; name: string } | { ok: false; error: string }>;
 }
 
 function describeSchedule(schedule: Schedule, facade: ScheduleToolFacade): string {
@@ -59,6 +77,11 @@ function describeSchedule(schedule: Schedule, facade: ScheduleToolFacade): strin
   if (schedule.origin === 'workbench') {
     // D90: the user's todo dispatched from the workbench — not the bot's own schedule.
     return `- [${schedule.id}] ${scheduleDisplayTitle(schedule)}：${facade.describeWhen(schedule)}${raw}${next}。（工作台派给你的：到点宿主会以用户消息把事项发给你，你不能取消它）`;
+  }
+  const action = parseWorkflowActionNote(schedule.note);
+  if (action !== null) {
+    const text = workflowActionNoteText(schedule.note);
+    return `- [${schedule.id}] ${scheduleDisplayTitle(schedule)}：${facade.describeWhen(schedule)}${raw}${next}。到点运行工作流「${action.spec.workflowId}」${text ? `：${text}` : ''}`;
   }
   return `- [${schedule.id}] ${scheduleDisplayTitle(schedule)}：${facade.describeWhen(schedule)}${raw}${next}。到点要做：${schedule.note}`;
 }
@@ -94,34 +117,98 @@ export function buildScheduleTools(input: {
 
   const scheduleTool: ToolDefinition<{
     when: string;
-    note: string;
+    note?: string;
     title?: string;
     timezone?: string;
+    workflow_id?: string;
+    workflow_inputs?: Record<string, WorkflowInputValue>;
   }> = {
     name: 'schedule',
     description:
-      '为当前对话创建定时任务，到时间你会被唤醒并可以主动发消息。用户明确要求提醒 / 定时时用；只是你觉得可能有用时改用 offer_schedule 先问用户。创建后对话里会出现一张用户可见的回执卡。',
+      '为当前对话创建定时任务，到时间你会被唤醒并可以主动发消息。用户明确要求提醒 / 定时时用；只是你觉得可能有用时改用 offer_schedule 先问用户。创建后对话里会出现一张用户可见的回执卡。' +
+      'P1：传 workflow_id（+ 可选 workflow_inputs）可把动作指定为「到点运行该工作流」——到点由宿主走任务体系建工作流任务（与右栏运行同一套，不用你再被唤醒）。',
     parameters: Type.Object({
       when: Type.String({ description: WHEN_DESCRIPTION }),
-      note: Type.String({ description: NOTE_DESCRIPTION }),
+      note: Type.Optional(Type.String({ description: NOTE_DESCRIPTION })),
       title: Type.Optional(Type.String({ description: TITLE_DESCRIPTION })),
       timezone: Type.Optional(
         Type.String({
           description: 'cron 表达式使用的 IANA 时区，如 Asia/Shanghai；一次性任务无需填写',
         }),
       ),
+      workflow_id: Type.Optional(
+        Type.String({
+          description:
+            '可选：到点运行这个工作流 id（替代唤醒你）。与 note 至少填一个；工作流需已存在于你的 workflows/ 下。',
+        }),
+      ),
+      workflow_inputs: Type.Optional(
+        Type.Record(Type.String(), Type.Union([Type.String(), Type.Number(), Type.Boolean()]), {
+          description: '可选：传给工作流的输入参数（按 workflow_get 声明的 inputs 填）',
+        }),
+      ),
     }),
     execute: async (params) => {
       const ctx = requireContext();
       if (ctx === null) return noContext();
+      const workflowId = (params.workflow_id ?? '').trim();
+      let note = (params.note ?? '').trim();
+      if (workflowId.length === 0 && note.length === 0) {
+        return {
+          ok: false,
+          content: '需要提供 note（到点要做的事），或用 workflow_id 指定到点运行一个工作流',
+          errorCode: 'INVALID_INPUT',
+        };
+      }
+      let workflowName = workflowId;
+      if (workflowId.length > 0) {
+        if (!isValidWorkflowId(workflowId)) {
+          return {
+            ok: false,
+            content: `workflow_id \`${workflowId}\` 不合法（小写字母、数字与连字符）`,
+            errorCode: 'INVALID_INPUT',
+          };
+        }
+        const validation =
+          schedule.validateWorkflowAction !== undefined
+            ? await schedule.validateWorkflowAction({
+                botId: ctx.botId,
+                workflowId,
+                ...(params.workflow_inputs !== undefined ? { inputs: params.workflow_inputs } : {}),
+              })
+            : ({ ok: true, name: workflowId } as const);
+        if (!validation.ok) {
+          return {
+            ok: false,
+            content: `无法定时运行工作流：${validation.error}`,
+            errorCode: 'INVALID_INPUT',
+          };
+        }
+        workflowName = validation.name;
+        if (note.length === 0) note = `运行工作流「${workflowName}」（${workflowId}）`;
+        note = buildWorkflowActionNote({ workflowId, inputs: params.workflow_inputs ?? {} }, note);
+        if (note.length > 500) {
+          return {
+            ok: false,
+            content: '定时任务说明与工作流参数过长（上限 500 字），请精简 note 或参数',
+            errorCode: 'INVALID_INPUT',
+          };
+        }
+      }
       try {
+        const fallbackTitle =
+          workflowId.length > 0 ? `运行工作流 ${workflowName}`.slice(0, 40) : undefined;
         const created = await schedule.createFromWhen({
           botId: ctx.botId,
           conversationId: ctx.conversationId,
           when: params.when,
           ...(params.timezone !== undefined ? { timezone: params.timezone } : {}),
-          note: params.note,
-          ...(params.title !== undefined ? { title: params.title } : {}),
+          note,
+          ...(params.title !== undefined
+            ? { title: params.title }
+            : fallbackTitle !== undefined
+              ? { title: fallbackTitle }
+              : {}),
           origin: 'tool',
           ...(owner !== null ? { ownerPrincipalId: owner } : {}),
         });
@@ -130,7 +217,7 @@ export function buildScheduleTools(input: {
         return {
           ok: true,
           content: [
-            `已创建${kind}定时任务「${scheduleDisplayTitle(created)}」（id：${created.id}）：${schedule.describeWhen(created)}。对话里已显示回执卡，回复里用一句话确认时间即可。`,
+            `已创建${kind}定时任务「${scheduleDisplayTitle(created)}」（id：${created.id}）：${schedule.describeWhen(created)}${workflowId.length > 0 ? `。到点会运行工作流 \`${workflowId}\`` : ''}。对话里已显示回执卡，回复里用一句话确认时间即可。`,
             ...warnings.map((warning) => `注意：${warning}请告诉用户。`),
           ].join('\n'),
         };

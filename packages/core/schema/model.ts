@@ -368,6 +368,9 @@ const main: SchemaDef = {
         { name: 'created_at', type: 'timestampMs', notNull: true },
         { name: 'updated_at', type: 'timestampMs', notNull: true },
         { name: 'leader_bot_id', type: 'text' },
+        // 折叠（0104）：折叠状态下被隐藏的条目 id JSON 数组（NULL = 无隐藏条目；
+        // 与 collapsed 同置同清）。条目 id 是本地会话 / Connect 会话的 conversationId。
+        { name: 'hidden_entries', type: 'json' },
       ],
       checks: [{ expression: "(id = 'unassigned') = (name IS NULL)" }],
       indexes: [
@@ -960,6 +963,98 @@ CREATE TRIGGER messages_touch_updated_at
         { name: 'memos_group', columns: ['group_id'] },
         { name: 'memos_live', expressions: ['deleted_at', 'pinned DESC', 'position ASC'] },
         { name: 'memos_owner', columns: ['owner_principal_id'] },
+      ],
+    },
+    {
+      name: 'checklist_items',
+      columns: [
+        { name: 'id', type: 'text', primaryKey: true },
+        { name: 'title', type: 'text', notNull: true },
+        { name: 'notes', type: 'text', notNull: true, default: { kind: 'literal', value: '' } },
+        {
+          name: 'done',
+          type: 'bool01',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+        },
+        { name: 'done_at', type: 'timestampMs' },
+        { name: 'source', type: 'text', notNull: true, check: "source IN ('user', 'bot')" },
+        { name: 'bot_id', type: 'text' },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+        { name: 'updated_at', type: 'timestampMs', notNull: true },
+        { name: 'owner_principal_id', type: 'text' },
+      ],
+      indexes: [
+        { name: 'checklist_items_owner', columns: ['owner_principal_id'] },
+        { name: 'checklist_items_order', expressions: ['done', 'created_at DESC', 'id DESC'] },
+      ],
+    },
+    {
+      name: 'checklist_feedback',
+      columns: [
+        { name: 'id', type: 'text', primaryKey: true },
+        { name: 'item_id', type: 'text', notNull: true },
+        { name: 'content', type: 'text', notNull: true },
+        {
+          name: 'author_source',
+          type: 'text',
+          notNull: true,
+          check: "author_source IN ('user', 'bot')",
+        },
+        { name: 'author_bot_id', type: 'text' },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+        { name: 'owner_principal_id', type: 'text' },
+      ],
+      indexes: [
+        { name: 'checklist_feedback_item', columns: ['item_id', 'created_at', 'id'] },
+        { name: 'checklist_feedback_owner', columns: ['owner_principal_id'] },
+      ],
+    },
+    {
+      name: 'okr_goals',
+      columns: [
+        { name: 'id', type: 'text', primaryKey: true },
+        { name: 'bot_id', type: 'text', notNull: true },
+        { name: 'conversation_id', type: 'text' },
+        { name: 'title', type: 'text', notNull: true },
+        {
+          name: 'status',
+          type: 'text',
+          notNull: true,
+          check: "status IN ('active', 'completed')",
+        },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+        { name: 'updated_at', type: 'timestampMs', notNull: true },
+        { name: 'completed_at', type: 'timestampMs' },
+        { name: 'owner_principal_id', type: 'text' },
+        { name: 'last_reminded_at', type: 'timestampMs' },
+      ],
+      indexes: [
+        { name: 'okr_goals_bot', columns: ['bot_id'] },
+        { name: 'okr_goals_owner', columns: ['owner_principal_id'] },
+        { name: 'okr_goals_order', expressions: ['status', 'created_at DESC', 'id DESC'] },
+      ],
+    },
+    {
+      name: 'okr_key_results',
+      columns: [
+        { name: 'id', type: 'text', primaryKey: true },
+        { name: 'goal_id', type: 'text', notNull: true },
+        { name: 'title', type: 'text', notNull: true },
+        {
+          name: 'done',
+          type: 'bool01',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+        },
+        { name: 'done_at', type: 'timestampMs' },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+        { name: 'updated_at', type: 'timestampMs', notNull: true },
+        { name: 'owner_principal_id', type: 'text' },
+      ],
+      indexes: [
+        { name: 'okr_key_results_goal', columns: ['goal_id'] },
+        { name: 'okr_key_results_owner', columns: ['owner_principal_id'] },
       ],
     },
     {

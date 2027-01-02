@@ -9,6 +9,7 @@
   import { profilePush } from '$lib/features/team/profile-push.svelte';
   import { friends } from '$lib/features/team/friends.svelte';
   import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
+  import { submissionAutoSubmitter } from '$lib/features/extension-center/submission-auto-submitter.svelte';
   import { preloadContactGroups } from '$lib/features/contacts/contacts-preload';
   import { memberProfiles } from '$lib/features/team/member-profiles.svelte';
   import ProfilePushDialog from '$lib/features/team/ProfilePushDialog.svelte';
@@ -241,6 +242,15 @@
     void untrack(() => preloadContactGroups());
   });
 
+  // 插件投稿自动提交：登录完成后，之前被「未登录」挡住的待投稿条目重新计 5 秒再试。
+  $effect(() => {
+    if (ENDPOINT_KIND !== 'desktop') return;
+    if (connectIm.status !== 'ready') return;
+    const revision = connectIm.syncRevision;
+    void revision;
+    untrack(() => submissionAutoSubmitter.retryBlocked());
+  });
+
   // Load app data once the core reports ready (and after reconnects).
   let loaded = $state(false);
   $effect(() => {
@@ -260,6 +270,9 @@
     episodes.start();
     workdirs.start();
     environmentStore.start();
+    // 插件投稿：本地预审通过 5 秒倒计时自动提交（全局调度，不依赖「我的插件」页是否
+    // 打开；启动时扫一遍仍是 passed 的草稿重新计时）。仅桌面端有 Connect 插件投稿 API。
+    if (ENDPOINT_KIND === 'desktop') void submissionAutoSubmitter.start();
     void bootstrap();
   });
 

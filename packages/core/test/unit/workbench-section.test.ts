@@ -419,8 +419,11 @@ describe('系统提示里的 <workbench> 与 BUTLER_RULES', () => {
       loop: 'turn',
       hasWorkbenchTools: true,
     });
-    expect(butler).toContain('记一下 / 别忘了');
+    // 按类型分流：随口记 → 备忘；「记个待办」→ checklist_add；派活 / 定时 → 事项。
+    expect(butler).toContain('记一下 / 帮我记着');
     expect(butler).toContain('create_memo');
+    expect(butler).toContain('checklist_add');
+    expect(butler).toContain('记个待办');
     expect(butler).toContain('帮我安排 / 排一下');
     expect(butler).toContain('list_todos 和 list_bots');
     expect(butler).toContain('事项与委派不同');

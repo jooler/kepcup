@@ -106,7 +106,7 @@ Grant
 
 - 远程命令走内核的 `ssh_exec`（P1 SFTP 走 `ssh_sftp`），由 core 的 SSH broker 在宿主建连；插件清单只是纯数据（`instances: ['ssh-host']`），Bot 与插件都不接触私钥 / 密码，凭据只在 `SecretsService`。每次执行需审批或命中命令级持续授权（`ssh_host_grants`：Bot + 主机 + verb + 精确命令 hash，7 天），root / `sudo` / 破坏性命令永不落 grant，污点期无视 grant 强制逐次卡；静态可证明的纯只读命令在所有权限档（含 `manual`）下走只读分级免审批（`approvedBy: 'auto'`，不建 grant；fail closed，写 / 删除 / 歧义命令仍出卡；见 [65](65-ssh-ops.md) §9.1.1）。完全控制（`bypass`）档是黑名单模式：不在黑名单的 `ssh_exec` / `ssh_sftp`（含污点期）经内置判定免卡放行（`approvedBy: 'bypass'`，不建 grant），命中黑名单（硬灾难性命令、关键应用数据破坏）的直接拒绝并返回原因（`CATASTROPHIC_COMMAND` / `COMMAND_GUARD_BLOCKED`）。
 - **撤销来源**：手动撤销 grant、取消 Bot 主机绑定、停用 / 卸载插件、Bot 软删 / 移交、主机删除、主机身份字段变更。撤销即断该 `(Bot, 主机)` 会话、取消待决 `ssh_exec` 审批并中断在途任务：只中断用过该主机的任务；SSH 能力被整体收回（如 Bot 软删）时保守地中断该 Bot 全部进行中的任务。任务中断原因为 `ssh_revoked`；绑定变更审计为 `ssh_bot_bindings_changed`，grant 撤销审计为 `ssh_grant_revoked`。对话删除只按外键级联删除该对话作用域的 grant 行，不断开会话、不额外发中断事件。
-- **围栏**：对 effective 插件集含 `io.kepcup/ssh-ops` 的 Bot，文件工具读写 `~/.ssh` 直接 `SSH_FENCE`（不可授权、不进审批卡）；`bash` 内直连 `ssh` / `scp` / `sftp` 与带远端目标或 `-e ssh` / `--rsh=ssh` 的 `rsync` 在沙箱 / 免沙箱判决之前硬拒绝；`bypass` 档下这也是黑名单的一部分（命中直接拒绝，不建卡）（[65](65-ssh-ops.md) §10）。
+- **围栏**：对 effective 插件集含 `io.kepcup/ssh-ops` 的 Bot，文件工具读写 `~/.ssh` 直接 `SSH_FENCE`（不可授权、不进审批卡）；`bash` 内直连 `ssh` / `scp` / `sftp` 与带远端目标或 `-e ssh` / `--rsh=ssh` 的 `rsync` 在沙箱 / 免沙箱判决之前硬拒绝；`git` 走 github.com 的 SSH 传输放行（含 `origin` 等配置化 remote 名解析出的 GitHub SSH URL），其它主机的 SSH / 仿冒域名 / `ext::` / 配置覆盖仍拒；`bypass` 档下这也是黑名单的一部分（命中直接拒绝，不建卡）（[65](65-ssh-ops.md) §10）。
 - **审计**：主机增删改、指纹信任 / 替换、绑定变更、每次执行、grant 创建 / 使用 / 撤销、围栏拒绝都写 `audit_log`（action 以 `ssh_` 开头）。桌面当前没有独立的审计查看页：命令级授权在主机编辑页逐条展示 / 撤销，其余审计随本机审计日志查看（[65](65-ssh-ops.md) §11）。
 
 ### 沙箱不可用时：降级执行策略
@@ -171,14 +171,14 @@ Bot 使用外部智能体引擎（Claude Agent / Codex 等，见 [28-external-ag
 - **不再弹任何需要人点的审批卡**。完全控制档下每个审批请求要么按黑名单直接拒绝并把原因作为工具错误返回，要么直接免卡放行（`decision.via = 'bypass'`，`approval_auto` 审计 `via: 'bypass'`）。覆盖所有审批类别（`access`、`command`、`unsandboxed`、`mcp_tool`、`agent_tool`、`egress`、`git_remote`、`ssh_exec`、`ssh_sftp`、`environment`、`skill_import` / `skill_preset`、`computer_control`、`mail_send`、`butler_proposal`、`bot_handover`、`profile_change`、`worktree_apply`、`group_leader_action`）；原来 `NEVER_AUTO_DECIDED`、去重标记（`priorEffect`）、污点期、`requireHuman` 挡回建卡等待的分支在完全控制档下都不再建卡。唯一例外：界面发起的 MCP App 写操作（`origin: 'app_ui'`，D73 P3）仍保留人工确认。
 - **黑名单**（`packages/core/src/permissions/blacklist.ts`，只复用已有硬规则，不新增条目）：
   1. 命令守卫硬拒绝（`command-guard.ts`）：硬灾难性命令（删除 / 破坏根目录、家目录、系统树、原始磁盘、fork 炸弹）与关键应用数据破坏（`~/.kepcup` 的数据库 / 配置 / 日志 / 备份等）；歧义项（`ambiguous`，非硬）不在黑名单内。
-  2. SSH 围栏硬拒绝（`ssh/fence.ts`）：ssh-ops Bot 本地命令直连 `ssh` / `scp` / `sftp` / 带远端目标的 `rsync`，以及触及 `~/.ssh` 的命令文本；`git_remote` 的非 github.com SSH 传输 / git 配置覆盖。
+  2. SSH 围栏硬拒绝（`ssh/fence.ts`）：ssh-ops Bot 本地命令直连 `ssh` / `scp` / `sftp` / 带远端目标的 `rsync`，以及触及 `~/.ssh` 的命令文本；git 的非 github.com SSH 传输（含解析不出 / 非 GitHub 的配置化 remote）、`ext::`、git 配置覆盖、`--recurse-submodules` 与 upload-pack / receive-pack 命令挂钩（bash 与 `git_remote` 同一策略，github.com 的 SSH 传输放行）。
   3. 数据目录底线：`git_remote` 的 URL / 参数 / cwd 触及应用数据目录；`agent_tool` 的未知目标（未识别 `kind` / 无 location 的写入 / `targetUncertain`）或触及应用数据目录。
   命中黑名单时**不建卡**，直接抛错并附可读原因（`CATASTROPHIC_COMMAND` / `COMMAND_GUARD_BLOCKED` / `SSH_FENCE`），工具结果里看得到；外部智能体权限桥把拒绝原因作为 `reject` 回答给智能体。每次拒绝写 `approval_auto`（`approved: false, refused: true, category, reason`）审计。
 - **W4 去重门仍然生效**（先于黑名单放行）：已完成的重复操作（MCP 为 `completed`，其他类别为 `repeat`）按原规则不建卡、直接返回 `DUPLICATE_EFFECT`（`repeat` 的原因「上一次相同操作已完成，完全控制档不会重复执行，请先核实结果或换一种方式」，审计 `category: 'completed-prior-effect'`）；上一次结果未知（`uncertain`）的重复调用不自动重放——完全控制档直接拒绝（`DUPLICATE_EFFECT`，原因「上一次相同操作的结果未知，完全控制档不会自动重放，请先核实结果」，审计 `category: 'uncertain-prior-effect'`），不建卡也不再等用户。
 - **沙箱与外网**：与之前完全控制档一致——网络策略为 `open` 且沙箱可用时脱离沙箱执行；污点期不脱离沙箱（命令仍在沙箱内断网执行，`request_network` 的 `egress` 审批自动批准）；只读 run（D75）仍只读。Bot 网络策略为 `allowlist` / `none` 时保留沙箱。
 - **自动批准的访问授权**按「仅这一次」处理，级别关闭后不遗留授权；`ssh_exec` / `ssh_sftp` 自动批准不建 grant。检查点照常生成，可以回退。
 - **旧数据兼容**：`settings.unattended` 字段已从 `settingsSchema` 移除，旧库里的 `settings.unattended` 在读取时被 schema 静默剥离、不影响启动；审计与审批里历史的 `via: 'unattended'`（以及更早无 `via`）行保留只读兼容（`approvalDecisionSchema` 仍接受该值，Bot 详情的「污点外发」旧汇总只统计这些历史行，不再计入 `bypass` 行）。RPC `unattended.get/enable/disable/summary`、事件 `unattended.changed` / `platform.unattended`、设置目录条目 `unattended.enable/disable`、桌面端托盘与横幅、team-server 的 `unattended.*` 拒绝规则已一并删除。
-- 桌面端设置：原来的「无人值守」分区改为「定时与监看」（`schedules`）；污点外发保护开关移到「通用」分区（锚点 `general-taint-guard`）。
+- 桌面端设置：原来的「无人值守」分区改为「定时与监看」（`schedules`）；污点外发保护开关移到「通用」分区（锚点 `general-taint-guard`）。（2027-01-01：「定时与监看」分区已移除——与工作台「事项」重复，设置页不再有该入口；定时任务改在工作台「事项」与员工详情的定时详情管理。）
 
 ## 权限级别
 
@@ -211,7 +211,8 @@ Bot 使用外部智能体引擎（Claude Agent / Codex 等，见 [28-external-ag
 
 - **普通对话**：级别属于该对话本身。
 - **项目组对话**：级别属于项目组对话；组内所有 Bot 执行任务时都按它执行（任务 run 的 `conversationId` 就是项目组对话）。
-- **委派对话**：A 在某个对话里委派 B，B 的 run 落在 A、B 的持久配对 `bot_direct` 会话中。D157 起配对会话被多条委派共享，级别不再按会话查找：按 run / 任务解析所属委派（`delegationOfRun`），**继承该委派的发起对话**（用户↔A 的私聊或项目组对话）的级别；多级委派沿 `fromConversationId` 链上溯到发起对话（有环保护）。因此「用户↔A 为完全控制」意味着 A 委托 B 的委派会话里双方都按完全控制执行——审批决定只看 B 的 run，不改变 A 或用户的级别。`bot_direct` 会话自身不写 `permission_modes` 行；`message_bot` 自由对话轮不属于任何委派，不继承任何发起对话（落回默认档）。
+- **委派对话**：A 在某个对话里委派 B，B 的 run 落在 A、B 的持久配对 `bot_direct` 会话中。D157 起配对会话被多条委派共享，级别不再按会话查找：按 run / 任务解析所属委派（`delegationOfRun`），**继承该委派的发起对话**（用户↔A 的私聊或项目组对话）的级别；多级委派沿 `fromConversationId` 链上溯到发起对话（有环保护）。因此「用户↔A 为完全控制」意味着 A 委托 B 的委派会话里双方都按完全控制执行——审批决定只看 B 的 run，不改变 A 或用户的级别。`bot_direct` 会话自身不写 `permission_modes` 行。
+- **无委派行的 `bot_direct` 运行（2027-01-02）**：`message_bot` 自由对话轮（`bot_chat`）及其按该消息派生的任务不属于任何委派行。权限档先按**执行方 Bot 自己的私聊**（同 owner 桶，与审批卡归属 `executionUserHomeOf` 同口径）继承；执行方按自身档位要弹卡时再走**委托第二轮机**（排在决策模型之前，发起方完全控制时不再调模型，也不把裁决记成 `via: 'decision'`）：按**发起方**（配对会话的另一方 Bot）自己的私聊档位看一次——只有发起方为**完全控制**才动作：按同一黑名单口径直接裁决（不在黑名单 → 放行，命中 → 直接拒绝并给出原因，均不出卡），放行记为 `via: 'bypass'`；发起方为手动 / 自动授权（`manual` / `auto`）时不参与第二轮机（`auto` 只是执行方自身判定），维持执行方档位的原流程（出卡等用户）。**方向判定（审查 M1）**：只有本轮 run 的触发消息来自对端 Bot（`message_bot` 唤醒的 `bot_chat` 轮，或 `start_task` 显式引用对端消息作为 `source_message_ids` 派生的任务）才把对端当发起方；执行方在配对会话里自行 `start_task`（触发消息不含对端消息）不算对端发起，不继承对端档位（不读会过期的 `bot_chat_state.last_from_bot_id`）。界面发起的 MCP 写操作（`app_ui` + `requireHuman`）在完全控制档下仍保留人工卡，第二轮机同样不越过。第二轮机同时覆盖阻塞的 `approvals.request` 与非阻塞的 `approvals.submitNonBlocking`（环境安装 / 技能导入 / 管家提议 / 资产移交 / worktree 应用 / Profile 修改：执行方档位本要建卡时也按发起方档位裁决；非阻塞路径无 `requireHuman` 入参，`app_ui` + `requireHuman` 例外在两端都不越过）。裁决审计带 `delegatedByBotId`（`approval_auto` / `egress_tainted` / `agent_permission`，放行日志同带）；第二轮机命中去重门拒绝时同样带该字段，且文案写明是委托发起方完全控制档。有委派行的 run 仍按上一条「继承发起对话」的档位，不再走第二轮机。多级委派爬升在 `bot_direct` 上找不到可继续上溯的委派行时：首跳（本就没有委派行）回退到当前执行方私聊；爬升后的下一跳若没有 `from_run_id`（链用尽，如历史委派行）则停在当前会话按默认 `manual`，不误用原执行方私聊。
 - **看板卡对话**（隐藏的 `card` 对话）：继承其项目组对话（`parentProjectId`）的级别。
 - 在这些继承方调用 `permissions.mode.set` 会写到它们归属的对话上（界面只在普通 / 项目组对话上提供入口）。
 

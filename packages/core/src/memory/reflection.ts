@@ -255,6 +255,8 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
     const principalScoped = deps.principalScoped === true;
     // 团队多成员部署：反思的既有记忆与画像卡都按本条 run 的运行主体隔离；
     // 主体为空时 fail-closed（recall 只保留共享条目，不读单用户 / 他人画像卡）。
+    // 反思循环只走本地 RRF 排序：不为「给模型看看已有记忆」这一步付重排
+    // 账单（run 注入与 recall_memory 工具仍可重排，受阈值与缓存约束）。
     const existing = await deps.memory.recall(
       botId,
       conversationId,
@@ -262,6 +264,7 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
       undefined,
       primaryPrincipalId,
       principalScoped,
+      { skipRerank: true },
     );
     const profileCard = await deps.memory.profileCardSection(primaryPrincipalId, {
       principalScoped,
